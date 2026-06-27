@@ -86,7 +86,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /", s.servePage("index.html"))
 	mux.HandleFunc("GET /admin", s.servePage("admin.html"))
 	mux.HandleFunc("GET /join/{token}", s.servePage("join.html"))
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
+	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
@@ -373,6 +373,15 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- helpers ------------------------------------------------------------
+
+// noCache makes browsers revalidate static assets, so deploys take effect without
+// a hard reload.
+func noCache(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		h.ServeHTTP(w, r)
+	})
+}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -118,13 +119,17 @@ func (s *Server) sendToAll(payload []byte, kind string) int {
 			log.Printf("push[%s]: send error: %v", kind, err)
 			continue
 		}
-		log.Printf("push[%s]: status %d (%.45s…)", kind, resp.StatusCode, sub.Endpoint)
-		resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-			_ = s.db.deleteSubscription(sub.Endpoint)
-		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			sent++
+			resp.Body.Close()
+			log.Printf("push[%s]: status %d (%.45s…)", kind, resp.StatusCode, sub.Endpoint)
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+		resp.Body.Close()
+		log.Printf("push[%s]: status %d body=%q (%.45s…)", kind, resp.StatusCode, string(body), sub.Endpoint)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			_ = s.db.deleteSubscription(sub.Endpoint)
 		}
 	}
 	return sent
