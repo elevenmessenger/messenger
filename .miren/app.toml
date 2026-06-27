@@ -1,0 +1,40 @@
+# Miren deployment config for lchat.
+#
+# Most of this matches the documented Miren schema. Two bits are worth
+# verifying against your Miren version: the `name` field and the `[build]`
+# dockerfile reference. Run `miren init` once to generate a schema-correct
+# skeleton, then merge the `disks` + `env` blocks below into it, and
+# `miren deploy --analyze` to confirm before the real deploy.
+
+name = "lchat"
+
+[build]
+# Build from the in-repo Dockerfile (deterministic, fully static binary).
+# Remove this block to let Miren auto-detect the Go project instead.
+dockerfile = "Dockerfile"
+
+[services.web]
+# Miren terminates TLS and routes external HTTPS to this container port.
+# The app listens on :1747 by default (or $ADDR), so these must match.
+port = 1747
+
+# Persistent disk for the SQLite database. SQLite wants a single writer, which
+# lines up with Miren's note that disks use exclusive leasing on one instance —
+# so keep this service at a single replica.
+[[services.web.disks]]
+name = "lchat-data"
+mount_path = "/data"
+size_gb = 1
+
+[[env]]
+key = "LCHAT_DB"
+value = "/data/lchat.db"
+
+[[env]]
+# The admin token for the invite backend. It is NOT a decryption key — messages
+# stay end-to-end encrypted regardless. Set the value as a secret, then your
+# admin URL is:  https://group.luan.chat/admin#token=<this value>
+key = "ADMIN_TOKEN"
+required = true
+sensitive = true
+description = "Admin token used in the /admin#token=... link"

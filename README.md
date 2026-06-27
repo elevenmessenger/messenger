@@ -59,6 +59,52 @@ Copy `lchat` to your server and run it behind a TLS-terminating reverse proxy
 (Caddy/nginx). **HTTPS is required in production** — the invite token travels to
 the server, and the fragment-key model assumes the transport is encrypted.
 
+## Deploy to Miren
+
+[Miren](https://miren.dev) builds the container, runs it, and handles routing +
+TLS, so you don't need a separate reverse proxy. This repo ships a `Dockerfile`
+and `.miren/app.toml` ready to go.
+
+Runtime config is via env vars, so it doesn't matter how Miren launches the
+binary:
+
+- `LCHAT_DB` — SQLite path; point it at the persistent disk (`/data/lchat.db`)
+- `ADMIN_TOKEN` — admin token (set as a Miren secret)
+- `ADDR` — listen address (defaults to `:1747`, matching the declared port)
+
+The SQLite file lives on a persistent **disk** (`.miren/app.toml` declares one
+at `/data`). Keep this service at a **single replica** — SQLite has one writer,
+which matches Miren's exclusive-lease disks.
+
+```sh
+# 1. Point the CLI at your Miren cluster, then from the repo root:
+miren init                 # generates a schema-correct .miren/app.toml — merge
+                           # in the [[disks]] and [[env]] blocks from this repo
+miren deploy --analyze     # confirm Miren detects the build + port
+
+# 2. Set the admin token as a secret (URL-safe, since it goes in a URL fragment):
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='   # generate one
+miren secret set ADMIN_TOKEN <the-value>             # exact cmd may vary by version
+
+# 3. Deploy and attach the domain:
+miren deploy
+miren route set group.luan.chat lchat
+```
+
+Then point DNS for `group.luan.chat` at the cluster (a CNAME to the
+`*.miren.systems` hostname Miren prints, or an A record to the server IP). Once
+DNS resolves, Miren provisions TLS automatically.
+
+Your admin URL is then:
+
+```
+https://group.luan.chat/admin#token=<ADMIN_TOKEN>
+```
+
+> WebSockets: the live feed uses a standard HTTP upgrade on `/ws`. Miren's
+> router proxies this fine; if the feed ever shows "Reconnecting…" forever,
+> that's the first thing to check.
+
 ## Flow
 
 1. **Admin** opens the admin link, gets the chat's encryption key (generated in

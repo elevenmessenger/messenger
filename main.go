@@ -22,8 +22,8 @@ type Server struct {
 }
 
 func main() {
-	addr := flag.String("addr", ":1747", "listen address")
-	dbPath := flag.String("db", "lchat.db", "path to SQLite database file")
+	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
+	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
 	flag.Parse()
 
@@ -220,6 +220,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func httpError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func printAdminLink(addr, token string) {
