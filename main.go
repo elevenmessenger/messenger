@@ -9,9 +9,12 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // maxUploadBytes caps an encrypted attachment upload (10 MB of ciphertext).
@@ -26,6 +29,8 @@ type Server struct {
 	pages     map[string][]byte
 	vapidPub  string
 	vapidPriv string
+	// inflight de-duplicates concurrent unfurls of the same URL.
+	inflight sync.Map
 }
 
 func main() {
@@ -100,6 +105,10 @@ func (s *Server) handler() http.Handler {
 	// stores/serves opaque blobs only. Both ends are token-gated.
 	mux.HandleFunc("POST /api/upload", s.uploadBlob)
 	mux.HandleFunc("GET /api/blob/{id}", s.getBlobHandler)
+
+	// Link previews: the server fetches a posted URL to build an OpenGraph card,
+	// caches it, and serves cached results immediately (refreshing stale ones).
+	mux.HandleFunc("GET /api/unfurl", s.unfurl)
 
 	// Invite lifecycle (used by the join page)
 	mux.HandleFunc("GET /api/invite/{token}", s.getInvite)
@@ -238,6 +247,58 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 	// Blob ids are unique and content is immutable, so it's safe to cache hard.
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Write(data)
+}
+
+// ---- link previews ------------------------------------------------------
+
+func (s *Server) unfurl(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("url"))
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || len(raw) > 2048 {
+		httpError(w, http.StatusBadRequest, "bad url")
+		return
+	}
+	norm := u.String()
+
+	// Cache hit: serve it now; if it's stale, refresh in the background.
+	if pv, ok, _ := s.db.getLinkPreview(norm); ok {
+		writeJSON(w, http.StatusOK, pv)
+		ttl := int64(previewFreshTTL)
+		if !pv.OK {
+			ttl = previewFailTTL
+		}
+		if time.Now().Unix()-pv.FetchedAt > ttl {
+			go s.fetchAndCachePreview(norm)
+		}
+		return
+	}
+	// Miss: fetch synchronously (de-duped), cache, return.
+	writeJSON(w, http.StatusOK, s.fetchAndCachePreview(norm))
+}
+
+// fetchAndCachePreview fetches+stores a preview, ensuring only one fetch per URL
+// runs at a time. Concurrent callers get whatever is currently cached.
+func (s *Server) fetchAndCachePreview(norm string) LinkPreview {
+	if _, busy := s.inflight.LoadOrStore(norm, true); busy {
+		if pv, ok, _ := s.db.getLinkPreview(norm); ok {
+			return pv
+		}
+		return LinkPreview{URL: norm}
+	}
+	defer s.inflight.Delete(norm)
+
+	pv, err := fetchOG(norm)
+	if err != nil {
+		pv = LinkPreview{URL: norm, OK: false}
+	}
+	pv.URL = norm
+	pv.FetchedAt = time.Now().Unix()
+	_ = s.db.putLinkPreview(pv)
+	return pv
 }
 
 // ---- invite (join flow) -------------------------------------------------

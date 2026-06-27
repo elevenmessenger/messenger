@@ -96,7 +96,49 @@ CREATE TABLE IF NOT EXISTS blobs (
   data       BLOB NOT NULL,
   size       INTEGER NOT NULL,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS link_previews (
+  url         TEXT PRIMARY KEY,
+  title       TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  image       TEXT NOT NULL DEFAULT '',
+  ok          INTEGER NOT NULL DEFAULT 0,
+  fetched_at  INTEGER NOT NULL
 );`)
+	return err
+}
+
+// ---- link previews (cache) ----------------------------------------------
+
+func (db *DB) getLinkPreview(u string) (LinkPreview, bool, error) {
+	var pv LinkPreview
+	var ok int
+	err := db.sql.QueryRow(
+		"SELECT url, title, description, image, ok, fetched_at FROM link_previews WHERE url = ?", u,
+	).Scan(&pv.URL, &pv.Title, &pv.Description, &pv.Image, &ok, &pv.FetchedAt)
+	if err == sql.ErrNoRows {
+		return LinkPreview{}, false, nil
+	}
+	if err != nil {
+		return LinkPreview{}, false, err
+	}
+	pv.OK = ok != 0
+	return pv, true, nil
+}
+
+func (db *DB) putLinkPreview(pv LinkPreview) error {
+	ok := 0
+	if pv.OK {
+		ok = 1
+	}
+	_, err := db.sql.Exec(
+		`INSERT INTO link_previews(url, title, description, image, ok, fetched_at)
+		 VALUES(?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(url) DO UPDATE SET
+		   title=excluded.title, description=excluded.description,
+		   image=excluded.image, ok=excluded.ok, fetched_at=excluded.fetched_at`,
+		pv.URL, pv.Title, pv.Description, pv.Image, ok, pv.FetchedAt,
+	)
 	return err
 }
 
