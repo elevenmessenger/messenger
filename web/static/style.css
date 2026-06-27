@@ -53,7 +53,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* ---- centered card layout (join / fallback) ---- */
 .center {
-  min-height: 100%;
+  min-height: var(--app-height, 100%);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -75,7 +75,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .chat {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  height: var(--app-height, 100dvh);
   max-width: 720px;
   margin: 0 auto;
   background: var(--panel);
@@ -150,6 +150,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+/* push a few messages to the bottom (near the composer); scrolls normally when full */
+#feed::before {
+  content: "";
+  margin-top: auto;
 }
 .msg { display: flex; flex-direction: column; max-width: 78%; margin-top: 10px; }
 .msg .name { font-size: 12px; color: var(--muted); margin: 0 6px 3px; }

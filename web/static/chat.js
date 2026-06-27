@@ -16,6 +16,18 @@ const SESSION_KEY = "lchat_session";
 const app = document.getElementById("app");
 const session = loadSession();
 
+// Track the *visible* viewport height (it shrinks when the mobile keyboard opens)
+// so the chat fits above the keyboard instead of overflowing off-screen.
+function setAppHeight() {
+  const h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+  document.documentElement.style.setProperty("--app-height", h + "px");
+}
+setAppHeight();
+window.visualViewport?.addEventListener("resize", setAppHeight);
+window.visualViewport?.addEventListener("scroll", setAppHeight);
+window.addEventListener("resize", setAppHeight);
+window.addEventListener("orientationchange", () => setTimeout(setAppHeight, 150));
+
 route();
 
 // Full-screen onboarding steps come before the chat feed: "Add to Home Screen"
