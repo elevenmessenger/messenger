@@ -336,11 +336,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* reactions */
 .bubble-row { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
 .msg.me .bubble-row { flex-direction: row-reverse; }
-/* press-and-hold to react: suppress the iOS text-selection callout on messages */
-.bubble-row {
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  user-select: none;
+/* Desktop keeps normal text selection: drag-to-select cancels the hold-to-react
+   timer, so the two don't clash. On touch, long-press IS the react gesture, so
+   there we suppress the native selection/callout that would fight it. */
+@media (pointer: coarse) {
+  .bubble-row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 2px 0; }
 .msg.me .reactions { justify-content: flex-end; }
