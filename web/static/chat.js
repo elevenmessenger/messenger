@@ -1,4 +1,5 @@
 import { importKey, encrypt, decrypt } from "/static/crypto.js";
+import { initPush } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 
@@ -33,6 +34,9 @@ async function start(session) {
   const feed = document.getElementById("feed");
   const who = document.querySelector(".who");
   who.textContent = `You are ${session.name}`;
+
+  // Web Push setup (service worker + subscribe button). Best-effort.
+  initPush(session, document.getElementById("notif")).catch((e) => console.warn("push init", e));
 
   document.getElementById("leave").onclick = () => {
     if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {

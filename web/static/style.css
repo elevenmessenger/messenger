@@ -170,3 +170,13 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none;
 }
 .toast.show { opacity: 1; }
+
+.header-actions { display: flex; gap: 8px; align-items: center; }
+.notif {
+  background: var(--bubble-them);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 12px;
+  white-space: nowrap;
+}

@@ -16,9 +16,11 @@ import (
 var webFS embed.FS
 
 type Server struct {
-	db    *DB
-	hub   *Hub
-	pages map[string][]byte
+	db        *DB
+	hub       *Hub
+	pages     map[string][]byte
+	vapidPub  string
+	vapidPriv string
 }
 
 func main() {
@@ -57,6 +59,13 @@ func main() {
 	go hub.run()
 	s := &Server{db: db, hub: hub, pages: pages}
 
+	// Web Push: self-generated VAPID keypair (no third-party account).
+	if pub, priv, err := db.ensureVAPID(); err != nil {
+		log.Fatalf("vapid: %v", err)
+	} else {
+		s.vapidPub, s.vapidPriv = pub, priv
+	}
+
 	staticFS, err := fs.Sub(webFS, "web/static")
 	if err != nil {
 		log.Fatalf("static fs: %v", err)
@@ -81,6 +90,15 @@ func main() {
 	mux.HandleFunc("POST /api/admin/invites", s.createInvite)
 	mux.HandleFunc("GET /api/admin/invites", s.listInvites)
 	mux.HandleFunc("POST /api/admin/invites/{token}/revoke", s.revokeInvite)
+
+	// Web Push (VAPID self-generated; pushed payload is ciphertext, decrypted in the SW)
+	mux.HandleFunc("GET /api/push/vapid", s.getVAPID)
+	mux.HandleFunc("POST /api/push/subscribe", s.subscribePush)
+	mux.HandleFunc("POST /api/push/unsubscribe", s.unsubscribePush)
+
+	// PWA: the service worker must be served from the root scope; manifest for install
+	mux.HandleFunc("GET /sw.js", s.serveSW)
+	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
 
 	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
 	if err := http.ListenAndServe(*addr, mux); err != nil {
@@ -206,11 +224,90 @@ func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	if err := s.db.revokeInvite(r.PathValue("token")); err != nil {
+	token := r.PathValue("token")
+	if err := s.db.revokeInvite(token); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// A revoked participant should also stop receiving push notifications.
+	_ = s.db.deleteSubscriptionsForToken(token)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- push notifications -------------------------------------------------
+
+func (s *Server) getVAPID(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"publicKey": s.vapidPub})
+}
+
+func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token        string `json:"token"`
+		Subscription struct {
+			Endpoint string `json:"endpoint"`
+			Keys     struct {
+				P256dh string `json:"p256dh"`
+				Auth   string `json:"auth"`
+			} `json:"keys"`
+		} `json:"subscription"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Only valid (non-revoked) participants may register for notifications.
+	exists, revoked, err := s.db.inviteStatus(body.Token)
+	if err != nil || !exists || revoked {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	if body.Subscription.Endpoint == "" {
+		httpError(w, http.StatusBadRequest, "missing subscription")
+		return
+	}
+	if err := s.db.addSubscription(PushSub{
+		Endpoint: body.Subscription.Endpoint,
+		Token:    body.Token,
+		P256dh:   body.Subscription.Keys.P256dh,
+		Auth:     body.Subscription.Keys.Auth,
+	}); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Endpoint string `json:"endpoint"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	if body.Endpoint != "" {
+		_ = s.db.deleteSubscription(body.Endpoint)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// serveSW serves the service worker from the root path so its scope covers the app.
+func (s *Server) serveSW(w http.ResponseWriter, r *http.Request) {
+	b, err := webFS.ReadFile("web/static/sw.js")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(b)
+}
+
+func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
+	b, err := webFS.ReadFile("web/static/manifest.webmanifest")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.Write(b)
 }
 
 // ---- helpers ------------------------------------------------------------
