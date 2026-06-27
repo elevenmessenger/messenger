@@ -21,6 +21,13 @@ const SESSION_KEY = "lchat_session";
 // The fixed reaction set, matching the server allowlist (hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
+// A crisp, optically-centered close icon (the "×" text glyph sits high in its box).
+const ICON_X =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+  'stroke-linecap="round" aria-hidden="true">' +
+  '<line x1="6" y1="6" x2="18" y2="18"></line>' +
+  '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
+
 const app = document.getElementById("app");
 const session = loadSession();
 
@@ -232,7 +239,7 @@ function openLightbox(src, alt) {
   const closeBtn = document.createElement("button");
   closeBtn.className = "lightbox-close";
   closeBtn.setAttribute("aria-label", "Close");
-  closeBtn.textContent = "×";
+  closeBtn.innerHTML = ICON_X;
   backdrop.appendChild(closeBtn);
 
   const onKey = (e) => {
@@ -825,7 +832,7 @@ async function start(session) {
       const rm = document.createElement("button");
       rm.type = "button";
       rm.className = "preview-remove";
-      rm.textContent = "×";
+      rm.innerHTML = ICON_X;
       rm.setAttribute("aria-label", "Remove attachment");
       rm.onclick = clearPreview;
       chip.appendChild(rm);
