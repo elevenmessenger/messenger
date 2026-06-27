@@ -70,6 +70,10 @@ async function handlePush(event) {
         const msg = await decryptBlob(data.blob, keyB64);
         title = msg.name || "New message";
         body = msg.text || "";
+        if (!body && Array.isArray(msg.attachments) && msg.attachments.length) {
+          const a = msg.attachments[0];
+          body = a.type && a.type.startsWith("image/") ? "📷 Photo" : "📎 " + (a.name || "File");
+        }
       }
     } catch (e) {
       // fall back to the generic notification
