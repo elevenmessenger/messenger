@@ -1,0 +1,142 @@
+import { importKey, encrypt, decrypt } from "/static/crypto.js";
+
+const SESSION_KEY = "lchat_session";
+
+const app = document.getElementById("app");
+const session = loadSession();
+
+if (!session) {
+  app.appendChild(tpl("noinvite-tpl"));
+} else {
+  start(session).catch((err) => {
+    console.error(err);
+    showBanner("Something went wrong loading the chat.", true);
+  });
+}
+
+function loadSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    if (s && s.token && s.key && s.name) return s;
+  } catch {}
+  return null;
+}
+
+function tpl(id) {
+  return document.getElementById(id).content.cloneNode(true);
+}
+
+async function start(session) {
+  app.appendChild(tpl("chat-tpl"));
+
+  const key = await importKey(session.key);
+  const feed = document.getElementById("feed");
+  const who = document.querySelector(".who");
+  who.textContent = `You are ${session.name}`;
+
+  document.getElementById("leave").onclick = () => {
+    if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
+      localStorage.removeItem(SESSION_KEY);
+      location.reload();
+    }
+  };
+
+  const seen = new Set();
+  let lastId = 0;
+
+  async function render(msg) {
+    if (seen.has(msg.id)) return;
+    seen.add(msg.id);
+    if (msg.id > lastId) lastId = msg.id;
+    let payload;
+    try {
+      payload = await decrypt(key, msg.blob);
+    } catch {
+      return; // wrong key or corrupt — skip
+    }
+    const mine = payload.name === session.name;
+    const el = document.createElement("div");
+    el.className = "msg " + (mine ? "me" : "them");
+    if (!mine) {
+      const n = document.createElement("div");
+      n.className = "name";
+      n.textContent = payload.name;
+      el.appendChild(n);
+    }
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = payload.text;
+    el.appendChild(bubble);
+    const t = document.createElement("div");
+    t.className = "time";
+    t.textContent = formatTime(payload.ts || msg.created_at * 1000);
+    el.appendChild(t);
+
+    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    feed.appendChild(el);
+    if (atBottom || mine) feed.scrollTop = feed.scrollHeight;
+  }
+
+  // 1) Load recent history.
+  const history = await fetchMessages(session.token, 0);
+  for (const m of history) await render(m);
+  feed.scrollTop = feed.scrollHeight;
+
+  // 2) Live updates over WebSocket, with reconnect + gap fill.
+  let ws;
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(session.token)}`);
+    ws.onopen = async () => {
+      showBanner("", false);
+      // Fill anything missed while disconnected.
+      const missed = await fetchMessages(session.token, lastId);
+      for (const m of missed) await render(m);
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "msg") render(msg);
+      } catch {}
+    };
+    ws.onclose = () => {
+      showBanner("Reconnecting…", false);
+      setTimeout(connect, 1500);
+    };
+    ws.onerror = () => ws.close();
+  }
+  connect();
+
+  // 3) Sending.
+  const form = document.getElementById("composer");
+  const input = document.getElementById("text");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+    input.value = "";
+    const blob = await encrypt(key, { name: session.name, text, ts: Date.now() });
+    ws.send(JSON.stringify({ type: "msg", blob }));
+  };
+  input.focus();
+}
+
+async function fetchMessages(token, after) {
+  const res = await fetch(`/api/messages?token=${encodeURIComponent(token)}&after=${after}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.messages || [];
+}
+
+function formatTime(ms) {
+  const d = new Date(ms);
+  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function showBanner(text, warn) {
+  const b = document.getElementById("banner");
+  if (!b) return;
+  b.textContent = text;
+  b.classList.toggle("hidden", !text);
+  b.classList.toggle("warn", !!warn);
+}

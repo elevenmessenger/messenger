@@ -1,0 +1,36 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>lchat</title>
+<link rel="stylesheet" href="/static/style.css" />
+
+<div id="app"></div>
+<div id="toast" class="toast"></div>
+
+<template id="chat-tpl">
+  <div class="chat">
+    <header>
+      <div>
+        <div class="title">Chat</div>
+        <div class="who"></div>
+      </div>
+      <button class="secondary" id="leave">Leave</button>
+    </header>
+    <div class="banner hidden" id="banner"></div>
+    <div id="feed"></div>
+    <form class="composer" id="composer" autocomplete="off">
+      <input id="text" placeholder="Message" autocomplete="off" />
+      <button type="submit">Send</button>
+    </form>
+  </div>
+</template>
+
+<template id="noinvite-tpl">
+  <div class="center">
+    <div class="card">
+      <h1>You need an invite link</h1>
+      <p>Ask whoever runs this chat for your secret link. Opening it lets you pick a screen name and join.</p>
+    </div>
+  </div>
+</template>
+
+<script type="module" src="/static/chat.js"></script>

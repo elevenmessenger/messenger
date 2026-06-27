@@ -1,0 +1,49 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lchat · admin</title>
+<link rel="stylesheet" href="/static/style.css" />
+
+<div class="admin" id="admin">
+  <h1>lchat admin</h1>
+  <p class="sub">Create secret invite links. Each one lets someone pick a screen name and join the chat.</p>
+
+  <div id="locked" class="card hidden">
+    <h1>Admin link required</h1>
+    <p>Open the admin link that was printed when you started the server. It contains your admin token.</p>
+  </div>
+
+  <div id="console" class="hidden">
+    <section>
+      <h2>The chat's encryption key</h2>
+      <p class="sub" style="margin:0 0 8px">
+        Every invite carries this key. The server never sees it. If you lose it, the
+        whole chat history becomes unreadable — so keep a copy somewhere safe.
+      </p>
+      <div class="key-box mono" id="keyText"></div>
+      <div class="row">
+        <button class="secondary" id="copyKey">Copy key</button>
+        <button class="secondary" id="importKeyBtn">Use a different key…</button>
+      </div>
+      <div id="importArea" class="hidden" style="margin-top:12px">
+        <input id="importKeyInput" placeholder="Paste a key to use instead" class="mono" />
+        <div class="row"><button id="applyKey">Apply key</button></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Create an invite</h2>
+      <form id="createForm" autocomplete="off">
+        <input id="label" placeholder="Who's this for? (e.g. Sophie) — optional" maxlength="60" />
+        <div class="row"><button type="submit">Create invite link</button></div>
+      </form>
+    </section>
+
+    <section>
+      <h2>Invites</h2>
+      <div id="invites"><p class="sub">Loading…</p></div>
+    </section>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script type="module" src="/static/admin.js"></script>

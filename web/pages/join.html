@@ -1,0 +1,28 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>Join the chat</title>
+<link rel="stylesheet" href="/static/style.css" />
+
+<div class="center">
+  <div class="card" id="card">
+    <h1>Loading…</h1>
+  </div>
+</div>
+
+<template id="form-tpl">
+  <h1>Pick a screen name</h1>
+  <p>This is what everyone in the chat will see. You can use your first name or a nickname.</p>
+  <form id="join-form" autocomplete="off">
+    <input id="name" placeholder="e.g. Sophie" maxlength="32" autocomplete="off" />
+    <div class="row">
+      <button type="submit">Join the chat</button>
+    </div>
+  </form>
+</template>
+
+<template id="error-tpl">
+  <h1>This link doesn't work</h1>
+  <p id="error-msg">This invite link is invalid or has been turned off. Ask for a new one.</p>
+</template>
+
+<script type="module" src="/static/join.js"></script>

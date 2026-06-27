@@ -1,0 +1,176 @@
+import { generateKey, importKey } from "/static/crypto.js";
+
+const ADMIN_KEY = "lchat_admin_token";
+const GROUP_KEY = "lchat_group_key";
+
+// Admin token comes from the #fragment so it isn't sent on the page load.
+const hash = new URLSearchParams(location.hash.slice(1));
+const fragToken = hash.get("token");
+if (fragToken) {
+  localStorage.setItem(ADMIN_KEY, fragToken);
+  history.replaceState(null, "", location.pathname); // scrub it from the URL bar
+}
+const adminToken = localStorage.getItem(ADMIN_KEY);
+
+const locked = document.getElementById("locked");
+const console_ = document.getElementById("console");
+
+init();
+
+async function init() {
+  if (!adminToken) return show(locked);
+
+  // Verify the token by trying to list invites.
+  const res = await api("GET", "/api/admin/invites");
+  if (!res.ok) {
+    localStorage.removeItem(ADMIN_KEY);
+    return show(locked);
+  }
+  show(console_);
+
+  await ensureGroupKey();
+  wireKeyControls();
+  wireCreate();
+  renderInvites((await res.json()).invites || []);
+}
+
+// ---- group key ----------------------------------------------------------
+
+async function ensureGroupKey() {
+  if (!localStorage.getItem(GROUP_KEY)) {
+    const { b64 } = await generateKey();
+    localStorage.setItem(GROUP_KEY, b64);
+  }
+  document.getElementById("keyText").textContent = localStorage.getItem(GROUP_KEY);
+}
+
+function wireKeyControls() {
+  document.getElementById("copyKey").onclick = () =>
+    copy(localStorage.getItem(GROUP_KEY), "Key copied");
+
+  const importArea = document.getElementById("importArea");
+  document.getElementById("importKeyBtn").onclick = () =>
+    importArea.classList.toggle("hidden");
+
+  document.getElementById("applyKey").onclick = async () => {
+    const v = document.getElementById("importKeyInput").value.trim();
+    if (!v) return;
+    try {
+      await importKey(v); // validate
+    } catch {
+      return toast("That doesn't look like a valid key");
+    }
+    localStorage.setItem(GROUP_KEY, v);
+    document.getElementById("keyText").textContent = v;
+    importArea.classList.add("hidden");
+    toast("Key updated — new invites will use it");
+  };
+}
+
+// ---- invites ------------------------------------------------------------
+
+function wireCreate() {
+  document.getElementById("createForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const label = document.getElementById("label").value.trim();
+    const res = await api("POST", "/api/admin/invites", { label });
+    if (!res.ok) return toast("Couldn't create invite");
+    document.getElementById("label").value = "";
+    await refresh();
+    const inv = await res.json();
+    copy(linkFor(inv.token), "Invite link copied");
+  };
+}
+
+async function refresh() {
+  const res = await api("GET", "/api/admin/invites");
+  if (res.ok) renderInvites((await res.json()).invites || []);
+}
+
+function linkFor(token) {
+  const key = localStorage.getItem(GROUP_KEY);
+  return `${location.origin}/join/${token}#k=${key}`;
+}
+
+function renderInvites(invites) {
+  const box = document.getElementById("invites");
+  box.innerHTML = "";
+  if (!invites.length) {
+    box.innerHTML = `<p class="sub">No invites yet. Create one above.</p>`;
+    return;
+  }
+  for (const inv of invites) {
+    const row = document.createElement("div");
+    row.className = "invite";
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = inv.label || "(no label)";
+    const status = document.createElement("div");
+    status.className = "status" + (inv.revoked ? " revoked" : "");
+    status.textContent = inv.revoked
+      ? "revoked"
+      : inv.claimed_at
+      ? "joined " + new Date(inv.claimed_at * 1000).toLocaleDateString()
+      : "not used yet";
+    meta.appendChild(label);
+    meta.appendChild(status);
+    row.appendChild(meta);
+
+    if (!inv.revoked) {
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "secondary";
+      copyBtn.textContent = "Copy link";
+      copyBtn.onclick = () => copy(linkFor(inv.token), "Invite link copied");
+      row.appendChild(copyBtn);
+
+      const revokeBtn = document.createElement("button");
+      revokeBtn.className = "secondary";
+      revokeBtn.textContent = "Revoke";
+      revokeBtn.onclick = async () => {
+        if (!confirm("Revoke this invite? They'll lose access to the server.")) return;
+        await api("POST", `/api/admin/invites/${inv.token}/revoke`);
+        refresh();
+      };
+      row.appendChild(revokeBtn);
+    }
+    box.appendChild(row);
+  }
+}
+
+// ---- helpers ------------------------------------------------------------
+
+function api(method, path, body) {
+  return fetch(path, {
+    method,
+    headers: {
+      Authorization: "Bearer " + adminToken,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+function show(el) {
+  el.classList.remove("hidden");
+}
+
+async function copy(text, msg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(msg);
+  } catch {
+    prompt("Copy this:", text);
+  }
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 1800);
+}

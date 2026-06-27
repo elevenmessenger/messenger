@@ -1,0 +1,85 @@
+# lchat
+
+A tiny, kid-friendly group chat. One shared feed, no logins, no passwords —
+just secret invite links. Messages are **end-to-end encrypted**: the server
+only ever sees ciphertext, so compromising the server reveals nothing.
+
+## How the encryption works
+
+- There is one shared **AES-GCM key** for the chat.
+- The key lives in the `#fragment` of each invite link (e.g.
+  `/join/<token>#k=<key>`). Browsers never send the fragment to the server.
+- The browser encrypts every message (including the sender's screen name)
+  before sending, and decrypts on receipt. The server stores and relays only
+  opaque blobs.
+- The admin token authorises invite management only. Even with it — or with the
+  whole database and server — an attacker cannot read messages without a link.
+
+**Trade-offs (inherent to this model):**
+
+- Anyone who gets a link can read the whole feed — the link *is* the key.
+- If the key is lost everywhere (all browsers cleared, no backup), the history
+  is permanently unreadable. The admin page shows the key with a **Copy key**
+  button — back it up.
+- Revoking an invite cuts that link's access to the *server* (no new messages,
+  can't post). It can't claw back the key it already carried.
+
+## Run it
+
+```sh
+go run .                 # listens on :1747, creates lchat.db
+```
+
+On first start it prints an **admin link** containing your admin token —
+open it once and keep it secret:
+
+```
+Admin link (open once, keep it secret):
+http://localhost:1747/admin#token=...
+```
+
+Flags / env:
+
+- `-addr :1747` — listen address
+- `-db lchat.db` — database file path
+- `-reset-admin` — generate and print a fresh admin token
+- `ADMIN_TOKEN=...` — set a fixed admin token instead of a generated one
+
+## Build a single binary
+
+The frontend and the SQLite engine are compiled in (pure-Go SQLite, no cgo),
+so deployment is one file:
+
+```sh
+go build -o lchat .          # native
+GOOS=linux GOARCH=amd64 go build -o lchat .   # cross-compile for a Linux box
+```
+
+Copy `lchat` to your server and run it behind a TLS-terminating reverse proxy
+(Caddy/nginx). **HTTPS is required in production** — the invite token travels to
+the server, and the fragment-key model assumes the transport is encrypted.
+
+## Flow
+
+1. **Admin** opens the admin link, gets the chat's encryption key (generated in
+   the browser), and creates invites. Each invite → a secret link.
+2. **A guest** opens their link, picks a screen name, and joins.
+3. Everyone shares **one feed**, like an iMessage group chat.
+
+## Layout
+
+```
+main.go            HTTP routing, handlers, admin bootstrap, //go:embed
+db.go              SQLite: config, invites, messages (ciphertext only)
+hub.go             WebSocket fan-out hub + message ingest
+web/pages/*.html   chat / join / admin pages
+web/static/*       crypto.js (Web Crypto), chat.js, join.js, admin.js, style.css
+```
+
+## Not in this first slice (candidates for next)
+
+- Rate limiting / spam protection on message posting
+- Key backup file export & nicer recovery UX
+- Typing indicators, read state, message deletion
+- Image/file sharing (encrypted)
+- Per-message sender identity that survives a screen-name change
