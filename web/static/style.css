@@ -144,8 +144,16 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .menu-item.disabled,
 .menu-item.disabled:hover { color: var(--muted); cursor: default; background: transparent; }
 
+.feed-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 #feed {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 18px;
   display: flex;
@@ -453,6 +461,25 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   padding: 6px;
 }
 .banner.warn { color: #b4530a; }
+
+/* connection status as a floating pill so it never reflows the message list */
+#banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(20, 30, 80, 0.18);
+  pointer-events: none;
+  white-space: nowrap;
+}
+#banner.warn { background: #b4530a; color: #fff; }
 
 /* ---- admin ---- */
 .admin { max-width: 760px; margin: 0 auto; padding: 24px; }

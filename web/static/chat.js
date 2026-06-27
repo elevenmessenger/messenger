@@ -724,11 +724,26 @@ async function start(session) {
 
   // 2) Live updates over WebSocket, with reconnect + gap fill.
   let ws;
+  let pingTimer = null;
+  const stopPing = () => {
+    if (pingTimer) clearInterval(pingTimer);
+    pingTimer = null;
+  };
+  // App-level keepalive: idle proxies drop WebSockets after ~60s, which caused the
+  // "Reconnecting…" flicker. A small ping every 25s keeps the socket alive. The
+  // server ignores unknown message types.
+  const startPing = () => {
+    stopPing();
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+    }, 25000);
+  };
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(session.token)}`);
     ws.onopen = async () => {
       showBanner("", false);
+      startPing();
       // Fill anything missed while disconnected.
       const missed = await fetchMessages(session.token, lastId);
       for (const m of missed) await render(m);
@@ -745,6 +760,7 @@ async function start(session) {
       } catch {}
     };
     ws.onclose = () => {
+      stopPing();
       showBanner("Reconnecting…", false);
       setTimeout(connect, 1500);
     };
