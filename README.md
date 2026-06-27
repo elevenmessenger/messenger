@@ -43,7 +43,7 @@ Flags / env:
 - `-addr :1747` — listen address
 - `-db lchat.db` — database file path
 - `-reset-admin` — generate and print a fresh admin token
-- `ADMIN_TOKEN=...` — set a fixed admin token instead of a generated one
+- `LCHAT_ADMIN_TOKEN=...` — set a fixed admin token instead of a generated one
 
 ## Build a single binary
 
@@ -69,8 +69,14 @@ Runtime config is via env vars, so it doesn't matter how Miren launches the
 binary:
 
 - `LCHAT_DB` — SQLite path; point it at the persistent disk (`/data/lchat.db`)
-- `ADMIN_TOKEN` — admin token (set as a Miren secret)
+- `LCHAT_ADMIN_TOKEN` — admin token, set with `miren ... -e LCHAT_ADMIN_TOKEN=…`
 - `ADDR` — listen address (defaults to `:1747`, matching the declared port)
+
+> **Gotcha (learned the hard way):** the env var is `LCHAT_ADMIN_TOKEN`, *not*
+> `ADMIN_TOKEN`. Miren auto-provisions its own secret for a bare `ADMIN_TOKEN`
+> (it's "referenced in code") and injects that, silently overriding whatever you
+> set. The `LCHAT_` prefix dodges that. Also set it with `-e` (a plain env var) —
+> Miren stores `-s`/sensitive vars but does **not** inject them into the container.
 
 The SQLite file lives on a persistent **disk** (`.miren/app.toml` declares one
 at `/data`). Keep this service at a **single replica** — SQLite has one writer,
@@ -82,13 +88,13 @@ miren init                 # generates a schema-correct .miren/app.toml — merg
                            # in the [[disks]] and [[env]] blocks from this repo
 miren deploy --analyze     # confirm Miren detects the build + port
 
-# 2. Set the admin token as a secret (URL-safe, since it goes in a URL fragment):
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='   # generate one
-miren secret set ADMIN_TOKEN <the-value>             # exact cmd may vary by version
+# 2. Generate a URL-safe admin token (it goes in a URL #fragment):
+TOKEN=$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
 
-# 3. Deploy and attach the domain:
-miren deploy
+# 3. Deploy (pass the token as a plain -e env var) and attach the domain:
+miren deploy -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN"
 miren route set group.luan.chat lchat
+# Your admin URL is then: https://group.luan.chat/admin#token=$TOKEN
 ```
 
 Then point DNS for `group.luan.chat` at the cluster (a CNAME to the

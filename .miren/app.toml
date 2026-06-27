@@ -18,9 +18,13 @@ dockerfile = "Dockerfile"
 # The app listens on :1747 by default (or $ADDR), so these must match.
 port = 1747
 
-# Persistent disk for the SQLite database. SQLite wants a single writer, which
-# lines up with Miren's note that disks use exclusive leasing on one instance —
-# so keep this service at a single replica.
+# A persistent disk requires the service to run in fixed concurrency mode.
+# Single instance also suits SQLite's single-writer model.
+[services.web.concurrency]
+mode = "fixed"
+num_instances = 1
+
+# Persistent disk for the SQLite database, backed by the server's local storage.
 [[services.web.disks]]
 name = "lchat-data"
 mount_path = "/data"
@@ -30,11 +34,11 @@ size_gb = 1
 key = "LCHAT_DB"
 value = "/data/lchat.db"
 
-[[env]]
-# The admin token for the invite backend. It is NOT a decryption key — messages
-# stay end-to-end encrypted regardless. Set the value as a secret, then your
-# admin URL is:  https://group.luan.chat/admin#token=<this value>
-key = "ADMIN_TOKEN"
-required = true
-sensitive = true
-description = "Admin token used in the /admin#token=... link"
+# LCHAT_ADMIN_TOKEN is set at deploy time via `miren deploy -e LCHAT_ADMIN_TOKEN=...`,
+# NOT declared here. Two hard-won Miren gotchas baked into that name/mechanism:
+#   1. The var is LCHAT_-prefixed, not a bare ADMIN_TOKEN — Miren auto-provisions
+#      its own secret for ADMIN_TOKEN and injects it, overriding your value.
+#   2. Use `-e` (plain), not `-s` (sensitive) — Miren stores sensitive vars but
+#      does not inject them into the container.
+# It is NOT a decryption key (messages stay end-to-end encrypted); it only gates
+# the invite backend. Admin URL: https://group.luan.chat/admin#token=<token>

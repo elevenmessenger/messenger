@@ -32,8 +32,11 @@ func main() {
 		log.Fatalf("open db: %v", err)
 	}
 
-	// Admin token: ADMIN_TOKEN env wins; otherwise generate one on first run.
-	if tok, err := db.ensureAdminToken(os.Getenv("ADMIN_TOKEN")); err != nil {
+	// Admin token: LCHAT_ADMIN_TOKEN env wins; otherwise generate one on first run.
+	// NB: LCHAT_-prefixed on purpose — some platforms (e.g. Miren) auto-provision
+	// a secret for a bare "ADMIN_TOKEN" and silently override your value.
+	// TrimSpace guards against env-injection paths that add surrounding whitespace.
+	if tok, err := db.ensureAdminToken(strings.TrimSpace(os.Getenv("LCHAT_ADMIN_TOKEN"))); err != nil {
 		log.Fatalf("admin token: %v", err)
 	} else if tok != "" {
 		printAdminLink(*addr, tok)
@@ -164,7 +167,7 @@ func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	const p = "Bearer "
 	h := r.Header.Get("Authorization")
-	if strings.HasPrefix(h, p) && s.db.checkAdmin(strings.TrimPrefix(h, p)) {
+	if strings.HasPrefix(h, p) && s.db.checkAdmin(strings.TrimSpace(strings.TrimPrefix(h, p))) {
 		return true
 	}
 	httpError(w, http.StatusUnauthorized, "admin auth required")
