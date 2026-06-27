@@ -101,6 +101,15 @@ Then point DNS for `group.luan.chat` at the cluster (a CNAME to the
 `*.miren.systems` hostname Miren prints, or an A record to the server IP). Once
 DNS resolves, Miren provisions TLS automatically.
 
+**Updating later (no data loss):** just run `miren deploy` again — a normal deploy
+**preserves the disk**, so SQLite (messages, invites, push subscriptions, VAPID
+keys, group name) all survive. **Do not `miren app delete` to update** — that
+deletes the disk and wipes everything; use it only to intentionally reset.
+
+**More instances from one repo:** `./deploy-instance.sh <name> <name>.luan.chat`
+gives each its own app + disk + token + route (re-run it to update an instance;
+it preserves that instance's data too).
+
 Your admin URL is then:
 
 ```
