@@ -88,7 +88,14 @@ export async function subscribePush(session) {
   }
   if (Notification.permission !== "granted") return "denied";
   try {
-    const reg = swReg || (await navigator.serviceWorker.register("/sw.js"));
+    // Ensure the worker is registered AND active before subscribing. Right after
+    // first registration the worker is still "installing"; subscribing then fails
+    // silently on iOS — permission reads "granted" but no subscription ever
+    // reaches the server, so notifications look allowed yet stay off until a
+    // later menu toggle. serviceWorker.ready resolves only once a worker is active.
+    await navigator.serviceWorker.register("/sw.js").catch(() => {});
+    const reg = await navigator.serviceWorker.ready;
+    swReg = reg;
     const { publicKey } = await (await fetch("/api/push/vapid")).json();
     const appKey = urlB64ToUint8Array(publicKey);
     let sub = await reg.pushManager.getSubscription();

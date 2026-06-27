@@ -169,15 +169,147 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.me .bubble { background: var(--bubble-me); color: #fff; border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
+.msg .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .msg .time { font-size: 11px; color: var(--muted); margin: 3px 6px 0; }
+
+/* message content (text bubble + any attachments) */
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.msg.me .content { align-items: flex-end; }
+
+/* inline attachments */
+.msg-image-wrap { max-width: 240px; }
+.msg-image {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: var(--radius);
+  display: block;
+  background: var(--bubble-them);
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bubble-them);
+  color: var(--ink);
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-size: 14px;
+  max-width: 260px;
+  word-break: break-word;
+}
+.msg.me .file-chip { background: var(--bubble-me); color: #fff; }
+
+/* composer attachment preview */
+.composer-preview { padding: 10px 14px 0; }
+.preview-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bubble-them);
+  border-radius: 12px;
+  padding: 6px 34px 6px 8px;
+  max-width: 100%;
+}
+.preview-chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }
+.preview-file { font-size: 24px; }
+.preview-name {
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.preview-remove {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--ink);
+  color: #fff;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* reactions */
+.bubble-row { display: flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+.msg.me .bubble-row { flex-direction: row-reverse; }
+.react-btn {
+  flex: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  padding: 2px 5px;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.msg:hover .react-btn { opacity: 0.5; }
+.react-btn:hover { opacity: 1; background: var(--bubble-them); }
+@media (hover: none) {
+  .react-btn { opacity: 0.4; }
+}
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 2px 0; }
+.msg.me .reactions { justify-content: flex-end; }
+.reactions:empty { display: none; }
+.reaction-chip {
+  background: var(--bubble-them);
+  color: var(--ink);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.reaction-chip.mine { border-color: var(--accent); background: #e7eaff; }
+.emoji-picker {
+  position: fixed;
+  display: flex;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 6px;
+  box-shadow: 0 12px 40px rgba(20, 30, 80, 0.18);
+  z-index: 60;
+}
+.emoji-opt {
+  background: transparent;
+  font-size: 22px;
+  padding: 4px 6px;
+  border-radius: 50%;
+  line-height: 1;
+}
+.emoji-opt:hover { background: var(--bubble-them); }
 
 .composer {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   padding: 14px;
   border-top: 1px solid var(--border);
   background: var(--panel);
   align-items: flex-end;
+}
+.composer-field {
+  position: relative;
+  flex: 1;
+  display: flex;
 }
 .composer textarea {
   flex: 1;
@@ -187,8 +319,39 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 20px;
   font-family: inherit;
   overflow: hidden;
+  padding-right: 46px; /* room for the inline send button */
 }
-.composer button { align-self: flex-end; }
+/* circular up-arrow send button, tucked into the bottom-right of the field */
+.send-btn {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: #fff;
+}
+.send-btn[hidden] { display: none; }
+/* left-side attach (＋) button */
+.attach-btn {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bubble-them);
+  color: var(--ink);
+  font-size: 24px;
+  line-height: 1;
+}
 
 .modal-backdrop {
   position: fixed;

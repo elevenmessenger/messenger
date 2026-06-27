@@ -29,9 +29,20 @@
     </header>
     <div class="banner hidden" id="banner"></div>
     <div id="feed"></div>
+    <div class="composer-preview hidden" id="composer-preview"></div>
     <form class="composer" id="composer" autocomplete="off">
-      <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
-      <button type="submit">Send</button>
+      <button type="button" class="attach-btn" id="attach-btn" aria-label="Attach a photo or file">＋</button>
+      <input type="file" id="file-input" hidden />
+      <div class="composer-field">
+        <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
+        <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+               stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="19" x2="12" y2="5"></line>
+            <polyline points="6 11 12 5 18 11"></polyline>
+          </svg>
+        </button>
+      </div>
     </form>
   </div>
 </template>
@@ -75,6 +86,7 @@
       <p>Get an alert when there's a new message — even when the chat is closed.</p>
       <div class="row"><button id="push-enable">Enable notifications</button></div>
       <div class="row"><button id="push-skip" class="secondary">Not now</button></div>
+      <p id="push-note" class="banner warn hidden" style="margin-top:12px"></p>
     </div>
   </div>
 </template>
