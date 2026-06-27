@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func newTestServer(t *testing.T) *httptest.Server {
+func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	t.Helper()
 	db, err := openDB(t.TempDir() + "/test.db")
 	if err != nil {
@@ -26,7 +26,7 @@ func newTestServer(t *testing.T) *httptest.Server {
 	s := &Server{db: db, hub: hub, pages: pages, vapidPub: pub, vapidPriv: priv}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, s
 }
 
 // adminPost issues a POST with the admin bearer token.
@@ -43,7 +43,7 @@ func adminPost(t *testing.T, url, body string) *http.Response {
 }
 
 func TestAdminAuthGating(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 
 	resp, _ := http.Post(ts.URL+"/api/admin/invites", "application/json", strings.NewReader(`{"label":"x"}`))
 	if resp.StatusCode != http.StatusUnauthorized {
@@ -59,7 +59,7 @@ func TestAdminAuthGating(t *testing.T) {
 }
 
 func TestInviteAndMessagesFlow(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 
 	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"Sophie"}`)
 	if resp.StatusCode != http.StatusOK {
@@ -95,8 +95,105 @@ func TestInviteAndMessagesFlow(t *testing.T) {
 	}
 }
 
+func TestMessagesIncludeReactions(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
+	var inv struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&inv)
+
+	// Seed a message + reactions directly (they normally arrive over the WS).
+	m, _ := srv.db.insertMessage("ciphertext-blob")
+	srv.db.addReaction(m.ID, "someoneElse", "👍")
+	srv.db.addReaction(m.ID, inv.Token, "❤️")
+
+	resp, _ = http.Get(ts.URL + "/api/messages?token=" + inv.Token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("messages: %d", resp.StatusCode)
+	}
+	var out struct {
+		Messages []struct {
+			ID        int64 `json:"id"`
+			Reactions []struct {
+				Emoji string `json:"emoji"`
+				Count int    `json:"count"`
+				Mine  bool   `json:"mine"`
+			} `json:"reactions"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out.Messages) != 1 {
+		t.Fatalf("want 1 message, got %d", len(out.Messages))
+	}
+	seen := map[string]struct{ count int; mine bool }{}
+	for _, r := range out.Messages[0].Reactions {
+		seen[r.Emoji] = struct{ count int; mine bool }{r.Count, r.Mine}
+	}
+	if seen["👍"].count != 1 || seen["👍"].mine {
+		t.Fatalf("👍 = %+v (want count 1, mine false)", seen["👍"])
+	}
+	if seen["❤️"].count != 1 || !seen["❤️"].mine {
+		t.Fatalf("❤️ = %+v (want count 1, mine true)", seen["❤️"])
+	}
+}
+
+func TestBlobUploadDownload(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
+	var inv struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&inv)
+
+	payload := []byte("pretend-this-is-encrypted-bytes\x00\x01\x02")
+
+	// Upload requires a valid token.
+	resp, _ = http.Post(ts.URL+"/api/upload?token=bogus", "application/octet-stream", strings.NewReader("x"))
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("upload bad token: want 403, got %d", resp.StatusCode)
+	}
+
+	resp, err := http.Post(ts.URL+"/api/upload?token="+inv.Token, "application/octet-stream", strings.NewReader(string(payload)))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("upload: err=%v status=%d", err, resp.StatusCode)
+	}
+	var up struct {
+		ID string `json:"id"`
+	}
+	json.NewDecoder(resp.Body).Decode(&up)
+	if up.ID == "" {
+		t.Fatal("no blob id returned")
+	}
+
+	// Download requires a valid token.
+	resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=bogus")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("download bad token: want 403, got %d", resp.StatusCode)
+	}
+
+	// Round-trips exactly.
+	resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=" + inv.Token)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("download: %d", resp.StatusCode)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != string(payload) {
+		t.Fatalf("blob mismatch: got %q", got)
+	}
+
+	// Unknown id is a 404.
+	resp, _ = http.Get(ts.URL + "/api/blob/nope?token=" + inv.Token)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing blob: want 404, got %d", resp.StatusCode)
+	}
+}
+
 func TestPushSubscribeGating(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 	body := `{"token":"bad","subscription":{"endpoint":"https://e","keys":{"p256dh":"p","auth":"a"}}}`
 	resp, _ := http.Post(ts.URL+"/api/push/subscribe", "application/json", strings.NewReader(body))
 	if resp.StatusCode != http.StatusForbidden {
@@ -105,7 +202,7 @@ func TestPushSubscribeGating(t *testing.T) {
 }
 
 func TestGroupNameEndpoints(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 
 	resp, _ := http.Get(ts.URL + "/api/group")
 	var g struct{ Name string }
@@ -139,7 +236,7 @@ func TestGroupNameEndpoints(t *testing.T) {
 }
 
 func TestGroupNameEscapedInHTML(t *testing.T) {
-	ts := newTestServer(t)
+	ts, _ := newTestServer(t)
 	adminPost(t, ts.URL+"/api/admin/group", `{"name":"<script>x</script>"}`)
 	resp, _ := http.Get(ts.URL + "/")
 	body, _ := io.ReadAll(resp.Body)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"html"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 )
+
+// maxUploadBytes caps an encrypted attachment upload (10 MB of ciphertext).
+const maxUploadBytes = 10 << 20
 
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
@@ -92,6 +96,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/messages", s.getMessages)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
+	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
+	// stores/serves opaque blobs only. Both ends are token-gated.
+	mux.HandleFunc("POST /api/upload", s.uploadBlob)
+	mux.HandleFunc("GET /api/blob/{id}", s.getBlobHandler)
+
 	// Invite lifecycle (used by the join page)
 	mux.HandleFunc("GET /api/invite/{token}", s.getInvite)
 	mux.HandleFunc("POST /api/invite/{token}/claim", s.claimInvite)
@@ -161,7 +170,74 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Attach reactions (with a "mine" flag for this caller's token).
+	ids := make([]int64, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+	}
+	if reMap, err := s.db.reactionsForMessages(ids, token); err == nil {
+		for i := range msgs {
+			if rs := reMap[msgs[i].ID]; len(rs) > 0 {
+				msgs[i].Reactions = rs
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+// tokenOK reports whether a token is a known, non-revoked invite.
+func (s *Server) tokenOK(token string) bool {
+	exists, revoked, err := s.db.inviteStatus(token)
+	return err == nil && exists && !revoked
+}
+
+// ---- attachments --------------------------------------------------------
+
+func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		httpError(w, http.StatusRequestEntityTooLarge, "file too large (max 10 MB)")
+		return
+	}
+	if len(data) == 0 {
+		httpError(w, http.StatusBadRequest, "empty upload")
+		return
+	}
+	id, err := randToken()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "id error")
+		return
+	}
+	if err := s.db.putBlob(id, data); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
+func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	data, err := s.db.getBlob(r.PathValue("id"))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if data == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	// Blob ids are unique and content is immutable, so it's safe to cache hard.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Write(data)
 }
 
 // ---- invite (join flow) -------------------------------------------------

@@ -63,8 +63,10 @@ func (h *Hub) run() {
 }
 
 type wsIn struct {
-	Type string `json:"type"`
-	Blob string `json:"blob"`
+	Type      string `json:"type"`
+	Blob      string `json:"blob"`
+	MessageID int64  `json:"message_id"`
+	Emoji     string `json:"emoji"`
 }
 
 type wsOut struct {
@@ -72,6 +74,18 @@ type wsOut struct {
 	ID        int64  `json:"id"`
 	CreatedAt int64  `json:"created_at"`
 	Blob      string `json:"blob"`
+}
+
+type wsReactionOut struct {
+	Type      string          `json:"type"`
+	MessageID int64           `json:"message_id"`
+	Reactions []ReactionCount `json:"reactions"`
+}
+
+// allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
+// the (plaintext) emoji column to known values — no arbitrary strings.
+var allowedReactions = map[string]bool{
+	"👍": true, "❤️": true, "😂": true, "😮": true, "😢": true, "🎉": true,
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -120,21 +134,48 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(data, &in) != nil {
 			continue
 		}
-		if in.Type != "msg" || in.Blob == "" || len(in.Blob) > maxBlobBytes {
+		if in.Type != "msg" && in.Type != "react" && in.Type != "unreact" {
 			continue
 		}
-		// Re-check revocation so a revoked client can't keep posting.
+		// Re-check revocation so a revoked client can't keep posting or reacting.
 		if _, rev, err := s.db.inviteStatus(token); err != nil || rev {
 			return
 		}
-		m, err := s.db.insertMessage(in.Blob)
-		if err != nil {
-			log.Println("insert message:", err)
-			continue
+
+		switch in.Type {
+		case "msg":
+			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
+				continue
+			}
+			m, err := s.db.insertMessage(in.Blob)
+			if err != nil {
+				log.Println("insert message:", err)
+				continue
+			}
+			out, _ := json.Marshal(wsOut{Type: "msg", ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
+			s.hub.broadcast <- out
+			// Notify subscribers who don't have the app open (best-effort, async).
+			go s.pushNewMessage(m.Blob)
+
+		case "react", "unreact":
+			if in.MessageID <= 0 || !allowedReactions[in.Emoji] {
+				continue
+			}
+			if in.Type == "react" {
+				err = s.db.addReaction(in.MessageID, token, in.Emoji)
+			} else {
+				err = s.db.removeReaction(in.MessageID, token, in.Emoji)
+			}
+			if err != nil {
+				log.Println("reaction:", err)
+				continue
+			}
+			counts, err := s.db.reactionCounts(in.MessageID)
+			if err != nil {
+				continue
+			}
+			out, _ := json.Marshal(wsReactionOut{Type: "reaction", MessageID: in.MessageID, Reactions: counts})
+			s.hub.broadcast <- out
 		}
-		out, _ := json.Marshal(wsOut{Type: "msg", ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
-		s.hub.broadcast <- out
-		// Notify subscribers who don't have the app open (best-effort, async).
-		go s.pushNewMessage(m.Blob)
 	}
 }
