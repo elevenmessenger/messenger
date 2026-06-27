@@ -7,10 +7,28 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+// defaultGroupName is used until an admin sets one.
+const defaultGroupName = "lchat"
+
+// getGroupName returns the chat's display name (used as the PWA/app name, page
+// title, and chat header), falling back to a default until an admin sets one.
+func (db *DB) getGroupName() string {
+	v, ok, _ := db.getConfig("group_name")
+	if !ok || strings.TrimSpace(v) == "" {
+		return defaultGroupName
+	}
+	return v
+}
+
+func (db *DB) setGroupName(name string) error {
+	return db.setConfig("group_name", name)
+}
 
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque

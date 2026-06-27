@@ -1,11 +1,14 @@
 import { importKey, encrypt, decrypt } from "/static/crypto.js";
 import {
   needsHomeScreen,
+  pushSupported,
   pushAvailable,
   pushEnabled,
   pushDenied,
+  isSubscribed,
   registerSW,
   subscribePush,
+  unsubscribePush,
 } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
@@ -80,31 +83,74 @@ function onboardPush(session) {
   });
 }
 
-// Small header control so anyone who skipped onboarding can still toggle push.
-function updateNotifButton(session) {
-  const btn = document.getElementById("notif");
-  if (!btn) return;
-  if (pushEnabled()) {
-    btn.classList.remove("hidden");
-    btn.textContent = "🔔 On";
-    btn.onclick = null;
-  } else if (pushDenied()) {
-    btn.classList.remove("hidden");
-    btn.textContent = "🔕 Blocked";
-    btn.title = "Notifications are blocked — turn them on in your browser/OS settings";
-    btn.onclick = null;
-  } else if (pushAvailable()) {
-    btn.classList.remove("hidden");
-    btn.textContent = "🔔 Notify me";
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = "…";
+// Kebab settings menu: notifications toggle, change screen name, leave.
+function setupMenu(session) {
+  const menuBtn = document.getElementById("menu-btn");
+  const menu = document.getElementById("menu");
+  const who = document.getElementById("menu-who");
+  who.textContent = `Signed in as ${session.name}`;
+
+  const close = () => menu.classList.add("hidden");
+  menuBtn.onclick = (e) => {
+    e.stopPropagation();
+    menu.classList.toggle("hidden");
+    if (!menu.classList.contains("hidden")) refreshNotifItem();
+  };
+  document.addEventListener("click", (e) => {
+    if (e.target !== menuBtn && !menu.contains(e.target)) close();
+  });
+
+  refreshNotifItem();
+  document.getElementById("menu-notif").onclick = async (e) => {
+    e.stopPropagation();
+    const item = document.getElementById("menu-notif");
+    if (item.classList.contains("disabled")) return;
+    item.textContent = "…";
+    if ((await isSubscribed()) && pushEnabled()) {
+      await unsubscribePush();
+    } else if (pushAvailable()) {
       await subscribePush(session);
-      btn.disabled = false;
-      updateNotifButton(session);
-    };
+    }
+    refreshNotifItem();
+  };
+
+  document.getElementById("menu-rename").onclick = (e) => {
+    e.stopPropagation();
+    close();
+    const next = (prompt("Your screen name:", session.name) || "").trim();
+    if (next && next !== session.name) {
+      session.name = next.slice(0, 32);
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      who.textContent = `Signed in as ${session.name}`;
+    }
+  };
+
+  document.getElementById("menu-leave").onclick = (e) => {
+    e.stopPropagation();
+    if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
+      localStorage.removeItem(SESSION_KEY);
+      location.reload();
+    }
+  };
+}
+
+async function refreshNotifItem() {
+  const item = document.getElementById("menu-notif");
+  if (!item) return;
+  item.classList.remove("disabled");
+  if (needsHomeScreen()) {
+    item.textContent = "🔔 Add to Home Screen for alerts";
+    item.classList.add("disabled");
+  } else if (!pushSupported()) {
+    item.style.display = "none";
+  } else if (pushDenied()) {
+    item.textContent = "🔕 Notifications blocked";
+    item.title = "Turn them back on in your browser/OS settings";
+    item.classList.add("disabled");
+  } else if ((await isSubscribed()) && pushEnabled()) {
+    item.textContent = "🔔 Notifications: On";
   } else {
-    btn.classList.add("hidden");
+    item.textContent = "🔔 Turn on notifications";
   }
 }
 
@@ -189,17 +235,8 @@ async function start(session) {
 
   const key = await importKey(session.key);
   const feed = document.getElementById("feed");
-  const who = document.querySelector(".who");
-  who.textContent = `You are ${session.name}`;
 
-  updateNotifButton(session);
-
-  document.getElementById("leave").onclick = () => {
-    if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
-      localStorage.removeItem(SESSION_KEY);
-      location.reload();
-    }
-  };
+  setupMenu(session);
 
   const seen = new Set();
   let lastId = 0;

@@ -90,8 +90,58 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   justify-content: space-between;
   background: var(--panel);
 }
-.chat header .title { font-weight: 700; }
-.chat header .who { color: var(--muted); font-size: 13px; }
+.chat header .title {
+  font-weight: 700;
+  font-size: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 10px;
+}
+
+/* kebab settings menu */
+.icon-btn {
+  background: transparent;
+  color: var(--ink);
+  font-size: 22px;
+  line-height: 1;
+  padding: 4px 10px;
+  border-radius: 10px;
+}
+.icon-btn:hover { background: var(--bubble-them); }
+.menu-wrap { position: relative; flex: none; }
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(20, 30, 80, 0.14);
+  min-width: 230px;
+  padding: 6px;
+  z-index: 20;
+}
+.menu-who {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 12px 6px;
+}
+.menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-weight: 500;
+  white-space: normal;
+}
+.menu-item:hover { background: var(--bubble-them); }
+.menu-item.danger { color: #c2410c; }
+.menu-item.disabled,
+.menu-item.disabled:hover { color: var(--muted); cursor: default; background: transparent; }
 
 #feed {
   flex: 1;

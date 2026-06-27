@@ -106,6 +106,35 @@ export async function subscribePush(session) {
   }
 }
 
+export async function isSubscribed() {
+  if (!("serviceWorker" in navigator)) return false;
+  try {
+    const reg = swReg || (await navigator.serviceWorker.getRegistration());
+    if (!reg) return false;
+    return !!(await reg.pushManager.getSubscription());
+  } catch {
+    return false;
+  }
+}
+
+// Turn push off: remove the subscription from the server, then the browser.
+export async function unsubscribePush() {
+  try {
+    const reg = swReg || (await navigator.serviceWorker.getRegistration());
+    if (!reg) return;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    await fetch("/api/push/unsubscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    });
+    await sub.unsubscribe();
+  } catch (e) {
+    console.warn("unsubscribe failed", e);
+  }
+}
+
 function sendSubscription(token, sub) {
   return fetch("/api/push/subscribe", {
     method: "POST",

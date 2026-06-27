@@ -30,8 +30,26 @@ async function init() {
 
   await ensureGroupKey();
   wireKeyControls();
+  wireGroupName();
   wireCreate();
   renderInvites((await res.json()).invites || []);
+}
+
+// ---- group name ---------------------------------------------------------
+
+async function wireGroupName() {
+  const input = document.getElementById("groupName");
+  try {
+    const { name } = await (await fetch("/api/group")).json();
+    if (name) input.value = name;
+  } catch {}
+  document.getElementById("nameForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) return;
+    const res = await api("POST", "/api/admin/group", { name });
+    toast(res.ok ? "Group name saved" : "Couldn't save name");
+  };
 }
 
 // ---- group key ----------------------------------------------------------

@@ -14,6 +14,15 @@
 
   <div id="console" class="hidden">
     <section>
+      <h2>Group name</h2>
+      <p class="sub" style="margin:0 0 8px">Shown as the app name when added to a Home Screen, and as the chat's title.</p>
+      <form id="nameForm" autocomplete="off">
+        <input id="groupName" placeholder="e.g. Family Chat" maxlength="60" />
+        <div class="row"><button type="submit">Save name</button></div>
+      </form>
+    </section>
+
+    <section>
       <h2>The chat's encryption key</h2>
       <p class="sub" style="margin:0 0 8px">
         Every invite carries this key. The server never sees it. If you lose it, the

@@ -1,13 +1,13 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
 <meta name="theme-color" content="#5b6cff" />
-<title>lchat</title>
+<title>__GROUP_NAME__</title>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />
 <link rel="apple-touch-icon" href="/static/icon-180.png" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-title" content="lchat" />
+<meta name="apple-mobile-web-app-title" content="__GROUP_NAME__" />
 
 <div id="app"></div>
 <div id="toast" class="toast"></div>
@@ -15,13 +15,15 @@
 <template id="chat-tpl">
   <div class="chat">
     <header>
-      <div>
-        <div class="title">Chat</div>
-        <div class="who"></div>
-      </div>
-      <div class="header-actions">
-        <button class="notif hidden" id="notif"></button>
-        <button class="secondary" id="leave">Leave</button>
+      <div class="title">__GROUP_NAME__</div>
+      <div class="menu-wrap">
+        <button class="icon-btn" id="menu-btn" aria-label="Settings" aria-haspopup="true">⋮</button>
+        <div class="menu hidden" id="menu" role="menu">
+          <div class="menu-who" id="menu-who"></div>
+          <button class="menu-item" id="menu-notif" role="menuitem"></button>
+          <button class="menu-item" id="menu-rename" role="menuitem">Change screen name</button>
+          <button class="menu-item danger" id="menu-leave" role="menuitem">Leave chat</button>
+        </div>
       </div>
     </header>
     <div class="banner hidden" id="banner"></div>
@@ -52,12 +54,12 @@
   <div class="center">
     <div class="card onboard">
       <div class="onboard-icon">📲</div>
-      <h1>Add lchat to your Home Screen</h1>
-      <p>On iPhone &amp; iPad, add lchat to your Home Screen so it opens like an app — and can send you notifications.</p>
+      <h1>Add __GROUP_NAME__ to your Home Screen</h1>
+      <p>On iPhone &amp; iPad, add this to your Home Screen so it opens like an app — and can send you notifications.</p>
       <ol class="steps">
         <li>Tap the <strong>Share</strong> button (the square with an up arrow) in Safari's toolbar.</li>
         <li>Scroll down and choose <strong>Add to Home Screen</strong>.</li>
-        <li>Open <strong>lchat</strong> from your Home Screen and join there.</li>
+        <li>Open <strong>__GROUP_NAME__</strong> from your Home Screen and join there.</li>
       </ol>
       <div class="row"><button id="a2hs-continue" class="secondary">Continue in browser</button></div>
     </div>
@@ -69,7 +71,7 @@
     <div class="card onboard">
       <div class="onboard-icon">🔔</div>
       <h1>Turn on notifications</h1>
-      <p>Get an alert when there's a new message — even when lchat is closed.</p>
+      <p>Get an alert when there's a new message — even when the chat is closed.</p>
       <div class="row"><button id="push-enable">Enable notifications</button></div>
       <div class="row"><button id="push-skip" class="secondary">Not now</button></div>
     </div>

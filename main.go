@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/json"
 	"flag"
+	"html"
 	"io/fs"
 	"log"
 	"net/http"
@@ -66,6 +67,15 @@ func main() {
 		s.vapidPub, s.vapidPriv = pub, priv
 	}
 
+	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
+	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// handler wires up all routes. It's a method so tests can exercise the full
+// router via httptest without starting a real listener.
+func (s *Server) handler() http.Handler {
 	staticFS, err := fs.Sub(webFS, "web/static")
 	if err != nil {
 		log.Fatalf("static fs: %v", err)
@@ -86,6 +96,10 @@ func main() {
 	mux.HandleFunc("GET /api/invite/{token}", s.getInvite)
 	mux.HandleFunc("POST /api/invite/{token}/claim", s.claimInvite)
 
+	// Group name (public read so the page/manifest can show it; admin write)
+	mux.HandleFunc("GET /api/group", s.getGroup)
+	mux.HandleFunc("POST /api/admin/group", s.setGroup)
+
 	// Admin API (requires admin token)
 	mux.HandleFunc("POST /api/admin/invites", s.createInvite)
 	mux.HandleFunc("GET /api/admin/invites", s.listInvites)
@@ -100,10 +114,7 @@ func main() {
 	mux.HandleFunc("GET /sw.js", s.serveSW)
 	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
 
-	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
-	if err := http.ListenAndServe(*addr, mux); err != nil {
-		log.Fatal(err)
-	}
+	return mux
 }
 
 // ---- pages --------------------------------------------------------------
@@ -128,7 +139,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(s.pages[name])
+		// Inject the configurable group name (HTML-escaped — it's admin-set).
+		page := strings.ReplaceAll(string(s.pages[name]), "__GROUP_NAME__", html.EscapeString(s.db.getGroupName()))
+		w.Write([]byte(page))
 	}
 }
 
@@ -304,14 +317,51 @@ func (s *Server) serveSW(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
+// serveManifest generates the PWA manifest with the configured group name, so the
+// Home Screen / install name matches the chat.
 func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
-	b, err := webFS.ReadFile("web/static/manifest.webmanifest")
-	if err != nil {
-		http.NotFound(w, r)
+	name := s.db.getGroupName()
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]any{
+		"name":             name,
+		"short_name":       name,
+		"description":      "A private, end-to-end encrypted group chat",
+		"start_url":        "/",
+		"scope":            "/",
+		"display":          "standalone",
+		"background_color": "#f6f7fb",
+		"theme_color":      "#5b6cff",
+		"icons": []map[string]any{
+			{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+			{"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+		},
+	})
+}
+
+// ---- group name ---------------------------------------------------------
+
+func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName()})
+}
+
+func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	w.Write(b)
+	var body struct {
+		Name string `json:"name"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	name := strings.TrimSpace(body.Name)
+	if name == "" || len(name) > 60 {
+		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
+		return
+	}
+	if err := s.db.setGroupName(name); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 }
 
 // ---- helpers ------------------------------------------------------------
