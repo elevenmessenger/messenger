@@ -1,5 +1,4 @@
-// Client-side Web Push: registers the service worker, stashes the group key in
-// IndexedDB (so the SW can decrypt push payloads), and runs the subscribe flow.
+// Web Push helpers, driven by the chat page's onboarding flow (see chat.js).
 
 function idbSet(key, value) {
   return new Promise((resolve, reject) => {
@@ -29,66 +28,81 @@ const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches ||
   window.navigator.standalone === true;
 
-export async function initPush(session, btn) {
-  if (!("serviceWorker" in navigator)) return;
+// iOS Safari can't do web push until the app is added to the Home Screen.
+export function needsHomeScreen() {
+  return isiOS && !isStandalone;
+}
 
-  // The service worker decrypts push payloads with this.
+export function pushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+// Push is usable here and now (not "iOS, but needs install first").
+export function pushAvailable() {
+  return pushSupported() && !needsHomeScreen();
+}
+
+export function pushEnabled() {
+  return pushSupported() && Notification.permission === "granted";
+}
+
+export function pushDenied() {
+  return "Notification" in window && Notification.permission === "denied";
+}
+
+let swReg = null;
+
+// Register the service worker and hand it the group key (in IndexedDB) so it can
+// decrypt push payloads. Best-effort; keeps any existing subscription in sync.
+export async function registerSW(session) {
+  if (!("serviceWorker" in navigator)) return;
   try {
     await idbSet("groupKey", session.key);
   } catch (e) {
     console.warn("idb set failed", e);
   }
-
-  // iOS only delivers web push to installed (home-screen) PWAs — and a plain
-  // Safari tab doesn't even expose PushManager, so check this BEFORE that guard.
-  if (isiOS && !isStandalone) {
-    setStatus(btn, "ios");
-    return;
-  }
-  if (!("PushManager" in window) || !("Notification" in window)) return;
-
-  let reg;
   try {
-    reg = await navigator.serviceWorker.register("/sw.js");
+    swReg = await navigator.serviceWorker.register("/sw.js");
   } catch (e) {
     console.warn("service worker registration failed", e);
     return;
   }
-
-  btn.onclick = async () => {
-    if (Notification.permission === "default") {
-      const perm = await Notification.requestPermission();
-      if (perm !== "granted") return setStatus(btn, "denied");
-    }
-    if (Notification.permission === "granted") await subscribe(reg, session, btn);
-    else setStatus(btn, "denied");
-  };
-
-  const existing = await reg.pushManager.getSubscription();
-  if (existing && Notification.permission === "granted") {
-    await sendSubscription(session.token, existing); // keep server in sync
-    setStatus(btn, "on");
-  } else if (Notification.permission === "granted") {
-    await subscribe(reg, session, btn);
-  } else if (Notification.permission === "denied") {
-    setStatus(btn, "denied");
-  } else {
-    setStatus(btn, "ask");
+  if (pushEnabled()) {
+    try {
+      const sub = await swReg.pushManager.getSubscription();
+      if (sub) await sendSubscription(session.token, sub);
+    } catch {}
   }
 }
 
-async function subscribe(reg, session, btn) {
+// Request permission (if needed) and subscribe. Returns "on" | "denied" | "error".
+export async function subscribePush(session) {
+  if (!pushAvailable()) return "error";
+  if (Notification.permission === "default") {
+    let perm;
+    try {
+      perm = await Notification.requestPermission();
+    } catch {
+      return "error";
+    }
+    if (perm !== "granted") return "denied";
+  }
+  if (Notification.permission !== "granted") return "denied";
   try {
+    const reg = swReg || (await navigator.serviceWorker.register("/sw.js"));
     const { publicKey } = await (await fetch("/api/push/vapid")).json();
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlB64ToUint8Array(publicKey),
-    });
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlB64ToUint8Array(publicKey),
+      });
+    }
     await sendSubscription(session.token, sub);
-    setStatus(btn, "on");
+    return "on";
   } catch (e) {
     console.warn("push subscribe failed", e);
-    setStatus(btn, "ask");
+    return "error";
   }
 }
 
@@ -98,22 +112,4 @@ function sendSubscription(token, sub) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, subscription: sub }),
   });
-}
-
-function setStatus(btn, state) {
-  if (!btn) return;
-  btn.classList.remove("hidden");
-  const text = {
-    on: "🔔 On",
-    ask: "🔔 Notify me",
-    denied: "🔕 Blocked",
-    ios: "🔔 Add to Home Screen",
-  };
-  btn.textContent = text[state] || "";
-  btn.title =
-    state === "denied"
-      ? "Notifications are blocked — turn them on in your browser settings"
-      : state === "ios"
-      ? "On iPhone/iPad, add this page to your Home Screen, then open it to enable notifications"
-      : "";
 }

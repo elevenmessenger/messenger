@@ -1,18 +1,111 @@
 import { importKey, encrypt, decrypt } from "/static/crypto.js";
-import { initPush } from "/static/push.js";
+import {
+  needsHomeScreen,
+  pushAvailable,
+  pushEnabled,
+  pushDenied,
+  registerSW,
+  subscribePush,
+} from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 
 const app = document.getElementById("app");
 const session = loadSession();
 
-if (!session) {
-  showNoInvite();
-} else {
-  start(session).catch((err) => {
-    console.error(err);
-    showBanner("Something went wrong loading the chat.", true);
+route();
+
+// Full-screen onboarding steps come before the chat feed: "Add to Home Screen"
+// (iOS Safari) first, then "Enable notifications" once you've joined.
+function route() {
+  if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
+    showAddToHomeScreen(afterA2HS);
+  } else {
+    afterA2HS();
+  }
+}
+
+function afterA2HS() {
+  if (!session) {
+    showNoInvite();
+  } else {
+    boot(session).catch((err) => {
+      console.error(err);
+      showBanner("Something went wrong loading the chat.", true);
+    });
+  }
+}
+
+async function boot(session) {
+  await registerSW(session);
+  if (
+    pushAvailable() &&
+    Notification.permission === "default" &&
+    localStorage.getItem("lchat_push") !== "done"
+  ) {
+    await onboardPush(session);
+  }
+  start(session);
+}
+
+// Full-screen "Add to Home Screen" onboarding step (iOS Safari only).
+function showAddToHomeScreen(done) {
+  app.innerHTML = "";
+  app.appendChild(tpl("a2hs-tpl"));
+  document.getElementById("a2hs-continue").onclick = () => {
+    localStorage.setItem("lchat_a2hs", "done");
+    app.innerHTML = "";
+    done();
+  };
+}
+
+// Full-screen "Enable notifications" onboarding step (after joining).
+function onboardPush(session) {
+  return new Promise((resolve) => {
+    app.innerHTML = "";
+    app.appendChild(tpl("push-tpl"));
+    const finish = () => {
+      localStorage.setItem("lchat_push", "done");
+      app.innerHTML = "";
+      resolve();
+    };
+    const enable = document.getElementById("push-enable");
+    enable.onclick = async () => {
+      enable.disabled = true;
+      enable.textContent = "Enabling…";
+      await subscribePush(session);
+      finish();
+    };
+    document.getElementById("push-skip").onclick = finish;
   });
+}
+
+// Small header control so anyone who skipped onboarding can still toggle push.
+function updateNotifButton(session) {
+  const btn = document.getElementById("notif");
+  if (!btn) return;
+  if (pushEnabled()) {
+    btn.classList.remove("hidden");
+    btn.textContent = "🔔 On";
+    btn.onclick = null;
+  } else if (pushDenied()) {
+    btn.classList.remove("hidden");
+    btn.textContent = "🔕 Blocked";
+    btn.title = "Notifications are blocked — turn them on in your browser/OS settings";
+    btn.onclick = null;
+  } else if (pushAvailable()) {
+    btn.classList.remove("hidden");
+    btn.textContent = "🔔 Notify me";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = "…";
+      await subscribePush(session);
+      btn.disabled = false;
+      updateNotifButton(session);
+    };
+  } else {
+    btn.classList.add("hidden");
+  }
 }
 
 // No session (e.g. opened directly, or an installed iOS PWA which has its own
@@ -91,6 +184,7 @@ function tpl(id) {
 }
 
 async function start(session) {
+  app.innerHTML = "";
   app.appendChild(tpl("chat-tpl"));
 
   const key = await importKey(session.key);
@@ -98,8 +192,7 @@ async function start(session) {
   const who = document.querySelector(".who");
   who.textContent = `You are ${session.name}`;
 
-  // Web Push setup (service worker + subscribe button). Best-effort.
-  initPush(session, document.getElementById("notif")).catch((e) => console.warn("push init", e));
+  updateNotifButton(session);
 
   document.getElementById("leave").onclick = () => {
     if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
