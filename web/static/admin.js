@@ -103,10 +103,11 @@ function wireCreate() {
     const label = document.getElementById("label").value.trim();
     const res = await api("POST", "/api/admin/invites", { label });
     if (!res.ok) return toast("Couldn't create invite");
-    document.getElementById("label").value = "";
-    await refresh();
     const inv = await res.json();
+    document.getElementById("label").value = "";
+    // Copy the new link straight away, then refresh the list (no blocking dialog).
     copy(linkFor(inv.token), "Invite link copied");
+    refresh();
   };
 }
 
@@ -190,7 +191,9 @@ async function copy(text, msg) {
     await navigator.clipboard.writeText(text);
     toast(msg);
   } catch {
-    prompt("Copy this:", text);
+    // Clipboard blocked (e.g. lost the user gesture) — no blocking dialog;
+    // the link is in the list with its own Copy button.
+    toast("Created — tap “Copy link” to copy it");
   }
 }
 
