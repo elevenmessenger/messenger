@@ -68,10 +68,9 @@ export async function registerSW(session) {
     return;
   }
   if (pushEnabled()) {
-    try {
-      const sub = await swReg.pushManager.getSubscription();
-      if (sub) await sendSubscription(session.token, sub);
-    } catch {}
+    // Re-validate the subscription against the current VAPID key (it changes if
+    // the server DB was reset) and recreate it if stale — self-heals on load.
+    await subscribePush(session);
   }
 }
 
@@ -91,11 +90,20 @@ export async function subscribePush(session) {
   try {
     const reg = swReg || (await navigator.serviceWorker.register("/sw.js"));
     const { publicKey } = await (await fetch("/api/push/vapid")).json();
+    const appKey = urlB64ToUint8Array(publicKey);
     let sub = await reg.pushManager.getSubscription();
+    // If an existing subscription was made with a different (old) VAPID key, the
+    // push service will reject sends — recreate it against the current key.
+    if (sub && !sameAppServerKey(sub, appKey)) {
+      try {
+        await sub.unsubscribe();
+      } catch {}
+      sub = null;
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlB64ToUint8Array(publicKey),
+        applicationServerKey: appKey,
       });
     }
     await sendSubscription(session.token, sub);
@@ -103,6 +111,21 @@ export async function subscribePush(session) {
   } catch (e) {
     console.warn("push subscribe failed", e);
     return "error";
+  }
+}
+
+function sameAppServerKey(sub, appKey) {
+  try {
+    const cur = sub.options && sub.options.applicationServerKey;
+    if (!cur) return false;
+    const a = new Uint8Array(cur);
+    if (a.length !== appKey.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== appKey[i]) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
