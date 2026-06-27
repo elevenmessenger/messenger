@@ -387,17 +387,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   resize: none;
   max-height: 140px;
-  line-height: 1.4;
+  /* 8+8 padding + 22 line + 2 border = 40px at rest, matching .attach-btn */
+  padding: 8px 46px 8px 14px; /* right room for the inline send button */
+  line-height: 22px;
+  min-height: 40px;
   border-radius: 20px;
   font-family: inherit;
   overflow: hidden;
-  padding-right: 46px; /* room for the inline send button */
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
   position: absolute;
-  right: 5px;
-  bottom: 5px;
+  right: 4px;
+  bottom: 3px;
   width: 34px;
   height: 34px;
   padding: 0;

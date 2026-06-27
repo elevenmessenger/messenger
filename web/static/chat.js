@@ -771,7 +771,9 @@ async function start(session) {
   };
   const autosize = () => {
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+    // +2 compensates for the border (border-box scrollHeight excludes it), so a
+    // single line renders at 40px — matching the attach button.
+    input.style.height = Math.min(input.scrollHeight + 2, 140) + "px";
   };
 
   function clearPreview() {
@@ -779,6 +781,7 @@ async function start(session) {
     previewBox.classList.add("hidden");
     previewBox.innerHTML = "";
     syncSendBtn();
+    feed.scrollTop = feed.scrollHeight;
   }
 
   function showPreview(file, uploading, meta) {
@@ -812,6 +815,9 @@ async function start(session) {
       chip.appendChild(rm);
     }
     previewBox.appendChild(chip);
+    // The preview takes vertical space below the feed; keep the latest message
+    // in view rather than letting the preview cover it.
+    feed.scrollTop = feed.scrollHeight;
   }
 
   // Downscale large images in the browser before upload (there's no server-side
