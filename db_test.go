@@ -1,0 +1,127 @@
+package main
+
+import "testing"
+
+func newTestDB(t *testing.T) *DB {
+	t.Helper()
+	db, err := openDB(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	return db
+}
+
+func TestInviteLifecycle(t *testing.T) {
+	db := newTestDB(t)
+
+	inv, err := db.createInvite("Sophie")
+	if err != nil || inv.Token == "" {
+		t.Fatalf("createInvite: %v token=%q", err, inv.Token)
+	}
+
+	exists, revoked, err := db.inviteStatus(inv.Token)
+	if err != nil || !exists || revoked {
+		t.Fatalf("fresh invite: exists=%v revoked=%v err=%v", exists, revoked, err)
+	}
+
+	if label, _ := db.inviteLabel(inv.Token); label != "Sophie" {
+		t.Fatalf("inviteLabel = %q, want Sophie", label)
+	}
+
+	if err := db.claimInvite(inv.Token); err != nil {
+		t.Fatalf("claimInvite: %v", err)
+	}
+
+	if err := db.revokeInvite(inv.Token); err != nil {
+		t.Fatalf("revokeInvite: %v", err)
+	}
+	if _, revoked, _ := db.inviteStatus(inv.Token); !revoked {
+		t.Fatal("invite should be revoked")
+	}
+
+	if exists, _, _ := db.inviteStatus("does-not-exist"); exists {
+		t.Fatal("unknown token should not exist")
+	}
+}
+
+func TestAdminToken(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.ensureAdminToken("s3cret"); err != nil {
+		t.Fatalf("ensureAdminToken: %v", err)
+	}
+	if !db.checkAdmin("s3cret") {
+		t.Fatal("correct token rejected")
+	}
+	if db.checkAdmin("wrong") || db.checkAdmin("") {
+		t.Fatal("bad token accepted")
+	}
+}
+
+func TestMessages(t *testing.T) {
+	db := newTestDB(t)
+	m1, err := db.insertMessage("blob1")
+	if err != nil || m1.ID == 0 {
+		t.Fatalf("insertMessage: %v id=%d", err, m1.ID)
+	}
+	db.insertMessage("blob2")
+
+	all, err := db.messagesAfter(0, 100)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("messagesAfter(0): %v len=%d", err, len(all))
+	}
+	after, _ := db.messagesAfter(m1.ID, 100)
+	if len(after) != 1 || after[0].Blob != "blob2" {
+		t.Fatalf("messagesAfter(id): %+v", after)
+	}
+}
+
+func TestPushSubscriptions(t *testing.T) {
+	db := newTestDB(t)
+	inv, _ := db.createInvite("x")
+
+	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: inv.Token, P256dh: "p", Auth: "a"})
+	db.addSubscription(PushSub{Endpoint: "https://e/2", Token: inv.Token, P256dh: "p", Auth: "a"})
+	if subs, _ := db.listSubscriptions(); len(subs) != 2 {
+		t.Fatalf("expected 2 subs, got %d", len(subs))
+	}
+
+	// Same endpoint upserts, not duplicates.
+	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: inv.Token, P256dh: "p2", Auth: "a2"})
+	if subs, _ := db.listSubscriptions(); len(subs) != 2 {
+		t.Fatalf("upsert duplicated: %d", len(subs))
+	}
+
+	db.deleteSubscription("https://e/1")
+	if subs, _ := db.listSubscriptions(); len(subs) != 1 {
+		t.Fatalf("after delete: %d", len(subs))
+	}
+	db.deleteSubscriptionsForToken(inv.Token)
+	if subs, _ := db.listSubscriptions(); len(subs) != 0 {
+		t.Fatalf("after token delete: %d", len(subs))
+	}
+}
+
+func TestGroupName(t *testing.T) {
+	db := newTestDB(t)
+	if got := db.getGroupName(); got != defaultGroupName {
+		t.Fatalf("default group name = %q", got)
+	}
+	if err := db.setGroupName("Family Chat"); err != nil {
+		t.Fatalf("setGroupName: %v", err)
+	}
+	if got := db.getGroupName(); got != "Family Chat" {
+		t.Fatalf("group name = %q", got)
+	}
+}
+
+func TestVAPIDPersists(t *testing.T) {
+	db := newTestDB(t)
+	pub, priv, err := db.ensureVAPID()
+	if err != nil || pub == "" || priv == "" {
+		t.Fatalf("ensureVAPID: %v pub=%q", err, pub)
+	}
+	pub2, priv2, _ := db.ensureVAPID()
+	if pub != pub2 || priv != priv2 {
+		t.Fatal("VAPID keys should persist across calls")
+	}
+}

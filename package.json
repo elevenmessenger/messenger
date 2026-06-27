@@ -1,0 +1,8 @@
+{
+  "name": "lchat",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/crypto.test.mjs"
+  }
+}

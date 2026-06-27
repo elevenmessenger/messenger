@@ -118,6 +118,19 @@ https://group.luan.chat/admin#token=<ADMIN_TOKEN>
 2. **A guest** opens their link, picks a screen name, and joins.
 3. Everyone shares **one feed**, like an iMessage group chat.
 
+## Tests
+
+```sh
+go test ./...                 # backend: DB logic + HTTP handlers (httptest)
+node test/crypto.test.mjs     # crypto.js end-to-end (Web Crypto, runs in Node)
+```
+
+The Go tests cover the invite lifecycle, admin auth, messages, push subscriptions,
+group name, and the HTTP handlers (auth gating, invite/messages flow, group-name
+injection + HTML-escaping). The JS test exercises the E2EE round-trip in `crypto.js`.
+Browser/DOM end-to-end (chat UI, onboarding) isn't covered — add Playwright if the
+UI grows.
+
 ## Layout
 
 ```
