@@ -109,7 +109,9 @@ func (s *Server) sendToAll(payload []byte, kind string) int {
 			Endpoint: sub.Endpoint,
 			Keys:     webpush.Keys{P256dh: sub.P256dh, Auth: sub.Auth},
 		}, &webpush.Options{
-			Subscriber:      "mailto:admin@luan.chat",
+			// Pass the bare e-mail: webpush-go prepends "mailto:" itself. Passing
+			// "mailto:…" yields "mailto:mailto:…", which Apple rejects (BadJwtToken).
+			Subscriber:      "admin@luan.chat",
 			VAPIDPublicKey:  s.vapidPub,
 			VAPIDPrivateKey: s.vapidPriv,
 			TTL:             60,
