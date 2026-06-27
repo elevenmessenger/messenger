@@ -31,6 +31,8 @@ button {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.2;
 }
 button.secondary {
   background: var(--bubble-them);

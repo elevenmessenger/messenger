@@ -202,6 +202,17 @@ func (db *DB) inviteStatus(token string) (exists, revoked bool, err error) {
 	return true, r != 0, nil
 }
 
+// inviteLabel returns the admin's label for an invite (used to pre-fill the
+// screen name). Empty string if the invite doesn't exist or has no label.
+func (db *DB) inviteLabel(token string) (string, error) {
+	var label string
+	err := db.sql.QueryRow("SELECT label FROM invites WHERE token = ?", token).Scan(&label)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return label, err
+}
+
 // claimInvite marks the first use of an invite. Reusable afterwards (so a kid
 // can reopen the link on another device) unless revoked.
 func (db *DB) claimInvite(token string) error {

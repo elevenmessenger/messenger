@@ -159,7 +159,11 @@ func (s *Server) getInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": exists && !revoked, "revoked": revoked})
+	label := ""
+	if exists {
+		label, _ = s.db.inviteLabel(token)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": exists && !revoked, "revoked": revoked, "label": label})
 }
 
 func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {

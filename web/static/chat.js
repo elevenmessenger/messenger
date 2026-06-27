@@ -7,12 +7,75 @@ const app = document.getElementById("app");
 const session = loadSession();
 
 if (!session) {
-  app.appendChild(tpl("noinvite-tpl"));
+  showNoInvite();
 } else {
   start(session).catch((err) => {
     console.error(err);
     showBanner("Something went wrong loading the chat.", true);
   });
+}
+
+// No session (e.g. opened directly, or an installed iOS PWA which has its own
+// storage). Let the user paste their invite link as text — pasted text keeps the
+// #key fragment, which navigating to the link in an installed PWA can't.
+function showNoInvite() {
+  app.appendChild(tpl("noinvite-tpl"));
+  const linkInput = document.getElementById("link");
+  const nameInput = document.getElementById("name");
+  const err = document.getElementById("join-err");
+  const showErr = (m) => {
+    err.textContent = m;
+    err.classList.remove("hidden");
+  };
+
+  const parse = (text) => {
+    try {
+      const u = new URL(text.trim());
+      const token = u.pathname.split("/").filter(Boolean).pop();
+      const key = new URLSearchParams(u.hash.slice(1)).get("k");
+      return token && key ? { token, key } : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Pre-fill the screen name from the invite's label, if the field is empty.
+  linkInput.addEventListener("change", async () => {
+    const p = parse(linkInput.value);
+    if (!p || nameInput.value.trim()) return;
+    try {
+      const info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
+      if (info.label) nameInput.value = info.label;
+    } catch {}
+  });
+
+  document.getElementById("paste-join").onsubmit = async (e) => {
+    e.preventDefault();
+    err.classList.add("hidden");
+    const p = parse(linkInput.value);
+    if (!p) return showErr("That doesn't look like a valid invite link.");
+    const name = nameInput.value.trim();
+    if (!name) return showErr("Please enter a screen name.");
+    try {
+      await importKey(p.key);
+    } catch {
+      return showErr("This link's secret key is malformed.");
+    }
+    let info;
+    try {
+      info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
+    } catch {
+      return showErr("Couldn't reach the server. Try again.");
+    }
+    if (!info.ok) {
+      return showErr(info.revoked ? "This invite was turned off." : "This invite link is invalid.");
+    }
+    try {
+      await fetch(`/api/invite/${encodeURIComponent(p.token)}/claim`, { method: "POST" });
+    } catch {}
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: p.token, key: p.key, name }));
+    location.reload();
+  };
 }
 
 function loadSession() {

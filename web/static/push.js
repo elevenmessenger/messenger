@@ -30,22 +30,28 @@ const isStandalone =
   window.navigator.standalone === true;
 
 export async function initPush(session, btn) {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  if (!("serviceWorker" in navigator)) return;
 
   // The service worker decrypts push payloads with this.
-  await idbSet("groupKey", session.key);
+  try {
+    await idbSet("groupKey", session.key);
+  } catch (e) {
+    console.warn("idb set failed", e);
+  }
+
+  // iOS only delivers web push to installed (home-screen) PWAs — and a plain
+  // Safari tab doesn't even expose PushManager, so check this BEFORE that guard.
+  if (isiOS && !isStandalone) {
+    setStatus(btn, "ios");
+    return;
+  }
+  if (!("PushManager" in window) || !("Notification" in window)) return;
 
   let reg;
   try {
     reg = await navigator.serviceWorker.register("/sw.js");
   } catch (e) {
     console.warn("service worker registration failed", e);
-    return;
-  }
-
-  // iOS only delivers web push to installed (home-screen) PWAs.
-  if (isiOS && !isStandalone) {
-    setStatus(btn, "ios");
     return;
   }
 

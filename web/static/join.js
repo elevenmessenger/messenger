@@ -37,14 +37,16 @@ async function init() {
     );
   }
 
-  showForm();
+  showForm(info.label || "");
 }
 
-function showForm() {
+function showForm(label) {
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
   const input = card.querySelector("#name");
+  if (label) input.value = label; // pre-fill from the invite's label
   input.focus();
+  input.select();
   card.querySelector("#join-form").onsubmit = async (e) => {
     e.preventDefault();
     const name = input.value.trim();
