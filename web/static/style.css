@@ -172,8 +172,26 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   padding: 14px;
   border-top: 1px solid var(--border);
   background: var(--panel);
+  align-items: flex-end;
 }
-.composer input { border-radius: 999px; }
+.composer textarea {
+  flex: 1;
+  resize: none;
+  max-height: 140px;
+  line-height: 1.4;
+  border-radius: 20px;
+  font-family: inherit;
+  overflow-y: auto;
+}
+.composer button { align-self: flex-end; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(20, 30, 80, 0.45);
+  overflow: auto;
+}
 
 .banner {
   text-align: center;

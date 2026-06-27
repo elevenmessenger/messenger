@@ -48,22 +48,32 @@ self.addEventListener("push", (event) => {
 });
 
 async function handlePush(event) {
-  // Don't notify if the chat is already open and focused — they'll see it live.
-  const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  if (wins.some((c) => c.visibilityState === "visible" && c.focused)) return;
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {}
 
   let title = "New message";
   let body = "Open the chat to read it";
-  try {
-    const data = event.data ? event.data.json() : {};
-    const keyB64 = await idbGet("groupKey");
-    if (data.blob && keyB64) {
-      const msg = await decryptBlob(data.blob, keyB64);
-      title = msg.name || "New message";
-      body = msg.text || "";
+
+  if (data.test) {
+    // Test notification: always show, even if the app is focused.
+    title = "✅ Test notification";
+    body = "Push notifications are working!";
+  } else {
+    // Real message: skip if the chat is already open and focused (seen live).
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (wins.some((c) => c.visibilityState === "visible" && c.focused)) return;
+    try {
+      const keyB64 = await idbGet("groupKey");
+      if (data.blob && keyB64) {
+        const msg = await decryptBlob(data.blob, keyB64);
+        title = msg.name || "New message";
+        body = msg.text || "";
+      }
+    } catch (e) {
+      // fall back to the generic notification
     }
-  } catch (e) {
-    // Fall back to the generic notification above.
   }
 
   await self.registration.showNotification(title, {

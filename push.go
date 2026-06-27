@@ -82,15 +82,27 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 // the service worker decrypts it locally with the group key. Expired subscriptions
 // (404/410) are pruned. Best-effort; runs in its own goroutine.
 func (s *Server) pushNewMessage(blob string) {
+	payload, _ := json.Marshal(map[string]string{"blob": blob})
+	s.sendToAll(payload, "msg")
+}
+
+// sendTestPush delivers a generic "it works" notification to every subscriber,
+// bypassing the message flow. Returns the number of successful sends.
+func (s *Server) sendTestPush() int {
+	payload, _ := json.Marshal(map[string]bool{"test": true})
+	return s.sendToAll(payload, "test")
+}
+
+// sendToAll delivers a payload to every subscription, pruning dead ones (404/410).
+// Returns the count of successful sends and logs per-send results for debugging.
+func (s *Server) sendToAll(payload []byte, kind string) int {
 	subs, err := s.db.listSubscriptions()
 	if err != nil {
 		log.Println("push: list subs:", err)
-		return
+		return 0
 	}
-	if len(subs) == 0 {
-		return
-	}
-	payload, _ := json.Marshal(map[string]string{"blob": blob})
+	log.Printf("push[%s]: %d subscription(s)", kind, len(subs))
+	sent := 0
 	for _, sub := range subs {
 		resp, err := webpush.SendNotification(payload, &webpush.Subscription{
 			Endpoint: sub.Endpoint,
@@ -103,12 +115,17 @@ func (s *Server) pushNewMessage(blob string) {
 			Urgency:         webpush.UrgencyHigh,
 		})
 		if err != nil {
-			log.Println("push: send:", err)
+			log.Printf("push[%s]: send error: %v", kind, err)
 			continue
 		}
+		log.Printf("push[%s]: status %d (%.45s…)", kind, resp.StatusCode, sub.Endpoint)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		switch {
+		case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 			_ = s.db.deleteSubscription(sub.Endpoint)
+		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			sent++
 		}
 	}
+	return sent
 }

@@ -62,6 +62,24 @@ function showAddToHomeScreen(done) {
   };
 }
 
+// Re-show the Add-to-Home-Screen instructions as a dismissible modal (from the menu),
+// without tearing down the live chat.
+function showA2HSInstructions() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.appendChild(tpl("a2hs-tpl"));
+  const btn = backdrop.querySelector("#a2hs-continue");
+  if (btn) {
+    btn.textContent = "Got it";
+    btn.classList.remove("secondary");
+    btn.onclick = () => backdrop.remove();
+  }
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) backdrop.remove();
+  });
+  document.body.appendChild(backdrop);
+}
+
 // Full-screen "Enable notifications" onboarding step (after joining).
 function onboardPush(session) {
   return new Promise((resolve) => {
@@ -103,15 +121,30 @@ function setupMenu(session) {
   refreshNotifItem();
   document.getElementById("menu-notif").onclick = async (e) => {
     e.stopPropagation();
+    if (needsHomeScreen()) {
+      close();
+      showA2HSInstructions();
+      return;
+    }
+    if (pushDenied()) {
+      close();
+      showBlockedInstructions();
+      return;
+    }
+    if (!pushAvailable()) return;
     const item = document.getElementById("menu-notif");
-    if (item.classList.contains("disabled")) return;
     item.textContent = "…";
     if ((await isSubscribed()) && pushEnabled()) {
       await unsubscribePush();
-    } else if (pushAvailable()) {
+    } else {
       await subscribePush(session);
     }
     refreshNotifItem();
+  };
+
+  document.getElementById("menu-refresh").onclick = (e) => {
+    e.stopPropagation();
+    location.reload();
   };
 
   document.getElementById("menu-rename").onclick = (e) => {
@@ -137,21 +170,45 @@ function setupMenu(session) {
 async function refreshNotifItem() {
   const item = document.getElementById("menu-notif");
   if (!item) return;
-  item.classList.remove("disabled");
+  item.style.display = "";
   if (needsHomeScreen()) {
     item.textContent = "🔔 Add to Home Screen for alerts";
-    item.classList.add("disabled");
   } else if (!pushSupported()) {
     item.style.display = "none";
   } else if (pushDenied()) {
-    item.textContent = "🔕 Notifications blocked";
-    item.title = "Turn them back on in your browser/OS settings";
-    item.classList.add("disabled");
+    item.textContent = "🔕 Notifications blocked — how to fix";
   } else if ((await isSubscribed()) && pushEnabled()) {
     item.textContent = "🔔 Notifications: On";
   } else {
     item.textContent = "🔔 Turn on notifications";
   }
+}
+
+// Generic dismissible modal (used for the "blocked" recovery instructions).
+function openModal(innerHTML) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML =
+    `<div class="center"><div class="card onboard">${innerHTML}` +
+    `<div class="row"><button class="modal-close">Got it</button></div></div></div>`;
+  backdrop.querySelector(".modal-close").onclick = () => backdrop.remove();
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) backdrop.remove();
+  });
+  document.body.appendChild(backdrop);
+}
+
+function showBlockedInstructions() {
+  openModal(
+    `<div class="onboard-icon">🔕</div>` +
+      `<h1>Notifications are blocked</h1>` +
+      `<p>Your browser is blocking notifications for this site. To turn them on:</p>` +
+      `<ol class="steps">` +
+      `<li>Click the lock / site-info icon in the address bar.</li>` +
+      `<li>Set <strong>Notifications</strong> to <strong>Allow</strong>.</li>` +
+      `<li>Reload, then choose <strong>Turn on notifications</strong>.</li>` +
+      `</ol>`
+  );
 }
 
 // No session (e.g. opened directly, or an installed iOS PWA which has its own
@@ -304,14 +361,26 @@ async function start(session) {
   }
   connect();
 
-  // 3) Sending.
+  // 3) Sending. Enter sends; Shift+Enter inserts a newline (it's a textarea).
   const form = document.getElementById("composer");
   const input = document.getElementById("text");
+  const autosize = () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+  };
+  input.addEventListener("input", autosize);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
   form.onsubmit = async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
     input.value = "";
+    autosize();
     const blob = await encrypt(key, { name: session.name, text, ts: Date.now() });
     ws.send(JSON.stringify({ type: "msg", blob }));
   };

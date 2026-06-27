@@ -109,6 +109,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/push/vapid", s.getVAPID)
 	mux.HandleFunc("POST /api/push/subscribe", s.subscribePush)
 	mux.HandleFunc("POST /api/push/unsubscribe", s.unsubscribePush)
+	mux.HandleFunc("POST /api/admin/test-push", s.testPush)
 
 	// PWA: the service worker must be served from the root scope; manifest for install
 	mux.HandleFunc("GET /sw.js", s.serveSW)
@@ -303,6 +304,13 @@ func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.deleteSubscription(body.Endpoint)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) testPush(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": s.sendTestPush()})
 }
 
 // serveSW serves the service worker from the root path so its scope covers the app.

@@ -31,8 +31,18 @@ async function init() {
   await ensureGroupKey();
   wireKeyControls();
   wireGroupName();
+  wireTestPush();
   wireCreate();
   renderInvites((await res.json()).invites || []);
+}
+
+function wireTestPush() {
+  document.getElementById("testPush").onclick = async () => {
+    const res = await api("POST", "/api/admin/test-push");
+    if (!res.ok) return toast("Couldn't send test");
+    const { sent } = await res.json();
+    toast(`Test sent to ${sent} device(s)`);
+  };
 }
 
 // ---- group name ---------------------------------------------------------
