@@ -57,3 +57,23 @@ export async function decrypt(key, blob) {
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
   return JSON.parse(new TextDecoder().decode(pt));
 }
+
+// Binary variants for file/image uploads. Returns/accepts raw iv(12)||ciphertext
+// bytes (Uint8Array) so attachments upload as octet-stream, not base64.
+export async function encryptBytes(key, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, bytes)
+  );
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv, 0);
+  out.set(ct, iv.length);
+  return out;
+}
+
+export async function decryptBytes(key, bytes) {
+  const iv = bytes.slice(0, 12);
+  const ct = bytes.slice(12);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+  return new Uint8Array(pt);
+}

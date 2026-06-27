@@ -6,6 +6,8 @@ import {
   importKey,
   encrypt,
   decrypt,
+  encryptBytes,
+  decryptBytes,
   b64urlToBytes,
   bytesToB64url,
 } from "../web/static/crypto.js";
@@ -61,6 +63,23 @@ await test("two clients sharing the exported key interoperate", async () => {
   const receiver = await importKey(b64);
   const out = await decrypt(receiver, await encrypt(sender, { text: "shared" }));
   assert.equal(out.text, "shared");
+});
+
+await test("encryptBytes → decryptBytes round-trips binary data", async () => {
+  const { key } = await generateKey();
+  const original = new Uint8Array([0, 1, 2, 3, 250, 251, 255, 128, 64]);
+  const enc = await encryptBytes(key, original);
+  assert.ok(enc.length > original.length, "ciphertext carries iv + tag overhead");
+  const dec = await decryptBytes(key, enc);
+  assert.deepEqual(Array.from(dec), Array.from(original));
+});
+
+await test("encryptBytes output is not the plaintext", async () => {
+  const { key } = await generateKey();
+  const original = new Uint8Array([10, 20, 30, 40]);
+  const enc = await encryptBytes(key, original);
+  // The first 12 bytes are the IV; the rest must differ from the plaintext.
+  assert.notDeepEqual(Array.from(enc.slice(12)), Array.from(original));
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
