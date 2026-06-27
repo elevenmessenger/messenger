@@ -12,7 +12,31 @@
     <p>Open the admin link that was printed when you started the server. It contains your admin token.</p>
   </div>
 
+  <div id="keyRequired" class="card hidden">
+    <h1>Enter the chat key</h1>
+    <p>
+      This chat already exists, but this browser doesn't have its encryption key.
+      Paste the key — from your master admin link, your password manager, or
+      <strong>Copy key</strong> on a device that's already set up.
+      Don't have it? A new key would start a <em>separate</em> chat that current
+      members can't read.
+    </p>
+    <input id="keyRequiredInput" placeholder="Paste the chat key" class="mono" />
+    <div class="row"><button id="keyRequiredApply">Use this key</button></div>
+  </div>
+
   <div id="console" class="hidden">
+    <section>
+      <h2>Your master admin link</h2>
+      <p class="sub" style="margin:0 0 8px">
+        Opens this admin on any device with both your admin access and the chat key.
+        Save it somewhere safe (e.g. a password manager) — it's how you manage the
+        chat from a new phone or browser <strong>without splitting it</strong>.
+      </p>
+      <div class="key-box mono" id="masterLink"></div>
+      <div class="row"><button class="secondary" id="copyMaster">Copy master link</button></div>
+    </section>
+
     <section>
       <h2>Group name</h2>
       <p class="sub" style="margin:0 0 8px">Shown as the app name when added to a Home Screen, and as the chat's title.</p>
