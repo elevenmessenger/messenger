@@ -181,7 +181,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   line-height: 1.4;
   border-radius: 20px;
   font-family: inherit;
-  overflow-y: auto;
+  overflow: hidden;
 }
 .composer button { align-self: flex-end; }
 
