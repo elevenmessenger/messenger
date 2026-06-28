@@ -108,6 +108,11 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   event.waitUntil(
     (async () => {
+      // Clear any other lchat notifications too, so a single tap dismisses the
+      // whole stack rather than leaving the rest lingering in the shade.
+      try {
+        for (const n of await self.registration.getNotifications()) n.close();
+      } catch {}
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const c of wins) {
         if ("focus" in c) return c.focus();
