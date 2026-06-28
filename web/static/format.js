@@ -39,6 +39,22 @@ export function tokenizeText(text) {
   return tokens;
 }
 
+// Build a short, plain-text preview of a message for a reply quote. Collapses
+// whitespace and truncates long text; when a message has no text (e.g. a photo
+// only), falls back to a label for its first attachment so the quote still says
+// something. Pure so the reply UI in chat.js stays testable.
+export function replySnippet(payload, max = 140) {
+  const text = (payload && payload.text ? String(payload.text) : "").replace(/\s+/g, " ").trim();
+  if (text) return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
+  const atts = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
+  if (atts.length) {
+    const a = atts[0] || {};
+    if (a.type && a.type.startsWith("image/")) return "📷 Photo";
+    return "📎 " + (a.name || "Attachment");
+  }
+  return "";
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";
