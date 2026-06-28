@@ -372,6 +372,100 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   line-height: 1;
 }
 .emoji-opt:hover { background: var(--bubble-them); }
+/* the "Reply" action in the message menu, set off from the emoji row */
+.picker-action {
+  background: transparent;
+  color: var(--accent);
+  padding: 4px 8px;
+  margin-left: 2px;
+  border-radius: 50%;
+  border-left: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+.picker-action svg { width: 22px; height: 22px; }
+.picker-action:hover { background: var(--bubble-them); }
+
+/* a reply: a tappable quote of the parent sits above the bubble (à la Messages),
+   and the parent gets a "N Replies" tag below it. */
+.reply-quote {
+  align-self: stretch;
+  text-align: left;
+  max-width: 100%;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 6px 11px;
+  margin-bottom: 1px;
+  font-weight: 400;
+  white-space: normal;
+}
+.msg.me .reply-quote { text-align: right; }
+.reply-quote-name { font-size: 11px; color: var(--muted); margin-bottom: 1px; }
+.reply-quote-text {
+  font-size: 13px;
+  color: var(--muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msg.me .reply-quote-text { margin-left: auto; }
+.reply-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  margin: 3px 6px 0;
+  cursor: pointer;
+}
+.reply-count[hidden] { display: none; }
+/* flash a message when you jump to it from a quote */
+.msg.flash { animation: flash-msg 1.2s ease; border-radius: var(--radius); }
+@keyframes flash-msg {
+  0%, 100% { background: transparent; }
+  25% { background: rgba(91, 108, 255, 0.14); }
+}
+
+/* composer "Replying to …" banner, above the composer (and any attachment preview) */
+.composer-reply {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+.composer-reply.hidden { display: none; }
+.reply-bar { display: flex; align-items: center; gap: 10px; }
+.reply-bar-icon { flex: none; color: var(--accent); display: inline-flex; }
+.reply-bar-icon svg { width: 18px; height: 18px; }
+.reply-bar-body {
+  flex: 1;
+  min-width: 0;
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+}
+.reply-bar-name { font-size: 12px; font-weight: 600; color: var(--ink); }
+.reply-bar-text {
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-bar-cancel {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.reply-bar-cancel svg { width: 15px; height: 15px; }
+.reply-bar-cancel:hover { background: var(--bubble-them); }
 
 .composer {
   display: flex;
