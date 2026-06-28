@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, formatBytes } from "../web/static/format.js";
+import { tokenizeText, formatBytes, replySnippet } from "../web/static/format.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -73,6 +73,29 @@ await test("formatBytes is human readable", () => {
   assert.equal(formatBytes(500), "500 B");
   assert.equal(formatBytes(1536), "1.5 KB");
   assert.equal(formatBytes(5 * 1024 * 1024), "5.0 MB");
+});
+
+await test("replySnippet returns trimmed, single-line text", () => {
+  assert.equal(replySnippet({ text: "  hello   world\n" }), "hello world");
+});
+
+await test("replySnippet truncates long text with an ellipsis", () => {
+  const s = replySnippet({ text: "a".repeat(200) }, 10);
+  assert.equal(s.length, 10);
+  assert.ok(s.endsWith("…"));
+});
+
+await test("replySnippet labels photo-only messages", () => {
+  assert.equal(replySnippet({ text: "", attachments: [{ type: "image/png" }] }), "📷 Photo");
+});
+
+await test("replySnippet labels non-image attachments by name", () => {
+  assert.equal(replySnippet({ attachments: [{ type: "application/pdf", name: "spec.pdf" }] }), "📎 spec.pdf");
+});
+
+await test("replySnippet is empty for an empty message", () => {
+  assert.equal(replySnippet({}), "");
+  assert.equal(replySnippet(null), "");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
