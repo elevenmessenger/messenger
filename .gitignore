@@ -13,3 +13,6 @@
 *.swp
 .idea/
 .vscode/
+
+# Local, machine/operator-specific notes (server, secret locations, etc.)
+CLAUDE.local.md
