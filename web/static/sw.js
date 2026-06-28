@@ -43,6 +43,22 @@ async function decryptBlob(blob, keyB64) {
   return JSON.parse(new TextDecoder().decode(pt));
 }
 
+// Is the app currently open and active? Prefer the window focus check, but fall
+// back to the page's IndexedDB heartbeat — clients.matchAll()'s focus state is
+// unreliable in the iOS PWA push handler, which let notifications through while
+// the app was open.
+async function appIsActive() {
+  try {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (wins.some((c) => c.visibilityState === "visible" && c.focused)) return true;
+  } catch {}
+  try {
+    const last = await idbGet("lastActiveAt");
+    if (last && Date.now() - last < 8000) return true;
+  } catch {}
+  return false;
+}
+
 self.addEventListener("push", (event) => {
   event.waitUntil(handlePush(event));
 });
@@ -61,9 +77,8 @@ async function handlePush(event) {
     title = "✅ Test notification";
     body = "Push notifications are working!";
   } else {
-    // Real message: skip if the chat is already open and focused (seen live).
-    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (wins.some((c) => c.visibilityState === "visible" && c.focused)) return;
+    // Real message: skip if the app is open/active (you're already seeing it).
+    if (await appIsActive()) return;
     try {
       const keyB64 = await idbGet("groupKey");
       if (data.blob && keyB64) {

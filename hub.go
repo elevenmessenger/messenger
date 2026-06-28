@@ -154,8 +154,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			out, _ := json.Marshal(wsOut{Type: "msg", ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 			s.hub.broadcast <- out
-			// Notify subscribers who don't have the app open (best-effort, async).
-			go s.pushNewMessage(m.Blob)
+			// Notify others (not the sender), best-effort, async.
+			go s.pushNewMessage(m.Blob, token)
 
 		case "react", "unreact":
 			if in.MessageID <= 0 || !allowedReactions[in.Emoji] {

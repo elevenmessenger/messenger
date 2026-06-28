@@ -14,6 +14,7 @@ import {
   registerSW,
   subscribePush,
   unsubscribePush,
+  idbSet,
 } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
@@ -365,6 +366,18 @@ async function start(session) {
   const feed = document.getElementById("feed");
   const isCoarse =
     window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+
+  // Heartbeat: stamp "active" while the app is visible so the service worker can
+  // suppress push notifications for messages you're already watching live.
+  // Stamps 0 when hidden so notifications resume the moment you leave.
+  const markActive = () =>
+    idbSet("lastActiveAt", document.visibilityState === "visible" ? Date.now() : 0).catch(
+      () => {}
+    );
+  markActive();
+  setInterval(markActive, 3000);
+  document.addEventListener("visibilitychange", markActive);
+  window.addEventListener("focus", markActive);
 
   setupMenu(session);
 

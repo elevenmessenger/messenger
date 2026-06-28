@@ -1,6 +1,6 @@
 // Web Push helpers, driven by the chat page's onboarding flow (see chat.js).
 
-function idbSet(key, value) {
+export function idbSet(key, value) {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("lchat", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("kv");
