@@ -20,13 +20,7 @@ struct ChatView: View {
     @State private var renameText = ""
     @State private var showLeave = false
     @State private var flashID: Int64?
-    @State private var containerWidth: CGFloat = 0
-
-    // Cap bubbles around three-quarters of the feed width (Messages-style), so
-    // they read wide on a phone and don't stretch absurdly on a Mac window.
-    private var maxBubbleWidth: CGFloat {
-        min((containerWidth > 0 ? containerWidth : 390) * 0.78, 560)
-    }
+    @State private var dropTargeted = false
 
     init(session: Session) {
         _store = StateObject(wrappedValue: ChatStore(session: session))
@@ -48,6 +42,27 @@ struct ChatView: View {
             .navigationTitle(store.groupName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarMenu }
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.accentColor, lineWidth: 3)
+                        .background(Color.accentColor.opacity(0.06))
+                        .allowsHitTesting(false)
+                        .ignoresSafeArea()
+                }
+            }
+            .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in handleDrop(providers) }
+            #if targetEnvironment(macCatalyst)
+            // On the Mac, the chat name + settings menu live in the window
+            // titlebar instead of a separate in-app bar.
+            .toolbar(.hidden, for: .navigationBar)
+            .background(MacTitlebar(
+                title: store.groupName,
+                signedInAs: store.session.name,
+                onRename: { renameText = store.session.name; showRename = true },
+                onLeave: { showLeave = true }
+            ))
+            #endif
         }
         .task { await store.start() }
         .onChange(of: scenePhase, initial: true) { _, phase in
@@ -72,39 +87,40 @@ struct ChatView: View {
     // MARK: Feed
 
     private var feed: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 3) {
-                    if let err = store.loadError {
-                        Text(err).font(.callout).foregroundStyle(.secondary).padding()
+        GeometryReader { geo in
+            // Cap bubbles at ~78% of the feed width (Messages-style), so they read
+            // wide on a phone yet don't stretch the whole way across a Mac window.
+            let maxBubble = min(geo.size.width * 0.78, 560)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        if let err = store.loadError {
+                            Text(err).font(.callout).foregroundStyle(.secondary).padding()
+                        }
+                        ForEach(store.messages) { msg in
+                            MessageRow(
+                                msg: msg,
+                                store: store,
+                                replyCount: store.replyCount(for: msg.id),
+                                flashing: flashID == msg.id,
+                                maxBubbleWidth: maxBubble,
+                                onReply: { startReply($0) },
+                                onTapQuote: { scrollTo($0, proxy: proxy) }
+                            )
+                            .id(msg.id)
+                        }
+                        Color.clear.frame(height: 1).id(bottomAnchor)
                     }
-                    ForEach(store.messages) { msg in
-                        MessageRow(
-                            msg: msg,
-                            store: store,
-                            replyCount: store.replyCount(for: msg.id),
-                            flashing: flashID == msg.id,
-                            maxBubbleWidth: maxBubbleWidth,
-                            onReply: { startReply($0) },
-                            onTapQuote: { scrollTo($0, proxy: proxy) }
-                        )
-                        .id(msg.id)
-                    }
-                    Color.clear.frame(height: 1).id(bottomAnchor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            }
-            .background(GeometryReader { g in
-                Color.clear.preference(key: WidthKey.self, value: g.size.width)
-            })
-            .onPreferenceChange(WidthKey.self) { containerWidth = $0 }
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: store.messages.last?.id) { _, _ in
-                withAnimation { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
-            }
-            .onAppear {
-                proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: store.messages.last?.id) { _, _ in
+                    withAnimation { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
+                }
+                .onAppear {
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
             }
         }
     }
@@ -276,10 +292,29 @@ struct ChatView: View {
         let preview = (type?.hasPrefix("image/") ?? false) ? UIImage(data: data) : nil
         stage(data: data, fileName: url.lastPathComponent, fileType: type, preview: preview)
     }
-}
 
-// Measures the feed width so bubbles can scale to it (Messages-style).
-private struct WidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    // Drag-and-drop a file or image onto the chat: stage it for the next send,
+    // exactly like the picker. Finder/Files drops arrive as a file (read its
+    // bytes before the temp copy is reclaimed); a dragged image may be raw data.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { url, _ in
+                guard let url, let data = try? Data(contentsOf: url) else { return }
+                let name = url.lastPathComponent
+                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                let preview = (type?.hasPrefix("image/") ?? false) ? UIImage(data: data) : nil
+                Task { @MainActor in stage(data: data, fileName: name, fileType: type, preview: preview) }
+            }
+            return true
+        }
+        if provider.canLoadObject(ofClass: UIImage.self) {
+            provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                guard let data else { return }
+                Task { @MainActor in stage(data: data, fileName: "image.jpg", fileType: nil, preview: UIImage(data: data)) }
+            }
+            return true
+        }
+        return false
+    }
 }
