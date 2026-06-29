@@ -44,13 +44,14 @@ export function tokenizeText(text) {
 // only), falls back to a label for its first attachment so the quote still says
 // something. Pure so the reply UI in chat.js stays testable.
 export function replySnippet(payload, max = 140) {
+  const clamp = (s) => (s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s);
   const text = (payload && payload.text ? String(payload.text) : "").replace(/\s+/g, " ").trim();
-  if (text) return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
+  if (text) return clamp(text);
   const atts = payload && Array.isArray(payload.attachments) ? payload.attachments : [];
   if (atts.length) {
     const a = atts[0] || {};
     if (a.type && a.type.startsWith("image/")) return "📷 Photo";
-    return "📎 " + (a.name || "Attachment");
+    return clamp("📎 " + (a.name || "Attachment"));
   }
   return "";
 }

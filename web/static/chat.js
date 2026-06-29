@@ -943,6 +943,9 @@ async function start(session) {
   // above the composer. Independent of any staged attachment.
   function startReply(meta) {
     if (!meta) return;
+    // Keep the latest message pinned if you were already at the bottom, but don't
+    // yank you down if you scrolled up to reply to an older message.
+    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
     replyingTo = meta;
     replyBox.classList.remove("hidden");
     replyBox.innerHTML = "";
@@ -971,7 +974,7 @@ async function start(session) {
     bar.appendChild(body);
     bar.appendChild(x);
     replyBox.appendChild(bar);
-    feed.scrollTop = feed.scrollHeight;
+    if (atBottom) feed.scrollTop = feed.scrollHeight;
     input.focus();
   }
 

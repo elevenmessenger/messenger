@@ -93,6 +93,12 @@ await test("replySnippet labels non-image attachments by name", () => {
   assert.equal(replySnippet({ attachments: [{ type: "application/pdf", name: "spec.pdf" }] }), "📎 spec.pdf");
 });
 
+await test("replySnippet caps an over-long attachment name", () => {
+  const s = replySnippet({ attachments: [{ type: "application/pdf", name: "x".repeat(200) }] }, 20);
+  assert.equal(s.length, 20);
+  assert.ok(s.startsWith("📎 ") && s.endsWith("…"));
+});
+
 await test("replySnippet is empty for an empty message", () => {
   assert.equal(replySnippet({}), "");
   assert.equal(replySnippet(null), "");
