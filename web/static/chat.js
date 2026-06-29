@@ -842,9 +842,21 @@ async function start(session) {
   // A continuation (same run as the message directly above) gets a tighter top
   // gap (.cont). A time separator between two messages breaks the run, so using
   // previousElementSibling (not prevMsgOf) is correct here.
+  //
+  // Also collapse repeated sender names: a "them" message shows its name only
+  // when the sender differs from the previous message, or a time separator
+  // precedes it — so a run from one person is labelled once.
   function refreshGrouping(el) {
     if (!el || !el.classList || !el.classList.contains("msg")) return;
     el.classList.toggle("cont", sameGroup(el.previousElementSibling, el));
+    const name = el.querySelector(":scope > .name");
+    if (name) {
+      const prevSib = el.previousElementSibling;
+      const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
+      const prev = prevMsgOf(el);
+      const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
+      name.style.display = !afterSeparator && sameSender ? "none" : "";
+    }
   }
 
   // Ensure the right separator (or none) sits before `el`, based on the gap to the
