@@ -105,7 +105,7 @@ func TestMessagesIncludeReactions(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&inv)
 
 	// Seed a message + reactions directly (they normally arrive over the WS).
-	m, _ := srv.db.insertMessage("ciphertext-blob")
+	m, _ := srv.db.insertMessage("ciphertext-blob", "author-x")
 	srv.db.addReaction(m.ID, "someoneElse", "👍")
 	srv.db.addReaction(m.ID, inv.Token, "❤️")
 

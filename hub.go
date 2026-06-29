@@ -72,9 +72,14 @@ type wsIn struct {
 type wsOut struct {
 	Type      string `json:"type"`
 	ID        int64  `json:"id"`
-	CreatedAt int64  `json:"created_at"`
+	CreatedAt int64  `json:"created_at,omitempty"`
 	Blob      string `json:"blob"`
+	EditedAt  int64  `json:"edited_at,omitempty"`
 }
+
+// editWindow is how long after sending a message its author may still edit it.
+// Enforced server-side against the message's created_at (see editMessage).
+const editWindow = 15 * time.Minute
 
 type wsReactionOut struct {
 	Type      string          `json:"type"`
@@ -134,7 +139,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(data, &in) != nil {
 			continue
 		}
-		if in.Type != "msg" && in.Type != "react" && in.Type != "unreact" {
+		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" {
 			continue
 		}
 		// Re-check revocation so a revoked client can't keep posting or reacting.
@@ -147,7 +152,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			m, err := s.db.insertMessage(in.Blob)
+			m, err := s.db.insertMessage(in.Blob, hashToken(token))
 			if err != nil {
 				log.Println("insert message:", err)
 				continue
@@ -156,6 +161,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.hub.broadcast <- out
 			// Notify others (not the sender), best-effort, async.
 			go s.pushNewMessage(m.Blob, token)
+
+		case "edit":
+			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes {
+				continue
+			}
+			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, hashToken(token), editWindow)
+			if err != nil {
+				log.Println("edit message:", err)
+				continue
+			}
+			if !ok {
+				continue // wrong author, too old, or unknown id — silently ignore
+			}
+			out, _ := json.Marshal(wsOut{Type: "edit", ID: m.ID, Blob: m.Blob, EditedAt: m.EditedAt})
+			s.hub.broadcast <- out
 
 		case "react", "unreact":
 			if in.MessageID <= 0 || !allowedReactions[in.Emoji] {
