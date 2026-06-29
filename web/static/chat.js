@@ -511,11 +511,13 @@ async function start(session) {
       for (const att of payload.attachments) content.appendChild(renderAttachment(att));
     }
     if (payload.text) addLinkPreview(content, payload.text);
-    bubbleRow.appendChild(content);
 
     const replyMeta = { id: msg.id, name: payload.name, snippet: replySnippet(payload) };
-    // Desktop: a hover-revealed reply icon beside the bubble (touch uses double-tap).
-    if (!isCoarse) bubbleRow.appendChild(buildHoverReply(replyMeta));
+    // Desktop: a reply icon that reveals beside the bubble on hover. It's absolutely
+    // positioned inside .content, so revealing it never shifts the bubble (touch uses
+    // double-tap instead).
+    if (!isCoarse) content.appendChild(buildHoverReply(replyMeta));
+    bubbleRow.appendChild(content);
     el.appendChild(bubbleRow);
 
     // React or reply: double-tap on touch, press-and-hold on desktop.

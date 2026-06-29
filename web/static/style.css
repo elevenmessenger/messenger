@@ -181,25 +181,35 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .msg .time { font-size: 11px; color: var(--muted); margin: 3px 6px 0; }
 
-/* desktop hover reply icon, revealed beside the bubble on hover */
+/* desktop hover reply icon — absolutely positioned just outside the bubble so it
+   reveals on hover without shifting any content. It abuts the bubble (no gap) so
+   the pointer can travel from bubble to icon without losing the hover. */
 .reply-hover {
-  flex: none;
+  position: absolute;
+  top: 50%;
+  right: -30px;
+  transform: translateY(-50%);
   background: transparent;
   color: var(--muted);
   padding: 4px 6px;
   border-radius: 50%;
-  display: none;
+  display: inline-flex;
   align-items: center;
   line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
 }
+.msg.me .reply-hover { right: auto; left: -30px; }
 .reply-hover svg { width: 18px; height: 18px; }
 .reply-hover:hover { background: var(--bubble-them); color: var(--accent); }
 @media (hover: hover) {
-  .msg:hover .reply-hover { display: inline-flex; }
+  .msg:hover .reply-hover { opacity: 1; pointer-events: auto; }
 }
 
 /* message content (text bubble + any attachments) */
 .content {
+  position: relative; /* anchors the absolute hover reply icon */
   display: flex;
   flex-direction: column;
   gap: 4px;
