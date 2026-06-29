@@ -78,6 +78,33 @@ func TestMessages(t *testing.T) {
 	}
 }
 
+func TestMessagesPagination(t *testing.T) {
+	db := newTestDB(t)
+	ids := make([]int64, 0, 5)
+	for i := 0; i < 5; i++ {
+		m, _ := db.insertMessage("b", "author-a")
+		ids = append(ids, m.ID)
+	}
+
+	// after==0 returns the most recent `limit`, ascending.
+	last2, _ := db.messagesAfter(0, 2)
+	if len(last2) != 2 || last2[0].ID != ids[3] || last2[1].ID != ids[4] {
+		t.Fatalf("messagesAfter(0,2): %+v", last2)
+	}
+
+	// before returns the `limit` messages just older than the cursor, ascending.
+	before, _ := db.messagesBefore(ids[3], 2)
+	if len(before) != 2 || before[0].ID != ids[1] || before[1].ID != ids[2] {
+		t.Fatalf("messagesBefore(ids[3],2): %+v", before)
+	}
+
+	// Fewer than `limit` near the start signals no more older messages.
+	head, _ := db.messagesBefore(ids[1], 5)
+	if len(head) != 1 || head[0].ID != ids[0] {
+		t.Fatalf("messagesBefore(ids[1],5): %+v", head)
+	}
+}
+
 func TestEditMessage(t *testing.T) {
 	db := newTestDB(t)
 	m, err := db.insertMessage("orig", "author-a")

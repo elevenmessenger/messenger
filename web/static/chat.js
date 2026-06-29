@@ -4,6 +4,7 @@ import { tokenizeText, formatBytes, replySnippet } from "/static/format.js";
 
 const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
+const PAGE_SIZE = 100; // messages per history page (initial load + scroll-up paging)
 import {
   needsHomeScreen,
   pushSupported,
@@ -422,6 +423,22 @@ async function start(session) {
   const replyCounts = new Map();
   const replyCountEls = new Map();
 
+  // Loading spinner, shown only if the initial load/decrypt is slow (>500ms).
+  let chatLoadingEl = null;
+  function showChatLoading() {
+    if (chatLoadingEl) return;
+    const wrap = app.querySelector(".feed-wrap");
+    if (!wrap) return;
+    chatLoadingEl = document.createElement("div");
+    chatLoadingEl.className = "chat-loading";
+    chatLoadingEl.innerHTML = '<div class="spinner"></div>';
+    wrap.appendChild(chatLoadingEl);
+  }
+  function hideChatLoading() {
+    if (chatLoadingEl) chatLoadingEl.remove();
+    chatLoadingEl = null;
+  }
+
   function bumpReplyCount(parentId) {
     const n = (replyCounts.get(parentId) || 0) + 1;
     replyCounts.set(parentId, n);
@@ -523,7 +540,9 @@ async function start(session) {
     return b;
   }
 
-  async function render(msg) {
+  // opts.before: insert before this node (for prepending older history).
+  // opts.noScroll: don't auto-scroll (batch loads handle scrolling themselves).
+  async function render(msg, opts = {}) {
     if (seen.has(msg.id)) return;
     seen.add(msg.id);
     if (msg.id > lastId) lastId = msg.id;
@@ -607,10 +626,12 @@ async function start(session) {
 
     stampTime(el, payload, msg.created_at, msg.edited_at);
 
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-    feed.appendChild(el);
+    const atBottom =
+      !opts.before && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    if (opts.before) feed.insertBefore(el, opts.before);
+    else feed.appendChild(el);
     renderReactionsFor(msg.id);
-    if (atBottom || mine) feed.scrollTop = feed.scrollHeight;
+    if (!opts.noScroll && (atBottom || mine)) feed.scrollTop = feed.scrollHeight;
   }
 
   // Apply an authoritative edit broadcast: re-decrypt and rebuild that message's
@@ -971,10 +992,43 @@ async function start(session) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
-  // 1) Load recent history.
-  const history = await fetchMessages(session.token, 0);
-  for (const m of history) await render(m);
-  feed.scrollTop = feed.scrollHeight;
+  // 1) Load recent history — just the last PAGE_SIZE; older pages load on
+  //    scroll-up. Render without per-message scrolling, then jump to the bottom
+  //    once (no animation). Show a spinner only if the load/decrypt is slow.
+  let oldestId = 0;
+  let hasMoreOlder = false;
+  let loadingOlder = false;
+
+  const loadTimer = setTimeout(showChatLoading, 500);
+  const history = await fetchMessages(session.token, { limit: PAGE_SIZE });
+  for (const m of history) await render(m, { noScroll: true });
+  clearTimeout(loadTimer);
+  hideChatLoading();
+  if (history.length) {
+    oldestId = history[0].id;
+    hasMoreOlder = history.length >= PAGE_SIZE;
+  }
+  feed.scrollTop = feed.scrollHeight; // instant jump to the bottom
+
+  // Cursor-paginate older history when scrolled near the top, preserving position.
+  async function loadOlder() {
+    if (loadingOlder || !hasMoreOlder || !oldestId) return;
+    loadingOlder = true;
+    const page = await fetchMessages(session.token, { before: oldestId, limit: PAGE_SIZE });
+    if (page.length) {
+      const prevHeight = feed.scrollHeight;
+      const prevTop = feed.scrollTop;
+      const anchor = feed.firstChild; // older messages go in order above this
+      for (const m of page) await render(m, { before: anchor, noScroll: true });
+      feed.scrollTop = prevTop + (feed.scrollHeight - prevHeight); // hold position
+      oldestId = page[0].id;
+    }
+    if (page.length < PAGE_SIZE) hasMoreOlder = false;
+    loadingOlder = false;
+  }
+  feed.addEventListener("scroll", () => {
+    if (feed.scrollTop < 200) loadOlder();
+  });
 
   // 2) Live updates over WebSocket, with reconnect + gap fill.
   let ws;
@@ -1006,9 +1060,15 @@ async function start(session) {
       clearReconnectBanner();
       showBanner("", false);
       startPing();
-      // Fill anything missed while disconnected.
-      const missed = await fetchMessages(session.token, lastId);
-      for (const m of missed) await render(m);
+      // Fill anything missed while disconnected (loop in case the gap > a page).
+      const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      let got = PAGE_SIZE;
+      while (got >= PAGE_SIZE) {
+        const missed = await fetchMessages(session.token, { after: lastId, limit: PAGE_SIZE });
+        for (const m of missed) await render(m, { noScroll: true });
+        got = missed.length;
+      }
+      if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
     };
     ws.onmessage = (ev) => {
       try {
@@ -1395,8 +1455,13 @@ async function start(session) {
   input.focus();
 }
 
-async function fetchMessages(token, after) {
-  const res = await fetch(`/api/messages?token=${encodeURIComponent(token)}&after=${after}`);
+// params: { after, before, limit } — see the /api/messages handler.
+async function fetchMessages(token, params = {}) {
+  const qs = new URLSearchParams({ token });
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null) qs.set(k, v);
+  }
+  const res = await fetch(`/api/messages?${qs.toString()}`);
   if (!res.ok) return [];
   const data = await res.json();
   return data.messages || [];

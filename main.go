@@ -173,8 +173,24 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}
-	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	msgs, err := s.db.messagesAfter(after, 200)
+	q := r.URL.Query()
+	limit := 100
+	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 {
+		limit = n
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	// `before` paginates older history (id < before); otherwise `after` returns
+	// the page after a cursor, or the most recent `limit` when after is 0.
+	var msgs []Message
+	if b := q.Get("before"); b != "" {
+		before, _ := strconv.ParseInt(b, 10, 64)
+		msgs, err = s.db.messagesBefore(before, limit)
+	} else {
+		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
+		msgs, err = s.db.messagesAfter(after, limit)
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return

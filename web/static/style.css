@@ -151,6 +151,25 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex-direction: column;
   min-height: 0;
 }
+/* shown only if the initial history load/decrypt is slow (>500ms) */
+.chat-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+}
+.spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 #feed {
   flex: 1;
   min-height: 0;

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,44 @@ func TestMessagesIncludeReactions(t *testing.T) {
 	}
 	if seen["❤️"].count != 1 || !seen["❤️"].mine {
 		t.Fatalf("❤️ = %+v (want count 1, mine true)", seen["❤️"])
+	}
+}
+
+func TestMessagesPaginationAPI(t *testing.T) {
+	ts, srv := newTestServer(t)
+	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
+	var inv struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&inv)
+
+	ids := []int64{}
+	for i := 0; i < 5; i++ {
+		m, _ := srv.db.insertMessage("b", "author-a")
+		ids = append(ids, m.ID)
+	}
+	get := func(q string) []int64 {
+		r, _ := http.Get(ts.URL + "/api/messages?token=" + inv.Token + q)
+		var out struct {
+			Messages []struct {
+				ID int64 `json:"id"`
+			} `json:"messages"`
+		}
+		json.NewDecoder(r.Body).Decode(&out)
+		got := []int64{}
+		for _, m := range out.Messages {
+			got = append(got, m.ID)
+		}
+		return got
+	}
+
+	// limit returns the most recent N, ascending.
+	if g := get("&limit=2"); len(g) != 2 || g[0] != ids[3] || g[1] != ids[4] {
+		t.Fatalf("limit=2: %v", g)
+	}
+	// before paginates older, ascending.
+	if g := get("&before=" + strconv.FormatInt(ids[3], 10) + "&limit=2"); len(g) != 2 || g[0] != ids[1] || g[1] != ids[2] {
+		t.Fatalf("before: %v", g)
 	}
 }
 

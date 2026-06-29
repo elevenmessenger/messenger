@@ -366,6 +366,28 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 	return Message{ID: id, Blob: blob, EditedAt: now.Unix()}, true, nil
 }
 
+// messagesBefore returns the `limit` messages immediately older than `before`
+// (id < before), ascending — used to paginate history upward.
+func (db *DB) messagesBefore(before int64, limit int) ([]Message, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+		before, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // messagesAfter returns messages with id > after (ascending). When after is 0,
 // it returns the most recent `limit` messages instead of the entire history.
 func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
