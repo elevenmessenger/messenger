@@ -174,6 +174,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden; /* clip messages mid swipe-to-reply; no horizontal scrollbar */
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -184,9 +185,28 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   content: "";
   margin-top: auto;
 }
-.msg { display: flex; flex-direction: column; max-width: 78%; margin-top: 10px; }
+.msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 78%;
+  margin-top: 10px;
+  position: relative; /* anchors the swipe-to-reply icon */
+  touch-action: pan-y; /* vertical scroll stays native; we handle horizontal swipes */
+}
 /* continuation of a same-sender, same-minute run — tighter gap (see refreshGrouping) */
 .msg.cont { margin-top: 2px; }
+/* swipe-to-reply (touch): reply arrow that fades in just left of the bubble */
+.swipe-reply-icon {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translate(-130%, -50%);
+  color: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  display: inline-flex;
+}
+.swipe-reply-icon svg { width: 20px; height: 20px; }
 .msg .name { font-size: 12px; color: var(--muted); margin: 0 6px 3px; }
 .msg .bubble {
   padding: 9px 13px;
