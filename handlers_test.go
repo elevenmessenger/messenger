@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *Server) {
@@ -139,6 +140,23 @@ func TestMessagesIncludeReactions(t *testing.T) {
 	}
 	if seen["❤️"].count != 1 || !seen["❤️"].mine {
 		t.Fatalf("❤️ = %+v (want count 1, mine true)", seen["❤️"])
+	}
+}
+
+func TestActiveTokenTracking(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	if srv.isActive("tok") {
+		t.Fatal("unknown token should be inactive")
+	}
+	srv.markActive("tok")
+	if !srv.isActive("tok") {
+		t.Fatal("just-marked token should be active")
+	}
+	// A stale timestamp (well past the window) reads as inactive.
+	srv.active.Store("old", time.Now().Add(-2*activeWindow).Unix())
+	if srv.isActive("old") {
+		t.Fatal("stale token should be inactive")
 	}
 }
 

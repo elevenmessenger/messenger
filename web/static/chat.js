@@ -386,13 +386,21 @@ async function start(session) {
   const isCoarse =
     window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 
-  // Heartbeat: stamp "active" while the app is visible so the service worker can
-  // suppress push notifications for messages you're already watching live.
-  // Stamps 0 when hidden so notifications resume the moment you leave.
-  const markActive = () =>
-    idbSet("lastActiveAt", document.visibilityState === "visible" ? Date.now() : 0).catch(
-      () => {}
-    );
+  // Declared up here so the heartbeat can reach it once connect() assigns it.
+  let ws = null;
+
+  // Heartbeat: stamp "active" while the app is visible. The service worker reads
+  // this (IndexedDB) to suppress notifications on THIS device; the WS "active"
+  // signal lets the server suppress them on your OTHER devices too (so a chat
+  // you're reading on desktop doesn't also buzz your phone). Stamp 0 when hidden
+  // so notifications resume the moment you leave.
+  const markActive = () => {
+    const visible = document.visibilityState === "visible";
+    idbSet("lastActiveAt", visible ? Date.now() : 0).catch(() => {});
+    if (visible && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "active" }));
+    }
+  };
   markActive();
   setInterval(markActive, 3000);
   document.addEventListener("visibilitychange", markActive);
@@ -510,21 +518,32 @@ async function start(session) {
     t.textContent = (edited ? "Edited · " : "") + formatTime(payload.ts || createdAt * 1000);
   }
 
-  // Collapse repeated times: a message shows its time unless the NEXT message is
-  // from the same sender within the same minute (the run's time shows on its last
-  // message). Edited messages always show their line so "Edited ·" stays visible.
-  // Reads el.dataset.{sender,minute,edited}, set in render().
-  function refreshTime(el) {
+  // Two messages belong to the same run if same sender within the same minute.
+  function sameGroup(a, b) {
+    return (
+      !!a &&
+      !!b &&
+      a.classList &&
+      a.classList.contains("msg") &&
+      b.classList &&
+      b.classList.contains("msg") &&
+      a.dataset.sender === b.dataset.sender &&
+      a.dataset.minute === b.dataset.minute
+    );
+  }
+
+  // Group adjacent messages: a continuation (same run as the message above) gets
+  // a tighter top gap (.cont), and a message hides its time unless it's the last
+  // of its run (the run's time shows once). Edited messages always show their
+  // line so "Edited ·" stays visible. Reads el.dataset.{sender,minute,edited}.
+  function refreshGrouping(el) {
     if (!el || !el.classList || !el.classList.contains("msg")) return;
+    el.classList.toggle("cont", sameGroup(el.previousElementSibling, el));
     const t = el.querySelector(":scope > .time");
-    if (!t) return;
-    const next = el.nextElementSibling;
-    const groupedWithNext =
-      !!next &&
-      next.classList.contains("msg") &&
-      next.dataset.sender === el.dataset.sender &&
-      next.dataset.minute === el.dataset.minute;
-    t.style.display = groupedWithNext && !el.dataset.edited ? "none" : "";
+    if (t) {
+      t.style.display =
+        sameGroup(el, el.nextElementSibling) && !el.dataset.edited ? "none" : "";
+    }
   }
 
   // Desktop-only: a reply icon that reveals beside the bubble on hover, so reply
@@ -585,7 +604,7 @@ async function start(session) {
     el.className = "msg " + (mine ? "me" : "them");
     el.dataset.id = msg.id;
     if (payload.replyTo && payload.replyTo.id) el.dataset.replyTo = payload.replyTo.id;
-    // Grouping keys for collapsing repeated times (see refreshTime).
+    // Grouping keys for tighter gaps + collapsing repeated times (see refreshGrouping).
     el.dataset.sender = mine ? "me" : "them:" + payload.name;
     el.dataset.minute = Math.floor((payload.ts || msg.created_at * 1000) / 60000);
     if (msg.edited_at) el.dataset.edited = "1";
@@ -652,10 +671,11 @@ async function start(session) {
     if (opts.before) feed.insertBefore(el, opts.before);
     else feed.appendChild(el);
     renderReactionsFor(msg.id);
-    // Collapse repeated times: this message (vs its next), and its previous
-    // neighbour (now that this message follows it).
-    refreshTime(el);
-    refreshTime(el.previousElementSibling);
+    // Re-group around the insertion point: this message and both neighbours
+    // (prev's time may now hide; next's continuation may now apply).
+    refreshGrouping(el);
+    refreshGrouping(el.previousElementSibling);
+    refreshGrouping(el.nextElementSibling);
     if (!opts.noScroll && (atBottom || mine)) feed.scrollTop = feed.scrollHeight;
   }
 
@@ -677,7 +697,7 @@ async function start(session) {
     if (content) fillContent(content, payload);
     stampTime(el, payload, msgCreatedAt.get(msg.id) || 0, msg.edited_at || 1);
     el.dataset.edited = "1"; // edited messages always show their time line
-    refreshTime(el);
+    refreshGrouping(el);
   }
 
   // Repaint the reaction chips for one message from current state.
@@ -1057,8 +1077,7 @@ async function start(session) {
     if (feed.scrollTop < 200) loadOlder();
   });
 
-  // 2) Live updates over WebSocket, with reconnect + gap fill.
-  let ws;
+  // 2) Live updates over WebSocket, with reconnect + gap fill. (ws declared above.)
   let pingTimer = null;
   // Only surface "Reconnecting…" once an outage has actually persisted — quick
   // blips reconnect within ~1.5s and shouldn't flash anything at all.

@@ -89,14 +89,15 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 // invite token from their WebSocket (their subscriptions carry the same token).
 func (s *Server) pushNewMessage(blob, senderToken string) {
 	payload, _ := json.Marshal(map[string]string{"blob": blob})
-	s.sendToAll(payload, "msg", senderToken)
+	// skipActive=true: don't notify people currently reading on another device.
+	s.sendToAll(payload, "msg", senderToken, true)
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
-// bypassing the message flow. Returns the number of successful sends.
+// bypassing the message flow (and ignoring active state, so it always lands).
 func (s *Server) sendTestPush() int {
 	payload, _ := json.Marshal(map[string]bool{"test": true})
-	return s.sendToAll(payload, "test", "")
+	return s.sendToAll(payload, "test", "", false)
 }
 
 // maxPushConcurrency bounds simultaneous sends so a large group doesn't open
@@ -104,10 +105,11 @@ func (s *Server) sendTestPush() int {
 // so fanning out turns O(N) sequential latency into ~O(N/concurrency).
 const maxPushConcurrency = 32
 
-// sendToAll delivers a payload to every subscription (skipping any whose token
-// equals exceptToken), pruning dead ones (404/410). Sends run concurrently,
-// bounded by maxPushConcurrency. Returns the number of successful sends.
-func (s *Server) sendToAll(payload []byte, kind, exceptToken string) int {
+// sendToAll delivers a payload to every subscription, skipping any whose token
+// equals exceptToken and (when skipActive) any token currently active on some
+// device. Prunes dead subs (404/410). Sends run concurrently, bounded by
+// maxPushConcurrency. Returns the number of successful sends.
+func (s *Server) sendToAll(payload []byte, kind, exceptToken string, skipActive bool) int {
 	subs, err := s.db.listSubscriptions()
 	if err != nil {
 		log.Println("push: list subs:", err)
@@ -121,6 +123,9 @@ func (s *Server) sendToAll(payload []byte, kind, exceptToken string) int {
 	for _, sub := range subs {
 		if exceptToken != "" && sub.Token == exceptToken {
 			continue // don't notify the sender's own devices
+		}
+		if skipActive && s.isActive(sub.Token) {
+			continue // they're reading the chat on another device right now
 		}
 		wg.Add(1)
 		sem <- struct{}{}

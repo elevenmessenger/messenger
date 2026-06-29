@@ -31,6 +31,10 @@ type Server struct {
 	vapidPriv string
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
+	// active tracks the last time each invite token reported being open + focused
+	// (token -> unix seconds), so a new message can skip push to a person already
+	// reading the chat on another device.
+	active sync.Map
 }
 
 func main() {

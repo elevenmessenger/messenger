@@ -185,6 +185,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   margin-top: auto;
 }
 .msg { display: flex; flex-direction: column; max-width: 78%; margin-top: 10px; }
+/* continuation of a same-sender, same-minute run — tighter gap (see refreshGrouping) */
+.msg.cont { margin-top: 2px; }
 .msg .name { font-size: 12px; color: var(--muted); margin: 0 6px 3px; }
 .msg .bubble {
   padding: 9px 13px;

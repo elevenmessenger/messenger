@@ -81,6 +81,22 @@ type wsOut struct {
 // Enforced server-side against the message's created_at (see editMessage).
 const editWindow = 15 * time.Minute
 
+// activeWindow: a token counts as "active" (open + focused on some device) if it
+// signalled within this window. New messages skip push to active tokens, so a
+// chat you're reading on one device doesn't also notify your others.
+const activeWindow = 45 * time.Second
+
+func (s *Server) markActive(token string) {
+	s.active.Store(token, time.Now().Unix())
+}
+
+func (s *Server) isActive(token string) bool {
+	if v, ok := s.active.Load(token); ok {
+		return time.Since(time.Unix(v.(int64), 0)) < activeWindow
+	}
+	return false
+}
+
 type wsReactionOut struct {
 	Type      string          `json:"type"`
 	MessageID int64           `json:"message_id"`
@@ -137,6 +153,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		var in wsIn
 		if json.Unmarshal(data, &in) != nil {
+			continue
+		}
+		if in.Type == "active" {
+			s.markActive(token) // this device is open + focused; mute its siblings' push
 			continue
 		}
 		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" {
