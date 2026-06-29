@@ -37,6 +37,46 @@ Pick the destination in Xcode's run-destination menu:
 - **iPhone/iPad** — a Simulator or a connected device.
 - **Mac** — choose "My Mac (Mac Catalyst)".
 
+### Build without launching Xcode
+
+Both variants build straight from the command line — useful for CI or a quick
+compile check. `CODE_SIGNING_ALLOWED=NO` skips the need for a signing team; a
+successful build ends in `** BUILD SUCCEEDED **`.
+
+```sh
+cd ios
+xcodegen generate        # if you haven't already
+
+# iOS — compiles against the Simulator SDK (no device or signing needed):
+xcodebuild -project LChat.xcodeproj -scheme LChat \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+# macOS (Mac Catalyst) — a native build that doesn't touch the iOS Simulator:
+xcodebuild -project LChat.xcodeproj -scheme LChat \
+  -destination 'platform=macOS,variant=Mac Catalyst' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+```
+
+`-derivedDataPath build` puts the products under the gitignored `ios/build/`
+instead of a hashed folder in `~/Library/Developer/Xcode/DerivedData/`:
+
+- `ios/build/Build/Products/Debug-iphonesimulator/LChat.app`
+- `ios/build/Build/Products/Debug-maccatalyst/LChat.app` (runnable Mac app)
+
+Symlink the deep Mac path somewhere handy to launch it (the `LChat-*.app`
+symlink names are gitignored):
+
+```sh
+ln -sfn build/Build/Products/Debug-maccatalyst/LChat.app LChat-mac.app
+open LChat-mac.app
+```
+
+If a Simulator destination can't be resolved (e.g. an out-of-date
+CoreSimulator), target the SDK directly instead — swap the `-destination` flag
+for `-sdk iphonesimulator`. The Mac Catalyst build is the most reliable headless
+gate since it never touches the Simulator service.
+
 To run on a physical iOS device or on the Mac, set your signing team in Xcode
 (Signing & Capabilities) — the bundle id is `com.lchat.client`.
 
@@ -48,15 +88,12 @@ Catalyst apps are sandboxed, `LChat/LChat.entitlements` grants
 the server at all** (REST or WebSocket). The Keychain, photo picker, and share
 sheet all work under the sandbox as-is.
 
-Headless build check for the Mac variant (doesn't need the iOS Simulator):
+The Mac variant is also the most reliable headless build gate — see
+[Build without launching Xcode](#build-without-launching-xcode) above.
 
-```sh
-xcodebuild -project LChat.xcodeproj -scheme LChat \
-  -destination 'platform=macOS,variant=Mac Catalyst' build
-```
-
-One UX difference to be aware of: the composer sends via the send button (there's
-no Enter-to-send shortcut yet on Mac); Return inserts a newline.
+Composer keys on the Mac: **Return sends** (matching the web app on desktop) and
+**Shift+Return inserts a newline**. The field keeps focus after each send, so you
+can fire off several messages without clicking back in.
 
 ### Testing against a local server
 
