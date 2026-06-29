@@ -244,8 +244,10 @@ function renderInvites(invites) {
 function showQRModal(inv) {
   const link = linkFor(inv.token);
 
+  // Full-screen, opaque takeover — hides the rest of the admin console so only
+  // the QR is on screen (easier to scan, nothing sensitive shown behind it).
   const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop";
+  backdrop.className = "qr-screen";
   const card = document.createElement("div");
   card.className = "card qr-modal";
 

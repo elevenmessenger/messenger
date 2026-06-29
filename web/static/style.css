@@ -561,11 +561,20 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   overflow: auto;
 }
 
-/* invite QR (admin) */
+/* invite QR (admin) — full-screen opaque takeover so nothing else is on screen */
+.qr-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--bg);
+  overflow: auto;
+}
 .qr-modal {
   margin: 8vh auto;
   max-width: 360px;
   text-align: center;
+  border: none;
+  box-shadow: none;
 }
 .qr-modal h2 { margin: 0 0 6px; font-size: 20px; }
 .qr-wrap {
