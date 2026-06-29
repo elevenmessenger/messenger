@@ -1,0 +1,6 @@
+# The Xcode project is generated from project.yml by xcodegen.
+LChat.xcodeproj/
+build/
+DerivedData/
+*.xcuserstate
+.DS_Store

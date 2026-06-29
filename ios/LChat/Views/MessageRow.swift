@@ -1,0 +1,282 @@
+import SwiftUI
+
+struct MessageRow: View {
+    let msg: ChatMessage
+    @ObservedObject var store: ChatStore
+    let replyCount: Int
+    let flashing: Bool
+    let onReply: (ChatMessage) -> Void
+    let onTapQuote: (Int64) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if msg.mine { Spacer(minLength: 44) }
+            VStack(alignment: msg.mine ? .trailing : .leading, spacing: 3) {
+                if !msg.mine {
+                    Text(msg.payload.name)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, 10)
+                }
+                if let rt = msg.payload.replyTo {
+                    quote(rt)
+                }
+                if let text = msg.payload.text, !text.isEmpty {
+                    bubble(text)
+                }
+                if let atts = msg.payload.attachments {
+                    ForEach(atts, id: \.id) { att in attachment(att) }
+                }
+                if !msg.reactions.isEmpty {
+                    reactionChips
+                }
+                if replyCount > 0 {
+                    Text(replyCount == 1 ? "1 Reply" : "\(replyCount) Replies")
+                        .font(.caption2.weight(.medium)).foregroundStyle(.tint)
+                }
+                Text(timeString)
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .contextMenu { reactionMenu }
+            if !msg.mine { Spacer(minLength: 44) }
+        }
+        .padding(flashing ? 6 : 0)
+        .background(flashing ? Color.yellow.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 12))
+        .animation(.easeOut(duration: 0.3), value: flashing)
+    }
+
+    // MARK: Bubble
+
+    private func bubble(_ text: String) -> some View {
+        Text(linkified(text, mine: msg.mine))
+            .tint(msg.mine ? .white : .accentColor)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(msg.mine ? Color.accentColor : Color(.secondarySystemBackground))
+            .foregroundStyle(msg.mine ? Color.white : Color.primary)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .frame(maxWidth: 300, alignment: msg.mine ? .trailing : .leading)
+    }
+
+    // MARK: Reply quote
+
+    private func quote(_ rt: ReplyTo) -> some View {
+        Button { onTapQuote(rt.id) } label: {
+            HStack(spacing: 6) {
+                Rectangle().fill(.tint).frame(width: 3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(rt.name ?? "").font(.caption2.weight(.semibold)).foregroundStyle(.tint)
+                    Text(rt.snippet ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .padding(6)
+            .frame(maxWidth: 260, alignment: .leading)
+            .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Attachment
+
+    @ViewBuilder
+    private func attachment(_ att: Attachment) -> some View {
+        if att.isImage {
+            AttachmentImageView(store: store, att: att)
+        } else {
+            FileChip(store: store, att: att)
+        }
+    }
+
+    // MARK: Reactions
+
+    private var reactionChips: some View {
+        HStack(spacing: 4) {
+            ForEach(msg.reactions.filter { $0.count > 0 }, id: \.emoji) { r in
+                Button { store.toggleReaction(msg.id, r.emoji) } label: {
+                    Text("\(r.emoji) \(r.count)")
+                        .font(.caption)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(
+                            (r.mine == true ? Color.accentColor.opacity(0.2) : Color(.secondarySystemBackground)),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(r.mine == true ? Color.accentColor : .clear, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var reactionMenu: some View {
+        ForEach(kReactions, id: \.self) { emoji in
+            Button {
+                store.toggleReaction(msg.id, emoji)
+            } label: {
+                Text(store.isMine(msg.id, emoji) ? "\(emoji)  ✓" : emoji)
+            }
+        }
+        Divider()
+        Button { onReply(msg) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+    }
+
+    private var timeString: String {
+        Self.timeFormatter.string(from: msg.date)
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm a"
+        return f
+    }()
+}
+
+// MARK: - Inline image with a tap-to-zoom lightbox
+
+struct AttachmentImageView: View {
+    @ObservedObject var store: ChatStore
+    let att: Attachment
+    @State private var image: UIImage?
+    @State private var showFull = false
+
+    private var aspect: CGFloat? {
+        if let w = att.w, let h = att.h, w > 0, h > 0 { return CGFloat(w) / CGFloat(h) }
+        return nil
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable().scaledToFit()
+                    .frame(maxWidth: 240, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .onTapGesture { showFull = true }
+            } else {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color(.secondarySystemBackground))
+                    .frame(width: 200, height: aspect.map { 200 / $0 } ?? 150)
+                    .overlay(ProgressView())
+            }
+        }
+        .task { image = await store.loadImage(att) }
+        .fullScreenCover(isPresented: $showFull) {
+            if let image { Lightbox(image: image) { showFull = false } }
+        }
+    }
+}
+
+struct Lightbox: View {
+    let image: UIImage
+    let onClose: () -> Void
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            Image(uiImage: image).resizable().scaledToFit().ignoresSafeArea()
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title).foregroundStyle(.white)
+                    .padding()
+            }
+        }
+        .onTapGesture(perform: onClose)
+    }
+}
+
+// MARK: - Non-image attachment: a chip that shares the decrypted file
+
+struct FileChip: View {
+    @ObservedObject var store: ChatStore
+    let att: Attachment
+    @State private var shareURL: ShareURL?
+    @State private var loading = false
+
+    var body: some View {
+        Button {
+            Task { await prepareShare() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "paperclip")
+                Text(label).lineLimit(1)
+                if loading { ProgressView().scaleEffect(0.7) }
+            }
+            .font(.callout)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(.secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .sheet(item: $shareURL) { item in ShareSheet(items: [item.url]) }
+    }
+
+    private var label: String {
+        var s = att.name ?? "file"
+        if let size = att.size { s += " · " + formatBytes(size) }
+        return s
+    }
+
+    private func prepareShare() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        guard let data = await store.decryptedBytes(att) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(att.name ?? "file")
+        do {
+            try data.write(to: url, options: .atomic)
+            shareURL = ShareURL(url: url)
+        } catch {}
+    }
+}
+
+struct ShareURL: Identifiable { let id = UUID(); let url: URL }
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Helpers
+
+// Human-readable file size, mirroring formatBytes in format.js.
+func formatBytes(_ n: Int) -> String {
+    if n < 1024 { return "\(n) B" }
+    let units = ["KB", "MB", "GB"]
+    var v = Double(n) / 1024, i = 0
+    while v >= 1024, i < units.count - 1 { v /= 1024; i += 1 }
+    return (v < 10 ? String(format: "%.1f", v) : String(Int(v.rounded()))) + " " + units[i]
+}
+
+// Turn http(s)/www URLs into tappable links — same matching rules as
+// tokenizeText in format.js, building an AttributedString so message text can't
+// inject anything.
+func linkified(_ text: String, mine: Bool) -> AttributedString {
+    let pattern = "(https?://[^\\s<]+|www\\.[^\\s<]+)"
+    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        return AttributedString(text)
+    }
+    let trailing = Set(".,!?;:'\")]}")
+    let ns = text as NSString
+    var result = AttributedString("")
+    var last = 0
+    for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+        let r = m.range
+        if r.location > last {
+            result += AttributedString(ns.substring(with: NSRange(location: last, length: r.location - last)))
+        }
+        var url = ns.substring(with: r)
+        var trail = ""
+        while let c = url.last, trailing.contains(c) { trail = String(c) + trail; url.removeLast() }
+        var seg = AttributedString(url)
+        let href = url.lowercased().hasPrefix("http") ? url : "https://" + url
+        if let u = URL(string: href) {
+            seg.link = u
+            seg.underlineStyle = .single
+            if mine { seg.foregroundColor = .white }
+        }
+        result += seg
+        if !trail.isEmpty { result += AttributedString(trail) }
+        last = r.location + r.length
+    }
+    if last < ns.length { result += AttributedString(ns.substring(from: last)) }
+    return result
+}

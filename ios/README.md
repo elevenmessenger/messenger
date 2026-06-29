@@ -1,0 +1,80 @@
+# lchat — iOS & macOS client
+
+A native SwiftUI client for [lchat](../README.md), running on **iPhone/iPad** and
+on **macOS via Mac Catalyst** (same target, same code). Same end-to-end
+encryption contract as the web app: the AES-GCM group key lives only in the
+invite link's `#fragment`, stays on-device (Keychain), and the server only ever
+sees opaque ciphertext and blob ids.
+
+## What it does
+
+- **Join** by pasting an invite link (`https://host/join/<token>#k=…`). The host
+  is taken from the link — nothing is hardcoded.
+- **Read** history + live messages (text, inline images, reply quotes) over the
+  `/ws` WebSocket, with auto-reconnect and gap-fill.
+- **Send** text and **photos** (downscaled + re-encoded on-device, which also
+  strips EXIF/GPS — there is no server-side image proxy).
+- **React** (long-press a message → pick from the same six-emoji set the server
+  allows) and **reply** (quoted, iMessage-style; the thread link rides inside the
+  encrypted payload).
+
+Out of scope for this first cut: push notifications (needs APNs + a paid Apple
+developer account + server work) and link-preview cards.
+
+## Build & run
+
+Requires Xcode 16+ and [`xcodegen`](https://github.com/yonsm/XcodeGen)
+(`brew install xcodegen`). The `.xcodeproj` is generated, not committed.
+
+```sh
+cd ios
+xcodegen generate        # writes LChat.xcodeproj from project.yml
+open LChat.xcodeproj      # then pick a destination and Run
+```
+
+Pick the destination in Xcode's run-destination menu:
+
+- **iPhone/iPad** — a Simulator or a connected device.
+- **Mac** — choose "My Mac (Mac Catalyst)".
+
+To run on a physical iOS device or on the Mac, set your signing team in Xcode
+(Signing & Capabilities) — the bundle id is `com.lchat.client`.
+
+### macOS (Mac Catalyst) notes
+
+The Mac app is the same target with `SUPPORTS_MACCATALYST = YES`. Because
+Catalyst apps are sandboxed, `LChat/LChat.entitlements` grants
+`com.apple.security.network.client` — **without it the Mac app cannot connect to
+the server at all** (REST or WebSocket). The Keychain, photo picker, and share
+sheet all work under the sandbox as-is.
+
+Headless build check for the Mac variant (doesn't need the iOS Simulator):
+
+```sh
+xcodebuild -project LChat.xcodeproj -scheme LChat \
+  -destination 'platform=macOS,variant=Mac Catalyst' build
+```
+
+One UX difference to be aware of: the composer sends via the send button (there's
+no Enter-to-send shortcut yet on Mac); Return inserts a newline.
+
+### Testing against a local server
+
+`NSAllowsLocalNetworking` is enabled so you can point the app at a `go run .`
+instance over plain HTTP on the LAN/loopback. In production, instances are HTTPS
+and no ATS exception is needed. Mint an invite from the admin console, then paste
+that `…/join/…#k=…` link into the app's join screen.
+
+## How it maps to the server
+
+| iOS file | Responsibility | Web counterpart |
+|---|---|---|
+| `Crypto.swift` | AES-GCM via CryptoKit; `iv(12)‖ct‖tag` base64url | `crypto.js` |
+| `LChatAPI.swift` | REST: invite, messages, upload, blob, group | `fetch` calls in `chat.js` |
+| `ChatSocket.swift` | `/ws` send/receive, ping keepalive, reconnect | WebSocket block in `chat.js` |
+| `ChatStore.swift` | decrypt, dedupe, reactions, reply counts | render/state in `chat.js` |
+| `Models.swift` | payload shape + `replySnippet` + reaction set | `format.js`, `hub.go` |
+
+The wire format is byte-identical to the web client in both directions
+(CryptoKit's `SealedBox.combined` is exactly `iv‖ciphertext‖tag`), so iOS and
+browser participants interoperate in the same chat.
