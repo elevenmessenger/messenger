@@ -511,8 +511,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   resize: none;
   max-height: 140px;
-  /* 8+8 padding + 22 line + 2 border = 40px at rest, matching .attach-btn */
-  padding: 8px 46px 8px 14px; /* right room for the inline send button */
+  /* 7+9 padding + 22 line + 2 border = 40px at rest, matching .attach-btn. The
+     1px-heavier bottom optically centers the text (a baseline sits low in its
+     line box); right padding leaves room for the inline send button. */
+  padding: 7px 46px 9px 14px;
   line-height: 22px;
   min-height: 40px;
   border-radius: 20px;
