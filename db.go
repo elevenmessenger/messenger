@@ -97,6 +97,25 @@ CREATE TABLE IF NOT EXISTS blobs (
   size       INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+  id         TEXT PRIMARY KEY,
+  label      TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS key_invites (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  wrapped    TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  used_at    INTEGER
+);
+CREATE TABLE IF NOT EXISTS device_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  label      TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS link_previews (
   url         TEXT PRIMARY KEY,
   title       TEXT NOT NULL DEFAULT '',
@@ -314,6 +333,121 @@ func (db *DB) claimInvite(token string) error {
 func (db *DB) revokeInvite(token string) error {
 	_, err := db.sql.Exec("UPDATE invites SET revoked = 1 WHERE token = ?", token)
 	return err
+}
+
+// ---- users, key-invites, device tokens (invite redesign) ----------------
+//
+// The server stores a client-WRAPPED group key per invite, keyed by an id the
+// client derives from a secret it never sends (see docs/invite-redesign.md). The
+// server can't unwrap. Claiming an invite mints a device token for ongoing auth.
+
+type User struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (db *DB) createUser(label string) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec("INSERT INTO users(id, label, created_at) VALUES(?, ?, ?)", id, label, time.Now().Unix())
+	return id, err
+}
+
+func (db *DB) listUsers() ([]User, error) {
+	rows, err := db.sql.Query("SELECT id, label, created_at FROM users ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) userExists(id string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM users WHERE id = ?", id).Scan(&x) == nil
+}
+
+// createKeyInvite stores a client-wrapped key under a client-derived id.
+func (db *DB) createKeyInvite(id, userID, wrapped string, expiresAt int64) error {
+	var exp any
+	if expiresAt > 0 {
+		exp = expiresAt
+	}
+	_, err := db.sql.Exec(
+		"INSERT INTO key_invites(id, user_id, wrapped, created_at, expires_at) VALUES(?, ?, ?, ?, ?)",
+		id, userID, wrapped, time.Now().Unix(), exp,
+	)
+	return err
+}
+
+type KeyInvite struct {
+	ID      string
+	UserID  string
+	Wrapped string
+	Used    bool
+	Expired bool
+}
+
+func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
+	var ki KeyInvite
+	var used, exp sql.NullInt64
+	err := db.sql.QueryRow(
+		"SELECT id, user_id, wrapped, used_at, expires_at FROM key_invites WHERE id = ?", id,
+	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &used, &exp)
+	if err == sql.ErrNoRows {
+		return KeyInvite{}, false, nil
+	}
+	if err != nil {
+		return KeyInvite{}, false, err
+	}
+	ki.Used = used.Valid
+	ki.Expired = exp.Valid && time.Now().Unix() > exp.Int64
+	return ki, true, nil
+}
+
+// claimKeyInvite marks an unused, unexpired invite as used (single-use) and mints
+// a device token for its user. Returns the plaintext token (shown once). ok=false
+// (no error) if the invite is unknown, used, expired, or lost a claim race.
+func (db *DB) claimKeyInvite(id, deviceLabel string) (string, bool, error) {
+	ki, found, err := db.getKeyInvite(id)
+	if err != nil || !found || ki.Used || ki.Expired {
+		return "", false, err
+	}
+	res, err := db.sql.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), id)
+	if err != nil {
+		return "", false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", false, nil // already claimed
+	}
+	tok, err := randToken()
+	if err != nil {
+		return "", false, err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO device_tokens(token_hash, user_id, label, created_at) VALUES(?, ?, ?, ?)",
+		hashToken(tok), ki.UserID, deviceLabel, time.Now().Unix(),
+	)
+	if err != nil {
+		return "", false, err
+	}
+	return tok, true, nil
+}
+
+func (db *DB) deviceTokenValid(token string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&x) == nil
 }
 
 // ---- messages -----------------------------------------------------------

@@ -143,6 +143,69 @@ func TestMessagesIncludeReactions(t *testing.T) {
 	}
 }
 
+func TestKeyInviteFlow(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// Admin mints a key-invite. The browser would derive `id` and wrap the key;
+	// here we just store opaque strings (the server never interprets them).
+	resp := adminPost(t, ts.URL+"/api/admin/key-invites",
+		`{"label":"Paul","id":"derived-id-abc","wrapped":"wrapped-blob"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create key-invite: %d", resp.StatusCode)
+	}
+	// Without admin auth it's rejected.
+	r, _ := http.Post(ts.URL+"/api/admin/key-invites", "application/json",
+		strings.NewReader(`{"label":"x","id":"y","wrapped":"z"}`))
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("create without admin: want 401, got %d", r.StatusCode)
+	}
+
+	// Anyone with the id can fetch the (encrypted) wrapped blob.
+	r, _ = http.Get(ts.URL + "/api/key-invite/derived-id-abc")
+	var got struct {
+		Ok      bool   `json:"ok"`
+		Wrapped string `json:"wrapped"`
+	}
+	json.NewDecoder(r.Body).Decode(&got)
+	if !got.Ok || got.Wrapped != "wrapped-blob" {
+		t.Fatalf("get key-invite: %+v", got)
+	}
+
+	// A random device token is not yet valid.
+	r, _ = http.Get(ts.URL + "/api/messages?token=randomdevice")
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("unclaimed device: want 403, got %d", r.StatusCode)
+	}
+
+	// Claiming mints a device token...
+	r, _ = http.Post(ts.URL+"/api/key-invite/derived-id-abc/claim", "application/json",
+		strings.NewReader(`{"label":"laptop"}`))
+	var claim struct {
+		Ok    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	json.NewDecoder(r.Body).Decode(&claim)
+	if !claim.Ok || claim.Token == "" {
+		t.Fatalf("claim: %+v", claim)
+	}
+	// ...which then authorises the chat API.
+	r, _ = http.Get(ts.URL + "/api/messages?token=" + claim.Token)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("device-token messages: %d", r.StatusCode)
+	}
+
+	// Single-use: a second claim fails and the wrapped blob is no longer served.
+	r, _ = http.Post(ts.URL+"/api/key-invite/derived-id-abc/claim", "application/json", strings.NewReader(`{}`))
+	if r.StatusCode == http.StatusOK {
+		t.Fatal("second claim should fail")
+	}
+	r, _ = http.Get(ts.URL + "/api/key-invite/derived-id-abc")
+	json.NewDecoder(r.Body).Decode(&got)
+	if got.Ok {
+		t.Fatal("used invite should report ok:false")
+	}
+}
+
 func TestActiveTokenTracking(t *testing.T) {
 	_, srv := newTestServer(t)
 

@@ -111,8 +111,7 @@ var allowedReactions = map[string]bool{
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
-	exists, revoked, err := s.db.inviteStatus(token)
-	if err != nil || !exists || revoked {
+	if !s.tokenOK(token) {
 		http.Error(w, "invalid invite", http.StatusForbidden)
 		return
 	}
@@ -162,8 +161,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" {
 			continue
 		}
-		// Re-check revocation so a revoked client can't keep posting or reacting.
-		if _, rev, err := s.db.inviteStatus(token); err != nil || rev {
+		// Re-check the credential so a revoked invite / removed device can't keep
+		// posting or reacting.
+		if !s.tokenOK(token) {
 			return
 		}
 
