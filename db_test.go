@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func newTestDB(t *testing.T) *DB {
 	t.Helper()
@@ -59,11 +62,11 @@ func TestAdminToken(t *testing.T) {
 
 func TestMessages(t *testing.T) {
 	db := newTestDB(t)
-	m1, err := db.insertMessage("blob1")
+	m1, err := db.insertMessage("blob1", "author-a")
 	if err != nil || m1.ID == 0 {
 		t.Fatalf("insertMessage: %v id=%d", err, m1.ID)
 	}
-	db.insertMessage("blob2")
+	db.insertMessage("blob2", "author-a")
 
 	all, err := db.messagesAfter(0, 100)
 	if err != nil || len(all) != 2 {
@@ -72,6 +75,41 @@ func TestMessages(t *testing.T) {
 	after, _ := db.messagesAfter(m1.ID, 100)
 	if len(after) != 1 || after[0].Blob != "blob2" {
 		t.Fatalf("messagesAfter(id): %+v", after)
+	}
+}
+
+func TestEditMessage(t *testing.T) {
+	db := newTestDB(t)
+	m, err := db.insertMessage("orig", "author-a")
+	if err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+
+	// Wrong author can't edit, even within the window.
+	if _, ok, err := db.editMessage(m.ID, "hacked", "author-b", time.Hour); err != nil || ok {
+		t.Fatalf("edit by wrong author should fail: ok=%v err=%v", ok, err)
+	}
+
+	// Right author within the window succeeds and stamps edited_at.
+	edited, ok, err := db.editMessage(m.ID, "fixed", "author-a", time.Hour)
+	if err != nil || !ok || edited.Blob != "fixed" || edited.EditedAt == 0 {
+		t.Fatalf("edit by author should succeed: ok=%v err=%v m=%+v", ok, err, edited)
+	}
+	got, _ := db.messagesAfter(0, 100)
+	if len(got) != 1 || got[0].Blob != "fixed" || got[0].EditedAt == 0 {
+		t.Fatalf("edit not persisted: %+v", got)
+	}
+
+	// Past the window the author is still refused. Backdate created_at so the
+	// real window logic is exercised (a fresh insert is always "now").
+	old, _ := db.insertMessage("old", "author-a")
+	if _, err := db.sql.Exec(
+		"UPDATE messages SET created_at = ? WHERE id = ?", time.Now().Add(-time.Hour).Unix(), old.ID,
+	); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+	if _, ok, err := db.editMessage(old.ID, "toolate", "author-a", 15*time.Minute); err != nil || ok {
+		t.Fatalf("edit past window should fail: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -103,7 +141,7 @@ func TestPushSubscriptions(t *testing.T) {
 
 func TestReactions(t *testing.T) {
 	db := newTestDB(t)
-	m, _ := db.insertMessage("blob")
+	m, _ := db.insertMessage("blob", "author-a")
 
 	// Two people add 👍; one adds ❤️.
 	db.addReaction(m.ID, "tokA", "👍")

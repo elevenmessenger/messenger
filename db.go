@@ -105,7 +105,22 @@ CREATE TABLE IF NOT EXISTS link_previews (
   ok          INTEGER NOT NULL DEFAULT 0,
   fetched_at  INTEGER NOT NULL
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	// Additive column migrations (older DBs created `messages` without these).
+	// author_hash is hashToken(senderToken) — lets the server enforce that only
+	// the original author may edit, without ever seeing the (encrypted) author
+	// name. edited_at is set when a message is edited in place.
+	for _, c := range []string{
+		"ALTER TABLE messages ADD COLUMN author_hash TEXT",
+		"ALTER TABLE messages ADD COLUMN edited_at INTEGER",
+	} {
+		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- link previews (cache) ----------------------------------------------
@@ -307,12 +322,15 @@ type Message struct {
 	ID        int64          `json:"id"`
 	CreatedAt int64          `json:"created_at"`
 	Blob      string         `json:"blob"`
+	EditedAt  int64          `json:"edited_at,omitempty"`
 	Reactions []ReactionView `json:"reactions,omitempty"`
 }
 
-func (db *DB) insertMessage(blob string) (Message, error) {
+func (db *DB) insertMessage(blob, authorHash string) (Message, error) {
 	now := time.Now().Unix()
-	res, err := db.sql.Exec("INSERT INTO messages(created_at, blob) VALUES(?, ?)", now, blob)
+	res, err := db.sql.Exec(
+		"INSERT INTO messages(created_at, blob, author_hash) VALUES(?, ?, ?)", now, blob, authorHash,
+	)
 	if err != nil {
 		return Message{}, err
 	}
@@ -323,6 +341,31 @@ func (db *DB) insertMessage(blob string) (Message, error) {
 	return Message{ID: id, CreatedAt: now, Blob: blob}, nil
 }
 
+// editMessage replaces a message's ciphertext in place, but only if authorHash
+// matches the original sender and the message is still within the edit window.
+// Both checks live in the WHERE clause so they're enforced atomically by the DB,
+// never by client-supplied claims. Returns ok=false (no error) when the edit is
+// not permitted — wrong author, too old, or unknown id.
+func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duration) (Message, bool, error) {
+	now := time.Now()
+	cutoff := now.Add(-window).Unix()
+	res, err := db.sql.Exec(
+		"UPDATE messages SET blob = ?, edited_at = ? WHERE id = ? AND author_hash = ? AND created_at >= ?",
+		blob, now.Unix(), id, authorHash, cutoff,
+	)
+	if err != nil {
+		return Message{}, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Message{}, false, err
+	}
+	if n == 0 {
+		return Message{}, false, nil
+	}
+	return Message{ID: id, Blob: blob, EditedAt: now.Unix()}, true, nil
+}
+
 // messagesAfter returns messages with id > after (ascending). When after is 0,
 // it returns the most recent `limit` messages instead of the entire history.
 func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
@@ -330,12 +373,12 @@ func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
 	var err error
 	if after == 0 {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob FROM (SELECT id, created_at, blob FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
 			limit,
 		)
 	} else {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
 			after, limit,
 		)
 	}
@@ -346,7 +389,7 @@ func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob); err != nil {
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Blob, &m.EditedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
