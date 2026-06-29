@@ -144,7 +144,9 @@ echo "build #42 passed" | tools/lchat-post.mjs --link "$LCHAT_LINK" --name CI
 ```
 
 Config can come from flags or `LCHAT_*` env vars (`LCHAT_LINK`, or the split
-`LCHAT_HOST` / `LCHAT_TOKEN` / `LCHAT_KEY`; `LCHAT_NAME` for the screen name).
+`LCHAT_HOST` / `LCHAT_TOKEN` / `LCHAT_KEY`; `LCHAT_NAME` for the screen name;
+`--type` / `LCHAT_TYPE` for the payload kind, default `chat` — a client only
+renders kinds it accepts, see `web/static/message.js`).
 The helper reuses `web/static/crypto.js`, so its blobs are byte-for-byte what the
 browser produces and render as ordinary chat messages.
 

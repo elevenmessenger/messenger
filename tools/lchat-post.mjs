@@ -20,6 +20,8 @@
 //   --token / LCHAT_TOKEN   invite token  (split form)
 //   --key   / LCHAT_KEY     base64url AES key (split form)
 //   --name  / LCHAT_NAME    screen name shown in chat (default: "bot")
+//   --type  / LCHAT_TYPE    payload kind (default: "chat"); a client only
+//                           renders kinds it accepts — see web/static/message.js
 //
 // Text comes from the positional args, or from stdin if none are given.
 
@@ -31,7 +33,7 @@ function parseArgs(argv) {
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--link" || a === "--host" || a === "--token" || a === "--key" || a === "--name") {
+    if (a === "--link" || a === "--host" || a === "--token" || a === "--key" || a === "--name" || a === "--type") {
       opts[a.slice(2)] = argv[++i];
     } else if (a === "-h" || a === "--help") {
       opts.help = true;
@@ -62,7 +64,7 @@ async function main() {
   if (opts.help) {
     process.stdout.write(
       "lchat-post — post an encrypted message to an lchat instance\n" +
-      "  lchat-post --link <secret-link> [--name NAME] [text]\n" +
+      "  lchat-post --link <secret-link> [--name NAME] [--type KIND] [text]\n" +
       "  echo text | lchat-post --link <secret-link>\n"
     );
     return;
@@ -74,6 +76,7 @@ async function main() {
   const link = opts.link || process.env.LCHAT_LINK;
   if (link) ({ host, token, key } = fromLink(link));
   const name = opts.name || process.env.LCHAT_NAME || "bot";
+  const type = opts.type || process.env.LCHAT_TYPE || MESSAGE_TYPE_CHAT;
 
   if (!host || !token || !key) {
     throw new Error("need a --link, or all of --host/--token/--key (or the LCHAT_* env vars)");
@@ -82,9 +85,11 @@ async function main() {
   const text = (rest.length ? rest.join(" ") : await readStdin()).trim();
   if (!text) throw new Error("nothing to post (empty text)");
 
-  // Identical shape and crypto to the browser composer, so other clients render
-  // it as an ordinary chat message. ts is the local clock in ms.
-  const payload = { type: MESSAGE_TYPE_CHAT, name, text, ts: Date.now() };
+  // Identical shape and crypto to the browser composer. `type` defaults to
+  // "chat" so other clients render it normally; override it to emit a different
+  // payload kind (a client only renders kinds it accepts — see message.js). ts
+  // is the local clock in ms.
+  const payload = { type, name, text, ts: Date.now() };
   const cryptoKey = await importKey(key);
   const blob = await encrypt(cryptoKey, payload);
 
