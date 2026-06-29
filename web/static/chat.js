@@ -1,6 +1,6 @@
 import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
-import { tokenizeText, formatBytes, replySnippet } from "/static/format.js";
+import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount } from "/static/format.js";
 import { MESSAGE_TYPE_CHAT, acceptsMessageType } from "/static/message.js";
 
 const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
@@ -496,9 +496,14 @@ async function start(session) {
   function fillContent(content, payload) {
     content.innerHTML = "";
     if (payload.replyTo) content.appendChild(buildReplyQuote(payload.replyTo));
+    const hasAttachments = Array.isArray(payload.attachments) && payload.attachments.length > 0;
     if (payload.text) {
       const bubble = document.createElement("div");
-      bubble.className = "bubble";
+      // A message that's nothing but a few emoji renders large and bubble-less
+      // (à la Messages). Anything alongside it — an attachment — makes it a
+      // normal captioned message, so it keeps its bubble.
+      const jumbo = !hasAttachments && emojiOnlyCount(payload.text) > 0;
+      bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
       appendText(bubble, payload.text);
       content.appendChild(bubble);
     }
