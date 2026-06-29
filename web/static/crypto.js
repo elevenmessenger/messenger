@@ -77,3 +77,39 @@ export async function decryptBytes(key, bytes) {
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
   return new Uint8Array(pt);
 }
+
+// ---- invite key-wrapping (see docs/invite-redesign.md) ------------------
+// The invite secret T (base64url) derives a server lookup id + an AES wrapping
+// key via HKDF. The server only ever stores the id and the wrapped key — never
+// T — so it can't recover the group key.
+
+// A fresh 128-bit invite secret.
+export function randomSecret() {
+  return bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+async function hkdf(tB64, info) {
+  return crypto.subtle.importKey("raw", b64urlToBytes(tB64), "HKDF", false, ["deriveBits", "deriveKey"]).then((ikm) => ({
+    ikm,
+    params: { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode(info) },
+  }));
+}
+
+// deriveInvite returns { id, wrapKey } from the secret T, domain-separated.
+export async function deriveInvite(tB64) {
+  const idd = await hkdf(tB64, "lchat-invite-id");
+  const idBits = await crypto.subtle.deriveBits(idd.params, idd.ikm, 256);
+  const wkd = await hkdf(tB64, "lchat-invite-wrap");
+  const wrapKey = await crypto.subtle.deriveKey(
+    wkd.params, wkd.ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+  return { id: bytesToB64url(new Uint8Array(idBits)), wrapKey };
+}
+
+// wrap/unwrap the group key (base64url) under a derived wrapping CryptoKey.
+export async function wrapGroupKey(groupKeyB64, wrapKey) {
+  return bytesToB64url(await encryptBytes(wrapKey, b64urlToBytes(groupKeyB64)));
+}
+export async function unwrapGroupKey(wrappedB64, wrapKey) {
+  return bytesToB64url(await decryptBytes(wrapKey, b64urlToBytes(wrappedB64)));
+}
