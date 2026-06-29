@@ -5,43 +5,65 @@ struct MessageRow: View {
     @ObservedObject var store: ChatStore
     let replyCount: Int
     let flashing: Bool
+    let maxBubbleWidth: CGFloat
     let onReply: (ChatMessage) -> Void
     let onTapQuote: (Int64) -> Void
 
+    @State private var hovering = false
+
     var body: some View {
-        HStack(spacing: 0) {
-            if msg.mine { Spacer(minLength: 44) }
-            VStack(alignment: msg.mine ? .trailing : .leading, spacing: 3) {
-                if !msg.mine {
-                    Text(msg.payload.name)
-                        .font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, 10)
-                }
-                if let rt = msg.payload.replyTo {
-                    quote(rt)
-                }
-                if let text = msg.payload.text, !text.isEmpty {
-                    bubble(text)
-                }
-                if let atts = msg.payload.attachments {
-                    ForEach(atts, id: \.id) { att in attachment(att) }
-                }
-                if !msg.reactions.isEmpty {
-                    reactionChips
-                }
-                if replyCount > 0 {
-                    Text(replyCount == 1 ? "1 Reply" : "\(replyCount) Replies")
-                        .font(.caption2.weight(.medium)).foregroundStyle(.tint)
-                }
-                Text(timeString)
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            .contextMenu { reactionMenu }
-            if !msg.mine { Spacer(minLength: 44) }
+        HStack(spacing: 6) {
+            if msg.mine { Spacer(minLength: 28); replyButton }
+            column.contextMenu { reactionMenu }
+            if !msg.mine { replyButton; Spacer(minLength: 28) }
         }
         .padding(flashing ? 6 : 0)
         .background(flashing ? Color.yellow.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 12))
         .animation(.easeOut(duration: 0.3), value: flashing)
+        .onHover { hovering = $0 }
+    }
+
+    private var column: some View {
+        VStack(alignment: msg.mine ? .trailing : .leading, spacing: 3) {
+            if !msg.mine {
+                Text(msg.payload.name)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.leading, 10)
+            }
+            if let rt = msg.payload.replyTo {
+                quote(rt)
+            }
+            if let text = msg.payload.text, !text.isEmpty {
+                bubble(text)
+            }
+            if let atts = msg.payload.attachments {
+                ForEach(atts, id: \.id) { att in attachment(att) }
+            }
+            if !msg.reactions.isEmpty {
+                reactionChips
+            }
+            if replyCount > 0 {
+                Text(replyCount == 1 ? "1 Reply" : "\(replyCount) Replies")
+                    .font(.caption2.weight(.medium)).foregroundStyle(.tint)
+            }
+            Text(timeString)
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    // Hover-revealed reply affordance (pointer devices only — iPhone touch never
+    // fires .onHover, so it falls back to the long-press menu). Mirrors the web.
+    private var replyButton: some View {
+        Button { onReply(msg) } label: {
+            Image(systemName: "arrowshape.turn.up.left.fill")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(6)
+        }
+        .buttonStyle(.plain)
+        .opacity(hovering ? 1 : 0)
+        .disabled(!hovering)
+        .animation(.easeInOut(duration: 0.12), value: hovering)
     }
 
     // MARK: Bubble
@@ -53,7 +75,7 @@ struct MessageRow: View {
             .background(msg.mine ? Color.accentColor : Color(.secondarySystemBackground))
             .foregroundStyle(msg.mine ? Color.white : Color.primary)
             .clipShape(RoundedRectangle(cornerRadius: 18))
-            .frame(maxWidth: 300, alignment: msg.mine ? .trailing : .leading)
+            .frame(maxWidth: maxBubbleWidth, alignment: msg.mine ? .trailing : .leading)
     }
 
     // MARK: Reply quote
@@ -79,7 +101,7 @@ struct MessageRow: View {
     @ViewBuilder
     private func attachment(_ att: Attachment) -> some View {
         if att.isImage {
-            AttachmentImageView(store: store, att: att)
+            AttachmentImageView(store: store, att: att, maxWidth: min(maxBubbleWidth, 320))
         } else {
             FileChip(store: store, att: att)
         }
@@ -134,6 +156,7 @@ struct MessageRow: View {
 struct AttachmentImageView: View {
     @ObservedObject var store: ChatStore
     let att: Attachment
+    var maxWidth: CGFloat = 240
     @State private var image: UIImage?
     @State private var showFull = false
 
@@ -147,13 +170,13 @@ struct AttachmentImageView: View {
             if let image {
                 Image(uiImage: image)
                     .resizable().scaledToFit()
-                    .frame(maxWidth: 240, maxHeight: 320)
+                    .frame(maxWidth: maxWidth, maxHeight: 360)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .onTapGesture { showFull = true }
             } else {
                 RoundedRectangle(cornerRadius: 14)
                     .fill(Color(.secondarySystemBackground))
-                    .frame(width: 200, height: aspect.map { 200 / $0 } ?? 150)
+                    .frame(width: min(maxWidth, 220), height: aspect.map { min(maxWidth, 220) / $0 } ?? 150)
                     .overlay(ProgressView())
             }
         }

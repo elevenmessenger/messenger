@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UserNotifications
 
 // One decrypted, ready-to-render message.
 struct ChatMessage: Identifiable {
@@ -21,6 +22,12 @@ final class ChatStore: ObservableObject {
     @Published private(set) var connected = true
     @Published private(set) var groupName = "lchat"
     @Published private(set) var loadError: String?
+    @Published private(set) var unread = 0
+
+    // Whether the app is frontmost. New messages that land while it isn't count
+    // toward the app-icon badge (works best on Mac, which keeps the socket alive
+    // in the background; iOS suspends it without push).
+    private var appActive = true
 
     private(set) var session: Session
     private let api: LChatAPI
@@ -43,12 +50,26 @@ final class ChatStore: ObservableObject {
     // MARK: Lifecycle
 
     func start() async {
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.badge])
         groupName = await api.groupName()
         await loadHistory()
         let socket = ChatSocket(session: session)
         socket.onEvent = { [weak self] event in self?.handle(event) }
         self.socket = socket
         socket.connect()
+    }
+
+    /// Track foreground state. Becoming active clears the unread badge.
+    func setAppActive(_ active: Bool) {
+        appActive = active
+        if active {
+            unread = 0
+            updateBadge(0)
+        }
+    }
+
+    private func updateBadge(_ n: Int) {
+        UNUserNotificationCenter.current().setBadgeCount(n)
     }
 
     func leave() {
@@ -83,7 +104,7 @@ final class ChatStore: ObservableObject {
         case .disconnected:
             connected = false
         case .message(let m):
-            ingest(m)
+            ingest(m, live: true)
         case .reaction(let id, let reactions):
             applyReactions(id: id, reactions: reactions)
         }
@@ -91,12 +112,12 @@ final class ChatStore: ObservableObject {
 
     private func fillGap() async {
         guard let missed = try? await api.messages(after: lastId) else { return }
-        for m in missed { ingest(m) }
+        for m in missed { ingest(m, live: true) }
     }
 
     // MARK: Ingest
 
-    private func ingest(_ m: ServerMessage) {
+    private func ingest(_ m: ServerMessage, live: Bool = false) {
         guard let key, !seen.contains(m.id) else { return }
         guard let payload = try? key.decryptJSON(MessagePayload.self, blob: m.blob) else { return }
         seen.insert(m.id)
@@ -118,6 +139,12 @@ final class ChatStore: ObservableObject {
             mine: payload.name == session.name
         )
         insertSorted(msg)
+
+        // A message that arrives while we're backgrounded bumps the app-icon badge.
+        if live, !appActive, !msg.mine {
+            unread += 1
+            updateBadge(unread)
+        }
     }
 
     private func insertSorted(_ msg: ChatMessage) {
@@ -190,8 +217,9 @@ final class ChatStore: ObservableObject {
         socket?.sendMessage(blob: blob)
     }
 
-    /// Encrypt + upload an image, returning its attachment metadata.
-    func uploadImage(_ data: Data, fileName: String, fileType: String?) async -> Attachment? {
+    /// Encrypt + upload a file, returning its attachment metadata. Images are
+    /// downscaled/re-encoded first; any other file uploads as-is.
+    func uploadAttachment(_ data: Data, fileName: String, fileType: String?) async -> Attachment? {
         guard let key else { return nil }
         let processed = processImageForUpload(data, fileType: fileType)
         let bytes = processed?.data ?? data
