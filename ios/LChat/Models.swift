@@ -69,6 +69,28 @@ struct MessagePayload: Codable {
     var ts: Double?              // ms since epoch (Date.now() on the web)
     var attachments: [Attachment]?
     var replyTo: ReplyTo?
+    var type: String?            // message kind; see MessageType (nil == legacy chat)
+}
+
+// Message-content typing — mirrors web/static/message.js. The `type` rides
+// inside the encrypted payload (the server only ever sees ciphertext), so it's
+// an end-to-end signal between clients, never server metadata. Everything is a
+// "chat" message today; tagging them now lets future clients add other payload
+// kinds and lets each client decide which kinds it will render.
+enum MessageType {
+    // The type this client stamps on every message it sends.
+    static let chat = "chat"
+
+    // The types this client will render. A nil/absent type is a legacy message
+    // from before payloads were tagged, so it's treated as a chat. Narrowing
+    // this set — or dropping the nil allowance — is how we get "more limited".
+    private static let accepted: Set<String> = [chat]
+
+    // Whether a decrypted payload of the given type should be rendered.
+    static func accepts(_ type: String?) -> Bool {
+        guard let type else { return true }
+        return accepted.contains(type)
+    }
 }
 
 struct Attachment: Codable, Hashable {

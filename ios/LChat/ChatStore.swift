@@ -122,9 +122,13 @@ final class ChatStore: ObservableObject {
 
     private func ingest(_ m: ServerMessage, live: Bool = false) {
         guard let key, !seen.contains(m.id) else { return }
-        guard let payload = try? key.decryptJSON(MessagePayload.self, blob: m.blob) else { return }
         seen.insert(m.id)
         lastId = max(lastId, m.id)
+        // Skip messages we can't decrypt or whose kind this client doesn't
+        // render (a nil type is a legacy chat). They stay in `seen`/lastId so
+        // gap fill won't re-fetch them — chat.js advances both before decrypt.
+        guard let payload = try? key.decryptJSON(MessagePayload.self, blob: m.blob),
+              MessageType.accepts(payload.type) else { return }
 
         var mine = Set<String>()
         if let rs = m.reactions {
@@ -212,6 +216,7 @@ final class ChatStore: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || attachment != nil else { return }
         var payload = MessagePayload(name: session.name)
+        payload.type = MessageType.chat
         payload.text = trimmed
         payload.ts = (Date().timeIntervalSince1970 * 1000).rounded()
         if let attachment { payload.attachments = [attachment] }

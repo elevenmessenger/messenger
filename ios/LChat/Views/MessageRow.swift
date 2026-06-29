@@ -13,9 +13,9 @@ struct MessageRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if msg.mine { Spacer(minLength: 28); replyButton }
+            if msg.mine { Spacer(minLength: 28) }
             column.contextMenu { reactionMenu }
-            if !msg.mine { replyButton; Spacer(minLength: 28) }
+            if !msg.mine { Spacer(minLength: 28) }
         }
         .padding(flashing ? 6 : 0)
         .background(flashing ? Color.yellow.opacity(0.3) : .clear, in: RoundedRectangle(cornerRadius: 12))
@@ -35,15 +35,22 @@ struct MessageRow: View {
             }
             if let text = msg.payload.text, !text.isEmpty {
                 if let size = jumboEmojiSize(text) {
-                    Text(text)
-                        .font(.system(size: size))
-                        .padding(.horizontal, 4).padding(.vertical, 2)
+                    withReplyButton(
+                        Text(text)
+                            .font(.system(size: size))
+                            .padding(.horizontal, 4).padding(.vertical, 2)
+                    )
                 } else {
                     bubble(text)
                 }
             }
             if let atts = msg.payload.attachments {
-                ForEach(atts, id: \.id) { att in attachment(att) }
+                let stack = VStack(alignment: msg.mine ? .trailing : .leading, spacing: 3) {
+                    ForEach(atts, id: \.id) { att in attachment(att) }
+                }
+                // Only the text bubble carries the button when both are present,
+                // so attachment-only messages keep their hover reply affordance.
+                if hasText { stack } else { withReplyButton(stack) }
             }
             if !msg.reactions.isEmpty {
                 reactionChips
@@ -72,6 +79,26 @@ struct MessageRow: View {
         .animation(.easeInOut(duration: 0.12), value: hovering)
     }
 
+    // Pin the reply button just outside `content`, on the side away from the
+    // bubble (left of my own right-aligned bubbles, right of incoming ones). The
+    // overridden alignment guide butts the button's near edge against the pill's
+    // far edge plus a small gap, so it tracks the *visible* content width rather
+    // than the greedy max-width frame the bubble lives in.
+    private func withReplyButton<Content: View>(_ content: Content) -> some View {
+        let onLeading = msg.mine
+        return content.overlay(alignment: onLeading ? .leading : .trailing) {
+            replyButton
+                .alignmentGuide(onLeading ? .leading : .trailing) { d in
+                    onLeading ? d[.trailing] + 4 : d[.leading] - 4
+                }
+        }
+    }
+
+    private var hasText: Bool {
+        if let t = msg.payload.text { return !t.isEmpty }
+        return false
+    }
+
     // MARK: Bubble
 
     // A message that's nothing but a handful of emoji reads better "jumbo" and
@@ -89,13 +116,17 @@ struct MessageRow: View {
     }
 
     private func bubble(_ text: String) -> some View {
-        Text(linkified(text, mine: msg.mine))
-            .tint(msg.mine ? .white : .accentColor)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(msg.mine ? Color.accentColor : Color(.secondarySystemBackground))
-            .foregroundStyle(msg.mine ? Color.white : Color.primary)
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .frame(maxWidth: maxBubbleWidth, alignment: msg.mine ? .trailing : .leading)
+        withReplyButton(
+            Text(linkified(text, mine: msg.mine))
+                .tint(msg.mine ? .white : .accentColor)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(msg.mine ? Color.accentColor : Color(.secondarySystemBackground))
+                .foregroundStyle(msg.mine ? Color.white : Color.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+        )
+        // Cap wrap width *after* the overlay so the button hugs the pill, not
+        // this greedy max-width frame.
+        .frame(maxWidth: maxBubbleWidth, alignment: msg.mine ? .trailing : .leading)
     }
 
     // MARK: Reply quote
