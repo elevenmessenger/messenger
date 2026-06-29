@@ -1,4 +1,10 @@
-import { generateKey, importKey } from "/static/crypto.js";
+import {
+  generateKey,
+  importKey,
+  randomSecret,
+  deriveInvite,
+  wrapGroupKey,
+} from "/static/crypto.js";
 import { qrCanvas } from "/static/qrcode.js";
 
 const ADMIN_KEY = "lchat_admin_token";
@@ -21,16 +27,23 @@ init();
 async function init() {
   if (!adminToken) return show(locked);
 
-  // Verify the token by listing invites (also tells us whether the chat already exists).
-  const res = await api("GET", "/api/admin/invites");
+  // Verify the token, and learn whether the chat already has members (legacy
+  // invites or new-model users) so we don't mint a fresh, conflicting key.
+  const res = await api("GET", "/api/admin/users");
   if (!res.ok) {
     localStorage.removeItem(ADMIN_KEY);
     return show(locked);
   }
-  const invites = (await res.json()).invites || [];
+  const users = (await res.json()).users || [];
+  let legacyCount = 0;
+  try {
+    const inv = await api("GET", "/api/admin/invites");
+    if (inv.ok) legacyCount = ((await inv.json()).invites || []).length;
+  } catch {}
+  const chatExists = users.length > 0 || legacyCount > 0;
 
   // Resolve the chat key before showing anything that depends on it.
-  if (!(await resolveGroupKey(invites))) return; // key-required screen shown; await paste
+  if (!(await resolveGroupKey(chatExists))) return; // key-required screen shown; await paste
 
   hide(locked);
   hide(keyRequired);
@@ -42,13 +55,13 @@ async function init() {
   wireTestPush();
   wireCreate();
   refreshKeyUI();
-  renderInvites(invites);
+  renderUsers(users);
 }
 
 // ---- group key ----------------------------------------------------------
 
 // Decide which key this browser should use, robustly avoiding accidental splits.
-async function resolveGroupKey(invites) {
+async function resolveGroupKey(chatExists) {
   // 1. A key in the fragment is the canonical "master link" — always adopt it.
   if (fragKey) {
     try {
@@ -61,8 +74,8 @@ async function resolveGroupKey(invites) {
   }
   // 2. A key from a previous visit on this browser.
   if (localStorage.getItem(GROUP_KEY)) return true;
-  // 3. No key anywhere: only mint one for a brand-new chat (nobody invited yet).
-  if (invites.length === 0) {
+  // 3. No key anywhere: only mint one for a brand-new chat (no members yet).
+  if (!chatExists) {
     const { b64 } = await generateKey();
     localStorage.setItem(GROUP_KEY, b64);
     return true;
@@ -157,40 +170,59 @@ function wireTestPush() {
   };
 }
 
-// ---- invites ------------------------------------------------------------
+// ---- invites & people ---------------------------------------------------
 
 function wireCreate() {
   document.getElementById("createForm").onsubmit = async (e) => {
     e.preventDefault();
     const label = document.getElementById("label").value.trim();
-    const res = await api("POST", "/api/admin/invites", { label });
-    if (!res.ok) return toast("Couldn't create invite");
-    const inv = await res.json();
+    const minted = await mintInvite(label, null);
+    if (!minted) return;
     document.getElementById("label").value = "";
-    // Copy the new link straight away, then refresh the list (no blocking dialog).
-    copy(linkFor(inv.token), "Invite link copied");
-    refresh();
+    showInviteModal(minted.link, label || "New invite");
+    loadUsers();
   };
 }
 
-async function refresh() {
-  const res = await api("GET", "/api/admin/invites");
-  if (res.ok) renderInvites((await res.json()).invites || []);
+// Mint a single-use invite: generate the secret T client-side, wrap the group
+// key under it, and store only {id, wrapped} server-side. Pass a userId to
+// re-issue for an existing person (add/recover a device). Returns the link.
+async function mintInvite(label, userId) {
+  const groupKey = localStorage.getItem(GROUP_KEY);
+  if (!groupKey) {
+    toast("No chat key in this browser");
+    return null;
+  }
+  const T = randomSecret();
+  const { id, wrapKey } = await deriveInvite(T);
+  const wrapped = await wrapGroupKey(groupKey, wrapKey);
+  const res = await api("POST", "/api/admin/key-invites", {
+    label,
+    user_id: userId || "",
+    id,
+    wrapped,
+  });
+  if (!res.ok) {
+    toast("Couldn't create invite");
+    return null;
+  }
+  const slug = (label || "join").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "join";
+  return { link: `${location.origin}/join/${encodeURIComponent(slug)}#${T}` };
 }
 
-function linkFor(token) {
-  const key = localStorage.getItem(GROUP_KEY);
-  return `${location.origin}/join/${token}#k=${key}`;
+async function loadUsers() {
+  const res = await api("GET", "/api/admin/users");
+  if (res.ok) renderUsers((await res.json()).users || []);
 }
 
-function renderInvites(invites) {
-  const box = document.getElementById("invites");
+function renderUsers(users) {
+  const box = document.getElementById("people");
   box.innerHTML = "";
-  if (!invites.length) {
-    box.innerHTML = `<p class="sub">No invites yet. Create one above.</p>`;
+  if (!users.length) {
+    box.innerHTML = `<p class="sub">No one yet. Invite someone above.</p>`;
     return;
   }
-  for (const inv of invites) {
+  for (const u of users) {
     const row = document.createElement("div");
     row.className = "invite";
 
@@ -198,41 +230,23 @@ function renderInvites(invites) {
     meta.className = "meta";
     const label = document.createElement("div");
     label.className = "label";
-    label.textContent = inv.label || "(no label)";
+    label.textContent = u.label || "(no name)";
     const status = document.createElement("div");
-    status.className = "status" + (inv.revoked ? " revoked" : "");
-    status.textContent = inv.revoked
-      ? "revoked"
-      : inv.claimed_at
-      ? "joined " + new Date(inv.claimed_at * 1000).toLocaleDateString()
-      : "not used yet";
+    status.className = "status";
+    status.textContent = "joined " + new Date(u.created_at * 1000).toLocaleDateString();
     meta.appendChild(label);
     meta.appendChild(status);
     row.appendChild(meta);
 
-    if (!inv.revoked) {
-      const copyBtn = document.createElement("button");
-      copyBtn.className = "secondary";
-      copyBtn.textContent = "Copy link";
-      copyBtn.onclick = () => copy(linkFor(inv.token), "Invite link copied");
-      row.appendChild(copyBtn);
+    const reissue = document.createElement("button");
+    reissue.className = "secondary";
+    reissue.textContent = "New device link";
+    reissue.onclick = async () => {
+      const minted = await mintInvite(u.label, u.id);
+      if (minted) showInviteModal(minted.link, u.label || "New device");
+    };
+    row.appendChild(reissue);
 
-      const qrBtn = document.createElement("button");
-      qrBtn.className = "secondary";
-      qrBtn.textContent = "QR";
-      qrBtn.onclick = () => showQRModal(inv);
-      row.appendChild(qrBtn);
-
-      const revokeBtn = document.createElement("button");
-      revokeBtn.className = "secondary";
-      revokeBtn.textContent = "Revoke";
-      revokeBtn.onclick = async () => {
-        if (!confirm("Revoke this invite? They'll lose access to the server.")) return;
-        await api("POST", `/api/admin/invites/${inv.token}/revoke`);
-        refresh();
-      };
-      row.appendChild(revokeBtn);
-    }
     box.appendChild(row);
   }
 }
@@ -241,9 +255,7 @@ function renderInvites(invites) {
 // the FULL join link — including the #k= key fragment — so it's rendered here in
 // the browser (never server-side, which would leak the key) and must be treated
 // like the secret link: anyone who scans it can read the whole chat.
-function showQRModal(inv) {
-  const link = linkFor(inv.token);
-
+function showInviteModal(link, title) {
   // Full-screen, opaque takeover — hides the rest of the admin console so only
   // the QR is on screen (easier to scan, nothing sensitive shown behind it).
   const backdrop = document.createElement("div");
@@ -252,7 +264,7 @@ function showQRModal(inv) {
   card.className = "card qr-modal";
 
   const h = document.createElement("h2");
-  h.textContent = inv.label ? `Invite: ${inv.label}` : "Invite QR";
+  h.textContent = title ? `Invite: ${title}` : "Invite";
   card.appendChild(h);
 
   const note = document.createElement("p");
