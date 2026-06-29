@@ -28,6 +28,26 @@ struct Session: Codable, Equatable {
     }
 }
 
+// A saved chat: just the invite URL (which carries host, token and key in its
+// #fragment) plus the screen name — persisted between runs. lastSeenId drives the
+// unread count shown in the chat list.
+struct SavedChat: Codable, Identifiable, Equatable {
+    var url: String
+    var name: String
+    var lastSeenId: Int64 = 0
+
+    var id: String { url }
+
+    /// Parse the stored invite URL into a usable Session (nil if malformed).
+    var session: Session? {
+        guard let p = LChatAPI.parseInvite(url) else { return nil }
+        return Session(baseURL: p.baseURL, token: p.token, keyB64: p.keyB64, name: name)
+    }
+
+    /// The invite token, used to de-duplicate chats.
+    var token: String? { LChatAPI.parseInvite(url)?.token }
+}
+
 // What /api/messages and the "msg" WebSocket frame return. Opaque to the server.
 struct ServerMessage: Codable, Identifiable {
     let id: Int64

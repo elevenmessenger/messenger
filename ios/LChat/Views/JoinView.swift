@@ -1,9 +1,11 @@
 import SwiftUI
 
-// Paste an invite link + pick a screen name. The link carries the secret key in
-// its #fragment; we validate it on-device and never send it anywhere.
-struct JoinView: View {
+// Add a chat: paste an invite link + pick a screen name. The link carries the
+// secret key in its #fragment; we validate it on-device and never send it
+// anywhere. Presented as a sheet from the chat list.
+struct AddChatView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.dismiss) private var dismiss
     @State private var link = ""
     @State private var name = ""
     @State private var error: String?
@@ -38,8 +40,8 @@ struct JoinView: View {
                         Text(error).font(.callout).foregroundStyle(.red)
                     }
 
-                    Button(action: join) {
-                        if busy { ProgressView() } else { Text("Join chat").frame(maxWidth: .infinity) }
+                    Button(action: add) {
+                        if busy { ProgressView() } else { Text("Add chat").frame(maxWidth: .infinity) }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -47,7 +49,13 @@ struct JoinView: View {
                 }
                 .padding()
             }
-            .navigationTitle("lchat")
+            .navigationTitle("Add chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
         }
     }
 
@@ -62,7 +70,7 @@ struct JoinView: View {
         }
     }
 
-    private func join() {
+    private func add() {
         error = nil
         guard let p = LChatAPI.parseInvite(link) else {
             error = "That doesn't look like a valid invite link."
@@ -89,8 +97,9 @@ struct JoinView: View {
                 return
             }
             await LChatAPI.claim(baseURL: p.baseURL, token: p.token)
-            app.join(Session(baseURL: p.baseURL, token: p.token,
-                             keyB64: p.keyB64, name: String(trimmedName.prefix(32))))
+            app.add(url: link.trimmingCharacters(in: .whitespacesAndNewlines),
+                    name: String(trimmedName.prefix(32)))
+            dismiss()
         }
     }
 }

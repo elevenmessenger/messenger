@@ -12,22 +12,65 @@ struct LChatApp: App {
     }
 }
 
-// Owns the persisted session and switches between the join screen and the chat.
+// Owns the persisted list of chats and which one (if any) is open.
 final class AppState: ObservableObject {
-    @Published var session: Session?
+    @Published var chats: [SavedChat]
+    @Published var current: SavedChat?   // nil = showing the chat list
 
     init() {
-        session = SessionStore.load()
+        var saved = ChatsStore.load()
+        // Migrate an old single-session install into the list, once.
+        if saved.isEmpty, let old = SessionStore.load() {
+            let url = "\(old.origin)/join/\(old.token)#k=\(old.keyB64)"
+            saved = [SavedChat(url: url, name: old.name)]
+            ChatsStore.save(saved)
+            SessionStore.clear()
+        }
+        chats = saved
     }
 
-    func join(_ session: Session) {
-        SessionStore.save(session)
-        self.session = session
+    func open(_ chat: SavedChat) { current = chat }
+
+    /// Back to the list. The chat's lastSeenId (so far) clears its unread badge.
+    func close(lastSeenId: Int64) {
+        if let cur = current, let i = chats.firstIndex(where: { $0.id == cur.id }) {
+            chats[i].lastSeenId = max(chats[i].lastSeenId, lastSeenId)
+            ChatsStore.save(chats)
+        }
+        current = nil
     }
 
-    func leave() {
-        // ChatStore.leave() has already cleared the Keychain.
-        session = nil
+    /// Add a chat (or update the screen name if it's already saved) and open it.
+    func add(url: String, name: String) {
+        let chat = SavedChat(url: url, name: name)
+        if let i = chats.firstIndex(where: { $0.token != nil && $0.token == chat.token }) {
+            chats[i].name = name
+            ChatsStore.save(chats)
+            current = chats[i]
+        } else {
+            chats.append(chat)
+            ChatsStore.save(chats)
+            current = chat
+        }
+    }
+
+    func remove(_ chat: SavedChat) {
+        chats.removeAll { $0.id == chat.id }
+        ChatsStore.save(chats)
+    }
+
+    func setName(_ name: String, for chat: SavedChat) {
+        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
+        chats[i].name = name
+        ChatsStore.save(chats)
+    }
+
+    func markSeen(_ id: Int64, in chat: SavedChat) {
+        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
+        if id > chats[i].lastSeenId {
+            chats[i].lastSeenId = id
+            ChatsStore.save(chats)
+        }
     }
 }
 
@@ -35,11 +78,11 @@ struct RootView: View {
     @EnvironmentObject var app: AppState
 
     var body: some View {
-        if let session = app.session {
-            ChatView(session: session)
-                .id(session.token)   // rebuild the store if the chat changes
+        if let current = app.current {
+            ChatView(chat: current)
+                .id(current.id)   // rebuild the store when switching chats
         } else {
-            JoinView()
+            ChatListView()
         }
     }
 }

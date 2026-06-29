@@ -2,17 +2,14 @@
 import SwiftUI
 import UIKit
 
-// Mac only: promote the chat name into the native window titlebar and hang the
-// settings menu ("…") off a titlebar toolbar item, so the in-app navigation bar
-// can be hidden on the Mac. The menu items just flip the same SwiftUI state the
-// iOS menu uses, reusing its rename alert / leave confirmation.
-struct MacTitlebar: UIViewControllerRepresentable {
+// Mac only: put the chat name in the native window titlebar so it isn't the
+// generic app name. The back button + settings menu render in the app's own
+// navigation bar — Catalyst's titlebar pins the system title to the leading edge
+// and groups NSToolbar items on the trailing side, and custom-view toolbar items
+// (NSToolbarItem.view) aren't available under Catalyst, so a chevron can't be
+// placed cleanly to the left of the title there.
+struct MacWindowTitle: UIViewControllerRepresentable {
     let title: String
-    let signedInAs: String
-    let onRename: () -> Void
-    let onLeave: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> UIViewController {
         let vc = UIViewController()
@@ -21,69 +18,11 @@ struct MacTitlebar: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ vc: UIViewController, context: Context) {
-        context.coordinator.latest = self
-        // The view may not be in a window yet on first layout; retry next runloop.
+        let title = self.title
         DispatchQueue.main.async {
             guard let scene = vc.view.window?.windowScene else { return }
             scene.title = title
-            context.coordinator.install(on: scene)
-        }
-    }
-
-    final class Coordinator: NSObject, NSToolbarDelegate {
-        var latest: MacTitlebar?
-        private weak var menuItem: NSMenuToolbarItem?
-        private var installed = false
-        private static let settingsID = NSToolbarItem.Identifier("settings")
-
-        func install(on scene: UIWindowScene) {
-            guard let titlebar = scene.titlebar else { return }
-            if !installed {
-                let toolbar = NSToolbar(identifier: "lchat.titlebar")
-                toolbar.delegate = self
-                titlebar.titleVisibility = .visible
-                titlebar.toolbar = toolbar
-                installed = true
-            }
-            // Refresh the menu so "Signed in as …" tracks renames.
-            menuItem?.itemMenu = buildMenu()
-        }
-
-        private func buildMenu() -> UIMenu {
-            let signedIn = UIAction(title: "Signed in as \(latest?.signedInAs ?? "")",
-                                    attributes: .disabled) { _ in }
-            let rename = UIAction(title: "Change screen name…",
-                                  image: UIImage(systemName: "pencil")) { [weak self] _ in
-                self?.latest?.onRename()
-            }
-            let leave = UIAction(title: "Leave chat",
-                                 image: UIImage(systemName: "rectangle.portrait.and.arrow.right"),
-                                 attributes: .destructive) { [weak self] _ in
-                self?.latest?.onLeave()
-            }
-            return UIMenu(children: [signedIn, rename, leave])
-        }
-
-        // MARK: NSToolbarDelegate
-
-        func toolbar(_ toolbar: NSToolbar,
-                     itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-            guard itemIdentifier == Self.settingsID else { return nil }
-            let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
-            item.image = UIImage(systemName: "ellipsis.circle")
-            item.showsIndicator = false
-            item.itemMenu = buildMenu()
-            menuItem = item
-            return item
-        }
-
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, Self.settingsID]
-        }
-
-        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, Self.settingsID]
+            scene.titlebar?.titleVisibility = .visible
         }
     }
 }

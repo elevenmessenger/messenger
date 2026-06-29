@@ -72,16 +72,19 @@ final class ChatStore: ObservableObject {
         UNUserNotificationCenter.current().setBadgeCount(n)
     }
 
-    func leave() {
+    /// Highest message id seen so far (drives the chat list's unread badge).
+    var latestId: Int64 { lastId }
+
+    /// Stop the live connection (leaving the chat or removing it). Persistence of
+    /// the chat list itself lives in AppState.
+    func disconnect() {
         socket?.close()
-        SessionStore.clear()
     }
 
     func rename(_ name: String) {
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
         guard !trimmed.isEmpty, trimmed != session.name else { return }
         session.name = trimmed
-        SessionStore.save(session)
     }
 
     private func loadHistory() async {

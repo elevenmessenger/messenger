@@ -34,7 +34,13 @@ struct MessageRow: View {
                 quote(rt)
             }
             if let text = msg.payload.text, !text.isEmpty {
-                bubble(text)
+                if let size = jumboEmojiSize(text) {
+                    Text(text)
+                        .font(.system(size: size))
+                        .padding(.horizontal, 4).padding(.vertical, 2)
+                } else {
+                    bubble(text)
+                }
             }
             if let atts = msg.payload.attachments {
                 ForEach(atts, id: \.id) { att in attachment(att) }
@@ -67,6 +73,20 @@ struct MessageRow: View {
     }
 
     // MARK: Bubble
+
+    // A message that's nothing but a handful of emoji reads better "jumbo" and
+    // bubble-less, the way Messages/WhatsApp render them. Returns the point size
+    // to use, or nil when the text isn't emoji-only (so it gets a normal bubble).
+    private func jumboEmojiSize(_ text: String) -> CGFloat? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chars = trimmed.filter { !$0.isWhitespace }
+        guard !chars.isEmpty, chars.count <= 6, chars.allSatisfy(\.isEmoji) else { return nil }
+        switch chars.count {
+        case 1: return 56
+        case 2, 3: return 44
+        default: return 34
+        }
+    }
 
     private func bubble(_ text: String) -> some View {
         Text(linkified(text, mine: msg.mine))
@@ -259,6 +279,17 @@ struct ShareSheet: UIViewControllerRepresentable {
 }
 
 // MARK: - Helpers
+
+extension Character {
+    // True for a grapheme that is an emoji — including multi-scalar flags and
+    // ZWJ sequences — but not for plain ASCII digits/`#`/`*`, which carry the
+    // Emoji property only as keycap bases (value < 0x203C, single scalar).
+    var isEmoji: Bool {
+        if unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) { return true }
+        guard let first = unicodeScalars.first else { return false }
+        return first.properties.isEmoji && (first.value >= 0x203C || unicodeScalars.count > 1)
+    }
+}
 
 // Human-readable file size, mirroring formatBytes in format.js.
 func formatBytes(_ n: Int) -> String {

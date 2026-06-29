@@ -22,7 +22,16 @@ struct ChatView: View {
     @State private var flashID: Int64?
     @State private var dropTargeted = false
 
-    init(session: Session) {
+    let chat: SavedChat
+
+    private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
+
+    init(chat: SavedChat) {
+        self.chat = chat
+        // chat.session is only nil if the saved URL is malformed; fall back to an
+        // unreachable session so the view shows an error rather than crashing.
+        let session = chat.session ?? Session(
+            baseURL: URL(string: "https://invalid.invalid")!, token: "", keyB64: "", name: chat.name)
         _store = StateObject(wrappedValue: ChatStore(session: session))
     }
 
@@ -39,7 +48,9 @@ struct ChatView: View {
                 feed
                 composer
             }
-            .navigationTitle(store.groupName)
+            // On the Mac the name shows in the native titlebar, so don't repeat it
+            // in the nav bar (which carries just the back chevron + menu there).
+            .navigationTitle(isMac ? "" : store.groupName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarMenu }
             .overlay {
@@ -52,35 +63,27 @@ struct ChatView: View {
                 }
             }
             .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in handleDrop(providers) }
+            .background(EdgeSwipeBack { goBack() })
             #if targetEnvironment(macCatalyst)
-            // On the Mac, the chat name + settings menu live in the window
-            // titlebar instead of a separate in-app bar.
-            .toolbar(.hidden, for: .navigationBar)
-            .background(MacTitlebar(
-                title: store.groupName,
-                signedInAs: store.session.name,
-                onRename: { renameText = store.session.name; showRename = true },
-                onLeave: { showLeave = true }
-            ))
+            .background(MacWindowTitle(title: store.groupName))
             #endif
         }
         .task { await store.start() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             store.setAppActive(phase == .active)
+            if phase != .active { app.markSeen(store.latestId, in: chat) }
         }
+        .onDisappear { app.markSeen(store.latestId, in: chat) }
         .alert("Screen name", isPresented: $showRename) {
             TextField("Name", text: $renameText)
-            Button("Save") { store.rename(renameText) }
+            Button("Save") { store.rename(renameText); app.setName(store.session.name, for: chat) }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Leave this chat on this device?", isPresented: $showLeave, titleVisibility: .visible) {
-            Button("Leave", role: .destructive) {
-                store.leave()
-                app.leave()
-            }
+        .confirmationDialog("Leave this chat?", isPresented: $showLeave, titleVisibility: .visible) {
+            Button("Leave", role: .destructive) { leaveChat() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("You'll need your invite link to rejoin.")
+            Text("This removes it from this device. You'll need the invite link to rejoin.")
         }
     }
 
@@ -118,6 +121,11 @@ struct ChatView: View {
                 .onChange(of: store.messages.last?.id) { _, _ in
                     withAnimation { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
                 }
+                // Resizing the window reflows the bubbles; re-pin to the bottom so
+                // the view doesn't drift around mid-resize.
+                .onChange(of: geo.size) { _, _ in
+                    proxy.scrollTo(bottomAnchor, anchor: .bottom)
+                }
                 .onAppear {
                     proxy.scrollTo(bottomAnchor, anchor: .bottom)
                 }
@@ -150,19 +158,29 @@ struct ChatView: View {
                     Button { showPhotos = true } label: { Label("Photo Library", systemImage: "photo") }
                     Button { showFiles = true } label: { Label("Choose File…", systemImage: "doc") }
                 } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 28))
-                        .frame(width: 36, height: 36)
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 32, height: 32)
+                        .background(Color(.secondarySystemFill), in: Circle())
                 }
+                .buttonStyle(.plain)
 
+                // A rounded, grey, growing field reads as a native chat composer on
+                // both iOS and the Mac (the default bordered style looks like a form).
                 TextField("Message", text: $text, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...6)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
 
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
                 }
+                .buttonStyle(.plain)
                 .disabled(!canSend)
                 // Hardware keyboard (Mac/iPad): Return sends. Shift+Return isn't
                 // matched, so the multiline field inserts a newline instead.
@@ -226,6 +244,12 @@ struct ChatView: View {
 
     @ToolbarContentBuilder
     private var toolbarMenu: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { goBack() } label: {
+                Image(systemName: "chevron.backward")
+            }
+            .accessibilityLabel("All chats")
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Text("Signed in as \(store.session.name)")
@@ -242,6 +266,20 @@ struct ChatView: View {
     }
 
     // MARK: Actions
+
+    // Back to the chat list: stop the socket and record what we've seen so the
+    // list's unread badge clears.
+    private func goBack() {
+        store.disconnect()
+        app.close(lastSeenId: store.latestId)
+    }
+
+    // Remove this chat from the device entirely.
+    private func leaveChat() {
+        store.disconnect()
+        app.remove(chat)
+        app.current = nil
+    }
 
     private func startReply(_ msg: ChatMessage) {
         replyingTo = msg
