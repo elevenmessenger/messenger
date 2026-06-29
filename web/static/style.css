@@ -223,7 +223,38 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* a message of just a few emoji: large and bubble-less, no background or padding (see fillContent) */
 .msg .bubble.jumbo-emoji,
 .msg.me .bubble.jumbo-emoji { background: none; color: inherit; padding: 2px 0; font-size: 44px; line-height: 1.15; }
-.msg .time { font-size: 11px; color: var(--muted); margin: 3px 6px 0; }
+
+/* centered time separator that opens a burst (replaces per-message timestamps) */
+.time-sep {
+  align-self: center;
+  margin: 16px 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+.time-sep strong { color: var(--ink); font-weight: 600; }
+
+/* persistent "Edited" label under an edited bubble */
+.edited-tag { font-size: 11px; color: var(--muted); margin: 1px 6px 0; }
+
+/* exact per-message time, revealed on hover (desktop) just beyond the hover
+   reply/edit icons so they don't overlap */
+.msg-time {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.msg.them .msg-time { left: 100%; margin-left: 34px; }
+.msg.me .msg-time { right: 100%; margin-right: 62px; }
+@media (hover: hover) {
+  .msg:hover .msg-time { opacity: 1; }
+}
 
 /* desktop hover reply/edit icons — absolutely positioned just outside the bubble
    so they reveal on hover without shifting any content. They abut the bubble (no
