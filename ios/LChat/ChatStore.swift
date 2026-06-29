@@ -2,6 +2,12 @@ import Foundation
 import UIKit
 import UserNotifications
 
+// Typing-indicator cadence, mirroring chat.js: re-broadcast every interval while
+// typing; tell receivers to keep showing it for the (longer) expiry so a single
+// late beat doesn't make it flicker.
+private let kTypingInterval: TimeInterval = 10
+private let kTypingExpiry = 15
+
 // One decrypted, ready-to-render message.
 struct ChatMessage: Identifiable {
     let id: Int64
@@ -24,6 +30,9 @@ final class ChatStore: ObservableObject {
     @Published private(set) var loadError: String?
     @Published private(set) var unread = 0
 
+    // Who's currently typing (drives the subtle indicator above the composer).
+    @Published private(set) var typingNames: [String] = []
+
     // Whether the app is frontmost. New messages that land while it isn't count
     // toward the app-icon badge (works best on Mac, which keeps the socket alive
     // in the background; iOS suspends it without push).
@@ -39,6 +48,14 @@ final class ChatStore: ObservableObject {
     private var myReactions: [Int64: Set<String>] = [:]   // emojis this device applied
     private var replyCounts: [Int64: Int] = [:]
     private var imageCache: [String: UIImage] = [:]
+
+    // Typing indicators. Received: sender name -> when their hint lapses, swept
+    // every second while anyone's active. Sent: a beat re-broadcasts while you
+    // type, an idle timer stops it once you pause (peers then expire it).
+    private var typingUntil: [String: Date] = [:]
+    private var typingSweep: Timer?
+    private var typingBeat: Timer?
+    private var typingIdle: Timer?
 
     init(session: Session) {
         self.session = session
@@ -78,6 +95,8 @@ final class ChatStore: ObservableObject {
     /// Stop the live connection (leaving the chat or removing it). Persistence of
     /// the chat list itself lives in AppState.
     func disconnect() {
+        stopTyping()
+        typingSweep?.invalidate(); typingSweep = nil
         socket?.close()
     }
 
@@ -110,6 +129,8 @@ final class ChatStore: ObservableObject {
             ingest(m, live: true)
         case .reaction(let id, let reactions):
             applyReactions(id: id, reactions: reactions)
+        case .typing(let blob):
+            handleTyping(blob: blob)
         }
     }
 
@@ -209,12 +230,80 @@ final class ChatStore: ObservableObject {
         socket?.sendReaction(messageID: id, emoji: emoji, add: adding)
     }
 
+    // MARK: Typing indicator
+
+    /// The composer changed: beat a typing hint while there's text, stop on empty.
+    func composerChanged(isEmpty: Bool) {
+        if isEmpty { stopTyping(); return }
+        if typingBeat == nil {
+            sendTyping()
+            typingBeat = scheduled(every: kTypingInterval, repeats: true) { [weak self] in
+                self?.sendTyping()
+            }
+        }
+        // Restart the idle timer: one quiet interval and we stop beating.
+        typingIdle?.invalidate()
+        typingIdle = scheduled(every: kTypingInterval, repeats: false) { [weak self] in
+            self?.stopTyping()
+        }
+    }
+
+    private func sendTyping() {
+        guard let key, connected else { return }
+        let payload = TypingPayload(name: session.name, expiry: kTypingExpiry)
+        guard let blob = try? key.encryptJSON(payload) else { return }
+        socket?.sendTyping(blob: blob)
+    }
+
+    private func stopTyping() {
+        typingBeat?.invalidate(); typingBeat = nil
+        typingIdle?.invalidate(); typingIdle = nil
+    }
+
+    /// A received typing hint: ignore our own echo, then (re)set that sender's
+    /// expiry to now + their requested duration and start the sweep.
+    private func handleTyping(blob: String) {
+        guard let key, let p = try? key.decryptJSON(TypingPayload.self, blob: blob) else { return }
+        guard p.name != session.name else { return }
+        let secs = min(max(p.expiry, 0), 60) // clamp; a hostile peer can't pin it forever
+        guard secs > 0 else { return }
+        typingUntil[p.name] = Date().addingTimeInterval(TimeInterval(secs))
+        refreshTyping()
+        if typingSweep == nil {
+            typingSweep = scheduled(every: 1, repeats: true) { [weak self] in self?.sweepTyping() }
+        }
+    }
+
+    private func sweepTyping() {
+        refreshTyping()
+        if typingUntil.isEmpty { typingSweep?.invalidate(); typingSweep = nil }
+    }
+
+    /// Drop lapsed senders and republish the (sorted, stable) name list.
+    private func refreshTyping() {
+        let now = Date()
+        typingUntil = typingUntil.filter { $0.value > now }
+        typingNames = typingUntil.keys.sorted()
+    }
+
+    // A main-runloop timer whose body runs back on the main actor. Mirrors the
+    // keepalive timer in ChatSocket; the @MainActor hop keeps store state on one
+    // thread.
+    private func scheduled(every seconds: TimeInterval, repeats: Bool, _ body: @escaping () -> Void) -> Timer {
+        let t = Timer(timeInterval: seconds, repeats: repeats) { _ in
+            Task { @MainActor in body() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        return t
+    }
+
     // MARK: Sending
 
     func send(text: String, attachment: Attachment?, replyTo: ReplyTo?) {
         guard let key else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || attachment != nil else { return }
+        stopTyping() // sending means you've stopped typing this message
         var payload = MessagePayload(name: session.name)
         payload.type = MessageType.chat
         payload.text = trimmed

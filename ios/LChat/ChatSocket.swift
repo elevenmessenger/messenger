@@ -10,6 +10,7 @@ enum WSEvent {
     case disconnected
     case message(ServerMessage)
     case reaction(id: Int64, reactions: [ReactionView])
+    case typing(blob: String)
 }
 
 final class ChatSocket: NSObject {
@@ -52,6 +53,10 @@ final class ChatSocket: NSObject {
 
     func sendMessage(blob: String) {
         send(["type": "msg", "blob": blob])
+    }
+
+    func sendTyping(blob: String) {
+        send(["type": "typing", "blob": blob])
     }
 
     func sendReaction(messageID: Int64, emoji: String, add: Bool) {
@@ -103,6 +108,11 @@ final class ChatSocket: NSObject {
             struct Frame: Decodable { let message_id: Int64; let reactions: [ReactionView]? }
             if let f = try? JSONDecoder().decode(Frame.self, from: data) {
                 emit(.reaction(id: f.message_id, reactions: f.reactions ?? []))
+            }
+        case "typing":
+            struct Frame: Decodable { let blob: String }
+            if let f = try? JSONDecoder().decode(Frame.self, from: data) {
+                emit(.typing(blob: f.blob))
             }
         default:
             break

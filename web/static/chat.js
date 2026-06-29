@@ -1,7 +1,7 @@
 import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
-import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount } from "/static/format.js";
-import { MESSAGE_TYPE_CHAT, acceptsMessageType } from "/static/message.js";
+import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "/static/format.js";
+import { MESSAGE_TYPE_CHAT, MESSAGE_TYPE_TYPING, acceptsMessageType } from "/static/message.js";
 
 const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
@@ -27,6 +27,14 @@ const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 // How long after sending you may still edit a message. Mirrors editWindow on the
 // server (hub.go), which is the real enforcement — this only gates the UI.
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+// Typing indicators. While you're typing we re-broadcast every TYPING_INTERVAL_MS
+// so others know you're still at it; each beat tells them to keep showing it for
+// TYPING_EXPIRY_S. The expiry is comfortably longer than the beat so a single
+// late/dropped beat doesn't make the indicator flicker, and once you stop the
+// receivers clear it on their own (no explicit "stopped" message needed).
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
 
 // A crisp, optically-centered close icon (the "×" text glyph sits high in its box).
 const ICON_X =
@@ -431,6 +439,62 @@ async function start(session) {
   //   replyCountEls: the per-message tag element to repaint
   const replyCounts = new Map();
   const replyCountEls = new Map();
+
+  // Typing indicators: sender name -> epoch ms at which their "typing" lapses. A
+  // fresh beat from a sender replaces their entry (extending the expiry); a sweep
+  // prunes lapsed entries so the line clears even if someone vanishes mid-type.
+  const typingEl = document.getElementById("typing");
+  const typingUntil = new Map();
+  let typingSweep = null;
+
+  function renderTyping() {
+    if (!typingEl) return;
+    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    const names = [...typingUntil.keys()];
+    typingEl.textContent = typingSummary(names); // textContent: names are untrusted
+    typingEl.classList.toggle("hidden", names.length === 0);
+    // The line occupies height below the feed; keep the latest message visible
+    // rather than letting it slip under the indicator as it appears.
+    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
+  }
+
+  // Run a 1s sweep only while someone's typing; it prunes lapsed entries and
+  // stops itself once the line is empty (no idle timer when the chat is quiet).
+  function ensureTypingSweep() {
+    if (typingSweep) return;
+    typingSweep = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const [name, until] of typingUntil) {
+        if (until <= now) {
+          typingUntil.delete(name);
+          changed = true;
+        }
+      }
+      if (changed) renderTyping();
+      if (typingUntil.size === 0) {
+        clearInterval(typingSweep);
+        typingSweep = null;
+      }
+    }, 1000);
+  }
+
+  // A received typing beat: decrypt to learn who, ignore our own echo, and (re)set
+  // that sender's expiry to now + their requested duration.
+  async function onTyping(msg) {
+    let payload;
+    try {
+      payload = await decrypt(key, msg.blob);
+    } catch {
+      return; // wrong key or corrupt — ignore
+    }
+    if (!payload || !payload.name || payload.name === session.name) return;
+    const secs = Math.min(Math.max(Number(payload.expiry) || 0, 0), 60); // clamp; bad input → 0
+    if (!secs) return;
+    typingUntil.set(payload.name, Date.now() + secs * 1000);
+    renderTyping();
+    ensureTypingSweep();
+  }
 
   // Loading spinner, shown only if the initial load/decrypt is slow (>500ms).
   let chatLoadingEl = null;
@@ -1211,6 +1275,8 @@ async function start(session) {
         } else if (msg.type === "reaction") {
           reactionState.set(msg.message_id, msg.reactions || []);
           renderReactionsFor(msg.message_id);
+        } else if (msg.type === "typing") {
+          onTyping(msg);
         }
       } catch {}
     };
@@ -1534,9 +1600,45 @@ async function start(session) {
     if (file) stageFile(file);
   });
 
+  // ---- outgoing typing indicator ----
+  // typingBeat: the interval re-broadcasting while you actively type.
+  // typingIdle: stops the beat once you pause (receivers then expire it).
+  let typingBeat = null;
+  let typingIdle = null;
+
+  async function sendTyping() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // Name + expiry ride encrypted, so the server stays a blind relay.
+    const blob = await encrypt(key, {
+      type: MESSAGE_TYPE_TYPING,
+      name: session.name,
+      expiry: TYPING_EXPIRY_S,
+    });
+    ws.send(JSON.stringify({ type: "typing", blob }));
+  }
+
+  function stopTyping() {
+    if (typingBeat) clearInterval(typingBeat);
+    if (typingIdle) clearTimeout(typingIdle);
+    typingBeat = null;
+    typingIdle = null;
+  }
+
+  // Called on each keystroke while there's text: beat now if we weren't already,
+  // then keep beating every interval until a pause stops us.
+  function noteTyping() {
+    if (!typingBeat) {
+      sendTyping();
+      typingBeat = setInterval(sendTyping, TYPING_INTERVAL_MS);
+    }
+    if (typingIdle) clearTimeout(typingIdle);
+    typingIdle = setTimeout(stopTyping, TYPING_INTERVAL_MS);
+  }
+
   const send = async () => {
     const text = input.value.trim();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    stopTyping(); // sending means you've stopped typing this message
 
     // Edit path: replace an existing message's text in place. Re-check the window
     // here (it may have lapsed while typing) so we don't silently drop the edit —
@@ -1571,6 +1673,8 @@ async function start(session) {
   input.addEventListener("input", () => {
     autosize();
     syncSendBtn();
+    if (input.value.trim()) noteTyping();
+    else stopTyping();
   });
   input.addEventListener("keydown", (e) => {
     if (shouldSend(e, isCoarse)) {

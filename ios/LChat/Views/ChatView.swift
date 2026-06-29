@@ -47,7 +47,14 @@ struct ChatView: View {
                         .background(.yellow.opacity(0.25))
                 }
                 feed
+                if !store.typingNames.isEmpty {
+                    typingIndicator
+                }
                 composer
+            }
+            // Beat a typing hint to others while there's text in the composer.
+            .onChange(of: text) { _, new in
+                store.composerChanged(isEmpty: new.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             // On the Mac there's no soft keyboard to worry about, so focus the
             // composer on entry — the Return-to-send shortcut then works without
@@ -147,6 +154,17 @@ struct ChatView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             if flashID == id { flashID = nil }
         }
+    }
+
+    // Subtle "… is typing" line between the feed and the composer.
+    private var typingIndicator: some View {
+        Text(typingSummary(store.typingNames))
+            .font(.caption)
+            .italic()
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
     }
 
     // MARK: Composer
