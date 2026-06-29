@@ -21,6 +21,7 @@ struct ChatView: View {
     @State private var showLeave = false
     @State private var flashID: Int64?
     @State private var dropTargeted = false
+    @FocusState private var composerFocused: Bool
 
     let chat: SavedChat
 
@@ -48,6 +49,11 @@ struct ChatView: View {
                 feed
                 composer
             }
+            // On the Mac there's no soft keyboard to worry about, so focus the
+            // composer on entry — the Return-to-send shortcut then works without
+            // first clicking into the field. On iOS we leave it unfocused so the
+            // keyboard doesn't immediately cover the feed.
+            .onAppear { if isMac { composerFocused = true } }
             // On the Mac the name shows in the native titlebar, so don't repeat it
             // in the nav bar (which carries just the back chevron + menu there).
             .navigationTitle(isMac ? "" : store.groupName)
@@ -170,10 +176,23 @@ struct ChatView: View {
                 TextField("Message", text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
+                    .focused($composerFocused)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
                     .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
+                    // Desktop convention (matches the web composer): a bare Return
+                    // sends, Shift+Return inserts a newline. We intercept the key on
+                    // the field itself rather than via a Button keyboardShortcut —
+                    // a focused multiline field swallows the Button's shortcut, which
+                    // is what made Return need a second press. Touch keyboards keep
+                    // Return as a newline (the send button sends there), so only the
+                    // Mac opts in.
+                    .onKeyPress(.return, phases: .down) { press in
+                        guard isMac, press.modifiers.isEmpty else { return .ignored }
+                        if canSend { send() }
+                        return .handled
+                    }
 
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -182,9 +201,6 @@ struct ChatView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                // Hardware keyboard (Mac/iPad): Return sends. Shift+Return isn't
-                // matched, so the multiline field inserts a newline instead.
-                .keyboardShortcut(.return, modifiers: [])
             }
         }
         .padding(.horizontal, 10)
@@ -295,6 +311,11 @@ struct ChatView: View {
         pendingPreview = nil
         pendingName = nil
         replyingTo = nil
+        // Keep the composer focused so you can fire off several messages in a row
+        // without clicking back into the field after each send. Tapping the send
+        // button resigns the field's first responder, so re-assert focus on the
+        // next runloop tick — setting it inline here gets clobbered by the tap.
+        DispatchQueue.main.async { composerFocused = true }
     }
 
     // Shared staging: show a preview, encrypt + upload, then arm the attachment.

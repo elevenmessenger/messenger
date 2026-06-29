@@ -2,5 +2,7 @@
 LChat.xcodeproj/
 build/
 DerivedData/
+# Convenience symlinks into build/ from the README's headless-build recipe.
+LChat-*.app
 *.xcuserstate
 .DS_Store
