@@ -447,6 +447,21 @@ async function start(session) {
     return q;
   }
 
+  // Desktop-only: a reply icon that reveals beside the bubble on hover, so reply
+  // is discoverable without the press-and-hold. (Touch uses double-tap instead.)
+  function buildHoverReply(meta) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "reply-hover";
+    b.innerHTML = ICON_REPLY;
+    b.setAttribute("aria-label", "Reply");
+    b.onclick = (e) => {
+      e.stopPropagation();
+      startReply(meta);
+    };
+    return b;
+  }
+
   async function render(msg) {
     if (seen.has(msg.id)) return;
     seen.add(msg.id);
@@ -497,10 +512,14 @@ async function start(session) {
     }
     if (payload.text) addLinkPreview(content, payload.text);
     bubbleRow.appendChild(content);
+
+    const replyMeta = { id: msg.id, name: payload.name, snippet: replySnippet(payload) };
+    // Desktop: a hover-revealed reply icon beside the bubble (touch uses double-tap).
+    if (!isCoarse) bubbleRow.appendChild(buildHoverReply(replyMeta));
     el.appendChild(bubbleRow);
 
     // React or reply: double-tap on touch, press-and-hold on desktop.
-    attachReact(el, msg.id, { id: msg.id, name: payload.name, snippet: replySnippet(payload) });
+    attachReact(el, msg.id, replyMeta);
 
     const reactions = document.createElement("div");
     reactions.className = "reactions";
