@@ -1,6 +1,7 @@
 import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
 import { tokenizeText, formatBytes, replySnippet } from "/static/format.js";
+import { MESSAGE_TYPE_CHAT, acceptsMessageType } from "/static/message.js";
 
 const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
@@ -588,6 +589,9 @@ async function start(session) {
     } catch {
       return; // wrong key or corrupt — skip
     }
+    // Only render message kinds this client understands (a legacy untyped
+    // payload counts as chat). Already in `seen`, so it won't be re-evaluated.
+    if (!acceptsMessageType(payload.type)) return;
 
     // Seed reaction state from history (live "msg" frames carry none yet).
     if (Array.isArray(msg.reactions)) {
@@ -1547,7 +1551,7 @@ async function start(session) {
     }
 
     if (!text && !pendingAttachment) return;
-    const payload = { name: session.name, text, ts: Date.now() };
+    const payload = { type: MESSAGE_TYPE_CHAT, name: session.name, text, ts: Date.now() };
     if (pendingAttachment) payload.attachments = [pendingAttachment];
     // Carry the reply link inside the encrypted payload (the server never learns
     // the thread structure). The snippet keeps the quote self-contained.
