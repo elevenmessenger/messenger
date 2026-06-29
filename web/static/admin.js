@@ -1,4 +1,5 @@
 import { generateKey, importKey } from "/static/crypto.js";
+import { qrCanvas } from "/static/qrcode.js";
 
 const ADMIN_KEY = "lchat_admin_token";
 const GROUP_KEY = "lchat_group_key";
@@ -216,6 +217,12 @@ function renderInvites(invites) {
       copyBtn.onclick = () => copy(linkFor(inv.token), "Invite link copied");
       row.appendChild(copyBtn);
 
+      const qrBtn = document.createElement("button");
+      qrBtn.className = "secondary";
+      qrBtn.textContent = "QR";
+      qrBtn.onclick = () => showQRModal(inv);
+      row.appendChild(qrBtn);
+
       const revokeBtn = document.createElement("button");
       revokeBtn.className = "secondary";
       revokeBtn.textContent = "Revoke";
@@ -228,6 +235,66 @@ function renderInvites(invites) {
     }
     box.appendChild(row);
   }
+}
+
+// Show a scannable QR of an invite link, for joining in person. The QR encodes
+// the FULL join link — including the #k= key fragment — so it's rendered here in
+// the browser (never server-side, which would leak the key) and must be treated
+// like the secret link: anyone who scans it can read the whole chat.
+function showQRModal(inv) {
+  const link = linkFor(inv.token);
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  const card = document.createElement("div");
+  card.className = "card qr-modal";
+
+  const h = document.createElement("h2");
+  h.textContent = inv.label ? `Invite: ${inv.label}` : "Invite QR";
+  card.appendChild(h);
+
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent =
+    "Scan to join. Anyone who scans it can read the whole chat, so treat it like the secret link.";
+  card.appendChild(note);
+
+  const wrap = document.createElement("div");
+  wrap.className = "qr-wrap";
+  try {
+    wrap.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    wrap.textContent = "This link is too long to show as a QR code.";
+  }
+  card.appendChild(wrap);
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+
+  const row = document.createElement("div");
+  row.className = "row";
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "secondary";
+  copyBtn.textContent = "Copy link";
+  copyBtn.onclick = () => copy(link, "Invite link copied");
+  const doneBtn = document.createElement("button");
+  doneBtn.textContent = "Done";
+  doneBtn.onclick = close;
+  row.appendChild(copyBtn);
+  row.appendChild(doneBtn);
+  card.appendChild(row);
+
+  backdrop.appendChild(card);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
 }
 
 // ---- helpers ------------------------------------------------------------

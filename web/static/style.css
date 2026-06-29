@@ -561,6 +561,26 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   overflow: auto;
 }
 
+/* invite QR (admin) */
+.qr-modal {
+  margin: 8vh auto;
+  max-width: 360px;
+  text-align: center;
+}
+.qr-modal h2 { margin: 0 0 6px; font-size: 20px; }
+.qr-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 18px 0;
+}
+.qr-wrap canvas {
+  max-width: 100%;
+  height: auto;
+  image-rendering: pixelated; /* keep modules crisp when CSS scales the canvas down */
+  border-radius: 8px;
+}
+.qr-modal .row { justify-content: center; }
+
 /* input + button on one row (e.g. Create invite) */
 .inline-form {
   display: flex;
