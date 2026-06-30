@@ -12,29 +12,16 @@
     <p>Open the admin link that was printed when you started the server. It contains your admin token.</p>
   </div>
 
-  <div id="keyRequired" class="card hidden">
-    <h1>Enter the chat key</h1>
-    <p>
-      This chat already exists, but this browser doesn't have its encryption key.
-      Paste the key — from your master admin link, your password manager, or
-      <strong>Copy key</strong> on a device that's already set up.
-      Don't have it? A new key would start a <em>separate</em> chat that current
-      members can't read.
-    </p>
-    <input id="keyRequiredInput" placeholder="Paste the chat key" class="mono" />
-    <div class="row"><button id="keyRequiredApply">Use this key</button></div>
-  </div>
-
   <div id="console" class="hidden">
     <section>
-      <h2>Your master admin link</h2>
+      <h2>Your admin link</h2>
       <p class="sub" style="margin:0 0 8px">
-        Opens this admin on any device with both your admin access and the chat key.
-        Save it somewhere safe (e.g. a password manager) — it's how you manage the
-        chat from a new phone or browser <strong>without splitting it</strong>.
+        Opens this admin console on any device. It carries your admin token, which
+        authorises managing the roster — it is <strong>not</strong> a decryption key,
+        so it can't read any messages. Save it somewhere safe (e.g. a password manager).
       </p>
       <div class="key-box mono" id="masterLink"></div>
-      <div class="row"><button class="secondary" id="copyMaster">Copy master link</button></div>
+      <div class="row"><button class="secondary" id="copyMaster">Copy admin link</button></div>
     </section>
 
     <section>
@@ -47,25 +34,8 @@
     </section>
 
     <section>
-      <h2>The chat's encryption key</h2>
-      <p class="sub" style="margin:0 0 8px">
-        Every invite carries this key. The server never sees it. If you lose it, the
-        whole chat history becomes unreadable — so keep a copy somewhere safe.
-      </p>
-      <div class="key-box mono" id="keyText"></div>
-      <div class="row">
-        <button class="secondary" id="copyKey">Copy key</button>
-        <button class="secondary" id="importKeyBtn">Use a different key…</button>
-      </div>
-      <div id="importArea" class="hidden" style="margin-top:12px">
-        <input id="importKeyInput" placeholder="Paste a key to use instead" class="mono" />
-        <div class="row"><button id="applyKey">Apply key</button></div>
-      </div>
-    </section>
-
-    <section>
       <h2>Invite someone</h2>
-      <p class="sub" style="margin:0 0 8px">Creates a short, single-use link (and QR) for one person. The server never sees the chat key.</p>
+      <p class="sub" style="margin:0 0 8px">Creates a short, single-use link (and QR) for one person to join. They pick a screen name and their device generates its own keys — the server never sees any key.</p>
       <form id="createForm" class="inline-form" autocomplete="off">
         <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
         <button type="submit">Create invite</button>
@@ -80,7 +50,7 @@
 
     <section>
       <h2>People</h2>
-      <p class="sub" style="margin:0 0 8px">Each person can have several devices. Re-issue a link to add a device or recover a lost one — it shares the same chat key.</p>
+      <p class="sub" style="margin:0 0 8px">Each person can have several devices. Re-issue a link to add a device or recover a lost one.</p>
       <div id="people"><p class="sub">Loading…</p></div>
     </section>
   </div>
