@@ -902,11 +902,13 @@ function openReactionPicker(msgId, anchor) {
     pop.appendChild(b);
   }
   const d = msgData[msgId];
-  // Reply to any message.
+  // Reply to any message (icon, set off from the emoji row).
   if (d && d.replyMeta) {
     const reply = document.createElement("button");
     reply.className = "picker-action";
-    reply.textContent = "Reply";
+    reply.innerHTML = ICON_REPLY; // static in-code SVG (safe)
+    reply.setAttribute("aria-label", "Reply");
+    reply.title = "Reply";
     reply.onclick = () => {
       startReply(d.replyMeta);
       pop.remove();
@@ -917,7 +919,9 @@ function openReactionPicker(msgId, anchor) {
   if (d && d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
     const edit = document.createElement("button");
     edit.className = "picker-action";
-    edit.textContent = "Edit";
+    edit.innerHTML = ICON_EDIT; // static in-code SVG (safe)
+    edit.setAttribute("aria-label", "Edit");
+    edit.title = "Edit";
     edit.onclick = () => {
       startEdit(msgId);
       pop.remove();
