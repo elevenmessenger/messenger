@@ -56,6 +56,37 @@ export function replySnippet(payload, max = 140) {
   return "";
 }
 
+// Counts the emoji in a message whose only content is emoji (plus whitespace),
+// returning 0 for anything else. Used to render short all-emoji messages large
+// and bubble-less (à la Messages). Grapheme-segmented so ZWJ families (👨‍👩‍👧‍👦),
+// skin-tone modifiers (👍🏽) and flags (🇬🇧) each count as one. Any non-emoji,
+// non-whitespace grapheme (a letter, a digit, punctuation) means it's normal
+// text, not pure emoji. Pure so the render path in chat.js stays testable.
+const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+export function emojiOnlyCount(text) {
+  const s = (text == null ? "" : String(text)).trim();
+  if (!s) return 0;
+  let count = 0;
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)) {
+    if (/^\s+$/u.test(segment)) continue; // whitespace between emoji is allowed
+    if (!EMOJI_GRAPHEME.test(segment)) return 0; // a non-emoji grapheme → it's text
+    if (++count > 3) return 0; // more than 3 → render as a normal message
+  }
+  return count;
+}
+
+// Summarise who's currently typing into a subtle one-liner. Past two names it
+// collapses to "Several people…" so the line never grows unbounded. Pure so the
+// presence UI in chat.js stays testable; the caller renders it with textContent
+// (the names are attacker-controlled).
+export function typingSummary(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  if (list.length === 0) return "";
+  if (list.length === 1) return `${list[0]} is typing…`;
+  if (list.length === 2) return `${list[0]} and ${list[1]} are typing…`;
+  return "Several people are typing…";
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";

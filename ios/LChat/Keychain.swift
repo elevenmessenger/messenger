@@ -4,6 +4,12 @@ import Security
 // Keychain-backed JSON storage. The saved chats live here (not UserDefaults)
 // because their invite URLs carry the group key — the "key is load-bearing" rule
 // from CLAUDE.md.
+//
+// Every query sets kSecUseDataProtectionKeychain so Mac Catalyst uses the same
+// iOS-style data-protection keychain instead of the legacy file-based macOS
+// keychain. Without it the sandboxed Mac app's writes fail silently and nothing
+// persists — the saved-chats list comes back empty on every launch. (On iOS the
+// flag is a no-op; the data-protection keychain is already the only one.)
 enum Keychain {
     private static let service = "com.lchat.client"
 
@@ -12,6 +18,7 @@ enum Keychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -29,6 +36,7 @@ enum Keychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
         ]
         SecItemDelete(base as CFDictionary)
         var add = base
@@ -42,6 +50,7 @@ enum Keychain {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
         ] as CFDictionary)
     }
 }

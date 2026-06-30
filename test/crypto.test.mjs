@@ -10,6 +10,10 @@ import {
   decryptBytes,
   b64urlToBytes,
   bytesToB64url,
+  randomSecret,
+  deriveInvite,
+  wrapGroupKey,
+  unwrapGroupKey,
 } from "../web/static/crypto.js";
 
 let failures = 0;
@@ -80,6 +84,31 @@ await test("encryptBytes output is not the plaintext", async () => {
   const enc = await encryptBytes(key, original);
   // The first 12 bytes are the IV; the rest must differ from the plaintext.
   assert.notDeepEqual(Array.from(enc.slice(12)), Array.from(original));
+});
+
+await test("invite: same secret derives the same id (stable lookup)", async () => {
+  const T = randomSecret();
+  const a = await deriveInvite(T);
+  const b = await deriveInvite(T);
+  assert.equal(a.id, b.id);
+});
+
+await test("invite: a different secret derives a different id", async () => {
+  const a = await deriveInvite(randomSecret());
+  const b = await deriveInvite(randomSecret());
+  assert.notEqual(a.id, b.id);
+});
+
+await test("invite: wrap → unwrap recovers the group key; wrong secret can't", async () => {
+  const { b64: groupKey } = await generateKey();
+  const T = randomSecret();
+  const { wrapKey } = await deriveInvite(T);
+  const wrapped = await wrapGroupKey(groupKey, wrapKey);
+  assert.ok(!wrapped.includes(groupKey), "wrapped must not contain the raw key");
+  assert.equal(await unwrapGroupKey(wrapped, wrapKey), groupKey);
+
+  const { wrapKey: other } = await deriveInvite(randomSecret());
+  await assert.rejects(() => unwrapGroupKey(wrapped, other));
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

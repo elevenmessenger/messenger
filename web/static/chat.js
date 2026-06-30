@@ -1,7 +1,18 @@
-import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
+import {
+  importKey,
+  encrypt,
+  decrypt,
+  encryptBytes,
+  decryptBytes,
+  randomSecret,
+  deriveInvite,
+  wrapGroupKey,
+  unwrapGroupKey,
+} from "/static/crypto.js";
+import { qrCanvas } from "/static/qrcode.js";
 import { shouldSend } from "/static/ui.js";
-import { tokenizeText, formatBytes, replySnippet } from "/static/format.js";
-import { MESSAGE_TYPE_CHAT, acceptsMessageType } from "/static/message.js";
+import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "/static/format.js";
+import { MESSAGE_TYPE_CHAT, MESSAGE_TYPE_TYPING, acceptsMessageType } from "/static/message.js";
 
 const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
@@ -27,6 +38,19 @@ const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 // How long after sending you may still edit a message. Mirrors editWindow on the
 // server (hub.go), which is the real enforcement — this only gates the UI.
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+// Typing indicators. While you're typing we re-broadcast every TYPING_INTERVAL_MS
+// so others know you're still at it; each beat tells them to keep showing it for
+// TYPING_EXPIRY_S. The expiry is comfortably longer than the beat so a single
+// late/dropped beat doesn't make the indicator flicker, and once you stop the
+// receivers clear it on their own (no explicit "stopped" message needed).
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
+
+// Open a new burst with a centered time separator when consecutive messages are
+// more than this far apart (or land on a different day) — rather than stamping
+// every message. An exact per-message time is still available on hover (desktop).
+const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
 // A crisp, optically-centered close icon (the "×" text glyph sits high in its box).
 const ICON_X =
@@ -220,6 +244,12 @@ function setupMenu(session) {
     }
   };
 
+  document.getElementById("menu-add-device").onclick = async (e) => {
+    e.stopPropagation();
+    close();
+    await addDevice(session);
+  };
+
   document.getElementById("menu-leave").onclick = (e) => {
     e.stopPropagation();
     if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
@@ -275,6 +305,109 @@ function openLightbox(src, alt) {
   document.body.appendChild(backdrop);
 }
 
+// Mint a fresh single-use invite for the current user's OWN account (add another
+// device). The browser wraps the key it already holds; the server stays blind.
+async function addDevice(session) {
+  let link;
+  try {
+    const T = randomSecret();
+    const { id, wrapKey } = await deriveInvite(T);
+    const wrapped = await wrapGroupKey(session.key, wrapKey);
+    const res = await fetch("/api/device-invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+    });
+    if (!res.ok) throw new Error("server");
+    const slug =
+      (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
+    // Carry your name in the fragment (after the secret) so your other device
+    // joins as you without re-typing it. The fragment is never sent to the
+    // server, so the name stays private. "~" can't appear in T (base64url).
+    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
+  } catch {
+    showBanner("Couldn't create a device link. Try again.", true);
+    return;
+  }
+  showDeviceLinkModal(link);
+}
+
+function showDeviceLinkModal(link) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "qr-screen";
+  const card = document.createElement("div");
+  card.className = "card qr-modal";
+
+  const h = document.createElement("h2");
+  h.textContent = "Add a device";
+  card.appendChild(h);
+
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent =
+    "Open this on your other device, or scan the QR. It works once — anyone who uses it joins as you, so keep it to yourself.";
+  card.appendChild(note);
+
+  const wrap = document.createElement("div");
+  wrap.className = "qr-wrap";
+  try {
+    wrap.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    wrap.textContent = "Couldn't render a QR code.";
+  }
+  card.appendChild(wrap);
+
+  // Show the full link too, so it can be selected/copied by hand. Tap to select.
+  const linkBox = document.createElement("div");
+  linkBox.className = "key-box mono";
+  linkBox.textContent = link;
+  linkBox.onclick = () => {
+    const range = document.createRange();
+    range.selectNodeContents(linkBox);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  card.appendChild(linkBox);
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+
+  const row = document.createElement("div");
+  row.className = "row";
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "secondary";
+  copyBtn.textContent = "Copy link";
+  // In-modal feedback: a toast would render behind this full-screen overlay.
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copyBtn.textContent = "Link copied ✓";
+    } catch {
+      copyBtn.textContent = "Select the link above to copy";
+    }
+    setTimeout(() => (copyBtn.textContent = "Copy link"), 2000);
+  };
+  const doneBtn = document.createElement("button");
+  doneBtn.textContent = "Done";
+  doneBtn.onclick = close;
+  row.appendChild(copyBtn);
+  row.appendChild(doneBtn);
+  card.appendChild(row);
+
+  backdrop.appendChild(card);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
+}
+
 // Generic dismissible modal (used for the "blocked" recovery instructions).
 function openModal(innerHTML) {
   const backdrop = document.createElement("div");
@@ -316,32 +449,99 @@ function showNoInvite() {
     err.classList.remove("hidden");
   };
 
+  // Parse a pasted link into one of two shapes (see docs/invite-redesign.md):
+  //   legacy: /join/<token>#k=<key>        key carried directly in the fragment
+  //   new:    /join/<label>#<T>[~<name>]   T unwraps a server-stored key; the
+  //                                        optional ~name is a device-add link
+  //                                        that already knows who you are.
   const parse = (text) => {
     try {
       const u = new URL(text.trim());
-      const token = u.pathname.split("/").filter(Boolean).pop();
-      const key = new URLSearchParams(u.hash.slice(1)).get("k");
-      return token && key ? { token, key } : null;
+      const seg = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
+      const frag = u.hash.slice(1);
+      if (new URLSearchParams(frag).get("k")) {
+        return { kind: "legacy", token: seg, key: new URLSearchParams(frag).get("k") };
+      }
+      if (!frag) return null;
+      const i = frag.indexOf("~"); // "~" can't appear in T (base64url)
+      const T = i < 0 ? frag : frag.slice(0, i);
+      let name = "";
+      if (i >= 0) {
+        try {
+          name = decodeURIComponent(frag.slice(i + 1));
+        } catch {}
+      }
+      return { kind: "new", T, name, slug: seg };
     } catch {
       return null;
     }
   };
 
-  // Pre-fill the screen name from the invite's label, if the field is empty.
-  linkInput.addEventListener("change", async () => {
-    const p = parse(linkInput.value);
-    if (!p || nameInput.value.trim()) return;
+  let joining = false;
+  let autoTried = "";
+
+  // The screen name is a first-time-join thing: keep the field hidden until a
+  // pasted link turns out to need one. A device-add link already knows who you
+  // are, so it never appears for that.
+  function revealName(defaultName) {
+    const wasHidden = nameInput.classList.contains("hidden");
+    if (wasHidden) {
+      nameInput.classList.remove("hidden");
+      const intro = document.getElementById("join-intro");
+      if (intro) intro.textContent = "Almost there — pick a screen name.";
+    }
+    if (defaultName && !nameInput.value.trim()) nameInput.value = defaultName;
+    if (wasHidden) nameInput.focus();
+  }
+
+  // On paste: a device-add link already carries your name, so just join.
+  // A first-time invite (admin link or legacy) reveals the name field instead.
+  const onLink = async () => {
+    const raw = linkInput.value;
+    const p = parse(raw);
+    if (!p) return;
+    if (p.kind === "new" && p.name) {
+      if (joining || autoTried === raw) return;
+      autoTried = raw;
+      err.classList.add("hidden");
+      joining = true;
+      await joinNew(p, p.name);
+      joining = false;
+      return;
+    }
+    if (!nameInput.classList.contains("hidden")) return revealName("");
+    if (p.kind === "new") return revealName(p.slug || "");
+    let label = "";
     try {
-      const info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
-      if (info.label) nameInput.value = info.label;
+      label = (await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json()).label || "";
     } catch {}
-  });
+    revealName(label);
+  };
+  linkInput.addEventListener("input", onLink);
+  linkInput.addEventListener("change", onLink);
 
   document.getElementById("paste-join").onsubmit = async (e) => {
     e.preventDefault();
     err.classList.add("hidden");
     const p = parse(linkInput.value);
     if (!p) return showErr("That doesn't look like a valid invite link.");
+    if (joining) return;
+    // Device-add link: no name needed — just join.
+    if (p.kind === "new" && p.name) {
+      joining = true;
+      await joinNew(p, p.name);
+      joining = false;
+      return;
+    }
+    // First-time join needs a name; reveal the field before joining.
+    if (nameInput.classList.contains("hidden")) return onLink();
+    joining = true;
+    if (p.kind === "legacy") await joinLegacy(p);
+    else await joinNew(p, nameInput.value);
+    joining = false;
+  };
+
+  async function joinLegacy(p) {
     const name = nameInput.value.trim();
     if (!name) return showErr("Please enter a screen name.");
     try {
@@ -363,7 +563,51 @@ function showNoInvite() {
     } catch {}
     localStorage.setItem(SESSION_KEY, JSON.stringify({ token: p.token, key: p.key, name }));
     location.reload();
-  };
+  }
+
+  async function joinNew(p, rawName) {
+    const name = (rawName || "").trim();
+    if (!name) return showErr("Please enter a screen name.");
+    let id, wrapKey;
+    try {
+      ({ id, wrapKey } = await deriveInvite(p.T));
+    } catch {
+      return showErr("This link's secret is malformed.");
+    }
+    let info;
+    try {
+      info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
+    } catch {
+      return showErr("Couldn't reach the server. Try again.");
+    }
+    if (!info.ok || !info.wrapped) {
+      return showErr("This invite has been used or is no longer valid. Ask for a new one.");
+    }
+    let key;
+    try {
+      key = await unwrapGroupKey(info.wrapped, wrapKey);
+      await importKey(key); // sanity-check the unwrapped key
+    } catch {
+      return showErr("Couldn't unlock this invite (wrong or corrupt secret).");
+    }
+    let claim;
+    try {
+      claim = await (
+        await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: name }),
+        })
+      ).json();
+    } catch {
+      return showErr("Couldn't reach the server. Try again.");
+    }
+    if (!claim.ok || !claim.token) {
+      return showErr("This invite was just used. Ask for a new one.");
+    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, key, name }));
+    location.reload();
+  }
 }
 
 function loadSession() {
@@ -432,6 +676,62 @@ async function start(session) {
   const replyCounts = new Map();
   const replyCountEls = new Map();
 
+  // Typing indicators: sender name -> epoch ms at which their "typing" lapses. A
+  // fresh beat from a sender replaces their entry (extending the expiry); a sweep
+  // prunes lapsed entries so the line clears even if someone vanishes mid-type.
+  const typingEl = document.getElementById("typing");
+  const typingUntil = new Map();
+  let typingSweep = null;
+
+  function renderTyping() {
+    if (!typingEl) return;
+    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+    const names = [...typingUntil.keys()];
+    typingEl.textContent = typingSummary(names); // textContent: names are untrusted
+    typingEl.classList.toggle("hidden", names.length === 0);
+    // The line occupies height below the feed; keep the latest message visible
+    // rather than letting it slip under the indicator as it appears.
+    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
+  }
+
+  // Run a 1s sweep only while someone's typing; it prunes lapsed entries and
+  // stops itself once the line is empty (no idle timer when the chat is quiet).
+  function ensureTypingSweep() {
+    if (typingSweep) return;
+    typingSweep = setInterval(() => {
+      const now = Date.now();
+      let changed = false;
+      for (const [name, until] of typingUntil) {
+        if (until <= now) {
+          typingUntil.delete(name);
+          changed = true;
+        }
+      }
+      if (changed) renderTyping();
+      if (typingUntil.size === 0) {
+        clearInterval(typingSweep);
+        typingSweep = null;
+      }
+    }, 1000);
+  }
+
+  // A received typing beat: decrypt to learn who, ignore our own echo, and (re)set
+  // that sender's expiry to now + their requested duration.
+  async function onTyping(msg) {
+    let payload;
+    try {
+      payload = await decrypt(key, msg.blob);
+    } catch {
+      return; // wrong key or corrupt — ignore
+    }
+    if (!payload || !payload.name || payload.name === session.name) return;
+    const secs = Math.min(Math.max(Number(payload.expiry) || 0, 0), 60); // clamp; bad input → 0
+    if (!secs) return;
+    typingUntil.set(payload.name, Date.now() + secs * 1000);
+    renderTyping();
+    ensureTypingSweep();
+  }
+
   // Loading spinner, shown only if the initial load/decrypt is slow (>500ms).
   let chatLoadingEl = null;
   function showChatLoading() {
@@ -496,9 +796,14 @@ async function start(session) {
   function fillContent(content, payload) {
     content.innerHTML = "";
     if (payload.replyTo) content.appendChild(buildReplyQuote(payload.replyTo));
+    const hasAttachments = Array.isArray(payload.attachments) && payload.attachments.length > 0;
     if (payload.text) {
       const bubble = document.createElement("div");
-      bubble.className = "bubble";
+      // A message that's nothing but a few emoji renders large and bubble-less
+      // (à la Messages). Anything alongside it — an attachment — makes it a
+      // normal captioned message, so it keeps its bubble.
+      const jumbo = !hasAttachments && emojiOnlyCount(payload.text) > 0;
+      bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
       appendText(bubble, payload.text);
       content.appendChild(bubble);
     }
@@ -508,15 +813,16 @@ async function start(session) {
     if (payload.text) addLinkPreview(content, payload.text);
   }
 
-  // The time/"Edited" line under a message.
-  function stampTime(el, payload, createdAt, edited) {
-    let t = el.querySelector(":scope > .time");
-    if (!t) {
-      t = document.createElement("div");
-      t.className = "time";
-      el.appendChild(t);
-    }
-    t.textContent = (edited ? "Edited · " : "") + formatTime(payload.ts || createdAt * 1000);
+  // Nearest .msg sibling skipping any .time-sep elements between messages.
+  function prevMsgOf(el) {
+    let p = el && el.previousElementSibling;
+    while (p && !p.classList.contains("msg")) p = p.previousElementSibling;
+    return p;
+  }
+  function nextMsgOf(el) {
+    let n = el && el.nextElementSibling;
+    while (n && !n.classList.contains("msg")) n = n.nextElementSibling;
+    return n;
   }
 
   // Two messages belong to the same run if same sender within the same minute.
@@ -533,17 +839,53 @@ async function start(session) {
     );
   }
 
-  // Group adjacent messages: a continuation (same run as the message above) gets
-  // a tighter top gap (.cont), and a message hides its time unless it's the last
-  // of its run (the run's time shows once). Edited messages always show their
-  // line so "Edited ·" stays visible. Reads el.dataset.{sender,minute,edited}.
+  // A continuation (same run as the message directly above) gets a tighter top
+  // gap (.cont). A time separator between two messages breaks the run, so using
+  // previousElementSibling (not prevMsgOf) is correct here.
+  //
+  // Also collapse repeated sender names: a "them" message shows its name only
+  // when the sender differs from the previous message, or a time separator
+  // precedes it — so a run from one person is labelled once.
   function refreshGrouping(el) {
     if (!el || !el.classList || !el.classList.contains("msg")) return;
     el.classList.toggle("cont", sameGroup(el.previousElementSibling, el));
-    const t = el.querySelector(":scope > .time");
-    if (t) {
-      t.style.display =
-        sameGroup(el, el.nextElementSibling) && !el.dataset.edited ? "none" : "";
+    const name = el.querySelector(":scope > .name");
+    if (name) {
+      const prevSib = el.previousElementSibling;
+      const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
+      const prev = prevMsgOf(el);
+      const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
+      name.style.display = !afterSeparator && sameSender ? "none" : "";
+    }
+  }
+
+  // Ensure the right separator (or none) sits before `el`, based on the gap to the
+  // previous message. Computed from DOM neighbours so it stays correct as history
+  // pages prepend above and live messages append below. `el.dataset.t` is the
+  // message time (ms).
+  function refreshSeparator(el) {
+    if (!el || !el.classList || !el.classList.contains("msg")) return;
+    const prev = prevMsgOf(el);
+    const existing =
+      el.previousElementSibling && el.previousElementSibling.classList.contains("time-sep")
+        ? el.previousElementSibling
+        : null;
+    const curT = Number(el.dataset.t);
+    let show, withDay;
+    if (!prev) {
+      show = true; // the oldest loaded message always opens with a dated separator
+      withDay = true;
+    } else {
+      const newDay = !sameDay(curT, Number(prev.dataset.t));
+      show = newDay || curT - Number(prev.dataset.t) > TIME_SEPARATOR_GAP_MS;
+      withDay = newDay;
+    }
+    if (show) {
+      const sep = buildTimeSeparator(curT, withDay);
+      if (existing) existing.replaceWith(sep);
+      else el.parentNode.insertBefore(sep, el);
+    } else if (existing) {
+      existing.remove();
     }
   }
 
@@ -577,6 +919,34 @@ async function start(session) {
     return b;
   }
 
+  // Build a message's content column: text bubble, hover reply/edit icons, the
+  // hover-revealed exact time, and a persistent "Edited" label. Shared by render
+  // and applyEdit (which rebuilds content in place), since fillContent clears it.
+  function decorateContent(content, id, createdAt, payload, mine, edited) {
+    fillContent(content, payload);
+    if (!isCoarse) {
+      content.appendChild(buildHoverReply({ id, name: payload.name, snippet: replySnippet(payload) }));
+      const remaining = createdAt * 1000 + EDIT_WINDOW_MS - Date.now();
+      if (mine && remaining > 0) {
+        const editBtn = buildHoverEdit(id);
+        content.appendChild(editBtn);
+        setTimeout(() => editBtn.remove(), remaining);
+      }
+    }
+    // Exact time, revealed on hover (desktop), tucked beyond the hover icons.
+    const t = document.createElement("div");
+    t.className = "msg-time";
+    t.textContent = formatTime(payload.ts || createdAt * 1000);
+    content.appendChild(t);
+    // Persistent "Edited" label (the day/time context lives in the separators).
+    if (edited) {
+      const tag = document.createElement("div");
+      tag.className = "edited-tag";
+      tag.textContent = "Edited";
+      content.appendChild(tag);
+    }
+  }
+
   // opts.before: insert before this node (for prepending older history).
   // opts.noScroll: don't auto-scroll (batch loads handle scrolling themselves).
   async function render(msg, opts = {}) {
@@ -608,10 +978,11 @@ async function start(session) {
     el.className = "msg " + (mine ? "me" : "them");
     el.dataset.id = msg.id;
     if (payload.replyTo && payload.replyTo.id) el.dataset.replyTo = payload.replyTo.id;
-    // Grouping keys for tighter gaps + collapsing repeated times (see refreshGrouping).
+    // Grouping keys for the tighter same-run gap (.cont, see refreshGrouping).
     el.dataset.sender = mine ? "me" : "them:" + payload.name;
     el.dataset.minute = Math.floor((payload.ts || msg.created_at * 1000) / 60000);
-    if (msg.edited_at) el.dataset.edited = "1";
+    // Message time (ms), used to place the time separators (see refreshSeparator).
+    el.dataset.t = payload.ts || msg.created_at * 1000;
     if (!mine) {
       const n = document.createElement("div");
       n.className = "name";
@@ -624,24 +995,11 @@ async function start(session) {
 
     const content = document.createElement("div");
     content.className = "content";
-    fillContent(content, payload);
-
-    const replyMeta = { id: msg.id, name: payload.name, snippet: replySnippet(payload) };
-    // Desktop: hover-revealed icons inside .content — absolutely positioned, so
-    // revealing them never shifts the bubble (touch uses the long-press menu).
-    // Reply on every message; Edit only on your own, and only while still in the
-    // window — drop the affordance the moment it lapses.
-    if (!isCoarse) {
-      content.appendChild(buildHoverReply(replyMeta));
-      const remaining = msg.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
-      if (mine && remaining > 0) {
-        const editBtn = buildHoverEdit(msg.id);
-        content.appendChild(editBtn);
-        setTimeout(() => editBtn.remove(), remaining);
-      }
-    }
+    decorateContent(content, msg.id, msg.created_at, payload, mine, !!msg.edited_at);
     bubbleRow.appendChild(content);
     el.appendChild(bubbleRow);
+
+    const replyMeta = { id: msg.id, name: payload.name, snippet: replySnippet(payload) };
 
     // Keep the payload + send time so the menu can offer Edit (own, in-window
     // messages) and an edit can re-encrypt preserving everything but the text.
@@ -668,18 +1026,19 @@ async function start(session) {
     replyCountEls.set(msg.id, replyCount);
     paintReplyCount(msg.id); // reflect replies that may already have arrived
 
-    stampTime(el, payload, msg.created_at, msg.edited_at);
-
     const atBottom =
       !opts.before && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
     if (opts.before) feed.insertBefore(el, opts.before);
     else feed.appendChild(el);
     renderReactionsFor(msg.id);
-    // Re-group around the insertion point: this message and both neighbours
-    // (prev's time may now hide; next's continuation may now apply).
+    // Place separators before grouping: a separator sits between two messages and
+    // the .cont check reads the immediate previous sibling, so it must see the
+    // separator first. Refresh this message and the one that now follows it.
+    const nextMsg = nextMsgOf(el);
+    refreshSeparator(el);
+    refreshSeparator(nextMsg);
     refreshGrouping(el);
-    refreshGrouping(el.previousElementSibling);
-    refreshGrouping(el.nextElementSibling);
+    refreshGrouping(nextMsg);
     if (!opts.noScroll && (atBottom || mine)) feed.scrollTop = feed.scrollHeight;
   }
 
@@ -698,10 +1057,11 @@ async function start(session) {
     const el = feed.querySelector('[data-id="' + msg.id + '"]');
     if (!el) return;
     const content = el.querySelector(".content");
-    if (content) fillContent(content, payload);
-    stampTime(el, payload, msgCreatedAt.get(msg.id) || 0, msg.edited_at || 1);
-    el.dataset.edited = "1"; // edited messages always show their time line
-    refreshGrouping(el);
+    // Rebuild content in place (fillContent clears it) and stamp the "Edited"
+    // label. Time/separators/grouping are unchanged — an edit keeps the send time.
+    if (content) {
+      decorateContent(content, msg.id, msgCreatedAt.get(msg.id) || 0, payload, payload.name === session.name, true);
+    }
   }
 
   // Repaint the reaction chips for one message from current state.
@@ -1145,7 +1505,9 @@ async function start(session) {
     if (page.length) {
       const prevHeight = feed.scrollHeight;
       const prevTop = feed.scrollTop;
-      const anchor = feed.firstChild; // older messages go in order above this
+      // Insert before the oldest loaded *message* (not feed.firstChild, which may
+      // be a time separator that refreshSeparator removes mid-loop).
+      const anchor = feed.querySelector(".msg");
       for (const m of page) await render(m, { before: anchor, noScroll: true });
       feed.scrollTop = prevTop + (feed.scrollHeight - prevHeight); // hold position
       oldestId = page[0].id;
@@ -1206,6 +1568,8 @@ async function start(session) {
         } else if (msg.type === "reaction") {
           reactionState.set(msg.message_id, msg.reactions || []);
           renderReactionsFor(msg.message_id);
+        } else if (msg.type === "typing") {
+          onTyping(msg);
         }
       } catch {}
     };
@@ -1529,9 +1893,45 @@ async function start(session) {
     if (file) stageFile(file);
   });
 
+  // ---- outgoing typing indicator ----
+  // typingBeat: the interval re-broadcasting while you actively type.
+  // typingIdle: stops the beat once you pause (receivers then expire it).
+  let typingBeat = null;
+  let typingIdle = null;
+
+  async function sendTyping() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // Name + expiry ride encrypted, so the server stays a blind relay.
+    const blob = await encrypt(key, {
+      type: MESSAGE_TYPE_TYPING,
+      name: session.name,
+      expiry: TYPING_EXPIRY_S,
+    });
+    ws.send(JSON.stringify({ type: "typing", blob }));
+  }
+
+  function stopTyping() {
+    if (typingBeat) clearInterval(typingBeat);
+    if (typingIdle) clearTimeout(typingIdle);
+    typingBeat = null;
+    typingIdle = null;
+  }
+
+  // Called on each keystroke while there's text: beat now if we weren't already,
+  // then keep beating every interval until a pause stops us.
+  function noteTyping() {
+    if (!typingBeat) {
+      sendTyping();
+      typingBeat = setInterval(sendTyping, TYPING_INTERVAL_MS);
+    }
+    if (typingIdle) clearTimeout(typingIdle);
+    typingIdle = setTimeout(stopTyping, TYPING_INTERVAL_MS);
+  }
+
   const send = async () => {
     const text = input.value.trim();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    stopTyping(); // sending means you've stopped typing this message
 
     // Edit path: replace an existing message's text in place. Re-check the window
     // here (it may have lapsed while typing) so we don't silently drop the edit —
@@ -1566,6 +1966,8 @@ async function start(session) {
   input.addEventListener("input", () => {
     autosize();
     syncSendBtn();
+    if (input.value.trim()) noteTyping();
+    else stopTyping();
   });
   input.addEventListener("keydown", (e) => {
     if (shouldSend(e, isCoarse)) {
@@ -1596,6 +1998,47 @@ async function fetchMessages(token, params = {}) {
 function formatTime(ms) {
   const d = new Date(ms);
   return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function sameDay(a, b) {
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+// "Today" / "Yesterday" / a weekday (within the past week) / a date, for the
+// time-separator day label.
+function dayLabel(ms) {
+  const now = Date.now();
+  if (sameDay(ms, now)) return "Today";
+  if (sameDay(ms, now - 86400000)) return "Yesterday";
+  const d = new Date(ms);
+  if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  return d.toLocaleDateString(
+    [],
+    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }
+  );
+}
+
+// A centered separator that opens a burst. `withDay` prepends a bold day label
+// ("Today 9:41 AM"); a within-day gap shows just the time ("2:15 PM").
+function buildTimeSeparator(ms, withDay) {
+  const sep = document.createElement("div");
+  sep.className = "time-sep";
+  if (withDay) {
+    const day = document.createElement("strong");
+    day.textContent = dayLabel(ms);
+    sep.appendChild(day);
+    sep.appendChild(document.createTextNode(" " + formatTime(ms)));
+  } else {
+    sep.textContent = formatTime(ms);
+  }
+  return sep;
 }
 
 // Append message text to an element, turning URLs into links. Builds DOM nodes

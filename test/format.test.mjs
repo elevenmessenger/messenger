@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, formatBytes, replySnippet } from "../web/static/format.js";
+import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "../web/static/format.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -102,6 +102,58 @@ await test("replySnippet caps an over-long attachment name", () => {
 await test("replySnippet is empty for an empty message", () => {
   assert.equal(replySnippet({}), "");
   assert.equal(replySnippet(null), "");
+});
+
+await test("emojiOnlyCount counts 1–3 all-emoji messages", () => {
+  assert.equal(emojiOnlyCount("👍"), 1);
+  assert.equal(emojiOnlyCount("😀😂"), 2);
+  assert.equal(emojiOnlyCount("🎉🎉🎉"), 3);
+});
+
+await test("emojiOnlyCount treats a ZWJ family / skin tone as one emoji", () => {
+  assert.equal(emojiOnlyCount("👨‍👩‍👧‍👦"), 1);
+  assert.equal(emojiOnlyCount("👍🏽"), 1);
+});
+
+await test("emojiOnlyCount handles a flag (regional indicators) as one emoji", () => {
+  assert.equal(emojiOnlyCount("🇬🇧"), 1);
+});
+
+await test("emojiOnlyCount allows whitespace between emoji", () => {
+  assert.equal(emojiOnlyCount("👍 👍"), 2);
+});
+
+await test("emojiOnlyCount is 0 for more than 3 emoji", () => {
+  assert.equal(emojiOnlyCount("👍👍👍👍"), 0);
+});
+
+await test("emojiOnlyCount is 0 when any text accompanies the emoji", () => {
+  assert.equal(emojiOnlyCount("hi 👍"), 0);
+  assert.equal(emojiOnlyCount("👍 nice"), 0);
+});
+
+await test("emojiOnlyCount is 0 for empty or whitespace-only text", () => {
+  assert.equal(emojiOnlyCount(""), 0);
+  assert.equal(emojiOnlyCount("   "), 0);
+  assert.equal(emojiOnlyCount(null), 0);
+});
+
+await test("typingSummary is empty when no one is typing", () => {
+  assert.equal(typingSummary([]), "");
+  assert.equal(typingSummary(null), "");
+});
+
+await test("typingSummary names one and two typers", () => {
+  assert.equal(typingSummary(["Sophie"]), "Sophie is typing…");
+  assert.equal(typingSummary(["Sophie", "James"]), "Sophie and James are typing…");
+});
+
+await test("typingSummary collapses three or more typers", () => {
+  assert.equal(typingSummary(["A", "B", "C"]), "Several people are typing…");
+});
+
+await test("typingSummary ignores empty names", () => {
+  assert.equal(typingSummary(["Sophie", ""]), "Sophie is typing…");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

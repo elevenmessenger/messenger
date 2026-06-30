@@ -64,10 +64,11 @@
     </section>
 
     <section>
-      <h2>Create an invite</h2>
+      <h2>Invite someone</h2>
+      <p class="sub" style="margin:0 0 8px">Creates a short, single-use link (and QR) for one person. The server never sees the chat key.</p>
       <form id="createForm" class="inline-form" autocomplete="off">
-        <input id="label" placeholder="Who's this for? (e.g. Sophie) — optional" maxlength="60" />
-        <button type="submit">Create invite link</button>
+        <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
+        <button type="submit">Create invite</button>
       </form>
     </section>
 
@@ -78,8 +79,9 @@
     </section>
 
     <section>
-      <h2>Invites</h2>
-      <div id="invites"><p class="sub">Loading…</p></div>
+      <h2>People</h2>
+      <p class="sub" style="margin:0 0 8px">Each person can have several devices. Re-issue a link to add a device or recover a lost one — it shares the same chat key.</p>
+      <div id="people"><p class="sub">Loading…</p></div>
     </section>
   </div>
 </div>

@@ -220,7 +220,41 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .bubble { background: var(--bubble-me); color: #fff; border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
 .msg .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-.msg .time { font-size: 11px; color: var(--muted); margin: 3px 6px 0; }
+/* a message of just a few emoji: large and bubble-less, no background or padding (see fillContent) */
+.msg .bubble.jumbo-emoji,
+.msg.me .bubble.jumbo-emoji { background: none; color: inherit; padding: 2px 0; font-size: 44px; line-height: 1.15; }
+
+/* centered time separator that opens a burst (replaces per-message timestamps) */
+.time-sep {
+  align-self: center;
+  margin: 16px 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+.time-sep strong { color: var(--ink); font-weight: 600; }
+
+/* persistent "Edited" label under an edited bubble */
+.edited-tag { font-size: 11px; color: var(--muted); margin: 1px 6px 0; }
+
+/* exact per-message time, revealed on hover (desktop) just beyond the hover
+   reply/edit icons so they don't overlap */
+.msg-time {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.msg.them .msg-time { left: 100%; margin-left: 34px; }
+.msg.me .msg-time { right: 100%; margin-right: 62px; }
+@media (hover: hover) {
+  .msg:hover .msg-time { opacity: 1; }
+}
 
 /* desktop hover reply/edit icons — absolutely positioned just outside the bubble
    so they reveal on hover without shifting any content. They abut the bubble (no
@@ -538,6 +572,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-bar-cancel svg { width: 15px; height: 15px; }
 .reply-bar-cancel:hover { background: var(--bubble-them); }
 
+/* Subtle "… is typing" line, just above the composer. Transient presence only. */
+.typing {
+  padding: 2px 16px 6px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  background: var(--panel);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.typing.hidden { display: none; }
+
 .composer {
   display: flex;
   gap: 8px;
@@ -709,6 +756,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
   background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 999px;
   font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  z-index: 100; /* above full-screen overlays (qr-screen) so it's never hidden */
 }
 .toast.show { opacity: 1; }
 
