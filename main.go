@@ -113,6 +113,7 @@ func (s *Server) handler() http.Handler {
 	// Instance key + profile photos: a shared key for all-members content (avatars).
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
+	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -577,6 +578,22 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// nudgeInstanceKey is called by a member who holds no copy of the instance key. It
+// relays a keyless "someone needs it" hint to every connected client; holders
+// respond by (re-)wrapping the key to whoever's missing it (see the WS handler +
+// grantInstanceKeyTo in the client). Carries no key material — just a prod, so a
+// new member doesn't have to wait for a holder to next reboot.
+func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"type": "instance_key_nudge"})
+	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

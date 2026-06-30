@@ -193,8 +193,36 @@ async function setupInstanceKey() {
     instanceKey = k.key;
     instanceKeyB64 = k.b64;
     await grantInstanceKeyTo([]);
+  } else {
+    // It exists but we don't hold a copy yet. Nudge any online holder to wrap it to
+    // us, then poll briefly to pick up the grant — otherwise we'd be stuck on
+    // "Photo syncing…" until a holder next reboots.
+    fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+    pollForInstanceKey();
   }
-  // else: it exists but we weren't granted it yet — a member will grant it; skip.
+}
+
+// After nudging holders, poll for a wrapped instance key; once granted, unwrap it
+// and re-render avatars. (The open Edit-profile sheet picks it up on next open.)
+async function pollForInstanceKey(tries = 6) {
+  for (let i = 0; i < tries && !instanceKey; i++) {
+    await new Promise((res) => setTimeout(res, 2500));
+    if (instanceKey) return;
+    let r;
+    try {
+      r = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+    } catch {
+      continue;
+    }
+    if (r.wrapped) {
+      try {
+        instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
+        instanceKey = await importKey(instanceKeyB64);
+        refreshAvatars();
+      } catch {}
+      return;
+    }
+  }
 }
 
 // Wrap the instance key to every roster member not already in `have`.
@@ -1370,6 +1398,17 @@ function connectWS() {
     try {
       msg = JSON.parse(ev.data);
     } catch {
+      return;
+    }
+    if (msg.type === "instance_key_nudge") {
+      // A member lacks the instance key. If we hold it, (re-)wrap it to whoever's
+      // missing it so they can decrypt profile photos (and set their own).
+      if (instanceKeyB64) {
+        try {
+          const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+          await grantInstanceKeyTo(ik.have || []);
+        } catch {}
+      }
       return;
     }
     if (msg.type === "avatar") {
