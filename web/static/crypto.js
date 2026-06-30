@@ -113,3 +113,55 @@ export async function wrapGroupKey(groupKeyB64, wrapKey) {
 export async function unwrapGroupKey(wrappedB64, wrapKey) {
   return bytesToB64url(await decryptBytes(wrapKey, b64urlToBytes(wrappedB64)));
 }
+
+// ---- user keypairs + thread-key wrapping (see docs/threads-and-dms.md) --
+// Each person has an ECDH P-256 keypair; the public key lives in the roster. A
+// thread's AES key is wrapped to each member's user public key (ECIES: ephemeral
+// ECDH -> HKDF -> AES-GCM), so the server stores only blobs it can't open. The
+// private key exports as pkcs8 so it can ride an add-device link to a new device.
+
+const EC = { name: "ECDH", namedCurve: "P-256" };
+
+// generateUserKeypair returns { publicKey, privateKey } as base64url
+// (raw point / pkcs8). The public key goes in the roster; the private key stays
+// in the session (and is shipped, wrapped, when adding a device).
+export async function generateUserKeypair() {
+  const kp = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const pub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  const priv = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+  return { publicKey: bytesToB64url(pub), privateKey: bytesToB64url(priv) };
+}
+
+// Derive the AES-GCM wrapping key shared by one ECDH private + one public key.
+async function eciesKey(privKey, pubKey) {
+  const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: pubKey }, privKey, 256);
+  const ikm = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode("lchat-thread-wrap") },
+    ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+// wrapThreadKey wraps a thread's AES key (base64url raw) to a recipient's user
+// public key. Returns base64url( ephPub(65) || iv(12) || ciphertext ).
+export async function wrapThreadKey(threadKeyB64, recipientPubB64) {
+  const recipient = await crypto.subtle.importKey("raw", b64urlToBytes(recipientPubB64), EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const aes = await eciesKey(eph.privateKey, recipient);
+  const body = await encryptBytes(aes, b64urlToBytes(threadKeyB64)); // iv||ct
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const out = new Uint8Array(ephPub.length + body.length);
+  out.set(ephPub, 0);
+  out.set(body, ephPub.length);
+  return bytesToB64url(out);
+}
+
+// unwrapThreadKey recovers the thread key (base64url raw) using your user
+// private key (base64url pkcs8).
+export async function unwrapThreadKey(wrappedB64, privKeyB64) {
+  const buf = b64urlToBytes(wrappedB64);
+  const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
+  const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);
+  const aes = await eciesKey(priv, ephPub);
+  return bytesToB64url(await decryptBytes(aes, buf.slice(65)));
+}
