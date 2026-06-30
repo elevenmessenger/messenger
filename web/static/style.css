@@ -21,6 +21,11 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+/* The app shell must fill the viewport so the flex height chain (.tt → .thread-view
+   → .feed flex:1) resolves and the composer pins to the bottom. Without an explicit
+   height here, .tt's height:100% resolves against an auto-height parent, the layout
+   collapses to content height, and the composer floats with blank space below it. */
+#app { height: 100%; }
 
 button {
   font: inherit;
@@ -48,8 +53,12 @@ input, textarea {
   background: #fff;
   color: var(--ink);
   width: 100%;
+  caret-color: var(--accent); /* the typing cursor picks up the accent (à la iMessage) */
 }
 input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+/* the message box doesn't get the bright focus ring (chat-app convention) — the
+   coloured caret is the cue. */
+.composer textarea:focus { outline: none; border-color: var(--border); }
 
 /* ---- centered card layout (join / fallback) ---- */
 .center {
@@ -130,7 +139,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   line-height: 1;
   padding: 4px 10px;
   border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
+.icon-btn svg { display: block; }
 .icon-btn:hover { background: var(--bubble-them); }
 .menu-wrap { position: relative; flex: none; }
 .menu {
@@ -235,9 +248,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: var(--radius);
   background: var(--bubble-them);
   line-height: 1.35;
-  word-wrap: break-word;
   white-space: pre-wrap;
+  /* break long unbroken strings (e.g. a giant URL) instead of overflowing */
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
+.msg .bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.msg.me .bubble code { background: rgba(255, 255, 255, 0.22); }
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.me .bubble { background: var(--bubble-me); color: #fff; border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
@@ -278,9 +301,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .msg:hover .msg-time { opacity: 1; }
 }
 
-/* desktop hover reply/edit icons — absolutely positioned just outside the bubble
-   so they reveal on hover without shifting any content. They abut the bubble (no
-   gap) so the pointer can travel from bubble to icon without losing the hover. */
+/* desktop hover react/reply/edit icons — absolutely positioned just outside the
+   bubble so they reveal on hover without shifting any content. They abut the
+   bubble (no gap) so the pointer can travel from bubble to icon without losing
+   the hover. */
+.react-hover,
 .reply-hover,
 .edit-hover {
   position: absolute;
@@ -297,16 +322,21 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   pointer-events: none;
   transition: opacity 0.12s;
 }
-/* them: icon to the right of the bubble; me: to the left. Edit only appears on
-   your own messages, sitting just beyond the reply icon. */
+/* them: icons to the right of the bubble; me: to the left. React sits beside the
+   reply icon; edit (your own in-window messages only) sits just beyond them. */
 .reply-hover { right: -30px; }
+.react-hover { right: -58px; }
 .msg.me .reply-hover { right: auto; left: -30px; }
-.msg.me .edit-hover { right: auto; left: -58px; }
+.msg.me .react-hover { right: auto; left: -58px; }
+.msg.me .edit-hover { right: auto; left: -86px; }
+.react-hover svg,
 .reply-hover svg,
 .edit-hover svg { width: 18px; height: 18px; }
+.react-hover:hover,
 .reply-hover:hover,
 .edit-hover:hover { background: var(--bubble-them); color: var(--accent); }
 @media (hover: hover) {
+  .msg:hover .react-hover,
   .msg:hover .reply-hover,
   .msg:hover .edit-hover { opacity: 1; pointer-events: auto; }
 }
@@ -325,7 +355,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* inline attachments */
 .msg-image-wrap { max-width: 240px; }
 .msg-image {
-  max-width: 100%;
+  max-width: min(260px, 100%);
   max-height: 320px;
   border-radius: var(--radius);
   display: block;
@@ -345,6 +375,26 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   padding: 20px;
 }
 .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+
+/* open animation: the backdrop fades, the image rises into place */
+.lightbox { animation: fade-in 0.18s ease; }
+.lightbox img { animation: lightbox-img-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes lightbox-img-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+}
+
+/* a newly-sent/arrived message eases up into the feed (initial history doesn't) */
+.msg.appear { animation: msg-appear 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes msg-appear {
+  from { opacity: 0; transform: translateY(10px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lightbox,
+  .lightbox img,
+  .msg.appear { animation: none; }
+}
 .lightbox-close {
   position: fixed;
   top: 14px;
@@ -419,7 +469,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* composer attachment preview */
-.composer-preview { padding: 10px 14px 0; }
+.composer-preview { padding: 10px 16px 0; position: relative; display: inline-block; }
+.composer-preview.hidden { display: none; }
+.composer-preview img { max-height: 80px; border-radius: 10px; display: block; }
+.preview-x {
+  position: absolute; top: 4px; left: 22px; width: 22px; height: 22px; padding: 0;
+  border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 16px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .preview-chip {
   position: relative;
   display: inline-flex;
@@ -562,6 +619,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .composer-reply.hidden,
 .composer-edit.hidden { display: none; }
+.composer-edit { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 14px; }
+.banner-x { background: transparent; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 6px; }
+.edited { font-size: 11px; opacity: 0.6; margin-left: 6px; }
 .reply-bar { display: flex; align-items: center; gap: 10px; }
 .reply-bar-icon { flex: none; color: var(--accent); display: inline-flex; }
 .reply-bar-icon svg { width: 18px; height: 18px; }
@@ -610,10 +670,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .composer {
   display: flex;
   gap: 8px;
-  padding: 14px;
+  align-items: flex-end;
+  /* Bottom inset is dynamic, not fixed+inset: on desktop env() is 0 so it falls
+     back to 12px (matching the 12px top — symmetric); on mobile it becomes the
+     safe-area inset itself, clearing the Home indicator / Safari swipe bar
+     without stacking an extra 12px on top of it. */
+  padding: 12px 16px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--panel);
-  align-items: flex-end;
 }
 .composer-field {
   position: relative;
@@ -624,10 +689,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   resize: none;
   max-height: 140px;
-  /* 7+9 padding + 22 line + 2 border = 40px at rest, matching .attach-btn. The
-     1px-heavier bottom optically centers the text (a baseline sits low in its
-     line box); right padding leaves room for the inline send button. */
-  padding: 7px 46px 9px 14px;
+  /* 8+8 padding + 22 line + 2 border = 40px at rest. Symmetric so the text is
+     vertically centred in the box; right padding leaves room for the send button. */
+  padding: 8px 46px 8px 14px;
   line-height: 22px;
   min-height: 40px;
   border-radius: 20px;
@@ -806,3 +870,79 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .steps li { margin-bottom: 6px; }
 .steps strong { color: var(--ink); }
+
+/* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
+.tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
+.sidebar { width: 320px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
+/* Both headers share a height so their bottom borders line up across the panes. */
+.side-head, .thread-head { box-sizing: border-box; min-height: 62px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.side-head { display: flex; align-items: center; gap: 8px; }
+.side-head .title { flex: 1; min-width: 0; font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 34px; height: 34px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 15px; line-height: 1;
+}
+.avatar-btn { background: transparent; padding: 0; border-radius: 50%; flex: none; }
+.avatar-lg { width: 64px; height: 64px; font-size: 28px; }
+.avatar.zoomable { cursor: pointer; } /* header avatar with a real photo: tap to zoom */
+.field-label { display: block; font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
+.thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
+.thread-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  background: transparent; color: var(--ink); border-radius: 12px; padding: 10px 12px;
+}
+.thread-row:hover, .thread-row.active { background: var(--bubble-them); }
+.thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.thread-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-preview { font-size: 13px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none; }
+.thread-row-time { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
+.unread-dot.on { background: var(--accent); }
+.thread-pane { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); gap: 6px; text-align: center; padding: 24px; }
+.empty-art { font-size: 42px; }
+/* min-width:0 lets these panes shrink below their content so a long unbroken
+   URL wraps inside a bubble instead of widening the whole column. */
+.thread-view { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; width: 100%; }
+.thread-head { display: flex; align-items: center; gap: 6px; }
+.thread-head-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.thread-title { font-weight: 700; font-size: 16px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back-btn { display: none; font-size: 24px; padding: 0 8px; }
+.feed { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.feed > .msg { max-width: 78%; }
+.feed::before { content: ""; margin-top: auto; }
+
+/* modal sheet (new chat / add device) — centered overlay */
+.overlay {
+  position: fixed; inset: 0; z-index: 60; background: rgba(20, 30, 80, 0.45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.sheet { max-width: 460px; width: 100%; max-height: 82vh; overflow-y: auto; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.sheet-head h2 { margin: 0; }
+.linkish { background: transparent; color: var(--accent); padding: 6px 8px; font-weight: 600; }
+.sheet-input { margin-bottom: 10px; }
+/* full-bleed list inside the sheet: rows span the card edges (which pads 28px) */
+.pick-list { margin: 4px -28px 0; max-height: 56vh; overflow-y: auto; }
+.list-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  background: transparent; color: var(--ink); border: none; border-bottom: 1px solid var(--border);
+  padding: 14px 28px; border-radius: 0; font-weight: 500; font-size: 16px; cursor: pointer;
+}
+.list-row:hover:not(.static) { background: var(--bubble-them); }
+.list-row.static { cursor: default; }
+.list-row input { width: auto; }
+.sheet-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+
+/* mobile: show one pane at a time, toggled by .show-thread */
+@media (max-width: 720px) {
+  .sidebar { width: 100%; border-right: none; }
+  .thread-pane { display: none; }
+  .tt.show-thread .sidebar { display: none; }
+  .tt.show-thread .thread-pane { display: flex; }
+  .back-btn { display: inline-flex; }
+}

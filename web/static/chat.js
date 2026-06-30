@@ -1,2073 +1,536 @@
+// The multi-thread chat app (see docs/threads-and-dms.md). One instance holds
+// many threads — DMs, groups, and "Notes" (self). Each thread has its own AES
+// key, wrapped to each member's user public key; this browser unwraps with the
+// session's user private key. The server only ever relays opaque ciphertext.
+//
+// MVP scope: thread list + DMs/groups + text messaging + roster picker, with a
+// master-detail layout (desktop) and list↔thread navigation (mobile). Reactions,
+// attachments, edits, link cards, and push are deferred to a follow-up.
 import {
   importKey,
   encrypt,
   decrypt,
   encryptBytes,
   decryptBytes,
+  generateKey,
+  generateUserKeypair,
+  wrapThreadKey,
+  unwrapThreadKey,
   randomSecret,
   deriveInvite,
-  wrapGroupKey,
-  unwrapGroupKey,
 } from "/static/crypto.js";
-import { qrCanvas } from "/static/qrcode.js";
 import { shouldSend } from "/static/ui.js";
-import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "/static/format.js";
-import { MESSAGE_TYPE_CHAT, MESSAGE_TYPE_TYPING, acceptsMessageType } from "/static/message.js";
-
-const MAX_UPLOAD = 10 * 1024 * 1024; // keep in step with maxUploadBytes (main.go)
-const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
-const PAGE_SIZE = 100; // messages per history page (initial load + scroll-up paging)
+import { richTokens, typingSummary, replySnippet } from "/static/format.js";
+import { emojify } from "/static/emoji.js";
+import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
-  pushSupported,
   pushAvailable,
   pushEnabled,
   pushDenied,
-  isSubscribed,
   registerSW,
   subscribePush,
   unsubscribePush,
+  isSubscribed,
   idbSet,
 } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
+const isCoarse = matchMedia("(pointer: coarse)").matches;
+const MAX_UPLOAD = 10 * 1024 * 1024; // matches maxUploadBytes (main.go)
+const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
 
-// The fixed reaction set, matching the server allowlist (hub.go).
+let pending = null; // an attachment staged in the composer, to send with the next message
+const blobURLs = {}; // blob id -> decrypted object URL (cache)
+let instanceKey = null; // shared key for all-members content (profile photos)
+let instanceKeyB64 = null;
+const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
+
+// The fixed reaction set (mirrors allowedReactions in hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
-
-// How long after sending you may still edit a message. Mirrors editWindow on the
-// server (hub.go), which is the real enforcement — this only gates the UI.
-const EDIT_WINDOW_MS = 15 * 60 * 1000;
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
 
 // Typing indicators. While you're typing we re-broadcast every TYPING_INTERVAL_MS
 // so others know you're still at it; each beat tells them to keep showing it for
-// TYPING_EXPIRY_S. The expiry is comfortably longer than the beat so a single
-// late/dropped beat doesn't make the indicator flicker, and once you stop the
-// receivers clear it on their own (no explicit "stopped" message needed).
+// TYPING_EXPIRY_S — comfortably longer than the beat, so a single late/dropped
+// beat doesn't flicker, and once you stop the receivers expire it on their own.
 const TYPING_INTERVAL_MS = 10000;
 const TYPING_EXPIRY_S = 15;
 
-// Open a new burst with a centered time separator when consecutive messages are
-// more than this far apart (or land on a different day) — rather than stamping
-// every message. An exact per-message time is still available on hover (desktop).
+// Open a burst with a centered time separator when consecutive messages are more
+// than this far apart (or land on a different day), rather than stamping each one.
+// An exact per-message time is still available on hover (desktop).
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
-// A crisp, optically-centered close icon (the "×" text glyph sits high in its box).
-const ICON_X =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
-  'stroke-linecap="round" aria-hidden="true">' +
-  '<line x1="6" y1="6" x2="18" y2="18"></line>' +
-  '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
-
-// Curved reply arrow, used in the message action menu and the composer banner.
+// Curved reply arrow (hover affordance, swipe icon, composer banner).
 const ICON_REPLY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<polyline points="9 17 4 12 9 7"></polyline>' +
   '<path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
-
-// Pencil, used for the Edit action in the message menu and the composer banner.
+// Optically-centered close cross (the reply banner's cancel button).
+const ICON_X =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+  'stroke-linecap="round" aria-hidden="true">' +
+  '<line x1="6" y1="6" x2="18" y2="18"></line>' +
+  '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
+// Pencil, for the desktop hover edit affordance on your own messages.
 const ICON_EDIT =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 20h9"></path>' +
   '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+// Smiley, for the desktop hover "react" affordance (opens the emoji picker).
+const ICON_REACT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="9"></circle>' +
+  '<path d="M8 14s1.5 2 4 2 4-2 4-2"></path>' +
+  '<line x1="9" y1="9" x2="9.01" y2="9"></line>' +
+  '<line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
+
+let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
+let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
+let editing = null; // message id being edited, or null
+let replyingTo = null; // { id, name, snippet } being replied to, or null
+const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
+
+// Typing presence (for the open thread only): sender name -> epoch ms at which
+// their "typing" lapses, plus the timers driving our own beat and the receiver
+// expiry sweep.
+const typingUntil = new Map();
+let typingSweep = null;
+let typingBeat = null;
+let typingIdle = null;
 
 const app = document.getElementById("app");
 const session = loadSession();
 
+// App state.
+let roster = []; // [{user_id, label, public_key}]
+let myUserId = "";
+let threads = []; // server Thread objects (id, kind, name_blob, members, wrapped)
+const threadKeys = {}; // thread id -> CryptoKey
+const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
+const threadName = {}; // thread id -> display name
+const threadPreview = {}; // thread id -> last-message snippet
+const unread = {}; // thread id -> bool
+let activeId = null;
+let ws = null;
+
 route();
 
-// Full-screen onboarding steps come before the chat feed: "Add to Home Screen"
-// (iOS Safari) first, then "Enable notifications" once you've joined.
 function route() {
+  if (!session) return showNoInvite();
   if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
-    showAddToHomeScreen(afterA2HS);
-  } else {
-    afterA2HS();
+    return showA2HS(boot);
+  }
+  boot();
+}
+
+async function boot() {
+  try {
+    await ensurePubkey();
+    await loadRoster();
+    await Promise.all([setupInstanceKey(), loadThreads()]);
+    renderApp();
+    connectWS();
+    registerSW(session); // best-effort; subscribes if notifications already on
+    startHeartbeat();
+  } catch (e) {
+    console.error(e);
+    app.innerHTML =
+      `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
+      `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
   }
 }
 
-function afterA2HS() {
-  if (!session) {
-    showNoInvite();
-  } else {
-    boot(session).catch((err) => {
-      console.error(err);
-      showBanner("Something went wrong loading the chat.", true);
+// ---- data ---------------------------------------------------------------
+
+function ensurePubkey() {
+  return fetch("/api/pubkey", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, public_key: session.userPub }),
+  });
+}
+
+async function loadRoster() {
+  const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
+  roster = r.roster || [];
+  const me = roster.find((e) => e.public_key === session.userPub);
+  myUserId = me ? me.user_id : "";
+}
+
+function rosterLabel(userId) {
+  const e = roster.find((x) => x.user_id === userId);
+  return e ? e.label : "Someone";
+}
+
+// The instance key is a single AES key shared by all members, used only for
+// all-members content (profile photos). It's wrapped to each member's user
+// pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
+// granted; bootstrap it if nobody has it yet; and grant it to any member missing
+// it (so it propagates as people join). Never used for messages.
+async function setupInstanceKey() {
+  let r;
+  try {
+    r = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+  } catch {
+    return;
+  }
+  if (r.wrapped) {
+    try {
+      instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
+      instanceKey = await importKey(instanceKeyB64);
+    } catch {
+      return;
+    }
+    await grantInstanceKeyTo(r.have || []);
+  } else if (!(r.have || []).length) {
+    const k = await generateKey(); // first member: bootstrap the instance key
+    instanceKey = k.key;
+    instanceKeyB64 = k.b64;
+    await grantInstanceKeyTo([]);
+  }
+  // else: it exists but we weren't granted it yet — a member will grant it; skip.
+}
+
+// Wrap the instance key to every roster member not already in `have`.
+async function grantInstanceKeyTo(have) {
+  if (!instanceKeyB64) return;
+  const haveSet = new Set(have);
+  const grants = [];
+  for (const e of roster) {
+    if (!haveSet.has(e.user_id)) {
+      grants.push({ user_id: e.user_id, wrapped: await wrapThreadKey(instanceKeyB64, e.public_key) });
+    }
+  }
+  if (grants.length) {
+    await fetch("/api/instance-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, grants }),
     });
   }
 }
 
-async function boot(session) {
-  await registerSW(session);
-  if (
-    pushAvailable() &&
-    Notification.permission === "default" &&
-    localStorage.getItem("lchat_push") !== "done"
-  ) {
-    await onboardPush(session);
+// A member's decrypted profile-photo object URL (instance key), or null.
+async function avatarFor(userId) {
+  if (avatarURLs[userId]) return avatarURLs[userId];
+  const e = roster.find((x) => x.user_id === userId);
+  if (!e || !e.avatar || !instanceKey) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const url = URL.createObjectURL(new Blob([await decryptBytes(instanceKey, buf)]));
+    avatarURLs[userId] = url;
+    return url;
+  } catch {
+    return null;
   }
-  start(session);
 }
 
-// Full-screen "Add to Home Screen" onboarding step (iOS Safari only).
-function showAddToHomeScreen(done) {
-  app.innerHTML = "";
-  app.appendChild(tpl("a2hs-tpl"));
-  document.getElementById("a2hs-continue").onclick = () => {
-    localStorage.setItem("lchat_a2hs", "done");
-    app.innerHTML = "";
-    done();
+// A group's decrypted photo object URL (thread key), or null.
+async function threadAvatarFor(threadId) {
+  const cacheKey = "t:" + threadId;
+  if (avatarURLs[cacheKey]) return avatarURLs[cacheKey];
+  const t = threads.find((x) => x.id === threadId);
+  const key = threadKeys[threadId];
+  if (!t || !t.avatar || !key) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
+    avatarURLs[cacheKey] = url;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function loadThreads() {
+  const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+  threads = r.threads || [];
+  for (const t of threads) {
+    if (!threadKeys[t.id] && t.wrapped) {
+      try {
+        const b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
+        threadKeys[t.id] = await importKey(b64);
+        threadKeyB64[t.id] = b64;
+      } catch (e) {
+        console.error("unwrap thread", t.id, e);
+        continue;
+      }
+    }
+    threadName[t.id] = await displayName(t);
+    if (t.last_blob && threadKeys[t.id]) {
+      try {
+        threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
+      } catch {}
+    }
+  }
+  syncThreadKeysToSW();
+}
+
+// Hand the service worker the per-thread keys (+ name/kind) it needs to decrypt
+// push payloads. Stored in IndexedDB (the SW can't read localStorage).
+function syncThreadKeysToSW() {
+  const map = {};
+  for (const t of threads) {
+    if (threadKeyB64[t.id]) {
+      map[t.id] = { key: threadKeyB64[t.id], name: threadName[t.id] || "Chat", kind: t.kind };
+    }
+  }
+  idbSet("threadKeys", map).catch(() => {});
+}
+
+// Heartbeat so push is suppressed while the app is open: write a timestamp the SW
+// checks, and tell the server this device is active (mutes its other devices).
+function startHeartbeat() {
+  const beat = () => {
+    if (document.visibilityState !== "visible") return;
+    idbSet("lastActiveAt", Date.now()).catch(() => {});
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "active" }));
   };
+  beat();
+  setInterval(beat, 30000);
+  document.addEventListener("visibilitychange", beat);
 }
 
-// Re-show the Add-to-Home-Screen instructions as a dismissible modal (from the menu),
-// without tearing down the live chat.
-function showA2HSInstructions() {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop";
-  backdrop.appendChild(tpl("a2hs-tpl"));
-  const btn = backdrop.querySelector("#a2hs-continue");
-  if (btn) {
-    btn.textContent = "Got it";
-    btn.classList.remove("secondary");
-    btn.onclick = () => backdrop.remove();
+// A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
+function previewText(t, data) {
+  let body = (data.text || "").replace(/\s+/g, " ").trim();
+  if (!body && data.attachments && data.attachments.length) body = "📷 Photo";
+  return t.kind === "group" && data.name ? `${data.name}: ${body}` : body;
+}
+
+async function displayName(t) {
+  if (t.kind === "self") return "Notes";
+  if (t.kind === "dm") {
+    const other = (t.members || []).find((id) => id !== myUserId);
+    return rosterLabel(other);
   }
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) backdrop.remove();
-  });
-  document.body.appendChild(backdrop);
+  // group: the name is encrypted in name_blob under the thread key.
+  if (t.name_blob && threadKeys[t.id]) {
+    try {
+      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "Group";
+    } catch {
+      return "Group";
+    }
+  }
+  return "Group";
 }
 
-// Full-screen "Enable notifications" onboarding step (after joining).
-function onboardPush(session) {
-  return new Promise((resolve) => {
-    app.innerHTML = "";
-    app.appendChild(tpl("push-tpl"));
-    const finish = () => {
-      localStorage.setItem("lchat_push", "done");
-      app.innerHTML = "";
-      resolve();
-    };
-    const enable = document.getElementById("push-enable");
-    const note = document.getElementById("push-note");
-    enable.onclick = async () => {
-      enable.disabled = true;
-      enable.textContent = "Enabling…";
-      const result = await subscribePush(session);
-      if (result === "on") {
-        finish();
-        return;
-      }
-      // Didn't actually turn on — don't pretend it did. Let them retry or skip.
-      enable.disabled = false;
-      enable.textContent = "Try again";
-      if (note) {
-        note.textContent =
-          result === "denied"
-            ? "Notifications are blocked. You can turn them on later from the ⋮ menu."
-            : "Couldn't turn on notifications just now. Try again, or enable them later from the ⋮ menu.";
-        note.classList.remove("hidden");
-      }
-    };
-    document.getElementById("push-skip").onclick = finish;
-  });
-}
+// ---- shell --------------------------------------------------------------
 
-// Kebab settings menu: notifications toggle, change screen name, leave.
-function setupMenu(session) {
-  const menuBtn = document.getElementById("menu-btn");
+function renderApp() {
+  app.innerHTML = "";
+  app.appendChild(tpl("app-tpl"));
+
+  document.getElementById("new-chat").onclick = showNewChat;
+  document.getElementById("back-btn").onclick = showList;
+
+  // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
-  const who = document.getElementById("menu-who");
-  who.textContent = `Signed in as ${session.name}`;
-
-  const close = () => menu.classList.add("hidden");
+  const menuBtn = document.getElementById("menu-btn");
+  const closeMenu = () => menu.classList.add("hidden");
   menuBtn.onclick = (e) => {
     e.stopPropagation();
     menu.classList.toggle("hidden");
-    if (!menu.classList.contains("hidden")) refreshNotifItem();
   };
   document.addEventListener("click", (e) => {
-    if (e.target !== menuBtn && !menu.contains(e.target)) close();
+    if (e.target !== menuBtn && !menu.contains(e.target)) closeMenu();
   });
+  const wireItem = (id, fn) =>
+    (document.getElementById(id).onclick = () => {
+      closeMenu();
+      fn();
+    });
+  wireItem("menu-add-device", addDevice);
+  wireItem("menu-rename", editProfile);
+  wireItem("menu-leave", leave);
 
-  refreshNotifItem();
-  document.getElementById("menu-notif").onclick = async (e) => {
-    e.stopPropagation();
-    if (needsHomeScreen()) {
-      close();
-      showA2HSInstructions();
+  // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
+  const notif = document.getElementById("menu-notif");
+  const refreshNotif = async () => {
+    if (!pushAvailable()) {
+      notif.style.display = "none";
       return;
     }
+    notif.textContent =
+      pushEnabled() && (await isSubscribed()) ? "Turn off notifications" : "Turn on notifications";
+  };
+  refreshNotif();
+  notif.onclick = async () => {
+    closeMenu();
     if (pushDenied()) {
-      close();
-      showBlockedInstructions();
+      alert("Notifications are blocked for this site in your browser settings.");
       return;
     }
-    if (!pushAvailable()) return;
-    const item = document.getElementById("menu-notif");
-    // Request permission FIRST, still inside the click gesture — Safari rejects
-    // requestPermission() if it's called after an await (e.g. an IndexedDB read).
-    if (Notification.permission === "default") {
-      let perm;
-      try {
-        perm = await Notification.requestPermission();
-      } catch {}
-      if (perm !== "granted") {
-        refreshNotifItem();
-        return;
-      }
-    }
-    item.textContent = "…";
-    if ((await isSubscribed()) && pushEnabled()) {
-      await unsubscribePush();
-    } else {
-      await subscribePush(session);
-    }
-    refreshNotifItem();
+    if (pushEnabled() && (await isSubscribed())) await unsubscribePush();
+    else await subscribePush(session);
+    refreshNotif();
   };
 
-  document.getElementById("menu-refresh").onclick = (e) => {
+  // "Me" avatar (top-left) → edit profile.
+  paintAvatar(document.getElementById("me-avatar"), session.name, () => avatarFor(myUserId));
+  document.getElementById("me-btn").onclick = editProfile;
+
+  // Per-thread kebab (thread header): rename group / view members.
+  const tmenu = document.getElementById("thread-menu");
+  const tmenuBtn = document.getElementById("thread-menu-btn");
+  const closeTMenu = () => tmenu.classList.add("hidden");
+  tmenuBtn.onclick = (e) => {
     e.stopPropagation();
-    location.reload();
+    tmenu.classList.toggle("hidden");
   };
-
-  document.getElementById("menu-rename").onclick = (e) => {
-    e.stopPropagation();
-    close();
-    const next = (prompt("Your screen name:", session.name) || "").trim();
-    if (next && next !== session.name) {
-      session.name = next.slice(0, 32);
-      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-      who.textContent = `Signed in as ${session.name}`;
-    }
-  };
-
-  document.getElementById("menu-add-device").onclick = async (e) => {
-    e.stopPropagation();
-    close();
-    await addDevice(session);
-  };
-
-  document.getElementById("menu-leave").onclick = (e) => {
-    e.stopPropagation();
-    if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
-      localStorage.removeItem(SESSION_KEY);
-      location.reload();
-    }
-  };
-}
-
-async function refreshNotifItem() {
-  const item = document.getElementById("menu-notif");
-  if (!item) return;
-  item.style.display = "";
-  if (needsHomeScreen()) {
-    item.textContent = "🔔 Add to Home Screen for alerts";
-  } else if (!pushSupported()) {
-    item.style.display = "none";
-  } else if (pushDenied()) {
-    item.textContent = "🔕 Notifications blocked — how to fix";
-  } else if ((await isSubscribed()) && pushEnabled()) {
-    item.textContent = "🔔 Notifications: On";
-  } else {
-    item.textContent = "🔔 Turn on notifications";
-  }
-}
-
-// Full-screen image viewer. Reuses the already-decrypted object URL, so there's
-// no re-fetch. Closes on click, the × button, or Escape.
-function openLightbox(src, alt) {
-  const backdrop = document.createElement("div");
-  backdrop.className = "lightbox";
-
-  const img = document.createElement("img");
-  img.src = src;
-  img.alt = alt || "";
-  backdrop.appendChild(img);
-
-  const closeBtn = document.createElement("button");
-  closeBtn.className = "lightbox-close";
-  closeBtn.setAttribute("aria-label", "Close");
-  closeBtn.innerHTML = ICON_X;
-  backdrop.appendChild(closeBtn);
-
-  const onKey = (e) => {
-    if (e.key === "Escape") close();
-  };
-  function close() {
-    backdrop.remove();
-    document.removeEventListener("keydown", onKey);
-  }
-  backdrop.addEventListener("click", close);
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(backdrop);
-}
-
-// Mint a fresh single-use invite for the current user's OWN account (add another
-// device). The browser wraps the key it already holds; the server stays blind.
-async function addDevice(session) {
-  let link;
-  try {
-    const T = randomSecret();
-    const { id, wrapKey } = await deriveInvite(T);
-    const wrapped = await wrapGroupKey(session.key, wrapKey);
-    const res = await fetch("/api/device-invites", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
-    });
-    if (!res.ok) throw new Error("server");
-    const slug =
-      (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
-    // Carry your name in the fragment (after the secret) so your other device
-    // joins as you without re-typing it. The fragment is never sent to the
-    // server, so the name stays private. "~" can't appear in T (base64url).
-    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
-  } catch {
-    showBanner("Couldn't create a device link. Try again.", true);
-    return;
-  }
-  showDeviceLinkModal(link);
-}
-
-function showDeviceLinkModal(link) {
-  const backdrop = document.createElement("div");
-  backdrop.className = "qr-screen";
-  const card = document.createElement("div");
-  card.className = "card qr-modal";
-
-  const h = document.createElement("h2");
-  h.textContent = "Add a device";
-  card.appendChild(h);
-
-  const note = document.createElement("p");
-  note.className = "sub";
-  note.textContent =
-    "Open this on your other device, or scan the QR. It works once — anyone who uses it joins as you, so keep it to yourself.";
-  card.appendChild(note);
-
-  const wrap = document.createElement("div");
-  wrap.className = "qr-wrap";
-  try {
-    wrap.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
-  } catch {
-    wrap.textContent = "Couldn't render a QR code.";
-  }
-  card.appendChild(wrap);
-
-  // Show the full link too, so it can be selected/copied by hand. Tap to select.
-  const linkBox = document.createElement("div");
-  linkBox.className = "key-box mono";
-  linkBox.textContent = link;
-  linkBox.onclick = () => {
-    const range = document.createRange();
-    range.selectNodeContents(linkBox);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
-  };
-  card.appendChild(linkBox);
-
-  const close = () => {
-    backdrop.remove();
-    document.removeEventListener("keydown", onKey);
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") close();
-  };
-
-  const row = document.createElement("div");
-  row.className = "row";
-  const copyBtn = document.createElement("button");
-  copyBtn.className = "secondary";
-  copyBtn.textContent = "Copy link";
-  // In-modal feedback: a toast would render behind this full-screen overlay.
-  copyBtn.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(link);
-      copyBtn.textContent = "Link copied ✓";
-    } catch {
-      copyBtn.textContent = "Select the link above to copy";
-    }
-    setTimeout(() => (copyBtn.textContent = "Copy link"), 2000);
-  };
-  const doneBtn = document.createElement("button");
-  doneBtn.textContent = "Done";
-  doneBtn.onclick = close;
-  row.appendChild(copyBtn);
-  row.appendChild(doneBtn);
-  card.appendChild(row);
-
-  backdrop.appendChild(card);
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) close();
+  document.addEventListener("click", (e) => {
+    if (e.target !== tmenuBtn && !tmenu.contains(e.target)) closeTMenu();
   });
-  document.addEventListener("keydown", onKey);
-  document.body.appendChild(backdrop);
-}
-
-// Generic dismissible modal (used for the "blocked" recovery instructions).
-function openModal(innerHTML) {
-  const backdrop = document.createElement("div");
-  backdrop.className = "modal-backdrop";
-  backdrop.innerHTML =
-    `<div class="center"><div class="card onboard">${innerHTML}` +
-    `<div class="row"><button class="modal-close">Got it</button></div></div></div>`;
-  backdrop.querySelector(".modal-close").onclick = () => backdrop.remove();
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) backdrop.remove();
-  });
-  document.body.appendChild(backdrop);
-}
-
-function showBlockedInstructions() {
-  openModal(
-    `<div class="onboard-icon">🔕</div>` +
-      `<h1>Notifications are blocked</h1>` +
-      `<p>Your browser is blocking notifications for this site. To turn them on:</p>` +
-      `<ol class="steps">` +
-      `<li><strong>Chrome / Edge:</strong> click the site-info icon left of the address bar → Notifications → Allow.</li>` +
-      `<li><strong>Safari:</strong> Safari → Settings → Websites → Notifications → set this site to Allow.</li>` +
-      `<li><strong>Firefox:</strong> click the lock icon → clear the blocked Notifications permission.</li>` +
-      `<li>Reload, then choose <strong>Turn on notifications</strong>.</li>` +
-      `</ol>`
-  );
-}
-
-// No session (e.g. opened directly, or an installed iOS PWA which has its own
-// storage). Let the user paste their invite link as text — pasted text keeps the
-// #key fragment, which navigating to the link in an installed PWA can't.
-function showNoInvite() {
-  app.appendChild(tpl("noinvite-tpl"));
-  const linkInput = document.getElementById("link");
-  const nameInput = document.getElementById("name");
-  const err = document.getElementById("join-err");
-  const showErr = (m) => {
-    err.textContent = m;
-    err.classList.remove("hidden");
+  document.getElementById("thread-add").onclick = () => {
+    closeTMenu();
+    addPeople();
+  };
+  document.getElementById("thread-edit").onclick = () => {
+    closeTMenu();
+    editGroup();
+  };
+  document.getElementById("thread-members").onclick = () => {
+    closeTMenu();
+    showMembers();
+  };
+  document.getElementById("thread-leave").onclick = () => {
+    closeTMenu();
+    leaveGroup();
   };
 
-  // Parse a pasted link into one of two shapes (see docs/invite-redesign.md):
-  //   legacy: /join/<token>#k=<key>        key carried directly in the fragment
-  //   new:    /join/<label>#<T>[~<name>]   T unwraps a server-stored key; the
-  //                                        optional ~name is a device-add link
-  //                                        that already knows who you are.
-  const parse = (text) => {
-    try {
-      const u = new URL(text.trim());
-      const seg = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
-      const frag = u.hash.slice(1);
-      if (new URLSearchParams(frag).get("k")) {
-        return { kind: "legacy", token: seg, key: new URLSearchParams(frag).get("k") };
-      }
-      if (!frag) return null;
-      const i = frag.indexOf("~"); // "~" can't appear in T (base64url)
-      const T = i < 0 ? frag : frag.slice(0, i);
-      let name = "";
-      if (i >= 0) {
-        try {
-          name = decodeURIComponent(frag.slice(i + 1));
-        } catch {}
-      }
-      return { kind: "new", T, name, slug: seg };
-    } catch {
-      return null;
-    }
-  };
-
-  let joining = false;
-  let autoTried = "";
-
-  // The screen name is a first-time-join thing: keep the field hidden until a
-  // pasted link turns out to need one. A device-add link already knows who you
-  // are, so it never appears for that.
-  function revealName(defaultName) {
-    const wasHidden = nameInput.classList.contains("hidden");
-    if (wasHidden) {
-      nameInput.classList.remove("hidden");
-      const intro = document.getElementById("join-intro");
-      if (intro) intro.textContent = "Almost there — pick a screen name.";
-    }
-    if (defaultName && !nameInput.value.trim()) nameInput.value = defaultName;
-    if (wasHidden) nameInput.focus();
-  }
-
-  // On paste: a device-add link already carries your name, so just join.
-  // A first-time invite (admin link or legacy) reveals the name field instead.
-  const onLink = async () => {
-    const raw = linkInput.value;
-    const p = parse(raw);
-    if (!p) return;
-    if (p.kind === "new" && p.name) {
-      if (joining || autoTried === raw) return;
-      autoTried = raw;
-      err.classList.add("hidden");
-      joining = true;
-      await joinNew(p, p.name);
-      joining = false;
-      return;
-    }
-    if (!nameInput.classList.contains("hidden")) return revealName("");
-    if (p.kind === "new") return revealName(p.slug || "");
-    let label = "";
-    try {
-      label = (await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json()).label || "";
-    } catch {}
-    revealName(label);
-  };
-  linkInput.addEventListener("input", onLink);
-  linkInput.addEventListener("change", onLink);
-
-  document.getElementById("paste-join").onsubmit = async (e) => {
-    e.preventDefault();
-    err.classList.add("hidden");
-    const p = parse(linkInput.value);
-    if (!p) return showErr("That doesn't look like a valid invite link.");
-    if (joining) return;
-    // Device-add link: no name needed — just join.
-    if (p.kind === "new" && p.name) {
-      joining = true;
-      await joinNew(p, p.name);
-      joining = false;
-      return;
-    }
-    // First-time join needs a name; reveal the field before joining.
-    if (nameInput.classList.contains("hidden")) return onLink();
-    joining = true;
-    if (p.kind === "legacy") await joinLegacy(p);
-    else await joinNew(p, nameInput.value);
-    joining = false;
-  };
-
-  async function joinLegacy(p) {
-    const name = nameInput.value.trim();
-    if (!name) return showErr("Please enter a screen name.");
-    try {
-      await importKey(p.key);
-    } catch {
-      return showErr("This link's secret key is malformed.");
-    }
-    let info;
-    try {
-      info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
-    } catch {
-      return showErr("Couldn't reach the server. Try again.");
-    }
-    if (!info.ok) {
-      return showErr(info.revoked ? "This invite was turned off." : "This invite link is invalid.");
-    }
-    try {
-      await fetch(`/api/invite/${encodeURIComponent(p.token)}/claim`, { method: "POST" });
-    } catch {}
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: p.token, key: p.key, name }));
-    location.reload();
-  }
-
-  async function joinNew(p, rawName) {
-    const name = (rawName || "").trim();
-    if (!name) return showErr("Please enter a screen name.");
-    let id, wrapKey;
-    try {
-      ({ id, wrapKey } = await deriveInvite(p.T));
-    } catch {
-      return showErr("This link's secret is malformed.");
-    }
-    let info;
-    try {
-      info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
-    } catch {
-      return showErr("Couldn't reach the server. Try again.");
-    }
-    if (!info.ok || !info.wrapped) {
-      return showErr("This invite has been used or is no longer valid. Ask for a new one.");
-    }
-    let key;
-    try {
-      key = await unwrapGroupKey(info.wrapped, wrapKey);
-      await importKey(key); // sanity-check the unwrapped key
-    } catch {
-      return showErr("Couldn't unlock this invite (wrong or corrupt secret).");
-    }
-    let claim;
-    try {
-      claim = await (
-        await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ label: name }),
-        })
-      ).json();
-    } catch {
-      return showErr("Couldn't reach the server. Try again.");
-    }
-    if (!claim.ok || !claim.token) {
-      return showErr("This invite was just used. Ask for a new one.");
-    }
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, key, name }));
-    location.reload();
-  }
-}
-
-function loadSession() {
-  try {
-    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (s && s.token && s.key && s.name) return s;
-  } catch {}
-  return null;
-}
-
-function tpl(id) {
-  return document.getElementById(id).content.cloneNode(true);
-}
-
-async function start(session) {
-  app.innerHTML = "";
-  app.appendChild(tpl("chat-tpl"));
-
-  // The native shell (iOS/macOS) embeds only the message feed: it draws the title
-  // bar and composer itself, so hide the web header + composer and go full-width
-  // (rules live in style.css), and expose send hooks its native composer drives.
-  // The app sets window.__lchatEmbed before load; `?embed=1` is an equivalent
-  // trigger for testing the embedded layout in a plain browser. Normal browsers
-  // hit neither, so this is a no-op on the web.
-  const embedded =
-    window.__lchatEmbed === true ||
-    new URLSearchParams(location.search).get("embed") === "1";
-  if (embedded) document.body.classList.add("native-embed");
-
-  const key = await importKey(session.key);
-  const feed = document.getElementById("feed");
-  const isCoarse =
-    window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
-
-  // Declared up here so the heartbeat can reach it once connect() assigns it.
-  let ws = null;
-
-  // Heartbeat: stamp "active" while the app is visible. The service worker reads
-  // this (IndexedDB) to suppress notifications on THIS device; the WS "active"
-  // signal lets the server suppress them on your OTHER devices too (so a chat
-  // you're reading on desktop doesn't also buzz your phone). Stamp 0 when hidden
-  // so notifications resume the moment you leave.
-  const markActive = () => {
-    const visible = document.visibilityState === "visible";
-    idbSet("lastActiveAt", visible ? Date.now() : 0).catch(() => {});
-    if (visible && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "active" }));
-    }
-  };
-  markActive();
-  setInterval(markActive, 3000);
-  document.addEventListener("visibilitychange", markActive);
-  window.addEventListener("focus", markActive);
-
-  setupMenu(session);
-
-  const seen = new Set();
-  let lastId = 0;
-
-  // Reaction state, keyed by message id:
-  //   reactionState: latest [{emoji, count}] from the server
-  //   myReactions:   Set of emojis *this* user has applied (drives the toggle UI)
-  //   reactionEls:   the per-message DOM container to repaint
-  const reactionState = new Map();
-  const myReactions = new Map();
-  const reactionEls = new Map();
-
-  // Editing state, keyed by message id:
-  //   msgPayloads:  the decrypted payload (so editing can preserve name/ts/etc.)
-  //   msgCreatedAt: server created_at (seconds) for the client-side edit-window check
-  const msgPayloads = new Map();
-  const msgCreatedAt = new Map();
-
-  // Reply threading, keyed by the parent's message id:
-  //   replyCounts:   how many replies a message has (drives the "N Replies" tag)
-  //   replyCountEls: the per-message tag element to repaint
-  const replyCounts = new Map();
-  const replyCountEls = new Map();
-
-  // Typing indicators: sender name -> epoch ms at which their "typing" lapses. A
-  // fresh beat from a sender replaces their entry (extending the expiry); a sweep
-  // prunes lapsed entries so the line clears even if someone vanishes mid-type.
-  const typingEl = document.getElementById("typing");
-  const typingUntil = new Map();
-  let typingSweep = null;
-
-  function renderTyping() {
-    if (!typingEl) return;
-    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-    const names = [...typingUntil.keys()];
-    typingEl.textContent = typingSummary(names); // textContent: names are untrusted
-    typingEl.classList.toggle("hidden", names.length === 0);
-    // The line occupies height below the feed; keep the latest message visible
-    // rather than letting it slip under the indicator as it appears.
-    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
-  }
-
-  // Run a 1s sweep only while someone's typing; it prunes lapsed entries and
-  // stops itself once the line is empty (no idle timer when the chat is quiet).
-  function ensureTypingSweep() {
-    if (typingSweep) return;
-    typingSweep = setInterval(() => {
-      const now = Date.now();
-      let changed = false;
-      for (const [name, until] of typingUntil) {
-        if (until <= now) {
-          typingUntil.delete(name);
-          changed = true;
-        }
-      }
-      if (changed) renderTyping();
-      if (typingUntil.size === 0) {
-        clearInterval(typingSweep);
-        typingSweep = null;
-      }
-    }, 1000);
-  }
-
-  // A received typing beat: decrypt to learn who, ignore our own echo, and (re)set
-  // that sender's expiry to now + their requested duration.
-  async function onTyping(msg) {
-    let payload;
-    try {
-      payload = await decrypt(key, msg.blob);
-    } catch {
-      return; // wrong key or corrupt — ignore
-    }
-    if (!payload || !payload.name || payload.name === session.name) return;
-    const secs = Math.min(Math.max(Number(payload.expiry) || 0, 0), 60); // clamp; bad input → 0
-    if (!secs) return;
-    typingUntil.set(payload.name, Date.now() + secs * 1000);
-    renderTyping();
-    ensureTypingSweep();
-  }
-
-  // Loading spinner, shown only if the initial load/decrypt is slow (>500ms).
-  let chatLoadingEl = null;
-  function showChatLoading() {
-    if (chatLoadingEl) return;
-    const wrap = app.querySelector(".feed-wrap");
-    if (!wrap) return;
-    chatLoadingEl = document.createElement("div");
-    chatLoadingEl.className = "chat-loading";
-    chatLoadingEl.innerHTML = '<div class="spinner"></div>';
-    wrap.appendChild(chatLoadingEl);
-  }
-  function hideChatLoading() {
-    if (chatLoadingEl) chatLoadingEl.remove();
-    chatLoadingEl = null;
-  }
-
-  function bumpReplyCount(parentId) {
-    const n = (replyCounts.get(parentId) || 0) + 1;
-    replyCounts.set(parentId, n);
-    paintReplyCount(parentId);
-  }
-
-  function paintReplyCount(parentId) {
-    const el = replyCountEls.get(parentId);
-    const n = replyCounts.get(parentId) || 0;
-    if (!el) return; // parent older than the loaded window — nothing to mark
-    el.textContent = n === 1 ? "1 Reply" : n + " Replies";
-    el.hidden = n === 0;
-  }
-
-  // Smooth-scroll to a quoted message and flash it. No-op if the parent has
-  // scrolled out of the loaded history.
-  function scrollToMessage(id) {
-    const target = feed.querySelector('[data-id="' + id + '"]');
-    if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "center" });
-    target.classList.remove("flash");
-    void target.offsetWidth; // restart the animation if it's still mid-flash
-    target.classList.add("flash");
-  }
-
-  // A tappable quote of the message being replied to, shown above the reply.
-  function buildReplyQuote(rt) {
-    const q = document.createElement("button");
-    q.type = "button";
-    q.className = "reply-quote";
-    const who = document.createElement("div");
-    who.className = "reply-quote-name";
-    who.textContent = rt.name || "";
-    const txt = document.createElement("div");
-    txt.className = "reply-quote-text";
-    txt.textContent = rt.snippet || "";
-    q.appendChild(who);
-    q.appendChild(txt);
-    q.onclick = () => scrollToMessage(rt.id);
-    return q;
-  }
-
-  // (Re)build a message's content column from its decrypted payload: reply quote,
-  // text bubble, attachments, link preview. Shared by initial render and by edits
-  // (which replace the text in place), so it always reflects the current payload.
-  function fillContent(content, payload) {
-    content.innerHTML = "";
-    if (payload.replyTo) content.appendChild(buildReplyQuote(payload.replyTo));
-    const hasAttachments = Array.isArray(payload.attachments) && payload.attachments.length > 0;
-    if (payload.text) {
-      const bubble = document.createElement("div");
-      // A message that's nothing but a few emoji renders large and bubble-less
-      // (à la Messages). Anything alongside it — an attachment — makes it a
-      // normal captioned message, so it keeps its bubble.
-      const jumbo = !hasAttachments && emojiOnlyCount(payload.text) > 0;
-      bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
-      appendText(bubble, payload.text);
-      content.appendChild(bubble);
-    }
-    if (Array.isArray(payload.attachments)) {
-      for (const att of payload.attachments) content.appendChild(renderAttachment(att));
-    }
-    if (payload.text) addLinkPreview(content, payload.text);
-  }
-
-  // Nearest .msg sibling skipping any .time-sep elements between messages.
-  function prevMsgOf(el) {
-    let p = el && el.previousElementSibling;
-    while (p && !p.classList.contains("msg")) p = p.previousElementSibling;
-    return p;
-  }
-  function nextMsgOf(el) {
-    let n = el && el.nextElementSibling;
-    while (n && !n.classList.contains("msg")) n = n.nextElementSibling;
-    return n;
-  }
-
-  // Two messages belong to the same run if same sender within the same minute.
-  function sameGroup(a, b) {
-    return (
-      !!a &&
-      !!b &&
-      a.classList &&
-      a.classList.contains("msg") &&
-      b.classList &&
-      b.classList.contains("msg") &&
-      a.dataset.sender === b.dataset.sender &&
-      a.dataset.minute === b.dataset.minute
-    );
-  }
-
-  // A continuation (same run as the message directly above) gets a tighter top
-  // gap (.cont). A time separator between two messages breaks the run, so using
-  // previousElementSibling (not prevMsgOf) is correct here.
-  //
-  // Also collapse repeated sender names: a "them" message shows its name only
-  // when the sender differs from the previous message, or a time separator
-  // precedes it — so a run from one person is labelled once.
-  function refreshGrouping(el) {
-    if (!el || !el.classList || !el.classList.contains("msg")) return;
-    el.classList.toggle("cont", sameGroup(el.previousElementSibling, el));
-    const name = el.querySelector(":scope > .name");
-    if (name) {
-      const prevSib = el.previousElementSibling;
-      const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
-      const prev = prevMsgOf(el);
-      const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
-      name.style.display = !afterSeparator && sameSender ? "none" : "";
-    }
-  }
-
-  // Ensure the right separator (or none) sits before `el`, based on the gap to the
-  // previous message. Computed from DOM neighbours so it stays correct as history
-  // pages prepend above and live messages append below. `el.dataset.t` is the
-  // message time (ms).
-  function refreshSeparator(el) {
-    if (!el || !el.classList || !el.classList.contains("msg")) return;
-    const prev = prevMsgOf(el);
-    const existing =
-      el.previousElementSibling && el.previousElementSibling.classList.contains("time-sep")
-        ? el.previousElementSibling
-        : null;
-    const curT = Number(el.dataset.t);
-    let show, withDay;
-    if (!prev) {
-      show = true; // the oldest loaded message always opens with a dated separator
-      withDay = true;
-    } else {
-      const newDay = !sameDay(curT, Number(prev.dataset.t));
-      show = newDay || curT - Number(prev.dataset.t) > TIME_SEPARATOR_GAP_MS;
-      withDay = newDay;
-    }
-    if (show) {
-      const sep = buildTimeSeparator(curT, withDay);
-      if (existing) existing.replaceWith(sep);
-      else el.parentNode.insertBefore(sep, el);
-    } else if (existing) {
-      existing.remove();
-    }
-  }
-
-  // Desktop-only: a reply icon that reveals beside the bubble on hover, so reply
-  // is discoverable without the press-and-hold. (Touch uses double-tap instead.)
-  function buildHoverReply(meta) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "reply-hover";
-    b.innerHTML = ICON_REPLY;
-    b.setAttribute("aria-label", "Reply");
-    b.onclick = (e) => {
-      e.stopPropagation();
-      startReply(meta);
-    };
-    return b;
-  }
-
-  // Desktop-only edit icon, mirroring buildHoverReply. Only built for your own
-  // messages that are still in the edit window (see render).
-  function buildHoverEdit(id) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "edit-hover";
-    b.innerHTML = ICON_EDIT;
-    b.setAttribute("aria-label", "Edit");
-    b.onclick = (e) => {
-      e.stopPropagation();
-      startEdit(id);
-    };
-    return b;
-  }
-
-  // Build a message's content column: text bubble, hover reply/edit icons, the
-  // hover-revealed exact time, and a persistent "Edited" label. Shared by render
-  // and applyEdit (which rebuilds content in place), since fillContent clears it.
-  function decorateContent(content, id, createdAt, payload, mine, edited) {
-    fillContent(content, payload);
-    if (!isCoarse) {
-      content.appendChild(buildHoverReply({ id, name: payload.name, snippet: replySnippet(payload) }));
-      const remaining = createdAt * 1000 + EDIT_WINDOW_MS - Date.now();
-      if (mine && remaining > 0) {
-        const editBtn = buildHoverEdit(id);
-        content.appendChild(editBtn);
-        setTimeout(() => editBtn.remove(), remaining);
-      }
-    }
-    // Exact time, revealed on hover (desktop), tucked beyond the hover icons.
-    const t = document.createElement("div");
-    t.className = "msg-time";
-    t.textContent = formatTime(payload.ts || createdAt * 1000);
-    content.appendChild(t);
-    // Persistent "Edited" label (the day/time context lives in the separators).
-    if (edited) {
-      const tag = document.createElement("div");
-      tag.className = "edited-tag";
-      tag.textContent = "Edited";
-      content.appendChild(tag);
-    }
-  }
-
-  // opts.before: insert before this node (for prepending older history).
-  // opts.noScroll: don't auto-scroll (batch loads handle scrolling themselves).
-  async function render(msg, opts = {}) {
-    if (seen.has(msg.id)) return;
-    seen.add(msg.id);
-    if (msg.id > lastId) lastId = msg.id;
-    let payload;
-    try {
-      payload = await decrypt(key, msg.blob);
-    } catch {
-      return; // wrong key or corrupt — skip
-    }
-    // Only render message kinds this client understands (a legacy untyped
-    // payload counts as chat). Already in `seen`, so it won't be re-evaluated.
-    if (!acceptsMessageType(payload.type)) return;
-
-    // Seed reaction state from history (live "msg" frames carry none yet).
-    if (Array.isArray(msg.reactions)) {
-      reactionState.set(msg.id, msg.reactions.map((r) => ({ emoji: r.emoji, count: r.count })));
-      const mineSet = new Set(msg.reactions.filter((r) => r.mine).map((r) => r.emoji));
-      if (mineSet.size) myReactions.set(msg.id, mineSet);
-    }
-
-    // Count this reply against its parent (once per message, thanks to `seen`).
-    if (payload.replyTo && payload.replyTo.id) bumpReplyCount(payload.replyTo.id);
-
-    const mine = payload.name === session.name;
-    const el = document.createElement("div");
-    el.className = "msg " + (mine ? "me" : "them");
-    el.dataset.id = msg.id;
-    if (payload.replyTo && payload.replyTo.id) el.dataset.replyTo = payload.replyTo.id;
-    // Grouping keys for the tighter same-run gap (.cont, see refreshGrouping).
-    el.dataset.sender = mine ? "me" : "them:" + payload.name;
-    el.dataset.minute = Math.floor((payload.ts || msg.created_at * 1000) / 60000);
-    // Message time (ms), used to place the time separators (see refreshSeparator).
-    el.dataset.t = payload.ts || msg.created_at * 1000;
-    if (!mine) {
-      const n = document.createElement("div");
-      n.className = "name";
-      n.textContent = payload.name;
-      el.appendChild(n);
-    }
-
-    const bubbleRow = document.createElement("div");
-    bubbleRow.className = "bubble-row";
-
-    const content = document.createElement("div");
-    content.className = "content";
-    decorateContent(content, msg.id, msg.created_at, payload, mine, !!msg.edited_at);
-    bubbleRow.appendChild(content);
-    el.appendChild(bubbleRow);
-
-    const replyMeta = { id: msg.id, name: payload.name, snippet: replySnippet(payload) };
-
-    // Keep the payload + send time so the menu can offer Edit (own, in-window
-    // messages) and an edit can re-encrypt preserving everything but the text.
-    msgPayloads.set(msg.id, payload);
-    msgCreatedAt.set(msg.id, msg.created_at);
-
-    // React, reply, or edit: double-tap on touch, press-and-hold on desktop.
-    attachReact(el, msg.id, { replyMeta, mine, createdAt: msg.created_at });
-
-    const reactions = document.createElement("div");
-    reactions.className = "reactions";
-    el.appendChild(reactions);
-    reactionEls.set(msg.id, reactions);
-
-    // "N Replies" tag (filled in as replies to this message arrive).
-    const replyCount = document.createElement("div");
-    replyCount.className = "reply-count";
-    replyCount.hidden = true;
-    replyCount.onclick = () => {
-      const first = feed.querySelector('[data-reply-to="' + msg.id + '"]');
-      if (first) scrollToMessage(first.dataset.id);
-    };
-    el.appendChild(replyCount);
-    replyCountEls.set(msg.id, replyCount);
-    paintReplyCount(msg.id); // reflect replies that may already have arrived
-
-    const atBottom =
-      !opts.before && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-    if (opts.before) feed.insertBefore(el, opts.before);
-    else feed.appendChild(el);
-    renderReactionsFor(msg.id);
-    // Place separators before grouping: a separator sits between two messages and
-    // the .cont check reads the immediate previous sibling, so it must see the
-    // separator first. Refresh this message and the one that now follows it.
-    const nextMsg = nextMsgOf(el);
-    refreshSeparator(el);
-    refreshSeparator(nextMsg);
-    refreshGrouping(el);
-    refreshGrouping(nextMsg);
-    if (!opts.noScroll && (atBottom || mine)) feed.scrollTop = feed.scrollHeight;
-  }
-
-  // Apply an authoritative edit broadcast: re-decrypt and rebuild that message's
-  // text in place, and mark it "Edited". The editor sees their own change this
-  // way too (same echo-driven flow as sending). No-op if the message isn't in the
-  // loaded window.
-  async function applyEdit(msg) {
-    let payload;
-    try {
-      payload = await decrypt(key, msg.blob);
-    } catch {
-      return;
-    }
-    msgPayloads.set(msg.id, payload);
-    const el = feed.querySelector('[data-id="' + msg.id + '"]');
-    if (!el) return;
-    const content = el.querySelector(".content");
-    // Rebuild content in place (fillContent clears it) and stamp the "Edited"
-    // label. Time/separators/grouping are unchanged — an edit keeps the send time.
-    if (content) {
-      decorateContent(content, msg.id, msgCreatedAt.get(msg.id) || 0, payload, payload.name === session.name, true);
-    }
-  }
-
-  // Repaint the reaction chips for one message from current state.
-  function renderReactionsFor(msgId) {
-    const container = reactionEls.get(msgId);
-    if (!container) return;
-    const list = reactionState.get(msgId) || [];
-    const mineSet = myReactions.get(msgId) || new Set();
-    container.innerHTML = "";
-    for (const r of list) {
-      if (!r.count) continue;
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "reaction-chip" + (mineSet.has(r.emoji) ? " mine" : "");
-      chip.textContent = r.emoji + " " + r.count;
-      chip.onclick = () => toggleReaction(msgId, r.emoji);
-      container.appendChild(chip);
-    }
-  }
-
-  // Toggle my reaction: update local state optimistically, then tell the server.
-  // The authoritative counts come back via the "reaction" broadcast.
-  function toggleReaction(msgId, emoji) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    let mineSet = myReactions.get(msgId);
-    if (!mineSet) {
-      mineSet = new Set();
-      myReactions.set(msgId, mineSet);
-    }
-    const adding = !mineSet.has(emoji);
-    let list = reactionState.get(msgId);
-    if (!list) {
-      list = [];
-      reactionState.set(msgId, list);
-    }
-    const idx = list.findIndex((r) => r.emoji === emoji);
-    if (adding) {
-      mineSet.add(emoji);
-      if (idx >= 0) list[idx].count++;
-      else list.push({ emoji, count: 1 });
-    } else {
-      mineSet.delete(emoji);
-      if (idx >= 0) {
-        list[idx].count--;
-        if (list[idx].count <= 0) list.splice(idx, 1);
-      }
-    }
-    renderReactionsFor(msgId);
-    ws.send(JSON.stringify({ type: adding ? "react" : "unreact", message_id: msgId, emoji }));
-  }
-
-  let pickerEl = null;
-  let pickerCloser = null;
-  function closeReactionPicker() {
-    if (pickerEl) pickerEl.remove();
-    pickerEl = null;
-    if (pickerCloser) {
-      document.removeEventListener("click", pickerCloser);
-      document.removeEventListener("scroll", pickerCloser, true);
-      pickerCloser = null;
-    }
-  }
-  function openReactionPicker(x, y, onPick, onReply, onEdit) {
-    closeReactionPicker();
-    pickerEl = document.createElement("div");
-    pickerEl.className = "emoji-picker";
-    for (const e of REACTIONS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "emoji-opt";
-      b.textContent = e;
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        onPick(e);
-        closeReactionPicker();
-      };
-      pickerEl.appendChild(b);
-    }
-    const addAction = (icon, label, fn) => {
-      const a = document.createElement("button");
-      a.type = "button";
-      a.className = "picker-action";
-      a.innerHTML = icon;
-      a.setAttribute("aria-label", label);
-      a.onclick = (ev) => {
-        ev.stopPropagation();
-        fn();
-        closeReactionPicker();
-      };
-      pickerEl.appendChild(a);
-    };
-    if (onReply) addAction(ICON_REPLY, "Reply", onReply);
-    if (onEdit) addAction(ICON_EDIT, "Edit", onEdit);
-    document.body.appendChild(pickerEl);
-    // Centre the picker above the press point, clamped to the viewport.
-    const pw = pickerEl.offsetWidth;
-    const ph = pickerEl.offsetHeight;
-    let top = y - ph - 12;
-    if (top < 8) top = y + 16;
-    let left = Math.max(8, Math.min(x - pw / 2, window.innerWidth - pw - 8));
-    pickerEl.style.top = top + "px";
-    pickerEl.style.left = left + "px";
-    pickerCloser = (ev) => {
-      if (pickerEl && !pickerEl.contains(ev.target)) closeReactionPicker();
-    };
-    setTimeout(() => {
-      document.addEventListener("click", pickerCloser);
-      document.addEventListener("scroll", pickerCloser, true);
-    }, 0);
-  }
-
-  // Touch reacts with a double-tap (leaving long-press free for text selection)
-  // and swipe-right to reply; desktop reacts with a press-and-hold.
-  function attachReact(el, msgId, ctx) {
-    if (isCoarse) {
-      attachDoubleTap(el, msgId, ctx);
-      attachSwipeReply(el, ctx.replyMeta);
-    } else {
-      attachLongPress(el, msgId, ctx);
-    }
-  }
-
-  // Swipe a message to the right (touch) to reply to it — à la Messages/WhatsApp.
-  // The message follows the finger; release past the threshold opens the reply.
-  // touch-action: pan-y (CSS) lets vertical scrolling stay native while we take
-  // horizontal drags; a small reply arrow fades in as you drag.
-  function attachSwipeReply(el, replyMeta) {
-    const TRIGGER = 56;
-    const MAX = 80;
-    let startX = 0;
-    let startY = 0;
-    let dx = 0;
-    let mode = ""; // "" undecided, "swipe", or "no" (vertical/other)
-    let icon = null;
-
-    const cleanup = (animate) => {
-      if (icon) {
-        icon.remove();
-        icon = null;
-      }
-      if (animate) {
-        el.style.transition = "transform 0.18s ease";
-        el.style.transform = "translateX(0)";
-        const done = () => {
-          el.style.transition = "";
-          el.style.transform = "";
-          el.removeEventListener("transitionend", done);
-        };
-        el.addEventListener("transitionend", done);
-      } else {
-        el.style.transition = "";
-        el.style.transform = "";
-      }
-    };
-
-    el.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "touch") return;
-      startX = e.clientX;
-      startY = e.clientY;
-      dx = 0;
-      mode = "";
-    });
-    el.addEventListener("pointermove", (e) => {
-      if (e.pointerType !== "touch") return;
-      const ax = e.clientX - startX;
-      const ay = e.clientY - startY;
-      if (mode === "") {
-        if (Math.abs(ax) < 10 && Math.abs(ay) < 10) return;
-        mode = ax > 0 && Math.abs(ax) > Math.abs(ay) * 1.3 ? "swipe" : "no";
-        if (mode === "swipe") {
-          icon = document.createElement("div");
-          icon.className = "swipe-reply-icon";
-          icon.innerHTML = ICON_REPLY;
-          el.appendChild(icon);
-        }
-      }
-      if (mode !== "swipe") return;
-      dx = Math.max(0, Math.min(ax, MAX));
-      el.style.transform = "translateX(" + dx + "px)";
-      if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
-    });
-    const onEnd = (e) => {
-      if (e.pointerType && e.pointerType !== "touch") return;
-      if (mode === "swipe") {
-        const trigger = dx >= TRIGGER;
-        cleanup(true);
-        if (trigger) startReply(replyMeta);
-      }
-      mode = "";
-    };
-    el.addEventListener("pointerup", onEnd);
-    el.addEventListener("pointercancel", onEnd);
-  }
-
-  // Open the message menu at (x, y). Edit only appears on your own messages that
-  // are still within the edit window — checked here (at open time), so it falls
-  // away as the window lapses.
-  function openMessageMenu(x, y, msgId, ctx) {
-    const canEdit =
-      ctx.mine && Date.now() - ctx.createdAt * 1000 < EDIT_WINDOW_MS;
-    openReactionPicker(
-      x,
-      y,
-      (emoji) => toggleReaction(msgId, emoji),
-      () => startReply(ctx.replyMeta),
-      canEdit ? () => startEdit(msgId) : null
-    );
-  }
-
-  // Double-tap to react (touch). Two taps within 320ms near the same spot.
-  function attachDoubleTap(el, msgId, ctx) {
-    let lastT = 0;
-    let lx = 0;
-    let ly = 0;
-    el.addEventListener("pointerup", (e) => {
-      if (e.pointerType === "mouse") return;
-      const t = e.timeStamp;
-      if (t - lastT < 320 && Math.abs(e.clientX - lx) < 30 && Math.abs(e.clientY - ly) < 30) {
-        e.preventDefault();
-        lastT = 0;
-        openMessageMenu(e.clientX, e.clientY, msgId, ctx);
-      } else {
-        lastT = t;
-        lx = e.clientX;
-        ly = e.clientY;
-      }
-    });
-  }
-
-  // Press-and-hold (mouse) on a message opens the reaction picker.
-  function attachLongPress(el, msgId, ctx) {
-    let timer = null;
-    let sx = 0;
-    let sy = 0;
-    let fired = false;
-    const clear = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    el.addEventListener("pointerdown", (e) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      fired = false;
-      sx = e.clientX;
-      sy = e.clientY;
-      clear();
-      timer = setTimeout(() => {
-        timer = null;
-        fired = true;
-        openMessageMenu(e.clientX, e.clientY, msgId, ctx);
-      }, 450);
-    });
-    el.addEventListener("pointermove", (e) => {
-      if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) clear();
-    });
-    el.addEventListener("pointerup", clear);
-    el.addEventListener("pointercancel", clear);
-    // Swallow the click that follows a long-press so links/lightbox don't fire too.
-    el.addEventListener(
-      "click",
-      (e) => {
-        if (fired) {
-          e.preventDefault();
-          e.stopPropagation();
-          fired = false;
-        }
-      },
-      true
-    );
-  }
-
-  // ---- link previews ----
-  const previewCache = new Map(); // href -> Promise<preview|null>
-
-  function firstLink(text) {
-    for (const t of tokenizeText(text || "")) if (t.href) return t.href;
-    return null;
-  }
-
-  function fetchPreview(href) {
-    if (previewCache.has(href)) return previewCache.get(href);
-    const p = fetch(
-      `/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(href)}`
-    )
-      .then((r) => (r.ok ? r.json() : null))
-      .then((pv) => (pv && pv.ok ? pv : null))
-      .catch(() => null);
-    previewCache.set(href, p);
-    return p;
-  }
-
-  async function addLinkPreview(content, text) {
-    const href = firstLink(text);
-    if (!href) return;
-    const pv = await fetchPreview(href);
-    if (!pv || (!pv.title && !pv.image)) return;
-
-    const card = document.createElement("a");
-    card.className = "link-preview";
-    card.href = href;
-    card.target = "_blank";
-    card.rel = "noopener noreferrer";
-    if (pv.image) {
-      const im = document.createElement("img");
-      im.className = "lp-image";
-      im.src = pv.image;
-      im.loading = "lazy";
-      im.referrerPolicy = "no-referrer";
-      im.onerror = () => im.remove();
-      card.appendChild(im);
-    }
-    const body = document.createElement("div");
-    body.className = "lp-body";
-    if (pv.title) {
-      const tt = document.createElement("div");
-      tt.className = "lp-title";
-      tt.textContent = pv.title;
-      body.appendChild(tt);
-    }
-    if (pv.description) {
-      const d = document.createElement("div");
-      d.className = "lp-desc";
-      d.textContent = pv.description;
-      body.appendChild(d);
-    }
-    const host = document.createElement("div");
-    host.className = "lp-host";
-    try {
-      host.textContent = new URL(href).hostname.replace(/^www\./, "");
-    } catch {}
-    body.appendChild(host);
-    card.appendChild(body);
-
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
-    content.appendChild(card);
-    if (atBottom) feed.scrollTop = feed.scrollHeight;
-  }
-
-  // ---- attachments ----
-  async function fetchBlob(id) {
-    const res = await fetch(
-      `/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`
-    );
-    if (!res.ok) return null;
-    return new Uint8Array(await res.arrayBuffer());
-  }
-
-  // Build the element for one attachment. Images render inline (decrypted to an
-  // object URL); everything else becomes a download chip.
-  function renderAttachment(att) {
-    if (att.type && att.type.startsWith("image/")) {
-      const wrap = document.createElement("div");
-      wrap.className = "msg-image-wrap";
-      const img = document.createElement("img");
-      img.className = "msg-image";
-      img.alt = att.name || "image";
-      if (att.w && att.h) img.style.aspectRatio = att.w + " / " + att.h;
-      img.addEventListener("click", () => {
-        if (img.src) openLightbox(img.src, img.alt);
-      });
-      loadAttachmentImage(att, img);
-      wrap.appendChild(img);
-      return wrap;
-    }
-    const a = document.createElement("a");
-    a.className = "file-chip";
-    a.href = "#";
-    a.textContent =
-      "📎 " + (att.name || "file") + (att.size ? " · " + formatBytes(att.size) : "");
-    a.onclick = (e) => {
-      e.preventDefault();
-      downloadAttachment(att);
-    };
-    return a;
-  }
-
-  async function loadAttachmentImage(att, img) {
-    try {
-      const bytes = await fetchBlob(att.id);
-      if (!bytes) return;
-      const plain = await decryptBytes(key, bytes);
-      const url = URL.createObjectURL(
-        new Blob([plain], { type: att.type || "application/octet-stream" })
-      );
-      const wasAtBottom =
-        feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
-      img.onload = () => {
-        if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
-      };
-      img.src = url;
-    } catch {
-      // decryption failed (wrong key / corrupt) — leave the placeholder
-    }
-  }
-
-  async function downloadAttachment(att) {
-    const bytes = await fetchBlob(att.id);
-    if (!bytes) return;
-    let plain;
-    try {
-      plain = await decryptBytes(key, bytes);
-    } catch {
-      return;
-    }
-    const url = URL.createObjectURL(
-      new Blob([plain], { type: att.type || "application/octet-stream" })
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = att.name || "download";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-  }
-
-  // 1) Load recent history — just the last PAGE_SIZE; older pages load on
-  //    scroll-up. Render without per-message scrolling, then jump to the bottom
-  //    once (no animation). Show a spinner only if the load/decrypt is slow.
-  let oldestId = 0;
-  let hasMoreOlder = false;
-  let loadingOlder = false;
-
-  const loadTimer = setTimeout(showChatLoading, 500);
-  const history = await fetchMessages(session.token, { limit: PAGE_SIZE });
-  for (const m of history) await render(m, { noScroll: true });
-  clearTimeout(loadTimer);
-  hideChatLoading();
-  if (history.length) {
-    oldestId = history[0].id;
-    hasMoreOlder = history.length >= PAGE_SIZE;
-  }
-  feed.scrollTop = feed.scrollHeight; // instant jump to the bottom
-
-  // Cursor-paginate older history when scrolled near the top, preserving position.
-  async function loadOlder() {
-    if (loadingOlder || !hasMoreOlder || !oldestId) return;
-    loadingOlder = true;
-    const page = await fetchMessages(session.token, { before: oldestId, limit: PAGE_SIZE });
-    if (page.length) {
-      const prevHeight = feed.scrollHeight;
-      const prevTop = feed.scrollTop;
-      // Insert before the oldest loaded *message* (not feed.firstChild, which may
-      // be a time separator that refreshSeparator removes mid-loop).
-      const anchor = feed.querySelector(".msg");
-      for (const m of page) await render(m, { before: anchor, noScroll: true });
-      feed.scrollTop = prevTop + (feed.scrollHeight - prevHeight); // hold position
-      oldestId = page[0].id;
-    }
-    if (page.length < PAGE_SIZE) hasMoreOlder = false;
-    loadingOlder = false;
-  }
-  feed.addEventListener("scroll", () => {
-    if (feed.scrollTop < 200) loadOlder();
-  });
-
-  // 2) Live updates over WebSocket, with reconnect + gap fill. (ws declared above.)
-  let pingTimer = null;
-  // Only surface "Reconnecting…" once an outage has actually persisted — quick
-  // blips reconnect within ~1.5s and shouldn't flash anything at all.
-  let reconnectBannerTimer = null;
-  const clearReconnectBanner = () => {
-    if (reconnectBannerTimer) clearTimeout(reconnectBannerTimer);
-    reconnectBannerTimer = null;
-  };
-  const stopPing = () => {
-    if (pingTimer) clearInterval(pingTimer);
-    pingTimer = null;
-  };
-  // App-level keepalive: idle proxies drop WebSockets after ~60s, which caused the
-  // "Reconnecting…" flicker. A small ping every 25s keeps the socket alive. The
-  // server ignores unknown message types.
-  const startPing = () => {
-    stopPing();
-    pingTimer = setInterval(() => {
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
-    }, 25000);
-  };
-  function connect() {
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(session.token)}`);
-    ws.onopen = async () => {
-      clearReconnectBanner();
-      showBanner("", false);
-      startPing();
-      // Fill anything missed while disconnected (loop in case the gap > a page).
-      const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-      let got = PAGE_SIZE;
-      while (got >= PAGE_SIZE) {
-        const missed = await fetchMessages(session.token, { after: lastId, limit: PAGE_SIZE });
-        for (const m of missed) await render(m, { noScroll: true });
-        got = missed.length;
-      }
-      if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "msg") {
-          render(msg);
-        } else if (msg.type === "edit") {
-          applyEdit(msg);
-        } else if (msg.type === "reaction") {
-          reactionState.set(msg.message_id, msg.reactions || []);
-          renderReactionsFor(msg.message_id);
-        } else if (msg.type === "typing") {
-          onTyping(msg);
-        }
-      } catch {}
-    };
-    ws.onclose = () => {
-      stopPing();
-      // Show the pill only if we're still down after a moment (not on quick blips).
-      if (!reconnectBannerTimer) {
-        reconnectBannerTimer = setTimeout(() => showBanner("Reconnecting…", false), 2500);
-      }
-      setTimeout(connect, 1500);
-    };
-    ws.onerror = () => ws.close();
-  }
-  connect();
-
-  // 3) Sending. Desktop: Enter sends, Shift+Enter = newline. Mobile/touch:
-  //    Enter = newline, the on-screen button sends (see shouldSend).
-  const form = document.getElementById("composer");
-  const input = document.getElementById("text");
+  const text = document.getElementById("text");
   const sendBtn = document.getElementById("send-btn");
-  const attachBtn = document.getElementById("attach-btn");
-  const fileInput = document.getElementById("file-input");
-  const previewBox = document.getElementById("composer-preview");
-  const replyBox = document.getElementById("composer-reply");
-  const editBox = document.getElementById("composer-edit");
-
-  // The attachment staged for the next send (uploaded already), or null.
-  let pendingAttachment = null;
-  // The message this composer is replying to ({id, name, snippet}), or null.
-  let replyingTo = null;
-  // The id of the message being edited, or null. Editing and replying are
-  // mutually exclusive — starting one cancels the other.
-  let editingId = null;
-
-  // Begin replying to a message: stage the parent and show a cancelable banner
-  // above the composer. Independent of any staged attachment.
-  function startReply(meta) {
-    if (!meta) return;
-    // Keep the latest message pinned if you were already at the bottom, but don't
-    // yank you down if you scrolled up to reply to an older message.
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-    replyingTo = meta;
-    replyBox.classList.remove("hidden");
-    replyBox.innerHTML = "";
-    const bar = document.createElement("div");
-    bar.className = "reply-bar";
-    const icon = document.createElement("span");
-    icon.className = "reply-bar-icon";
-    icon.innerHTML = ICON_REPLY;
-    const body = document.createElement("div");
-    body.className = "reply-bar-body";
-    const who = document.createElement("div");
-    who.className = "reply-bar-name";
-    who.textContent = "Replying to " + (meta.name || "");
-    const txt = document.createElement("div");
-    txt.className = "reply-bar-text";
-    txt.textContent = meta.snippet || "";
-    body.appendChild(who);
-    body.appendChild(txt);
-    const x = document.createElement("button");
-    x.type = "button";
-    x.className = "reply-bar-cancel";
-    x.innerHTML = ICON_X;
-    x.setAttribute("aria-label", "Cancel reply");
-    x.onclick = cancelReply;
-    bar.appendChild(icon);
-    bar.appendChild(body);
-    bar.appendChild(x);
-    replyBox.appendChild(bar);
-    if (atBottom) feed.scrollTop = feed.scrollHeight;
-    input.focus();
-  }
-
-  function cancelReply() {
-    replyingTo = null;
-    replyBox.classList.add("hidden");
-    replyBox.innerHTML = "";
-  }
-
-  // Begin editing your own (in-window) message: load its text into the composer
-  // and show a cancelable banner. Sending replaces the message in place.
-  function startEdit(id) {
-    const payload = msgPayloads.get(id);
-    if (!payload) return;
-    cancelReply();
-    editingId = id;
-    input.value = payload.text || "";
-    autosize();
-    syncSendBtn();
-    editBox.classList.remove("hidden");
-    editBox.innerHTML = "";
-    const bar = document.createElement("div");
-    bar.className = "reply-bar";
-    const icon = document.createElement("span");
-    icon.className = "reply-bar-icon";
-    icon.innerHTML = ICON_EDIT;
-    const body = document.createElement("div");
-    body.className = "reply-bar-body";
-    const who = document.createElement("div");
-    who.className = "reply-bar-name";
-    who.textContent = "Editing message";
-    const txt = document.createElement("div");
-    txt.className = "reply-bar-text";
-    txt.textContent = replySnippet(payload);
-    body.appendChild(who);
-    body.appendChild(txt);
-    const x = document.createElement("button");
-    x.type = "button";
-    x.className = "reply-bar-cancel";
-    x.innerHTML = ICON_X;
-    x.setAttribute("aria-label", "Cancel edit");
-    x.onclick = cancelEdit;
-    bar.appendChild(icon);
-    bar.appendChild(body);
-    bar.appendChild(x);
-    editBox.appendChild(bar);
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }
-
-  function cancelEdit() {
-    editingId = null;
-    editBox.classList.add("hidden");
-    editBox.innerHTML = "";
-    input.value = "";
-    autosize();
-    syncSendBtn();
-  }
-
-  const syncSendBtn = () => {
-    sendBtn.hidden = input.value.trim() === "" && !pendingAttachment;
-  };
-  const autosize = () => {
-    input.style.height = "auto";
-    // +2 compensates for the border (border-box scrollHeight excludes it), so a
-    // single line renders at 40px — matching the attach button.
-    input.style.height = Math.min(input.scrollHeight + 2, 140) + "px";
-  };
-
-  // In native embed mode, tell the shell whether an attachment is staged so its
-  // (native) send button can enable for an image-only message. No-op in a plain
-  // browser, where window.webkit is undefined.
-  function notifyNativeStaged(staged) {
-    if (!embedded) return;
-    try { window.webkit?.messageHandlers?.lchat?.postMessage({ staged }); } catch (e) {}
-  }
-
-  // Surface an attachment problem to the native shell so it can alert the user
-  // (rather than the upload silently failing). No-op in a plain browser.
-  function notifyNativeError(message) {
-    if (!embedded) return;
-    try { window.webkit?.messageHandlers?.lchat?.postMessage({ error: String(message || "") }); } catch (e) {}
-  }
-
-  function clearPreview() {
-    pendingAttachment = null;
-    previewBox.classList.add("hidden");
-    previewBox.innerHTML = "";
-    syncSendBtn();
-    notifyNativeStaged(false);
-    feed.scrollTop = feed.scrollHeight;
-  }
-
-  function showPreview(file, uploading, meta) {
-    previewBox.classList.remove("hidden");
-    previewBox.innerHTML = "";
-    const chip = document.createElement("div");
-    chip.className = "preview-chip";
-    if (file.type && file.type.startsWith("image/")) {
-      const img = document.createElement("img");
-      img.src = URL.createObjectURL(file);
-      chip.appendChild(img);
-    } else {
-      const ic = document.createElement("div");
-      ic.className = "preview-file";
-      ic.textContent = "📎";
-      chip.appendChild(ic);
-    }
-    const label = document.createElement("div");
-    label.className = "preview-name";
-    label.textContent = uploading
-      ? "Uploading… " + file.name
-      : (meta ? meta.name : file.name) + " · " + formatBytes(meta ? meta.size : file.size);
-    chip.appendChild(label);
-    if (!uploading) {
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.className = "preview-remove";
-      rm.innerHTML = ICON_X;
-      rm.setAttribute("aria-label", "Remove attachment");
-      rm.onclick = clearPreview;
-      chip.appendChild(rm);
-    }
-    previewBox.appendChild(chip);
-    // The preview takes vertical space below the feed; keep the latest message
-    // in view rather than letting the preview cover it.
-    feed.scrollTop = feed.scrollHeight;
-  }
-
-  // Downscale large images in the browser before upload (there's no server-side
-  // proxy — the server only ever sees ciphertext). Re-encoding also strips EXIF/
-  // GPS. Returns { blob, type, w, h } or null to upload the file unchanged.
-  // Animated GIFs are skipped so they keep animating.
-  async function processImage(file) {
-    if (!file.type || !file.type.startsWith("image/") || file.type === "image/gif") {
-      return null;
-    }
-    let bmp;
-    try {
-      bmp = await createImageBitmap(file);
-    } catch {
-      return null; // can't decode (e.g. unsupported) — upload as-is
-    }
-    const ow = bmp.width;
-    const oh = bmp.height;
-    const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(ow, oh));
-    // Small enough already and not heavy → keep original bytes (best quality).
-    if (scale === 1 && file.size <= 1_500_000) {
-      if (bmp.close) bmp.close();
-      return { blob: file, type: file.type, w: ow, h: oh };
-    }
-    const w = Math.round(ow * scale);
-    const h = Math.round(oh * scale);
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
-    if (bmp.close) bmp.close();
-    const outType = file.type === "image/png" ? "image/png" : "image/jpeg";
-    const blob = await new Promise((res) => canvas.toBlob(res, outType, 0.85));
-    if (!blob) return { blob: file, type: file.type, w: ow, h: oh };
-    return { blob, type: outType, w, h };
-  }
-
-  // Encrypt and upload a file, returning its attachment metadata (or null).
-  async function uploadFile(file) {
-    let blob = file;
-    let type = file.type || "application/octet-stream";
-    let w, h;
-    const processed = await processImage(file).catch(() => null);
-    if (processed) {
-      blob = processed.blob;
-      type = processed.type;
-      w = processed.w;
-      h = processed.h;
-    }
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (bytes.length > MAX_UPLOAD) {
-      showBanner("That file is too big (max 10 MB).", true);
-      return null;
-    }
-    const enc = await encryptBytes(key, bytes);
-    const res = await fetch(
-      `/api/upload?token=${encodeURIComponent(session.token)}`,
-      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: enc }
-    );
-    if (!res.ok) return null;
-    const { id } = await res.json();
-    const meta = { id, name: file.name || "file", type, size: bytes.length };
-    if (w && h) {
-      meta.w = w;
-      meta.h = h;
-    }
-    return meta;
-  }
-
-  // Shared by the picker, drag-and-drop, and paste: stage one file for sending.
-  async function stageFile(file) {
-    if (!file) return;
-    showBanner("", false);
-    showPreview(file, true);
-    const meta = await uploadFile(file);
-    if (!meta) {
-      clearPreview();
-      showBanner("Couldn't upload that file. Try again.", true);
-      notifyNativeError("Couldn't upload that file. Try again.");
-      return;
-    }
-    pendingAttachment = meta;
-    showPreview(file, false, meta);
-    syncSendBtn();
-    notifyNativeStaged(true);
-    input.focus();
-  }
-
-  attachBtn.onclick = () => fileInput.click();
-  fileInput.onchange = () => {
-    const file = fileInput.files[0];
-    fileInput.value = ""; // allow picking the same file again later
-    stageFile(file);
-  };
-
-  // Paste an image straight from the clipboard.
-  input.addEventListener("paste", (e) => {
-    const items = (e.clipboardData && e.clipboardData.items) || [];
-    for (const it of items) {
-      if (it.type && it.type.startsWith("image/")) {
-        const file = it.getAsFile();
-        if (file) {
-          e.preventDefault();
-          stageFile(file);
-        }
-        break;
-      }
-    }
-  });
-
-  // Drag-and-drop a photo/file onto the chat.
-  const chatEl = app.querySelector(".chat");
-  const dropOverlay = document.getElementById("drop-overlay");
-  const hasFiles = (e) =>
-    !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
-  // Stop the browser from navigating to a file dropped anywhere on the page.
-  for (const t of ["dragover", "drop"]) {
-    document.addEventListener(t, (e) => {
-      if (hasFiles(e)) e.preventDefault();
-    });
-  }
-  let dragDepth = 0;
-  chatEl.addEventListener("dragenter", (e) => {
-    if (!hasFiles(e)) return;
-    dragDepth++;
-    dropOverlay.classList.remove("hidden");
-  });
-  chatEl.addEventListener("dragleave", (e) => {
-    if (!hasFiles(e)) return;
-    dragDepth--;
-    if (dragDepth <= 0) {
-      dragDepth = 0;
-      dropOverlay.classList.add("hidden");
-    }
-  });
-  chatEl.addEventListener("drop", (e) => {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    dragDepth = 0;
-    dropOverlay.classList.add("hidden");
-    const file = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) stageFile(file);
-  });
-
-  // ---- outgoing typing indicator ----
-  // typingBeat: the interval re-broadcasting while you actively type.
-  // typingIdle: stops the beat once you pause (receivers then expire it).
-  let typingBeat = null;
-  let typingIdle = null;
-
-  async function sendTyping() {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    // Name + expiry ride encrypted, so the server stays a blind relay.
-    const blob = await encrypt(key, {
-      type: MESSAGE_TYPE_TYPING,
-      name: session.name,
-      expiry: TYPING_EXPIRY_S,
-    });
-    ws.send(JSON.stringify({ type: "typing", blob }));
-  }
-
-  function stopTyping() {
-    if (typingBeat) clearInterval(typingBeat);
-    if (typingIdle) clearTimeout(typingIdle);
-    typingBeat = null;
-    typingIdle = null;
-  }
-
-  // Called on each keystroke while there's text: beat now if we weren't already,
-  // then keep beating every interval until a pause stops us.
-  function noteTyping() {
-    if (!typingBeat) {
-      sendTyping();
-      typingBeat = setInterval(sendTyping, TYPING_INTERVAL_MS);
-    }
-    if (typingIdle) clearTimeout(typingIdle);
-    typingIdle = setTimeout(stopTyping, TYPING_INTERVAL_MS);
-  }
-
-  const send = async () => {
-    const text = input.value.trim();
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    stopTyping(); // sending means you've stopped typing this message
-
-    // Edit path: replace an existing message's text in place. Re-check the window
-    // here (it may have lapsed while typing) so we don't silently drop the edit —
-    // the server would reject it and no echo would come back.
-    if (editingId != null) {
-      const orig = msgPayloads.get(editingId);
-      if (!text || !orig) return; // editing can't blank a message (text-only v1)
-      if (Date.now() - (msgCreatedAt.get(editingId) || 0) * 1000 >= EDIT_WINDOW_MS) {
-        toast("Too late to edit this message");
-        return; // keep the composer populated so nothing is lost
-      }
-      const id = editingId;
-      const blob = await encrypt(key, { ...orig, text });
-      cancelEdit();
-      ws.send(JSON.stringify({ type: "edit", message_id: id, blob }));
-      return;
-    }
-
-    if (!text && !pendingAttachment) return;
-    const payload = { type: MESSAGE_TYPE_CHAT, name: session.name, text, ts: Date.now() };
-    if (pendingAttachment) payload.attachments = [pendingAttachment];
-    // Carry the reply link inside the encrypted payload (the server never learns
-    // the thread structure). The snippet keeps the quote self-contained.
-    if (replyingTo) payload.replyTo = replyingTo;
-    input.value = "";
-    clearPreview();
-    cancelReply();
-    autosize();
-    const blob = await encrypt(key, payload);
-    ws.send(JSON.stringify({ type: "msg", blob }));
-  };
-  // The native composer drives the same send() path, so all crypto + WebSocket
-  // logic stays here (one implementation). It routes through the hidden textarea
-  // so a staged reply (replyingTo, set by tapping a bubble) still rides along.
-  if (embedded) {
-    window.lchatNative = {
-      // Returns whether the message was accepted for sending, so the native
-      // composer only clears its field on success — if the socket isn't open yet
-      // (e.g. sending the instant the chat opens), the text is kept for retry.
-      // An empty message with a staged attachment is valid (image-only send).
-      sendText(t) {
-        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        const text = typeof t === "string" ? t : "";
-        if (!text.trim() && !pendingAttachment) return false;
-        input.value = text;
-        send();
-        return true;
-      },
-      // The native + button hands {b64, name, type} here (a single object so the
-      // native side can pass it via evaluateJavaScript); we reuse the web
-      // upload+encrypt+preview path (stageFile) so the attachment shows above the
-      // native composer and rides along with the next send — exactly like a
-      // drag-drop. Fire-and-forget: stageFile posts {staged:true} on success and
-      // {error} on failure via the native message handler. Staging uses HTTP
-      // upload, so it doesn't need the WebSocket open.
-      async stageAttachment(arg) {
-        try {
-          const b64 = (arg && arg.b64) || "";
-          const name = (arg && arg.name) || "file";
-          const type = (arg && arg.type) || "application/octet-stream";
-          const bin = atob(b64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const file = new File([bytes], name, { type });
-          await stageFile(file);
-        } catch (e) {
-          console.log("[lchat] stageAttachment failed", e);
-          notifyNativeError("Couldn't attach that file.");
-        }
-      },
-    };
-  }
-  input.addEventListener("input", () => {
-    autosize();
-    syncSendBtn();
-    if (input.value.trim()) noteTyping();
+  const composer = document.getElementById("composer");
+  text.addEventListener("input", () => {
+    sendBtn.hidden = text.value.trim() === "";
+    text.style.height = "auto";
+    text.style.height = Math.min(text.scrollHeight, 140) + "px";
+    if (text.value.trim()) noteTyping();
     else stopTyping();
   });
-  input.addEventListener("keydown", (e) => {
-    if (shouldSend(e, isCoarse)) {
+  text.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && shouldSend(e, isCoarse)) {
       e.preventDefault();
-      send();
+      composer.requestSubmit();
     }
   });
-  form.addEventListener("submit", (e) => {
+  composer.onsubmit = (e) => {
     e.preventDefault();
-    send();
+    stopTyping(); // sending means you've stopped typing this message
+    sendMessage(text.value);
+    text.value = "";
+    text.style.height = "auto";
+    sendBtn.hidden = true;
+  };
+
+  // Attachments: pick / drag-drop / paste an image into the open thread.
+  const fileInput = document.getElementById("file-input");
+  document.getElementById("attach-btn").onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    if (fileInput.files[0]) addAttachment(fileInput.files[0]);
+    fileInput.value = "";
+  };
+  const pane = document.getElementById("thread-view");
+  pane.addEventListener("dragover", (e) => e.preventDefault());
+  pane.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) addAttachment(f);
   });
-  syncSendBtn();
-  input.focus();
+  text.addEventListener("paste", (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
+    if (item) addAttachment(item.getAsFile());
+  });
+
+  renderThreadList();
+  if (!isCoarse && threads.length) openThread(threads[0].id);
 }
 
-// params: { after, before, limit } — see the /api/messages handler.
-async function fetchMessages(token, params = {}) {
-  const qs = new URLSearchParams({ token });
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null) qs.set(k, v);
+function renderThreadList() {
+  const list = document.getElementById("thread-list");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!threads.length) {
+    const empty = document.createElement("p");
+    empty.className = "thread-empty-note";
+    empty.textContent = "No chats yet. Tap ＋ to start one.";
+    list.appendChild(empty);
+    return;
   }
-  const res = await fetch(`/api/messages?${qs.toString()}`);
-  if (!res.ok) return [];
-  const data = await res.json();
-  return data.messages || [];
+  for (const t of threads) {
+    const row = document.createElement("button");
+    row.className = "thread-row" + (t.id === activeId ? " active" : "");
+
+    // DM/self rows show the person's profile photo; groups use initials (group
+    // photos are thread-scoped — phase 2).
+    let loader = null;
+    if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+    else {
+      const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+      loader = () => avatarFor(u);
+    }
+    row.appendChild(avatarEl(threadName[t.id] || "?", loader));
+
+    const body = document.createElement("span");
+    body.className = "thread-row-body";
+    const name = document.createElement("span");
+    name.className = "thread-row-name";
+    name.textContent = threadName[t.id] || "Chat";
+    body.appendChild(name);
+    if (threadPreview[t.id]) {
+      const prev = document.createElement("span");
+      prev.className = "thread-row-preview";
+      prev.textContent = threadPreview[t.id];
+      body.appendChild(prev);
+    }
+    row.appendChild(body);
+
+    const meta = document.createElement("span");
+    meta.className = "thread-row-meta";
+    const time = document.createElement("span");
+    time.className = "thread-row-time";
+    time.textContent = relTime(t.last_at);
+    const dot = document.createElement("span");
+    dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+    meta.appendChild(time);
+    meta.appendChild(dot);
+    row.appendChild(meta);
+
+    row.onclick = () => openThread(t.id);
+    list.appendChild(row);
+  }
 }
+
+// A compact "last activity" label: time today, "Yesterday", a weekday this week,
+// else a short date.
+function relTime(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if ((now - d) / 86400000 < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+}
+
+// ---- time separators + sender-name collapse (feed grouping) -------------
 
 function formatTime(ms) {
-  const d = new Date(ms);
-  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function sameDay(a, b) {
@@ -2111,38 +574,1755 @@ function buildTimeSeparator(ms, withDay) {
   return sep;
 }
 
-// Append message text to an element, turning URLs into links. Builds DOM nodes
-// only (text nodes + anchors with validated http(s) hrefs) — never innerHTML, so
-// message content can't inject markup.
-function appendText(el, text) {
-  for (const tok of tokenizeText(text || "")) {
-    if (tok.href && /^https?:\/\//i.test(tok.href)) {
+// Nearest .msg sibling above `el`, skipping any .time-sep between messages.
+function prevMsgOf(el) {
+  let p = el && el.previousElementSibling;
+  while (p && !p.classList.contains("msg")) p = p.previousElementSibling;
+  return p;
+}
+
+// Ensure the right separator (or none) sits before `el`, based on the gap to the
+// previous message. `el.dataset.t` is the message time (ms). The feed only grows
+// at the bottom here (no history paging), so refreshing the appended message is
+// enough.
+function refreshSeparator(el) {
+  if (!el || !el.classList || !el.classList.contains("msg")) return;
+  const prev = prevMsgOf(el);
+  const existing =
+    el.previousElementSibling && el.previousElementSibling.classList.contains("time-sep")
+      ? el.previousElementSibling
+      : null;
+  const curT = Number(el.dataset.t);
+  let show, withDay;
+  if (!prev) {
+    show = true; // the oldest message always opens with a dated separator
+    withDay = true;
+  } else {
+    const newDay = !sameDay(curT, Number(prev.dataset.t));
+    show = newDay || curT - Number(prev.dataset.t) > TIME_SEPARATOR_GAP_MS;
+    withDay = newDay;
+  }
+  if (show) {
+    const sep = buildTimeSeparator(curT, withDay);
+    if (existing) existing.replaceWith(sep);
+    else el.parentNode.insertBefore(sep, el);
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
+// Collapse repeated sender names: a "them" message shows its name only when the
+// sender differs from the message above, or a separator precedes it — so a run
+// from one person is labelled once. Call after refreshSeparator (it reads whether
+// a .time-sep now sits directly above).
+function refreshSenderName(el) {
+  const name = el.querySelector(":scope > .name");
+  if (!name) return;
+  const prevSib = el.previousElementSibling;
+  const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
+  const prev = prevMsgOf(el);
+  const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
+  name.style.display = !afterSeparator && sameSender ? "none" : "";
+}
+
+function showList() {
+  document.getElementById("tt").classList.remove("show-thread");
+}
+
+// Header avatar: a group's photo, or the DM/self person's profile photo.
+function paintHeaderAvatar(id) {
+  const el = document.getElementById("thread-avatar");
+  if (!el) return;
+  const t = threads.find((x) => x.id === id);
+  let loader;
+  if (t && t.kind === "group") loader = () => threadAvatarFor(id);
+  else {
+    const u = t && t.kind === "self" ? myUserId : t && (t.members || []).find((x) => x !== myUserId);
+    loader = () => avatarFor(u);
+  }
+  // Tap the header avatar to see the full (400px) photo in a lightbox — only
+  // when there is one; an initials placeholder isn't clickable.
+  el.onclick = null;
+  el.classList.remove("zoomable");
+  paintAvatar(el, threadName[id] || "?", loader).then((url) => {
+    if (url) {
+      el.classList.add("zoomable");
+      el.onclick = () => openLightbox(url);
+    }
+  });
+}
+
+// Re-paint avatars across the UI (after a live avatar-change event).
+function refreshAvatars() {
+  renderThreadList();
+  const me = document.getElementById("me-avatar");
+  if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
+  if (activeId) paintHeaderAvatar(activeId);
+}
+
+async function openThread(id) {
+  stopTyping(); // stop beating into the thread we're leaving
+  resetTyping(); // clear any "X is typing…" carried over from another thread
+  activeId = id;
+  unread[id] = false;
+  document.getElementById("thread-empty").classList.add("hidden");
+  document.getElementById("thread-view").classList.remove("hidden");
+  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  // Subtitle + kebab: a member count and rename/members menu, for groups only.
+  const t = threads.find((x) => x.id === id);
+  const isGroup = t && t.kind === "group";
+  const sub = document.getElementById("thread-sub");
+  const n = t ? (t.members || []).length : 0;
+  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
+  paintHeaderAvatar(id);
+  document.getElementById("tt").classList.add("show-thread");
+  renderThreadList();
+
+  const feed = document.getElementById("feed");
+  feed.innerHTML = "";
+  msgEls = {};
+  msgData = {};
+  cancelEdit();
+  cancelReply();
+  try {
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+    ).json();
+    for (const m of r.messages || []) await appendMessage(id, m, false);
+  } catch (e) {
+    console.error("load messages", e);
+  }
+  feed.scrollTop = feed.scrollHeight;
+  if (!isCoarse) document.getElementById("text").focus();
+}
+
+async function appendMessage(threadId, m, scroll = true) {
+  if (threadId !== activeId) return;
+  const key = threadKeys[threadId];
+  if (!key) return;
+  let data;
+  try {
+    data = await decrypt(key, m.blob);
+  } catch {
+    return; // can't decrypt — skip
+  }
+  const feed = document.getElementById("feed");
+  const mine = data.name === session.name;
+  const t = threads.find((x) => x.id === threadId);
+  const wrap = document.createElement("div");
+  wrap.className = "msg " + (mine ? "me" : "them");
+  wrap.dataset.id = m.id; // lets a reply quote scroll back to this message
+  wrap.dataset.t = data.ts || m.created_at * 1000; // drives the time separators
+  wrap.dataset.sender = data.name || ""; // drives sender-name collapse
+  if (!mine && t && t.kind === "group") {
+    const nm = document.createElement("div");
+    nm.className = "name";
+    nm.textContent = data.name || "";
+    wrap.appendChild(nm);
+  }
+  // The bubble + its quote/image/preview + hover icons + exact time live in
+  // .content, which is the positioning context for the hover affordances.
+  // Reactions sit OUTSIDE it (below), so the reply/edit icons and the hover time
+  // center on the bubble, not on the bubble-plus-reactions.
+  const content = document.createElement("div");
+  content.className = "content";
+  // A reply shows a tappable quote of its parent above everything else.
+  if (data.replyTo) content.appendChild(buildReplyQuote(data.replyTo));
+  // Image attachments render above the text bubble; a text-less photo has no bubble.
+  for (const a of data.attachments || []) {
+    if (!a.type || !a.type.startsWith("image/")) continue;
+    const img = document.createElement("img");
+    img.className = "msg-image";
+    img.alt = a.name || "photo";
+    if (a.w && a.h) img.style.aspectRatio = `${a.w} / ${a.h}`;
+    loadBlob(a.id, threadId).then((url) => {
+      if (url) {
+        img.src = url;
+        img.onclick = () => openLightbox(url);
+        if (scroll) feed.scrollTop = feed.scrollHeight;
+      }
+    });
+    content.appendChild(img);
+  }
+  if (data.text) {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    renderText(bubble, data.text);
+    if (m.edited_at) markEdited(bubble);
+    content.appendChild(bubble);
+    const link = (richTokens(data.text).find((t) => t.href) || {}).href;
+    if (link) addLinkPreview(content, link);
+  }
+  // Reply/edit affordances: desktop hover icons (reply on any message; edit on
+  // your own in-window ones), touch swipe-right to reply. The press-hold /
+  // double-tap picker also offers both, via the replyMeta stored in msgData.
+  const replyMeta = { id: m.id, name: data.name, snippet: replySnippet(data) };
+  if (isCoarse) {
+    attachSwipeReply(wrap, replyMeta);
+  } else {
+    content.appendChild(buildHoverReact(m.id));
+    content.appendChild(buildHoverReply(replyMeta));
+    const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
+    if (mine && data.text && remaining > 0) {
+      const editBtn = buildHoverEdit(m.id);
+      content.appendChild(editBtn);
+      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
+    }
+  }
+  // Exact time, revealed on hover (desktop); the day/time context otherwise lives
+  // in the separators.
+  const timeEl = document.createElement("div");
+  timeEl.className = "msg-time";
+  timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
+  content.appendChild(timeEl);
+  wrap.appendChild(content);
+  // Reactions: track which are mine (server's per-message flag), render the chips
+  // below the bubble (outside .content), and wire the press-hold / double-tap picker.
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.id}|${r.emoji}`);
+  }
+  renderReactions(wrap, m.id, m.reactions || []);
+  attachReactionGesture(wrap, m.id);
+  msgEls[m.id] = wrap;
+  msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
+  if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
+  feed.appendChild(wrap);
+  refreshSeparator(wrap); // centered time separator above, if the gap warrants
+  refreshSenderName(wrap); // hide a repeated "them" name within a run
+  if (scroll) feed.scrollTop = feed.scrollHeight;
+}
+
+// Fetch an OpenGraph preview for a URL and append a card below the bubble. The
+// server briefly sees the URL to build the card (the one documented exception);
+// the card image loads from its origin (no proxy).
+async function addLinkPreview(wrap, url) {
+  let pv;
+  try {
+    pv = await (
+      await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+    ).json();
+  } catch {
+    return;
+  }
+  if (!pv || !pv.ok || (!pv.title && !pv.image)) return;
+  const card = document.createElement("a");
+  card.className = "link-preview";
+  card.href = url;
+  card.target = "_blank";
+  card.rel = "noopener noreferrer";
+  if (pv.image) {
+    const img = document.createElement("img");
+    img.className = "lp-image";
+    img.alt = "";
+    img.src = pv.image;
+    img.onerror = () => img.remove();
+    card.appendChild(img);
+  }
+  const body = document.createElement("div");
+  body.className = "lp-body";
+  if (pv.title) {
+    const t = document.createElement("div");
+    t.className = "lp-title";
+    t.textContent = pv.title;
+    body.appendChild(t);
+  }
+  if (pv.description) {
+    const d = document.createElement("div");
+    d.className = "lp-desc";
+    d.textContent = pv.description;
+    body.appendChild(d);
+  }
+  const host = document.createElement("div");
+  host.className = "lp-host";
+  try {
+    host.textContent = new URL(url).host;
+  } catch {}
+  body.appendChild(host);
+  card.appendChild(body);
+  const reactions = wrap.querySelector(".reactions");
+  if (reactions) wrap.insertBefore(card, reactions);
+  else wrap.appendChild(card);
+}
+
+// Append a muted "(edited)" marker to a bubble (once).
+function markEdited(bubble) {
+  if (bubble.querySelector(".edited")) return;
+  const e = document.createElement("span");
+  e.className = "edited";
+  e.textContent = " (edited)";
+  bubble.appendChild(e);
+}
+
+// Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
+// highlighted; tapping a chip toggles that reaction.
+function renderReactions(wrap, msgId, reactions) {
+  const old = wrap.querySelector(".reactions");
+  if (old) old.remove();
+  if (!reactions || !reactions.length) return;
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const r of reactions) {
+    if (!r.count) continue;
+    const chip = document.createElement("button");
+    chip.className = "reaction-chip" + (myReactions.has(`${msgId}|${r.emoji}`) ? " mine" : "");
+    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      toggleReaction(msgId, r.emoji);
+    };
+    row.appendChild(chip);
+  }
+  wrap.appendChild(row);
+}
+
+function toggleReaction(msgId, emoji) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const key = `${msgId}|${emoji}`;
+  const mine = myReactions.has(key);
+  if (mine) myReactions.delete(key);
+  else myReactions.add(key);
+  ws.send(JSON.stringify({ type: mine ? "unreact" : "react", thread_id: activeId, message_id: msgId, emoji }));
+}
+
+// Open the emoji picker over a message; press-and-hold (desktop) or double-tap
+// (touch) trigger it. Tapping an emoji toggles that reaction.
+function openReactionPicker(msgId, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(msgId, emoji);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  const d = msgData[msgId];
+  // Reply to any message (icon, set off from the emoji row).
+  if (d && d.replyMeta) {
+    const reply = document.createElement("button");
+    reply.className = "picker-action";
+    reply.innerHTML = ICON_REPLY; // static in-code SVG (safe)
+    reply.setAttribute("aria-label", "Reply");
+    reply.title = "Reply";
+    reply.onclick = () => {
+      startReply(d.replyMeta);
+      pop.remove();
+    };
+    pop.appendChild(reply);
+  }
+  // Edit, for your own messages still within the edit window (server enforces it).
+  if (d && d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
+    const edit = document.createElement("button");
+    edit.className = "picker-action";
+    edit.innerHTML = ICON_EDIT; // static in-code SVG (safe)
+    edit.setAttribute("aria-label", "Edit");
+    edit.title = "Edit";
+    edit.onclick = () => {
+      startEdit(msgId);
+      pop.remove();
+    };
+    pop.appendChild(edit);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
+// Touch = double-tap; desktop = press-and-hold (≈450ms). Long-press on touch is
+// left free so text selection still works (see CLAUDE.md).
+function attachReactionGesture(wrap, msgId) {
+  if (isCoarse) {
+    let last = 0;
+    wrap.addEventListener("touchend", () => {
+      const now = Date.now();
+      if (now - last < 300) openReactionPicker(msgId, wrap);
+      last = now;
+    });
+  } else {
+    let timer = null;
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = null;
+    };
+    wrap.addEventListener("mousedown", () => {
+      timer = setTimeout(() => openReactionPicker(msgId, wrap), 450);
+    });
+    wrap.addEventListener("mouseup", cancel);
+    wrap.addEventListener("mouseleave", cancel);
+    wrap.addEventListener("mousemove", cancel);
+  }
+}
+
+// ---- replies ------------------------------------------------------------
+// The reply link rides inside the encrypted payload (payload.replyTo =
+// {id, name, snippet}); the server never learns who replied to whom.
+
+// Scroll to the replied-to message and flash it, if it's still loaded.
+function scrollToMessage(id) {
+  const target = document.querySelector(`.msg[data-id="${id}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.remove("flash");
+  void target.offsetWidth; // restart the animation if it's still mid-flash
+  target.classList.add("flash");
+}
+
+// A tappable quote of the message being replied to, shown above the reply.
+function buildReplyQuote(rt) {
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "reply-quote";
+  const who = document.createElement("div");
+  who.className = "reply-quote-name";
+  who.textContent = rt.name || "";
+  const txt = document.createElement("div");
+  txt.className = "reply-quote-text";
+  txt.textContent = rt.snippet || "";
+  q.appendChild(who);
+  q.appendChild(txt);
+  q.onclick = () => scrollToMessage(rt.id);
+  return q;
+}
+
+// Desktop-only: a reply icon revealed beside the bubble on hover, so reply is
+// discoverable without the press-and-hold. (Touch uses swipe-right instead.)
+function buildHoverReply(meta) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "reply-hover";
+  b.innerHTML = ICON_REPLY;
+  b.setAttribute("aria-label", "Reply");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    startReply(meta);
+  };
+  return b;
+}
+
+// Desktop-only edit icon, mirroring buildHoverReply — only for your own in-window
+// messages, so editing is discoverable without the press-and-hold picker.
+function buildHoverEdit(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "edit-hover";
+  b.innerHTML = ICON_EDIT;
+  b.setAttribute("aria-label", "Edit");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    startEdit(id);
+  };
+  return b;
+}
+
+// Desktop-only react icon beside the reply icon; opens the emoji picker anchored
+// to itself.
+function buildHoverReact(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "react-hover";
+  b.innerHTML = ICON_REACT;
+  b.setAttribute("aria-label", "React");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    openReactionPicker(id, b);
+  };
+  return b;
+}
+
+// Swipe a message to the right (touch) to reply — à la Messages/WhatsApp. The
+// message follows the finger; release past the threshold opens the reply.
+// touch-action: pan-y (CSS) keeps vertical scrolling native while we take the
+// horizontal drag; a small reply arrow fades in as you drag.
+function attachSwipeReply(el, meta) {
+  const TRIGGER = 56;
+  const MAX = 80;
+  let startX = 0,
+    startY = 0,
+    dx = 0,
+    mode = "", // "" undecided, "swipe", or "no" (vertical/other)
+    icon = null;
+
+  const cleanup = (animate) => {
+    if (icon) {
+      icon.remove();
+      icon = null;
+    }
+    if (animate) {
+      el.style.transition = "transform 0.18s ease";
+      el.style.transform = "translateX(0)";
+      const done = () => {
+        el.style.transition = "";
+        el.style.transform = "";
+        el.removeEventListener("transitionend", done);
+      };
+      el.addEventListener("transitionend", done);
+    } else {
+      el.style.transition = "";
+      el.style.transform = "";
+    }
+  };
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    startX = e.clientX;
+    startY = e.clientY;
+    dx = 0;
+    mode = "";
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") return;
+    const ax = e.clientX - startX;
+    const ay = e.clientY - startY;
+    if (mode === "") {
+      if (Math.abs(ax) < 10 && Math.abs(ay) < 10) return;
+      mode = ax > 0 && Math.abs(ax) > Math.abs(ay) * 1.3 ? "swipe" : "no";
+      if (mode === "swipe") {
+        icon = document.createElement("div");
+        icon.className = "swipe-reply-icon";
+        icon.innerHTML = ICON_REPLY;
+        el.appendChild(icon);
+      }
+    }
+    if (mode !== "swipe") return;
+    dx = Math.max(0, Math.min(ax, MAX));
+    el.style.transform = "translateX(" + dx + "px)";
+    if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
+  });
+  const onEnd = (e) => {
+    if (e.pointerType && e.pointerType !== "touch") return;
+    if (mode === "swipe") {
+      const trigger = dx >= TRIGGER;
+      cleanup(true);
+      if (trigger) startReply(meta);
+    }
+    mode = "";
+  };
+  el.addEventListener("pointerup", onEnd);
+  el.addEventListener("pointercancel", onEnd);
+}
+
+// Begin replying: stage the parent and show a cancelable banner above the
+// composer. Replying and editing are mutually exclusive.
+function startReply(meta) {
+  if (!meta) return;
+  cancelEdit();
+  replyingTo = meta;
+  const feed = document.getElementById("feed");
+  const atBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  const box = document.getElementById("composer-reply");
+  box.innerHTML = "";
+  const bar = document.createElement("div");
+  bar.className = "reply-bar";
+  const icon = document.createElement("span");
+  icon.className = "reply-bar-icon";
+  icon.innerHTML = ICON_REPLY;
+  const body = document.createElement("div");
+  body.className = "reply-bar-body";
+  const who = document.createElement("div");
+  who.className = "reply-bar-name";
+  who.textContent = "Replying to " + (meta.name || "");
+  const txt = document.createElement("div");
+  txt.className = "reply-bar-text";
+  txt.textContent = meta.snippet || "";
+  body.appendChild(who);
+  body.appendChild(txt);
+  const x = document.createElement("button");
+  x.type = "button";
+  x.className = "reply-bar-cancel";
+  x.innerHTML = ICON_X;
+  x.setAttribute("aria-label", "Cancel reply");
+  x.onclick = cancelReply;
+  bar.appendChild(icon);
+  bar.appendChild(body);
+  bar.appendChild(x);
+  box.appendChild(bar);
+  box.classList.remove("hidden");
+  if (atBottom && feed) feed.scrollTop = feed.scrollHeight;
+  document.getElementById("text").focus();
+}
+
+function cancelReply() {
+  replyingTo = null;
+  const box = document.getElementById("composer-reply");
+  if (box) {
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  }
+}
+
+function sendMessage(raw) {
+  const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
+  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+  // Editing an existing message: re-encrypt the original payload with new text
+  // (preserving its name + any attachments) and send an edit.
+  if (editing != null) {
+    const orig = msgData[editing] && msgData[editing].data;
+    if (text && orig) {
+      encrypt(threadKeys[activeId], { ...orig, text }).then((blob) => {
+        ws.send(JSON.stringify({ type: "edit", thread_id: activeId, message_id: editing, blob }));
+      });
+    }
+    cancelEdit();
+    return;
+  }
+
+  if (!text && !pending) return;
+  const payload = { name: session.name, text, ts: Date.now() };
+  if (pending) payload.attachments = [pending]; // {id, name, type, w, h}
+  // Carry the reply link inside the encrypted payload (the server stays blind).
+  if (replyingTo) payload.replyTo = replyingTo;
+  clearPending();
+  cancelReply();
+  encrypt(threadKeys[activeId], payload).then((blob) => {
+    ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
+  });
+}
+
+// Enter edit mode: load the message text into the composer with an "Editing" banner.
+function startEdit(msgId) {
+  const d = msgData[msgId];
+  if (!d || !d.data) return;
+  cancelReply(); // editing and replying are mutually exclusive
+  editing = msgId;
+  const text = document.getElementById("text");
+  text.value = d.data.text || "";
+  text.dispatchEvent(new Event("input")); // resize + reveal send button
+  text.focus();
+  const banner = document.getElementById("composer-edit");
+  banner.textContent = "Editing message";
+  const x = document.createElement("button");
+  x.className = "banner-x";
+  x.type = "button";
+  x.textContent = "×";
+  x.onclick = cancelEdit;
+  banner.appendChild(x);
+  banner.classList.remove("hidden");
+}
+
+function cancelEdit() {
+  editing = null;
+  const banner = document.getElementById("composer-edit");
+  if (banner) {
+    banner.textContent = "";
+    banner.classList.add("hidden");
+  }
+  const text = document.getElementById("text");
+  if (text && document.activeElement === text) {
+    text.value = "";
+    text.dispatchEvent(new Event("input"));
+  }
+}
+
+// ---- attachments (images) -----------------------------------------------
+
+// Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
+async function processImage(file, maxDim = MAX_IMAGE_DIM) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+  const out = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h };
+}
+
+// Encrypt an image with the active thread key and upload it; stage it in the
+// composer. The filename/type ride inside the (encrypted) message, never as
+// server metadata — the blob is opaque ciphertext.
+async function addAttachment(file) {
+  if (!activeId || !file || !file.type || !file.type.startsWith("image/")) return;
+  const preview = document.getElementById("composer-preview");
+  preview.classList.remove("hidden");
+  preview.textContent = "Adding photo…";
+  try {
+    const { bytes, type, w, h } = await processImage(file);
+    if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+    const enc = await encryptBytes(threadKeys[activeId], bytes);
+    const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+    if (!res.ok) throw new Error("upload");
+    const { id } = await res.json();
+    const name = (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg";
+    pending = { id, name, type, w, h };
+    renderPreview();
+    document.getElementById("send-btn").hidden = false;
+  } catch (e) {
+    console.error(e);
+    clearPending();
+    alert("Couldn't add that photo. Try a smaller one.");
+  }
+}
+
+function renderPreview() {
+  const preview = document.getElementById("composer-preview");
+  preview.textContent = "";
+  if (!pending) {
+    preview.classList.add("hidden");
+    return;
+  }
+  preview.classList.remove("hidden");
+  const img = document.createElement("img");
+  loadBlob(pending.id).then((url) => url && (img.src = url));
+  const x = document.createElement("button");
+  x.className = "preview-x";
+  x.type = "button";
+  x.textContent = "×";
+  x.onclick = clearPending;
+  preview.appendChild(img);
+  preview.appendChild(x);
+}
+
+function clearPending() {
+  pending = null;
+  const preview = document.getElementById("composer-preview");
+  if (preview) {
+    preview.textContent = "";
+    preview.classList.add("hidden");
+  }
+}
+
+// Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
+async function loadBlob(id, threadId = activeId) {
+  if (blobURLs[id]) return blobURLs[id];
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const plain = await decryptBytes(key, buf);
+    const url = URL.createObjectURL(new Blob([plain]));
+    blobURLs[id] = url;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function openLightbox(url) {
+  const back = document.createElement("div");
+  back.className = "lightbox";
+  const img = document.createElement("img");
+  img.src = url;
+  back.appendChild(img);
+  back.onclick = () => back.remove();
+  document.body.appendChild(back);
+}
+
+// ---- websocket ----------------------------------------------------------
+
+function connectWS() {
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  ws = new WebSocket(`${proto}${location.host}/ws?token=${encodeURIComponent(session.token)}`);
+  ws.onmessage = async (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    if (msg.type === "avatar") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) e.avatar = msg.blob_id;
+      delete avatarURLs[msg.user_id];
+      refreshAvatars();
+      return;
+    }
+    if (msg.type === "thread_avatar") {
+      const t = threads.find((x) => x.id === msg.thread_id);
+      if (t) t.avatar = msg.blob_id;
+      delete avatarURLs["t:" + msg.thread_id];
+      refreshAvatars();
+      return;
+    }
+    if (msg.type === "reaction") {
+      if (msg.thread_id === activeId && msgEls[msg.message_id]) {
+        renderReactions(msgEls[msg.message_id], msg.message_id, msg.reactions || []);
+      }
+      return;
+    }
+    if (msg.type === "edit") {
+      if (msg.thread_id === activeId && msgEls[msg.id]) {
+        try {
+          const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
+          const bubble = msgEls[msg.id].querySelector(".bubble");
+          if (bubble) {
+            bubble.textContent = "";
+            renderText(bubble, nd.text || "");
+            markEdited(bubble);
+          }
+          if (msgData[msg.id]) msgData[msg.id].data = nd;
+        } catch {}
+      }
+      return;
+    }
+    if (msg.type === "typing") {
+      onTyping(msg);
+      return;
+    }
+    if (msg.type !== "msg") return;
+    const tid = msg.thread_id;
+    if (!threadKeys[tid]) {
+      // A thread we don't know yet (someone just added us / started a DM).
+      await loadThreads();
+      renderThreadList();
+      return;
+    }
+    if (tid === activeId) {
+      await appendMessage(tid, msg, true);
+    } else {
+      unread[tid] = true;
+      bumpThread(tid);
+    }
+    // Refresh the chat-list preview + last-activity time for this thread.
+    const t = threads.find((x) => x.id === tid);
+    if (t) {
+      t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      try {
+        threadPreview[tid] = previewText(t, await decrypt(threadKeys[tid], msg.blob));
+      } catch {}
+    }
+    renderThreadList();
+  };
+  ws.onclose = () => setTimeout(connectWS, 2000);
+}
+
+function bumpThread(id) {
+  const i = threads.findIndex((t) => t.id === id);
+  if (i > 0) {
+    const [t] = threads.splice(i, 1);
+    threads.unshift(t);
+  }
+}
+
+// ---- typing indicators (thread-scoped, ephemeral) -----------------------
+// The name + expiry ride encrypted inside the blob; the server is a blind relay
+// (see hub.go's "typing" case) and fans it only to the thread's other members.
+
+// Paint the "X is typing…" line from the live set, keeping the latest message
+// visible as the line appears/disappears below the feed.
+function renderTyping() {
+  const typingEl = document.getElementById("typing");
+  if (!typingEl) return;
+  const feed = document.getElementById("feed");
+  const wasAtBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  const names = [...typingUntil.keys()];
+  typingEl.textContent = typingSummary(names); // textContent: names are untrusted
+  typingEl.classList.toggle("hidden", names.length === 0);
+  if (wasAtBottom && feed) feed.scrollTop = feed.scrollHeight;
+}
+
+// Prune lapsed typers once a second, but only while someone's typing — the timer
+// stops itself when the set empties, so a quiet chat runs no idle interval.
+function ensureTypingSweep() {
+  if (typingSweep) return;
+  typingSweep = setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const [name, until] of typingUntil) {
+      if (until <= now) {
+        typingUntil.delete(name);
+        changed = true;
+      }
+    }
+    if (changed) renderTyping();
+    if (typingUntil.size === 0) {
+      clearInterval(typingSweep);
+      typingSweep = null;
+    }
+  }, 1000);
+}
+
+// A received typing beat: ignore other threads, decrypt to learn who, drop our
+// own echo, and (re)set that sender's expiry to now + their requested duration.
+async function onTyping(msg) {
+  if (msg.thread_id !== activeId) return; // only show typing for the open thread
+  const key = threadKeys[msg.thread_id];
+  if (!key) return;
+  let payload;
+  try {
+    payload = await decrypt(key, msg.blob);
+  } catch {
+    return; // wrong key or corrupt — ignore
+  }
+  if (!payload || !payload.name || payload.name === session.name) return;
+  const secs = Math.min(Math.max(Number(payload.expiry) || 0, 0), 60); // clamp; bad input → 0
+  if (!secs) return;
+  typingUntil.set(payload.name, Date.now() + secs * 1000);
+  renderTyping();
+  ensureTypingSweep();
+}
+
+// Broadcast one typing beat for the open thread, encrypted with its key.
+async function sendTyping() {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !activeId) return;
+  const key = threadKeys[activeId];
+  if (!key) return;
+  const blob = await encrypt(key, {
+    type: MESSAGE_TYPE_TYPING,
+    name: session.name,
+    expiry: TYPING_EXPIRY_S,
+  });
+  ws.send(JSON.stringify({ type: "typing", thread_id: activeId, blob }));
+}
+
+function stopTyping() {
+  if (typingBeat) clearInterval(typingBeat);
+  if (typingIdle) clearTimeout(typingIdle);
+  typingBeat = null;
+  typingIdle = null;
+}
+
+// Called on each keystroke while there's text: beat now if we weren't already,
+// then keep beating every interval until a pause stops us.
+function noteTyping() {
+  if (!typingBeat) {
+    sendTyping();
+    typingBeat = setInterval(sendTyping, TYPING_INTERVAL_MS);
+  }
+  if (typingIdle) clearTimeout(typingIdle);
+  typingIdle = setTimeout(stopTyping, TYPING_INTERVAL_MS);
+}
+
+// Clear the receiver-side state + UI (e.g. when switching threads).
+function resetTyping() {
+  typingUntil.clear();
+  if (typingSweep) {
+    clearInterval(typingSweep);
+    typingSweep = null;
+  }
+  renderTyping();
+}
+
+// ---- group actions (thread kebab) ---------------------------------------
+
+// Edit group: photo + name in one modal (mirrors editProfile). The group photo
+// rides on the thread key (member-readable, server-blind), like its messages.
+function editGroup() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const id = activeId;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Edit group";
+  card.appendChild(h);
+
+  const loader = () => threadAvatarFor(id);
+  const av = avatarEl(threadName[id] || "?", loader);
+  av.classList.add("avatar-lg");
+  const photoBtn = document.createElement("button");
+  photoBtn.className = "linkish";
+  photoBtn.type = "button";
+  photoBtn.textContent = "Change photo";
+  const photoInput = document.createElement("input");
+  photoInput.type = "file";
+  photoInput.accept = "image/*";
+  photoInput.style.display = "none";
+  photoBtn.onclick = () => photoInput.click();
+  photoInput.onchange = async () => {
+    const f = photoInput.files[0];
+    photoInput.value = "";
+    if (!f) return;
+    photoBtn.disabled = true;
+    photoBtn.textContent = "Uploading…";
+    try {
+      const { bytes } = await processImage(f, 400);
+      if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+      const enc = await encryptBytes(threadKeys[id], bytes);
+      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      if (!up.ok) throw new Error("upload");
+      const { id: blobId } = await up.json();
+      const r = await fetch(`/api/threads/${encodeURIComponent(id)}/avatar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, blob_id: blobId }),
+      });
+      if (!r.ok) throw new Error("server");
+      t.avatar = blobId;
+      delete avatarURLs["t:" + id];
+      paintAvatar(av, threadName[id] || "?", loader);
+      if (activeId === id) paintHeaderAvatar(id);
+      renderThreadList();
+      photoBtn.textContent = "Change photo";
+    } catch (e) {
+      console.error(e);
+      photoBtn.textContent = "Couldn't upload — try again";
+    } finally {
+      photoBtn.disabled = false;
+    }
+  };
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  avWrap.appendChild(document.createElement("br"));
+  avWrap.appendChild(photoBtn);
+  avWrap.appendChild(photoInput);
+  card.appendChild(avWrap);
+
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.textContent = "Group name";
+  const input = document.createElement("input");
+  input.value = threadName[id] || "";
+  input.maxLength = 60;
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?", loader));
+  card.appendChild(label);
+  card.appendChild(input);
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const save = document.createElement("button");
+  save.textContent = "Save";
+  save.onclick = async () => {
+    const next = input.value.trim();
+    if (next && next !== threadName[id]) {
+      save.disabled = true;
+      try {
+        const name_blob = await encrypt(threadKeys[id], { name: next });
+        const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, name_blob }),
+        });
+        if (!r.ok) throw new Error("server");
+        t.name_blob = name_blob;
+        threadName[id] = next;
+        if (activeId === id) document.getElementById("thread-title").textContent = next;
+        renderThreadList();
+      } catch {
+        save.disabled = false;
+        save.textContent = "Couldn't save — try again";
+        return;
+      }
+    }
+    backdrop.remove();
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+  card.appendChild(foot);
+  input.focus();
+}
+
+function showMembers() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t) return;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Members";
+  card.appendChild(h);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  for (const uid of t.members || []) {
+    const name = rosterLabel(uid);
+    const me = uid === myUserId;
+    const row = document.createElement(me ? "div" : "button");
+    row.className = "list-row" + (me ? " static" : "");
+    row.appendChild(avatarEl(name, () => avatarFor(uid)));
+    const lbl = document.createElement("span");
+    lbl.textContent = me ? `${name} (you)` : name;
+    row.appendChild(lbl);
+    // Tapping another member opens (or reopens) a DM with them.
+    if (!me)
+      row.onclick = async () => {
+        backdrop.remove();
+        try {
+          const id = await createThread([uid], { group: false });
+          await loadThreads();
+          renderThreadList();
+          openThread(id);
+        } catch (e) {
+          console.error(e);
+        }
+      };
+    list.appendChild(row);
+  }
+  card.appendChild(list);
+}
+
+// addPeople adds joined instance members (not already in the group) by wrapping
+// the group key to each of their roster public keys.
+function addPeople() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const here = new Set(t.members || []);
+  const candidates = roster.filter((e) => !here.has(e.user_id));
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Add people";
+  card.appendChild(h);
+  if (!candidates.length) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = "Everyone who's joined is already in this group.";
+    card.appendChild(p);
+    return;
+  }
+
+  const filter = document.createElement("input");
+  filter.placeholder = "Search people";
+  filter.className = "sheet-input";
+  card.appendChild(filter);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+
+  const selected = new Set();
+  const add = document.createElement("button");
+  const renderList = () => {
+    const q = filter.value.trim().toLowerCase();
+    list.innerHTML = "";
+    for (const e of candidates.filter((x) => x.label.toLowerCase().includes(q))) {
+      const row = document.createElement("label");
+      row.className = "list-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = selected.has(e.user_id);
+      cb.onchange = () => {
+        cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
+        add.disabled = selected.size === 0;
+      };
+      const nm = document.createElement("span");
+      nm.textContent = e.label;
+      row.appendChild(cb);
+      row.appendChild(nm);
+      list.appendChild(row);
+    }
+  };
+  filter.addEventListener("input", renderList);
+  renderList();
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  add.textContent = "Add";
+  add.disabled = true;
+  add.onclick = async () => {
+    add.disabled = true;
+    try {
+      const b64 = threadKeyB64[activeId];
+      for (const uid of selected) {
+        const e = roster.find((x) => x.user_id === uid);
+        const wrapped = await wrapThreadKey(b64, e.public_key);
+        const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/members`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
+        });
+        if (!r.ok) throw new Error("server");
+      }
+      backdrop.remove();
+      await loadThreads();
+      renderThreadList();
+      openThread(activeId); // refresh the header member count
+    } catch (e) {
+      console.error(e);
+      add.disabled = false;
+      add.textContent = "Couldn't add — try again";
+    }
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(add);
+  card.appendChild(foot);
+}
+
+// Set a group photo: downscaled, encrypted with the THREAD key (so only members
+// can see it), uploaded, and pointed at via the thread's avatar_blob.
+async function leaveGroup() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  if (!confirm(`Leave "${threadName[activeId] || "this group"}"? You won't get new messages.`)) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/leave`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    return alert("Couldn't leave the group. Try again.");
+  }
+  threads = threads.filter((x) => x.id !== activeId);
+  delete threadKeys[activeId];
+  activeId = null;
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
+}
+
+// ---- new chat (roster picker) -------------------------------------------
+
+function showNewChat() {
+  const others = roster.filter((e) => e.user_id !== myUserId);
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+
+  // Run a createThread promise, then close the sheet and open the new thread.
+  const go = async (promise, btn) => {
+    btn.disabled = true;
+    try {
+      const id = await promise;
+      backdrop.remove();
+      await loadThreads();
+      renderThreadList();
+      openThread(id);
+    } catch (e) {
+      console.error(e);
+      btn.disabled = false;
+      btn.textContent = "Couldn't start — try again";
+    }
+  };
+
+  // "people": tap a name → DM. "group": multi-select + name → group.
+  const render = (mode) => {
+    card.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "sheet-head";
+    const h = document.createElement("h2");
+    h.textContent = mode === "group" ? "New group" : "New chat";
+    head.appendChild(h);
+    if (mode !== "group" && others.length) {
+      const toggle = document.createElement("button");
+      toggle.className = "linkish";
+      toggle.textContent = "New group";
+      toggle.onclick = () => render("group");
+      head.appendChild(toggle);
+    }
+    card.appendChild(head);
+
+    if (!others.length) {
+      const p = document.createElement("p");
+      p.className = "sub";
+      p.textContent = "No one else has joined yet. Invite people from the admin page.";
+      card.appendChild(p);
+      return;
+    }
+
+    let nameInput;
+    if (mode === "group") {
+      nameInput = document.createElement("input");
+      nameInput.placeholder = "Group name";
+      nameInput.maxLength = 60;
+      nameInput.className = "sheet-input";
+      card.appendChild(nameInput);
+    }
+
+    const filter = document.createElement("input");
+    filter.placeholder = "Search people";
+    filter.className = "sheet-input";
+    card.appendChild(filter);
+
+    const list = document.createElement("div");
+    list.className = "pick-list";
+    card.appendChild(list);
+
+    const selected = new Set();
+    const create = document.createElement("button");
+
+    const renderList = () => {
+      const q = filter.value.trim().toLowerCase();
+      list.innerHTML = "";
+      const matches = others.filter((e) => e.label.toLowerCase().includes(q));
+      if (!matches.length) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.padding = "12px 28px";
+        p.textContent = "No matches.";
+        list.appendChild(p);
+        return;
+      }
+      for (const e of matches) {
+        if (mode === "group") {
+          const row = document.createElement("label");
+          row.className = "list-row";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = selected.has(e.user_id);
+          cb.onchange = () => {
+            cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
+            create.disabled = selected.size === 0;
+          };
+          const nm = document.createElement("span");
+          nm.textContent = e.label;
+          row.appendChild(cb);
+          row.appendChild(nm);
+          list.appendChild(row);
+        } else {
+          const b = document.createElement("button");
+          b.className = "list-row";
+          b.textContent = e.label;
+          b.onclick = () => go(createThread([e.user_id], { group: false }), b);
+          list.appendChild(b);
+        }
+      }
+    };
+    filter.addEventListener("input", renderList);
+    renderList();
+
+    if (mode === "group") {
+      const foot = document.createElement("div");
+      foot.className = "sheet-foot";
+      const cancel = document.createElement("button");
+      cancel.className = "secondary";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => render("people");
+      create.textContent = "Create group";
+      create.disabled = true;
+      create.onclick = () =>
+        go(createThread([...selected], { group: true, name: nameInput.value.trim() }), create);
+      foot.appendChild(cancel);
+      foot.appendChild(create);
+      card.appendChild(foot);
+    }
+  };
+  render("people");
+}
+
+// createThread generates a fresh key, wraps it to every member (me + picked),
+// and posts the thread (DM, or group with an encrypted name). Returns the id.
+async function createThread(otherIds, opts = {}) {
+  const group = !!opts.group;
+  const { key, b64 } = await generateKey();
+  const memberIds = [myUserId, ...otherIds];
+  const members = [];
+  for (const uid of memberIds) {
+    const e = roster.find((x) => x.user_id === uid);
+    members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
+  }
+  const body = { token: session.token, kind: group ? "group" : "dm", members };
+  if (group) body.name_blob = await encrypt(key, { name: opts.name || "Group" });
+  const r = await (
+    await fetch("/api/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  ).json();
+  if (!r.thread_id) throw new Error("no thread id");
+  threadKeys[r.thread_id] = key;
+  threadKeyB64[r.thread_id] = b64;
+  return r.thread_id;
+}
+
+// ---- add a device -------------------------------------------------------
+
+async function addDevice() {
+  let link;
+  try {
+    const T = randomSecret();
+    const { id, wrapKey } = await deriveInvite(T);
+    // Ship this user's keypair (so the new device can read every thread).
+    const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv });
+    const res = await fetch("/api/device-invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+    });
+    if (!res.ok) throw new Error("server");
+    const slug = (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
+    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
+  } catch {
+    return alert("Couldn't create a device link. Try again.");
+  }
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Add a device";
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent = "Scan this on your other device, or open the link there. It works once — anyone who uses it signs in as you.";
+  const qr = document.createElement("div");
+  qr.className = "qr-wrap";
+  try {
+    qr.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    qr.textContent = "This link is too long to show as a QR code — use the link below.";
+  }
+  const box = document.createElement("div");
+  box.className = "key-box mono";
+  box.textContent = link;
+  box.onclick = () => {
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  const copy = document.createElement("button");
+  copy.className = "secondary";
+  copy.textContent = "Copy link";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copy.textContent = "Link copied ✓";
+    } catch {
+      copy.textContent = "Select the link above to copy";
+    }
+    setTimeout(() => (copy.textContent = "Copy link"), 2000);
+  };
+  const done = document.createElement("button");
+  done.textContent = "Done";
+  done.onclick = () => backdrop.remove();
+  const row = document.createElement("div");
+  row.className = "row";
+  row.appendChild(copy);
+  row.appendChild(done);
+  card.appendChild(h);
+  card.appendChild(note);
+  card.appendChild(qr);
+  card.appendChild(box);
+  card.appendChild(row);
+}
+
+// ---- avatars + profile --------------------------------------------------
+
+// A stable colour from a name, so each person's initial circle is consistent.
+function avatarColor(name) {
+  let h = 0;
+  for (const ch of name || "?") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360} 55% 52%)`;
+}
+// Paint an initials circle; if a photo `loader` (() => Promise<url|null>) is given,
+// swap the photo in once it resolves.
+// Paints initials immediately, then the photo (if any) when its loader resolves.
+// Returns a promise of the photo URL (or null), so callers can react to it —
+// e.g. the header avatar wires a tap-to-zoom only when there's a real photo.
+function paintAvatar(el, name, loader) {
+  el.style.backgroundImage = "";
+  el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
+  el.style.background = avatarColor(name);
+  el.style.backgroundSize = "cover";
+  el.style.backgroundPosition = "center";
+  if (!loader) return Promise.resolve(null);
+  return loader().then((url) => {
+    if (url) {
+      el.textContent = "";
+      el.style.backgroundImage = `url(${url})`;
+    }
+    return url || null;
+  });
+}
+function avatarEl(name, loader) {
+  const el = document.createElement("span");
+  el.className = "avatar";
+  paintAvatar(el, name, loader);
+  return el;
+}
+
+// Edit profile: avatar (photo or initials) + screen name.
+function editProfile() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Edit profile";
+  card.appendChild(h);
+
+  const meAvatar = () => avatarFor(myUserId);
+  const av = avatarEl(session.name, meAvatar);
+  av.classList.add("avatar-lg");
+  const photoBtn = document.createElement("button");
+  photoBtn.className = "linkish";
+  photoBtn.type = "button";
+  photoBtn.textContent = instanceKey ? "Change photo" : "Photo syncing…";
+  photoBtn.disabled = !instanceKey;
+  const photoInput = document.createElement("input");
+  photoInput.type = "file";
+  photoInput.accept = "image/*";
+  photoInput.style.display = "none";
+  photoBtn.onclick = () => photoInput.click();
+  photoInput.onchange = async () => {
+    const f = photoInput.files[0];
+    photoInput.value = "";
+    if (!f) return;
+    photoBtn.disabled = true;
+    photoBtn.textContent = "Uploading…";
+    try {
+      await uploadAvatar(f);
+      delete avatarURLs[myUserId];
+      paintAvatar(av, session.name, meAvatar);
+      const me = document.getElementById("me-avatar");
+      if (me) paintAvatar(me, session.name, meAvatar);
+      photoBtn.textContent = "Change photo";
+    } catch (e) {
+      console.error(e);
+      photoBtn.textContent = "Couldn't upload — try again";
+    } finally {
+      photoBtn.disabled = false;
+    }
+  };
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  avWrap.appendChild(document.createElement("br"));
+  avWrap.appendChild(photoBtn);
+  avWrap.appendChild(photoInput);
+  card.appendChild(avWrap);
+
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.textContent = "Screen name";
+  const input = document.createElement("input");
+  input.value = session.name;
+  input.maxLength = 32;
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?", meAvatar));
+  card.appendChild(label);
+  card.appendChild(input);
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const save = document.createElement("button");
+  save.textContent = "Save";
+  save.onclick = () => {
+    const next = input.value.trim();
+    if (next && next !== session.name) {
+      session.name = next.slice(0, 32);
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      const me = document.getElementById("me-avatar");
+      if (me) paintAvatar(me, session.name, meAvatar);
+    }
+    backdrop.remove();
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+  card.appendChild(foot);
+  input.focus();
+}
+
+// Encrypt a profile photo with the instance key, upload it, and point the user's
+// avatar at the blob. Downscaled small; readable by every member, never the server.
+async function uploadAvatar(file) {
+  if (!instanceKey) throw new Error("no instance key");
+  const { bytes } = await processImage(file, 400);
+  if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+  const enc = await encryptBytes(instanceKey, bytes);
+  const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+  if (!res.ok) throw new Error("upload");
+  const { id } = await res.json();
+  await fetch("/api/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, blob_id: id }),
+  });
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (me) me.avatar = id; // so avatarFor() picks it up immediately
+}
+
+function leave() {
+  if (confirm("Leave the chat on this device? You'll need an invite link to rejoin.")) {
+    localStorage.removeItem(SESSION_KEY);
+    location.reload();
+  }
+}
+
+// ---- onboarding: paste-to-join + iOS install ----------------------------
+
+// Claim an invite secret: get a device token, set up the user keypair (generate
+// for a new person; unwrap the shipped one for an added device), register the
+// public key, and store the session.
+async function claimInvite(T, name) {
+  const { id, wrapKey } = await deriveInvite(T);
+  const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
+  if (!info.ok) throw new Error("invite unavailable");
+  let pub, priv;
+  if (info.wrapped) {
+    const kp = await decrypt(wrapKey, info.wrapped); // add-device: {pub, priv}
+    pub = kp.pub;
+    priv = kp.priv;
+  } else {
+    const kp = await generateUserKeypair();
+    pub = kp.publicKey;
+    priv = kp.privateKey;
+  }
+  const claim = await (
+    await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: name }),
+    })
+  ).json();
+  if (!claim.ok || !claim.token) throw new Error("claim failed");
+  await fetch("/api/pubkey", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: claim.token, public_key: pub }),
+  });
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+}
+
+function parseLink(text) {
+  try {
+    const u = new URL(text.trim());
+    const frag = u.hash.slice(1);
+    if (!frag) return null;
+    const i = frag.indexOf("~");
+    const T = i < 0 ? frag : frag.slice(0, i);
+    let name = "";
+    if (i >= 0) {
+      try {
+        name = decodeURIComponent(frag.slice(i + 1));
+      } catch {}
+    }
+    const slug = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
+    return { T, name, slug };
+  } catch {
+    return null;
+  }
+}
+
+function showNoInvite() {
+  app.appendChild(tpl("noinvite-tpl"));
+  const linkInput = document.getElementById("link");
+  const nameInput = document.getElementById("name");
+  const err = document.getElementById("join-err");
+  const showErr = (m) => {
+    err.textContent = m;
+    err.classList.remove("hidden");
+  };
+  let joining = false;
+
+  const reveal = () => {
+    if (nameInput.classList.contains("hidden")) {
+      nameInput.classList.remove("hidden");
+      document.getElementById("join-intro").textContent = "Almost there — pick a screen name.";
+      nameInput.focus();
+    }
+  };
+
+  const onLink = async () => {
+    const p = parseLink(linkInput.value);
+    if (!p) return;
+    if (p.name && !joining) {
+      // Device-add link carries your name — join straight away.
+      joining = true;
+      try {
+        await claimInvite(p.T, p.name);
+        location.reload();
+      } catch {
+        joining = false;
+        showErr("This link has been used or is no longer valid.");
+      }
+      return;
+    }
+    if (!nameInput.value.trim()) nameInput.value = p.slug || "";
+    reveal();
+  };
+  linkInput.addEventListener("input", onLink);
+  linkInput.addEventListener("change", onLink);
+
+  document.getElementById("paste-join").onsubmit = async (e) => {
+    e.preventDefault();
+    err.classList.add("hidden");
+    const p = parseLink(linkInput.value);
+    if (!p) return showErr("That doesn't look like a valid invite link.");
+    if (nameInput.classList.contains("hidden")) return reveal();
+    const name = (p.name || nameInput.value).trim();
+    if (!name) return showErr("Please enter a screen name.");
+    if (joining) return;
+    joining = true;
+    try {
+      await claimInvite(p.T, name);
+      location.reload();
+    } catch {
+      joining = false;
+      showErr("This invite has been used or is no longer valid.");
+    }
+  };
+}
+
+function showA2HS(done) {
+  app.innerHTML = "";
+  app.appendChild(tpl("a2hs-tpl"));
+  document.getElementById("a2hs-continue").onclick = () => {
+    localStorage.setItem("lchat_a2hs", "done");
+    app.innerHTML = "";
+    done();
+  };
+}
+
+// ---- helpers ------------------------------------------------------------
+
+function loadSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    if (s && s.token && s.name && s.userPub && s.userPriv) return s;
+  } catch {}
+  return null;
+}
+
+function tpl(id) {
+  return document.getElementById(id).content.cloneNode(true);
+}
+
+// Render message text into `el` with auto-linking + inline formatting. Builds
+// text nodes + a single wrapper element per token (never innerHTML) — XSS-safe.
+const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+function renderText(el, text) {
+  for (const t of richTokens(text)) {
+    if (t.href) {
       const a = document.createElement("a");
-      a.href = tok.href;
-      a.textContent = tok.text;
+      a.href = t.href;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
+      a.textContent = t.text;
       el.appendChild(a);
-    } else if (tok.text) {
-      el.appendChild(document.createTextNode(tok.text));
+    } else if (t.mark) {
+      const w = document.createElement(MARK_TAG[t.mark]);
+      w.textContent = t.text;
+      el.appendChild(w);
+    } else {
+      el.appendChild(document.createTextNode(t.text));
     }
   }
 }
 
-function showBanner(text, warn) {
-  const b = document.getElementById("banner");
-  if (!b) return;
-  b.textContent = text;
-  b.classList.toggle("hidden", !text);
-  b.classList.toggle("warn", !!warn);
-}
-
-let toastTimer;
-function toast(msg) {
-  const t = document.getElementById("toast");
-  if (!t) return;
-  t.textContent = msg;
-  t.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 1800);
+// A centered modal sheet. Click the backdrop or Esc to dismiss.
+function modal() {
+  const backdrop = document.createElement("div");
+  backdrop.className = "overlay";
+  const card = document.createElement("div");
+  card.className = "card sheet";
+  backdrop.appendChild(card);
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
+  return backdrop;
 }

@@ -14,6 +14,9 @@ import {
   deriveInvite,
   wrapGroupKey,
   unwrapGroupKey,
+  generateUserKeypair,
+  wrapThreadKey,
+  unwrapThreadKey,
 } from "../web/static/crypto.js";
 
 let failures = 0;
@@ -109,6 +112,41 @@ await test("invite: wrap → unwrap recovers the group key; wrong secret can't",
 
   const { wrapKey: other } = await deriveInvite(randomSecret());
   await assert.rejects(() => unwrapGroupKey(wrapped, other));
+});
+
+await test("user keypair: thread key wraps to a pubkey and unwraps with its privkey", async () => {
+  const me = await generateUserKeypair();
+  const { b64: threadKey } = await generateKey();
+  const wrapped = await wrapThreadKey(threadKey, me.publicKey);
+  assert.ok(!wrapped.includes(threadKey), "wrapped must not contain the raw key");
+  assert.equal(await unwrapThreadKey(wrapped, me.privateKey), threadKey);
+});
+
+await test("user keypair: another person's privkey cannot unwrap", async () => {
+  const me = await generateUserKeypair();
+  const other = await generateUserKeypair();
+  const { b64: threadKey } = await generateKey();
+  const wrapped = await wrapThreadKey(threadKey, me.publicKey);
+  await assert.rejects(() => unwrapThreadKey(wrapped, other.privateKey));
+});
+
+await test("user keypair: each wrap uses a fresh ephemeral key (different blob)", async () => {
+  const me = await generateUserKeypair();
+  const { b64: threadKey } = await generateKey();
+  const a = await wrapThreadKey(threadKey, me.publicKey);
+  const b = await wrapThreadKey(threadKey, me.publicKey);
+  assert.notEqual(a, b);
+  // …but both still recover the same key.
+  assert.equal(await unwrapThreadKey(a, me.privateKey), await unwrapThreadKey(b, me.privateKey));
+});
+
+await test("user keypair: a group of members each unwrap the same thread key", async () => {
+  const members = await Promise.all([0, 1, 2].map(() => generateUserKeypair()));
+  const { b64: threadKey } = await generateKey();
+  for (const m of members) {
+    const wrapped = await wrapThreadKey(threadKey, m.publicKey);
+    assert.equal(await unwrapThreadKey(wrapped, m.privateKey), threadKey);
+  }
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

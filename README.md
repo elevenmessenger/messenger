@@ -176,33 +176,35 @@ https://group.luan.chat/admin#token=<ADMIN_TOKEN>
 
 ## Posting from a script (bots, cron, CI)
 
-You can post into a chat from outside the browser **without weakening the
+You can post into a thread from outside the browser **without weakening the
 encryption**. The trick: the encryption stays on *your* side, never the server's.
-A secret link already carries both halves needed — the invite token (the path)
-and the group key (the `#fragment`) — so a small helper can encrypt locally and
-hand the server only ciphertext, exactly like the browser does.
+Each thread has its own AES key, wrapped to every member's keypair. So a script
+posts as a real member: give it that user's **device token** (authorises the API)
+and **private key** (unwraps the thread key), plus the **thread id**. The helper
+fetches the thread's wrapped key, unwraps it locally, encrypts the message, and
+hands the server only ciphertext — exactly like the browser does.
 
 ```sh
 # text as an argument
-tools/lchat-post.mjs --link "https://group.luan.chat/join/TOKEN#k=KEY" "deploy finished ✅"
+tools/lchat-post.mjs --host https://group.luan.chat \
+  --token "$TOKEN" --priv "$PRIV" --thread "$TID" "deploy finished ✅"
 
-# or pipe it in, with a custom screen name
-echo "build #42 passed" | tools/lchat-post.mjs --link "$LCHAT_LINK" --name CI
+# or pipe it in, with a custom screen name (config via env)
+echo "build #42 passed" | tools/lchat-post.mjs --thread "$TID" --name CI
 ```
 
-Config can come from flags or `LCHAT_*` env vars (`LCHAT_LINK`, or the split
-`LCHAT_HOST` / `LCHAT_TOKEN` / `LCHAT_KEY`; `LCHAT_NAME` for the screen name;
-`--type` / `LCHAT_TYPE` for the payload kind, default `chat` — a client only
-renders kinds it accepts, see `web/static/message.js`).
-The helper reuses `web/static/crypto.js`, so its blobs are byte-for-byte what the
-browser produces and render as ordinary chat messages.
+Config can come from flags or `LCHAT_*` env vars (`LCHAT_HOST` / `LCHAT_TOKEN` /
+`LCHAT_PRIV` / `LCHAT_THREAD`, and `LCHAT_NAME` for the screen name). The token
+and private key come from a joined session (or an add-device link). The helper
+reuses `web/static/crypto.js`, so its blobs are byte-for-byte what the browser
+produces and render as ordinary chat messages.
 
-Under the hood it `POST`s to `/api/messages?token=…` with `{"blob":"<ciphertext>"}`.
-The server stores, broadcasts, and pushes it just like a WebSocket `msg` frame —
-**it never sees the plaintext or the key.** Writing the encrypt step in another
-language is ~15 lines (AES-256-GCM, random 12-byte IV, `base64url(iv||ct)`); keep
-the key on the calling host, never on the server, and the "compromise the server,
-get nothing" guarantee holds.
+Under the hood it `POST`s to `/api/messages?token=…` with
+`{"thread_id":"…","blob":"<ciphertext>"}`. The server checks the poster is a
+member of that thread, then stores, broadcasts, and pushes it just like a
+WebSocket `msg` frame — **it never sees the plaintext, the private key, or the
+thread key.** Keep those on the calling host, never on the server, and the
+"compromise the server, get nothing" guarantee holds.
 
 ## Tests
 

@@ -15,17 +15,28 @@ import (
 const maxBlobBytes = 64 * 1024
 
 // client is one connected browser. send is the per-client outbound queue; the
-// hub never blocks on a slow client — it drops them instead.
+// hub never blocks on a slow client — it drops them instead. userID lets the hub
+// route a thread's traffic only to that thread's members.
 type client struct {
-	send chan []byte
+	userID string
+	send   chan []byte
 }
 
-// Hub fans out ciphertext blobs to every connected client. It only ever
-// handles opaque bytes — it cannot read message contents.
+// outbound is one fan-out: data delivered to every connected client whose user
+// is in members (nil members = everyone, unused now that all traffic is
+// thread-scoped).
+type outbound struct {
+	members map[string]bool
+	data    []byte
+}
+
+// Hub fans out ciphertext blobs to connected clients. It only ever handles
+// opaque bytes — it cannot read message contents — and routes each blob to the
+// thread's members only.
 type Hub struct {
 	register   chan *client
 	unregister chan *client
-	broadcast  chan []byte
+	broadcast  chan outbound
 	clients    map[*client]bool
 }
 
@@ -33,7 +44,7 @@ func newHub() *Hub {
 	return &Hub{
 		register:   make(chan *client),
 		unregister: make(chan *client),
-		broadcast:  make(chan []byte, 256),
+		broadcast:  make(chan outbound, 256),
 		clients:    make(map[*client]bool),
 	}
 }
@@ -48,10 +59,13 @@ func (h *Hub) run() {
 				delete(h.clients, c)
 				close(c.send)
 			}
-		case b := <-h.broadcast:
+		case o := <-h.broadcast:
 			for c := range h.clients {
+				if o.members != nil && !o.members[c.userID] {
+					continue // not a member of this thread
+				}
 				select {
-				case c.send <- b:
+				case c.send <- o.data:
 				default:
 					// Backed-up client: drop it. Its read loop will clean up.
 					delete(h.clients, c)
@@ -62,8 +76,23 @@ func (h *Hub) run() {
 	}
 }
 
+// broadcastToThread fans data out to the members of threadID only.
+func (s *Server) broadcastToThread(threadID string, data []byte) {
+	members, err := s.db.memberUserIDs(threadID)
+	if err != nil {
+		log.Println("broadcast: members:", err)
+		return
+	}
+	set := make(map[string]bool, len(members))
+	for _, u := range members {
+		set[u] = true
+	}
+	s.hub.broadcast <- outbound{members: set, data: data}
+}
+
 type wsIn struct {
 	Type      string `json:"type"`
+	ThreadID  string `json:"thread_id"`
 	Blob      string `json:"blob"`
 	MessageID int64  `json:"message_id"`
 	Emoji     string `json:"emoji"`
@@ -71,6 +100,7 @@ type wsIn struct {
 
 type wsOut struct {
 	Type      string `json:"type"`
+	ThreadID  string `json:"thread_id,omitempty"`
 	ID        int64  `json:"id"`
 	CreatedAt int64  `json:"created_at,omitempty"`
 	Blob      string `json:"blob"`
@@ -99,6 +129,7 @@ func (s *Server) isActive(token string) bool {
 
 type wsReactionOut struct {
 	Type      string          `json:"type"`
+	ThreadID  string          `json:"thread_id,omitempty"`
 	MessageID int64           `json:"message_id"`
 	Reactions []ReactionCount `json:"reactions"`
 }
@@ -107,8 +138,9 @@ type wsReactionOut struct {
 // opaque blob (the sender's name + expiry ride encrypted inside) — the server
 // never stores it and never pushes it; it's a transient presence hint.
 type wsTypingOut struct {
-	Type string `json:"type"`
-	Blob string `json:"blob"`
+	Type     string `json:"type"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Blob     string `json:"blob"`
 }
 
 // allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
@@ -130,7 +162,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(maxBlobBytes + 1024)
 
-	cl := &client{send: make(chan []byte, 32)}
+	// The hub routes a thread's traffic to its members, so each client carries the
+	// user it belongs to (empty for legacy non-device tokens — they receive nothing
+	// thread-scoped until migrated).
+	userID, _ := s.db.deviceTokenUser(token)
+	cl := &client{userID: userID, send: make(chan []byte, 32)}
 	s.hub.register <- cl
 
 	ctx := r.Context()
@@ -174,12 +210,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if !s.tokenOK(token) {
 			return
 		}
+		// All traffic is thread-scoped: you must be a member of the thread you're
+		// posting/reacting to. This is the server-side gate on the social graph.
+		if in.ThreadID == "" || !s.db.threadMember(in.ThreadID, userID) {
+			continue
+		}
 
 		switch in.Type {
 		case "typing":
-			// Transient presence hint: relay the opaque blob to everyone (the
-			// sender ignores its own echo) without storing or pushing it. The
-			// receiver decrypts the name + expiry and shows it briefly.
+			// Transient presence hint: relay the opaque blob to the thread's other
+			// members (the sender ignores its own echo) without storing or pushing
+			// it. The receiver decrypts the name + expiry and shows it briefly.
 			//
 			// This is a dedicated relay-only frame, like "active"/"ping" — typing
 			// isn't message-shaped (no id, created_at, reactions). If more
@@ -189,28 +230,28 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			out, _ := json.Marshal(wsTypingOut{Type: "typing", Blob: in.Blob})
-			s.hub.broadcast <- out
+			out, _ := json.Marshal(wsTypingOut{Type: "typing", ThreadID: in.ThreadID, Blob: in.Blob})
+			s.broadcastToThread(in.ThreadID, out)
 
 		case "msg":
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			m, err := s.db.insertMessage(in.Blob, hashToken(token))
+			m, err := s.db.insertMessage(in.ThreadID, in.Blob, userID)
 			if err != nil {
 				log.Println("insert message:", err)
 				continue
 			}
-			out, _ := json.Marshal(wsOut{Type: "msg", ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
-			s.hub.broadcast <- out
-			// Notify others (not the sender), best-effort, async.
-			go s.pushNewMessage(m.Blob, token)
+			out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
+			s.broadcastToThread(in.ThreadID, out)
+			// Notify the thread's other members (not the sender), best-effort, async.
+			go s.pushNewMessage(m.Blob, in.ThreadID, token)
 
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, hashToken(token), editWindow)
+			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)
 			if err != nil {
 				log.Println("edit message:", err)
 				continue
@@ -218,17 +259,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				continue // wrong author, too old, or unknown id — silently ignore
 			}
-			out, _ := json.Marshal(wsOut{Type: "edit", ID: m.ID, Blob: m.Blob, EditedAt: m.EditedAt})
-			s.hub.broadcast <- out
+			out, _ := json.Marshal(wsOut{Type: "edit", ThreadID: in.ThreadID, ID: m.ID, Blob: m.Blob, EditedAt: m.EditedAt})
+			s.broadcastToThread(in.ThreadID, out)
 
 		case "react", "unreact":
 			if in.MessageID <= 0 || !allowedReactions[in.Emoji] {
 				continue
 			}
 			if in.Type == "react" {
-				err = s.db.addReaction(in.MessageID, token, in.Emoji)
+				err = s.db.addReaction(in.MessageID, userID, in.Emoji)
 			} else {
-				err = s.db.removeReaction(in.MessageID, token, in.Emoji)
+				err = s.db.removeReaction(in.MessageID, userID, in.Emoji)
 			}
 			if err != nil {
 				log.Println("reaction:", err)
@@ -238,8 +279,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			out, _ := json.Marshal(wsReactionOut{Type: "reaction", MessageID: in.MessageID, Reactions: counts})
-			s.hub.broadcast <- out
+			out, _ := json.Marshal(wsReactionOut{Type: "reaction", ThreadID: in.ThreadID, MessageID: in.MessageID, Reactions: counts})
+			s.broadcastToThread(in.ThreadID, out)
 		}
 	}
 }

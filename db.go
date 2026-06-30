@@ -123,6 +123,36 @@ CREATE TABLE IF NOT EXISTS link_previews (
   image       TEXT NOT NULL DEFAULT '',
   ok          INTEGER NOT NULL DEFAULT 0,
   fetched_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,          -- self | dm | group
+  name_blob  TEXT,                   -- client-encrypted group name (null for dm/self)
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS thread_members (
+  thread_id  TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS thread_keys (
+  thread_id TEXT NOT NULL,           -- the thread's AES key, wrapped to each
+  user_id   TEXT NOT NULL,           -- member's user public key (server-blind)
+  wrapped   TEXT NOT NULL,
+  PRIMARY KEY (thread_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS dm_pairs (
+  user_a    TEXT NOT NULL,           -- canonical (user_a < user_b) so there is
+  user_b    TEXT NOT NULL,           -- exactly one DM thread per pair
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_a, user_b)
+);
+-- one shared instance key, wrapped to each member's pubkey, for all-members
+-- content like profile photos. The server stays blind.
+CREATE TABLE IF NOT EXISTS instance_keys (
+  user_id TEXT PRIMARY KEY,
+  wrapped TEXT NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -134,6 +164,14 @@ CREATE TABLE IF NOT EXISTS link_previews (
 	for _, c := range []string{
 		"ALTER TABLE messages ADD COLUMN author_hash TEXT",
 		"ALTER TABLE messages ADD COLUMN edited_at INTEGER",
+		// Multi-thread (docs/threads-and-dms.md): which thread a message belongs to,
+		// and each user's ECDH public key (the roster). Both additive over old DBs.
+		"ALTER TABLE messages ADD COLUMN thread_id TEXT",
+		"ALTER TABLE users ADD COLUMN public_key TEXT",
+		// Profile photo: an encrypted blob id (encrypted with the instance key).
+		"ALTER TABLE users ADD COLUMN avatar_blob TEXT",
+		// Group photo: an encrypted blob id (encrypted with the thread key).
+		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -480,6 +518,298 @@ func (db *DB) deviceTokenUser(token string) (string, bool) {
 	return uid, true
 }
 
+// ---- roster + threads (see docs/threads-and-dms.md) ---------------------
+
+// RosterEntry is one discoverable person: their label + ECDH public key (used to
+// wrap thread/instance keys to them) + their profile avatar blob id (if set).
+type RosterEntry struct {
+	UserID    string `json:"user_id"`
+	Label     string `json:"label"`
+	PublicKey string `json:"public_key"`
+	Avatar    string `json:"avatar,omitempty"`
+}
+
+func (db *DB) setUserPublicKey(userID, pub string) error {
+	_, err := db.sql.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID)
+	return err
+}
+
+func (db *DB) setAvatar(userID, blobID string) error {
+	var b any
+	if blobID != "" {
+		b = blobID
+	}
+	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ? WHERE id = ?", b, userID)
+	return err
+}
+
+// roster lists everyone who has joined (registered a public key). Open roster:
+// any member may read it to start a thread with anyone.
+func (db *DB) roster() ([]RosterEntry, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, label, public_key, COALESCE(avatar_blob, '') FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RosterEntry{}
+	for rows.Next() {
+		var e RosterEntry
+		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---- instance key (shared key for all-members content, e.g. avatars) ----
+
+// instanceKeyFor returns the caller's wrapped copy of the instance key (if any).
+func (db *DB) instanceKeyFor(userID string) (string, bool, error) {
+	var w string
+	err := db.sql.QueryRow("SELECT wrapped FROM instance_keys WHERE user_id = ?", userID).Scan(&w)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	return w, err == nil, err
+}
+
+// instanceKeyHolders lists user ids that already hold a wrapped instance key, so
+// a member who has it only re-wraps to those who don't (bootstrap + reconcile).
+func (db *DB) instanceKeyHolders() ([]string, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM instance_keys")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) grantInstanceKey(userID, wrapped string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO instance_keys(user_id, wrapped) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET wrapped = excluded.wrapped",
+		userID, wrapped,
+	)
+	return err
+}
+
+type Thread struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // self | dm | group
+	NameBlob  string `json:"name_blob,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+	// Wrapped is this thread's key, wrapped to the requesting user (set only by
+	// threadsForUser, so the client can unwrap and decrypt in one round trip).
+	Wrapped string `json:"wrapped,omitempty"`
+	// Members lists the thread's user ids (so the client can label a DM by the
+	// other person and render group membership).
+	Members []string `json:"members,omitempty"`
+	// LastBlob/LastAt are the most recent message's ciphertext + time, so the
+	// chat list can show a (client-decrypted) preview without opening the thread.
+	LastBlob string `json:"last_blob,omitempty"`
+	LastAt   int64  `json:"last_at,omitempty"`
+	// Avatar is the group photo's blob id (encrypted with the thread key).
+	Avatar string `json:"avatar,omitempty"`
+}
+
+// ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
+type ThreadMemberKey struct {
+	UserID  string `json:"user_id"`
+	Wrapped string `json:"wrapped"`
+}
+
+// createThread creates a thread with its members and their wrapped key blobs in
+// one transaction. nameBlob is the client-encrypted group name ("" for dm/self).
+func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	var nb any
+	if nameBlob != "" {
+		nb = nameBlob
+	}
+	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at) VALUES(?, ?, ?, ?)", id, kind, nb, now); err != nil {
+		return "", err
+	}
+	for _, m := range members {
+		if _, err := tx.Exec("INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", id, m.UserID, now); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec("INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", id, m.UserID, m.Wrapped); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// addThreadMember adds (or re-keys) one member of an existing thread.
+func (db *DB) addThreadMember(threadID, userID, wrapped string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", threadID, userID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", threadID, userID, wrapped); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) threadMember(threadID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&x) == nil
+}
+
+// wrappedKeyFor returns a member's wrapped thread key (to unwrap client-side).
+func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
+	var w string
+	err := db.sql.QueryRow("SELECT wrapped FROM thread_keys WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&w)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return w, true, nil
+}
+
+// threadsForUser lists the threads a user belongs to (their chat list), each
+// with the thread key wrapped to that user and the member id list.
+func (db *DB) threadsForUser(userID string) ([]Thread, error) {
+	rows, err := db.sql.Query(`
+		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
+		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
+		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
+		  COALESCE(t.avatar_blob, '')
+		FROM threads t
+		JOIN thread_members m ON m.thread_id = t.id
+		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
+		WHERE m.user_id = ?
+		ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		         t.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Thread{}
+	for rows.Next() {
+		var t Thread
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Members, err = db.memberUserIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// removeThreadMember drops a user from a thread (their membership + key copy).
+// Note: the thread key isn't rotated, so this stops the server delivering future
+// messages to them, but isn't forward-secret (rekey-on-leave is deferred).
+func (db *DB) removeThreadMember(threadID, userID string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM thread_keys WHERE thread_id = ? AND user_id = ?", threadID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setThreadName updates a group's (client-encrypted) name. Server-blind.
+func (db *DB) setThreadName(threadID, nameBlob string) error {
+	_, err := db.sql.Exec("UPDATE threads SET name_blob = ? WHERE id = ?", nameBlob, threadID)
+	return err
+}
+
+// setThreadAvatar sets a group's photo (an encrypted blob id, or "" to clear).
+func (db *DB) setThreadAvatar(threadID, blobID string) error {
+	var b any
+	if blobID != "" {
+		b = blobID
+	}
+	_, err := db.sql.Exec("UPDATE threads SET avatar_blob = ? WHERE id = ?", b, threadID)
+	return err
+}
+
+// memberUserIDs returns the user ids in a thread (for fan-out / rekey).
+func (db *DB) memberUserIDs(threadID string) ([]string, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM thread_members WHERE thread_id = ?", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// dmThreadFor returns the existing DM thread between two users, if any (so DMs
+// are deduped — exactly one per pair).
+func (db *DB) dmThreadFor(a, b string) (string, bool, error) {
+	lo, hi := a, b
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	var id string
+	err := db.sql.QueryRow("SELECT thread_id FROM dm_pairs WHERE user_a = ? AND user_b = ?", lo, hi).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+func (db *DB) recordDMPair(a, b, threadID string) error {
+	lo, hi := a, b
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	_, err := db.sql.Exec("INSERT INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", lo, hi, threadID)
+	return err
+}
+
 // ---- messages -----------------------------------------------------------
 
 type Message struct {
@@ -490,10 +820,10 @@ type Message struct {
 	Reactions []ReactionView `json:"reactions,omitempty"`
 }
 
-func (db *DB) insertMessage(blob, authorHash string) (Message, error) {
+func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
 	now := time.Now().Unix()
 	res, err := db.sql.Exec(
-		"INSERT INTO messages(created_at, blob, author_hash) VALUES(?, ?, ?)", now, blob, authorHash,
+		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)", now, blob, authorHash, threadID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -532,10 +862,10 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 
 // messagesBefore returns the `limit` messages immediately older than `before`
 // (id < before), ascending — used to paginate history upward.
-func (db *DB) messagesBefore(before int64, limit int) ([]Message, error) {
+func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Message, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-		before, limit,
+		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+		threadID, before, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -554,18 +884,18 @@ func (db *DB) messagesBefore(before int64, limit int) ([]Message, error) {
 
 // messagesAfter returns messages with id > after (ascending). When after is 0,
 // it returns the most recent `limit` messages instead of the entire history.
-func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
+func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message, error) {
 	var rows *sql.Rows
 	var err error
 	if after == 0 {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-			limit,
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+			threadID, limit,
 		)
 	} else {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
-			after, limit,
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+			threadID, after, limit,
 		)
 	}
 	if err != nil {
@@ -629,18 +959,21 @@ type ReactionView struct {
 	Mine  bool   `json:"mine"`
 }
 
-func (db *DB) addReaction(messageID int64, token, emoji string) error {
+// Reactions are keyed by `actor` — a stable per-user id, so all a person's
+// devices share one reaction (and can't double-count). Stored in the legacy
+// `token` column.
+func (db *DB) addReaction(messageID int64, actor, emoji string) error {
 	_, err := db.sql.Exec(
 		"INSERT OR IGNORE INTO reactions(message_id, token, emoji, created_at) VALUES(?, ?, ?, ?)",
-		messageID, token, emoji, time.Now().Unix(),
+		messageID, actor, emoji, time.Now().Unix(),
 	)
 	return err
 }
 
-func (db *DB) removeReaction(messageID int64, token, emoji string) error {
+func (db *DB) removeReaction(messageID int64, actor, emoji string) error {
 	_, err := db.sql.Exec(
 		"DELETE FROM reactions WHERE message_id = ? AND token = ? AND emoji = ?",
-		messageID, token, emoji,
+		messageID, actor, emoji,
 	)
 	return err
 }
@@ -668,14 +1001,14 @@ func (db *DB) reactionCounts(messageID int64) ([]ReactionCount, error) {
 
 // reactionsForMessages returns per-message reaction views for the given message
 // ids, flagging which emojis the supplied token reacted with (for the toggle UI).
-func (db *DB) reactionsForMessages(ids []int64, token string) (map[int64][]ReactionView, error) {
+func (db *DB) reactionsForMessages(ids []int64, actor string) (map[int64][]ReactionView, error) {
 	out := map[int64][]ReactionView{}
 	if len(ids) == 0 {
 		return out, nil
 	}
 	ph := make([]string, len(ids))
 	args := make([]any, 0, len(ids)+1)
-	args = append(args, token) // first ? in the CASE expression
+	args = append(args, actor) // first ? in the CASE expression (mine = this user)
 	for i, id := range ids {
 		ph[i] = "?"
 		args = append(args, id)

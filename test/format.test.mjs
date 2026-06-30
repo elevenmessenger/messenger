@@ -1,6 +1,7 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "../web/static/format.js";
+import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "../web/static/format.js";
+import { emojify } from "../web/static/emoji.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -136,6 +137,64 @@ await test("emojiOnlyCount is 0 for empty or whitespace-only text", () => {
   assert.equal(emojiOnlyCount(""), 0);
   assert.equal(emojiOnlyCount("   "), 0);
   assert.equal(emojiOnlyCount(null), 0);
+});
+
+// Reconstructing richTokens text must equal the input (no data lost) — markers
+// are consumed, so compare against the input with markers stripped.
+const richText = (s) => richTokens(s).map((t) => t.text).join("");
+
+await test("richTokens: bold / italic / strike / code", () => {
+  assert.deepEqual(richTokens("**big**"), [{ text: "big", mark: "b" }]);
+  assert.deepEqual(richTokens("*em*"), [{ text: "em", mark: "i" }]);
+  assert.deepEqual(richTokens("_em_"), [{ text: "em", mark: "i" }]);
+  assert.deepEqual(richTokens("~no~"), [{ text: "no", mark: "s" }]);
+  assert.deepEqual(richTokens("`x = 1`"), [{ text: "x = 1", mark: "code" }]);
+});
+
+await test("richTokens: bold beats italic at a double asterisk", () => {
+  assert.deepEqual(richTokens("**b**"), [{ text: "b", mark: "b" }]);
+});
+
+await test("richTokens: mixes plain text, a mark, and a link", () => {
+  const t = richTokens("hi *there* see https://x.com");
+  assert.deepEqual(t[0], { text: "hi " });
+  assert.deepEqual(t[1], { text: "there", mark: "i" });
+  assert.equal(t[2].text, " see ");
+  assert.equal(t[t.length - 1].href, "https://x.com");
+});
+
+await test("richTokens: no formatting inside a URL", () => {
+  const t = richTokens("https://x.com/a_b_c");
+  assert.equal(t.length, 1);
+  assert.equal(t[0].href, "https://x.com/a_b_c");
+  assert.equal(t[0].mark, undefined);
+});
+
+await test("richTokens: underscores mid-word do NOT italicize", () => {
+  assert.deepEqual(richTokens("my_file_name"), [{ text: "my_file_name" }]);
+});
+
+await test("richTokens: plain text passes through unmarked", () => {
+  assert.deepEqual(richTokens("just text"), [{ text: "just text" }]);
+  assert.equal(richText("a *b* c `d` e"), "a b c d e");
+});
+
+await test("emojify: known shortcodes → emoji, incl. +1 / -1", () => {
+  assert.equal(emojify("nice :tada:"), "nice 🎉");
+  assert.equal(emojify(":+1: / :-1:"), "👍 / 👎");
+  assert.equal(emojify(":fire::fire:"), "🔥🔥");
+});
+
+await test("emojify: unknown shortcodes are left untouched", () => {
+  assert.equal(emojify("a :notarealemoji: b"), "a :notarealemoji: b");
+});
+
+await test("emojify: a lone shortcode becomes a single emoji (jumbo-eligible)", () => {
+  assert.equal(emojiOnlyCount(emojify(":tada:")), 1);
+});
+
+await test("emojify: URLs and times are not mangled", () => {
+  assert.equal(emojify("see https://x.com at 10:30"), "see https://x.com at 10:30");
 });
 
 await test("typingSummary is empty when no one is typing", () => {

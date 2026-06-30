@@ -1,39 +1,40 @@
 #!/usr/bin/env node
-// lchat-post — post a message to an lchat instance from outside the browser
+// lchat-post — post a message to an lchat thread from outside the browser
 // (bots, cron, CI, webhooks) while keeping the server blind.
 //
-// The encryption happens HERE, in the caller's trust domain: we hold the group
-// key (carried in a secret link's #fragment), AES-GCM-encrypt the payload with
-// the exact same crypto.js the browser uses, and POST only the ciphertext blob
-// to POST /api/messages. The group key never reaches the server, so the
-// end-to-end guarantee — "compromise the server, get nothing" — is preserved.
+// All encryption happens HERE, in the caller's trust domain. lchat is end-to-end
+// encrypted with per-thread AES-GCM keys, each wrapped to a user's keypair. So to
+// post, a script needs that user's credentials: a device token (authorises the
+// API and identifies the user) and the user's private key (to unwrap the thread
+// key). We fetch the thread's wrapped key, unwrap it with the private key,
+// AES-GCM-encrypt the payload with the same crypto.js the browser uses, and POST
+// only the ciphertext. Neither the private key nor the plaintext ever reaches the
+// server, so the end-to-end guarantee — "compromise the server, get nothing" —
+// is preserved.
 //
 // Usage:
-//   lchat-post --link "https://chat.example.com/join/TOKEN#k=KEY" "hello"
-//   echo "deploy finished" | lchat-post --link "$LCHAT_LINK" --name CI
-//   LCHAT_LINK=… lchat-post "hello"                 # link via env
-//   lchat-post --host https://h --token T --key K "hi"   # split form
+//   lchat-post --host https://chat.example.com --token T --priv P --thread TID "hello"
+//   echo "deploy finished" | lchat-post --thread TID --name CI   # rest via env
 //
 // Config (flags win over env):
-//   --link  / LCHAT_LINK    full secret link: <origin>/join/<token>#k=<key>
-//   --host  / LCHAT_HOST    instance origin (split form)
-//   --token / LCHAT_TOKEN   invite token  (split form)
-//   --key   / LCHAT_KEY     base64url AES key (split form)
-//   --name  / LCHAT_NAME    screen name shown in chat (default: "bot")
-//   --type  / LCHAT_TYPE    payload kind (default: "chat"); a client only
-//                           renders kinds it accepts — see web/static/message.js
+//   --host   / LCHAT_HOST     instance origin
+//   --token  / LCHAT_TOKEN    device token (from a joined session / add-device link)
+//   --priv   / LCHAT_PRIV     the user's private key, pkcs8 base64url
+//   --thread / LCHAT_THREAD   id of the thread to post to
+//   --name   / LCHAT_NAME     screen name shown in chat (default: "bot")
 //
 // Text comes from the positional args, or from stdin if none are given.
 
-import { importKey, encrypt } from "../web/static/crypto.js";
-import { MESSAGE_TYPE_CHAT } from "../web/static/message.js";
+import { importKey, encrypt, unwrapThreadKey } from "../web/static/crypto.js";
+
+const FLAGS = ["--host", "--token", "--priv", "--thread", "--name"];
 
 function parseArgs(argv) {
   const opts = {};
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--link" || a === "--host" || a === "--token" || a === "--key" || a === "--name" || a === "--type") {
+    if (FLAGS.includes(a)) {
       opts[a.slice(2)] = argv[++i];
     } else if (a === "-h" || a === "--help") {
       opts.help = true;
@@ -42,15 +43,6 @@ function parseArgs(argv) {
     }
   }
   return { opts, rest };
-}
-
-// A secret link packs everything we need: origin (where to POST), the token
-// (path), and the key (#fragment). Pull them apart the way the browser does.
-function fromLink(link) {
-  const u = new URL(link);
-  const token = u.pathname.replace(/^\/join\//, "").replace(/\/$/, "");
-  const key = new URLSearchParams(u.hash.replace(/^#/, "")).get("k");
-  return { host: u.origin, token, key };
 }
 
 async function readStdin() {
@@ -63,41 +55,43 @@ async function main() {
   const { opts, rest } = parseArgs(process.argv.slice(2));
   if (opts.help) {
     process.stdout.write(
-      "lchat-post — post an encrypted message to an lchat instance\n" +
-      "  lchat-post --link <secret-link> [--name NAME] [--type KIND] [text]\n" +
-      "  echo text | lchat-post --link <secret-link>\n"
+      "lchat-post — post an encrypted message to an lchat thread\n" +
+      "  lchat-post --host H --token T --priv P --thread TID [--name NAME] [text]\n" +
+      "  echo text | lchat-post --thread TID   # other config via LCHAT_* env\n"
     );
     return;
   }
 
-  let host = opts.host || process.env.LCHAT_HOST;
-  let token = opts.token || process.env.LCHAT_TOKEN;
-  let key = opts.key || process.env.LCHAT_KEY;
-  const link = opts.link || process.env.LCHAT_LINK;
-  if (link) ({ host, token, key } = fromLink(link));
+  const host = (opts.host || process.env.LCHAT_HOST || "").replace(/\/$/, "");
+  const token = opts.token || process.env.LCHAT_TOKEN;
+  const priv = opts.priv || process.env.LCHAT_PRIV;
+  const thread = opts.thread || process.env.LCHAT_THREAD;
   const name = opts.name || process.env.LCHAT_NAME || "bot";
-  const type = opts.type || process.env.LCHAT_TYPE || MESSAGE_TYPE_CHAT;
-
-  if (!host || !token || !key) {
-    throw new Error("need a --link, or all of --host/--token/--key (or the LCHAT_* env vars)");
+  if (!host || !token || !priv || !thread) {
+    throw new Error("need --host, --token, --priv and --thread (or the LCHAT_* env vars)");
   }
 
   const text = (rest.length ? rest.join(" ") : await readStdin()).trim();
   if (!text) throw new Error("nothing to post (empty text)");
 
-  // Identical shape and crypto to the browser composer. `type` defaults to
-  // "chat" so other clients render it normally; override it to emit a different
-  // payload kind (a client only renders kinds it accepts — see message.js). ts
-  // is the local clock in ms.
-  const payload = { type, name, text, ts: Date.now() };
-  const cryptoKey = await importKey(key);
-  const blob = await encrypt(cryptoKey, payload);
+  // Fetch the thread's wrapped key and unwrap it with the user's private key —
+  // exactly what the browser does on load. The server only ever handed us a blob
+  // it can't open.
+  const tr = await fetch(`${host}/api/threads?token=${encodeURIComponent(token)}`);
+  if (!tr.ok) throw new Error(`fetch threads: server returned ${tr.status}`);
+  const threads = (await tr.json()).threads || [];
+  const t = threads.find((x) => x.id === thread);
+  if (!t) throw new Error(`thread ${thread} not found (is this user a member of it?)`);
+  if (!t.wrapped) throw new Error(`no wrapped key for thread ${thread}`);
+  const key = await importKey(await unwrapThreadKey(t.wrapped, priv));
 
-  const url = `${host.replace(/\/$/, "")}/api/messages?token=${encodeURIComponent(token)}`;
-  const res = await fetch(url, {
+  // Identical shape and crypto to the browser composer; ts is the local clock (ms).
+  const blob = await encrypt(key, { name, text, ts: Date.now() });
+
+  const res = await fetch(`${host}/api/messages?token=${encodeURIComponent(token)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ blob }),
+    body: JSON.stringify({ thread_id: thread, blob }),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
