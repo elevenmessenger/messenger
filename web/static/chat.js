@@ -127,6 +127,7 @@ const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new me
 const threadName = {}; // thread id -> display name
 const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
+let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
 let pingTimer = null; // keepalive ping interval while the socket is open
@@ -409,6 +410,14 @@ function renderApp() {
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
 
+  // Filter the chat list as you type (name match only; never sent anywhere).
+  const filter = document.getElementById("chat-filter");
+  if (filter)
+    filter.oninput = () => {
+      chatFilter = filter.value.trim().toLowerCase();
+      renderThreadList();
+    };
+
   // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
   const menuBtn = document.getElementById("menu-btn");
@@ -553,6 +562,9 @@ function renderThreadList() {
   const list = document.getElementById("thread-list");
   if (!list) return;
   list.innerHTML = "";
+  // The search box only earns its space once there's a list to filter.
+  const search = document.getElementById("chat-search");
+  if (search) search.classList.toggle("hidden", !threads.length);
   if (!threads.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -560,7 +572,17 @@ function renderThreadList() {
     list.appendChild(empty);
     return;
   }
-  for (const t of threads) {
+  const shown = chatFilter
+    ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
+    : threads;
+  if (!shown.length) {
+    const empty = document.createElement("p");
+    empty.className = "thread-empty-note";
+    empty.textContent = "No chats match your search.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const t of shown) {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
 

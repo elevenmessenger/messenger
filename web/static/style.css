@@ -741,8 +741,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .conn-status.hidden { display: none; }
 .sidebar { width: 320px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
-/* Both headers share a height so their bottom borders line up across the panes. */
-.side-head, .thread-head { box-sizing: border-box; min-height: 62px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+/* Both headers share a height so the thread pane's header lines up with the
+   sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
+   header flows straight into the chat list (with the search field below it). */
+.side-head, .thread-head { box-sizing: border-box; min-height: 62px; padding: 8px 16px; }
+.thread-head { border-bottom: 1px solid var(--border); }
 .side-head { display: flex; align-items: center; gap: 8px; }
 .side-head .title { flex: 1; min-width: 0; font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
@@ -754,6 +757,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .avatar-lg { width: 64px; height: 64px; font-size: 28px; }
 .avatar.zoomable { cursor: pointer; } /* header avatar with a real photo: tap to zoom */
 .field-label { display: block; font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
+/* Filter the chat list. Sits between the header and the list; hidden when there
+   are no chats (renderThreadList toggles .hidden). */
+.chat-search { flex: none; padding: 4px 12px 6px; }
+.chat-search input {
+  width: 100%; box-sizing: border-box; font: inherit; font-size: 14px;
+  padding: 8px 12px; border: 1px solid transparent; border-radius: 12px;
+  background: var(--bubble-them); color: var(--ink); -webkit-appearance: none; appearance: none;
+}
+.chat-search input::placeholder { color: var(--muted); }
+/* Keep the app's standard focus ring (global input:focus); just lift the fill. */
+.chat-search input:focus { background: var(--panel); }
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
 .thread-row {
