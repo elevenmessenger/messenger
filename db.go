@@ -147,6 +147,12 @@ CREATE TABLE IF NOT EXISTS dm_pairs (
   user_b    TEXT NOT NULL,           -- exactly one DM thread per pair
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_a, user_b)
+);
+-- one shared instance key, wrapped to each member's pubkey, for all-members
+-- content like profile photos. The server stays blind.
+CREATE TABLE IF NOT EXISTS instance_keys (
+  user_id TEXT PRIMARY KEY,
+  wrapped TEXT NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -162,6 +168,10 @@ CREATE TABLE IF NOT EXISTS dm_pairs (
 		// and each user's ECDH public key (the roster). Both additive over old DBs.
 		"ALTER TABLE messages ADD COLUMN thread_id TEXT",
 		"ALTER TABLE users ADD COLUMN public_key TEXT",
+		// Profile photo: an encrypted blob id (encrypted with the instance key).
+		"ALTER TABLE users ADD COLUMN avatar_blob TEXT",
+		// Group photo: an encrypted blob id (encrypted with the thread key).
+		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -510,12 +520,13 @@ func (db *DB) deviceTokenUser(token string) (string, bool) {
 
 // ---- roster + threads (see docs/threads-and-dms.md) ---------------------
 
-// RosterEntry is one discoverable person: their label + ECDH public key, which
-// a member needs to wrap a thread key to them.
+// RosterEntry is one discoverable person: their label + ECDH public key (used to
+// wrap thread/instance keys to them) + their profile avatar blob id (if set).
 type RosterEntry struct {
 	UserID    string `json:"user_id"`
 	Label     string `json:"label"`
 	PublicKey string `json:"public_key"`
+	Avatar    string `json:"avatar,omitempty"`
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -523,11 +534,20 @@ func (db *DB) setUserPublicKey(userID, pub string) error {
 	return err
 }
 
+func (db *DB) setAvatar(userID, blobID string) error {
+	var b any
+	if blobID != "" {
+		b = blobID
+	}
+	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ? WHERE id = ?", b, userID)
+	return err
+}
+
 // roster lists everyone who has joined (registered a public key). Open roster:
 // any member may read it to start a thread with anyone.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, label, public_key FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
+		"SELECT id, label, public_key, COALESCE(avatar_blob, '') FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
 	)
 	if err != nil {
 		return nil, err
@@ -536,12 +556,51 @@ func (db *DB) roster() ([]RosterEntry, error) {
 	out := []RosterEntry{}
 	for rows.Next() {
 		var e RosterEntry
-		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// ---- instance key (shared key for all-members content, e.g. avatars) ----
+
+// instanceKeyFor returns the caller's wrapped copy of the instance key (if any).
+func (db *DB) instanceKeyFor(userID string) (string, bool, error) {
+	var w string
+	err := db.sql.QueryRow("SELECT wrapped FROM instance_keys WHERE user_id = ?", userID).Scan(&w)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	return w, err == nil, err
+}
+
+// instanceKeyHolders lists user ids that already hold a wrapped instance key, so
+// a member who has it only re-wraps to those who don't (bootstrap + reconcile).
+func (db *DB) instanceKeyHolders() ([]string, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM instance_keys")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (db *DB) grantInstanceKey(userID, wrapped string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO instance_keys(user_id, wrapped) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET wrapped = excluded.wrapped",
+		userID, wrapped,
+	)
+	return err
 }
 
 type Thread struct {

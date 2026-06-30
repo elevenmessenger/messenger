@@ -31,6 +31,9 @@ const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-br
 
 let pending = null; // an attachment staged in the composer, to send with the next message
 const blobURLs = {}; // blob id -> decrypted object URL (cache)
+let instanceKey = null; // shared key for all-members content (profile photos)
+let instanceKeyB64 = null;
+const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 const app = document.getElementById("app");
 const session = loadSession();
@@ -60,7 +63,8 @@ function route() {
 async function boot() {
   try {
     await ensurePubkey();
-    await Promise.all([loadRoster(), loadThreads()]);
+    await loadRoster();
+    await Promise.all([setupInstanceKey(), loadThreads()]);
     renderApp();
     connectWS();
   } catch (e) {
@@ -91,6 +95,71 @@ async function loadRoster() {
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
   return e ? e.label : "Someone";
+}
+
+// The instance key is a single AES key shared by all members, used only for
+// all-members content (profile photos). It's wrapped to each member's user
+// pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
+// granted; bootstrap it if nobody has it yet; and grant it to any member missing
+// it (so it propagates as people join). Never used for messages.
+async function setupInstanceKey() {
+  let r;
+  try {
+    r = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+  } catch {
+    return;
+  }
+  if (r.wrapped) {
+    try {
+      instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
+      instanceKey = await importKey(instanceKeyB64);
+    } catch {
+      return;
+    }
+    await grantInstanceKeyTo(r.have || []);
+  } else if (!(r.have || []).length) {
+    const k = await generateKey(); // first member: bootstrap the instance key
+    instanceKey = k.key;
+    instanceKeyB64 = k.b64;
+    await grantInstanceKeyTo([]);
+  }
+  // else: it exists but we weren't granted it yet — a member will grant it; skip.
+}
+
+// Wrap the instance key to every roster member not already in `have`.
+async function grantInstanceKeyTo(have) {
+  if (!instanceKeyB64) return;
+  const haveSet = new Set(have);
+  const grants = [];
+  for (const e of roster) {
+    if (!haveSet.has(e.user_id)) {
+      grants.push({ user_id: e.user_id, wrapped: await wrapThreadKey(instanceKeyB64, e.public_key) });
+    }
+  }
+  if (grants.length) {
+    await fetch("/api/instance-key", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, grants }),
+    });
+  }
+}
+
+// A member's decrypted profile-photo object URL (instance key), or null.
+async function avatarFor(userId) {
+  if (avatarURLs[userId]) return avatarURLs[userId];
+  const e = roster.find((x) => x.user_id === userId);
+  if (!e || !e.avatar || !instanceKey) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const url = URL.createObjectURL(new Blob([await decryptBytes(instanceKey, buf)]));
+    avatarURLs[userId] = url;
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 async function loadThreads() {
@@ -170,7 +239,7 @@ function renderApp() {
   wireItem("menu-leave", leave);
 
   // "Me" avatar (top-left) → edit profile.
-  paintAvatar(document.getElementById("me-avatar"), session.name);
+  paintAvatar(document.getElementById("me-avatar"), session.name, myUserId);
   document.getElementById("me-btn").onclick = editProfile;
 
   // Per-thread kebab (thread header): rename group / view members.
@@ -261,7 +330,12 @@ function renderThreadList() {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
 
-    row.appendChild(avatarEl(threadName[t.id] || "?"));
+    // DM/self rows show the person's profile photo; groups use initials (group
+    // photos are thread-scoped — phase 2).
+    let avatarUser = null;
+    if (t.kind === "dm") avatarUser = (t.members || []).find((id) => id !== myUserId);
+    else if (t.kind === "self") avatarUser = myUserId;
+    row.appendChild(avatarEl(threadName[t.id] || "?", avatarUser));
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
@@ -404,9 +478,9 @@ function sendMessage(raw) {
 // ---- attachments (images) -----------------------------------------------
 
 // Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
-async function processImage(file) {
+async function processImage(file, maxDim = MAX_IMAGE_DIM) {
   const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(bitmap.width, bitmap.height));
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
   const w = Math.round(bitmap.width * scale);
   const h = Math.round(bitmap.height * scale);
   const canvas = document.createElement("canvas");
@@ -585,7 +659,7 @@ function showMembers() {
     const me = uid === myUserId;
     const row = document.createElement(me ? "div" : "button");
     row.className = "list-row" + (me ? " static" : "");
-    row.appendChild(avatarEl(name));
+    row.appendChild(avatarEl(name, uid));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
     row.appendChild(lbl);
@@ -944,18 +1018,30 @@ function avatarColor(name) {
   for (const ch of name || "?") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return `hsl(${h % 360} 55% 52%)`;
 }
-function paintAvatar(el, name) {
+// Paint an initials circle; if userId has a profile photo, swap it in once loaded.
+function paintAvatar(el, name, userId) {
+  el.style.backgroundImage = "";
   el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
   el.style.background = avatarColor(name);
+  el.style.backgroundSize = "cover";
+  el.style.backgroundPosition = "center";
+  if (userId) {
+    avatarFor(userId).then((url) => {
+      if (url) {
+        el.textContent = "";
+        el.style.backgroundImage = `url(${url})`;
+      }
+    });
+  }
 }
-function avatarEl(name) {
+function avatarEl(name, userId) {
   const el = document.createElement("span");
   el.className = "avatar";
-  paintAvatar(el, name);
+  paintAvatar(el, name, userId);
   return el;
 }
 
-// Edit profile: avatar preview (initials) + screen name. Photo avatars later.
+// Edit profile: avatar (photo or initials) + screen name.
 function editProfile() {
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
@@ -963,11 +1049,44 @@ function editProfile() {
   h.textContent = "Edit profile";
   card.appendChild(h);
 
-  const av = avatarEl(session.name);
+  const av = avatarEl(session.name, myUserId);
   av.classList.add("avatar-lg");
+  const photoBtn = document.createElement("button");
+  photoBtn.className = "linkish";
+  photoBtn.type = "button";
+  photoBtn.textContent = instanceKey ? "Change photo" : "Photo syncing…";
+  photoBtn.disabled = !instanceKey;
+  const photoInput = document.createElement("input");
+  photoInput.type = "file";
+  photoInput.accept = "image/*";
+  photoInput.style.display = "none";
+  photoBtn.onclick = () => photoInput.click();
+  photoInput.onchange = async () => {
+    const f = photoInput.files[0];
+    photoInput.value = "";
+    if (!f) return;
+    photoBtn.disabled = true;
+    photoBtn.textContent = "Uploading…";
+    try {
+      await uploadAvatar(f);
+      delete avatarURLs[myUserId];
+      paintAvatar(av, session.name, myUserId);
+      const me = document.getElementById("me-avatar");
+      if (me) paintAvatar(me, session.name, myUserId);
+      photoBtn.textContent = "Change photo";
+    } catch (e) {
+      console.error(e);
+      photoBtn.textContent = "Couldn't upload — try again";
+    } finally {
+      photoBtn.disabled = false;
+    }
+  };
   const avWrap = document.createElement("div");
-  avWrap.style.cssText = "text-align:center;margin:6px 0 16px";
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
   avWrap.appendChild(av);
+  avWrap.appendChild(document.createElement("br"));
+  avWrap.appendChild(photoBtn);
+  avWrap.appendChild(photoInput);
   card.appendChild(avWrap);
 
   const label = document.createElement("label");
@@ -976,14 +1095,9 @@ function editProfile() {
   const input = document.createElement("input");
   input.value = session.name;
   input.maxLength = 32;
-  input.addEventListener("input", () => paintAvatar(av, input.value || "?"));
-  const note = document.createElement("p");
-  note.className = "sub";
-  note.style.marginTop = "10px";
-  note.textContent = "Photo avatars are coming soon.";
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?", myUserId));
   card.appendChild(label);
   card.appendChild(input);
-  card.appendChild(note);
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
@@ -999,7 +1113,7 @@ function editProfile() {
       session.name = next.slice(0, 32);
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
       const me = document.getElementById("me-avatar");
-      if (me) paintAvatar(me, session.name);
+      if (me) paintAvatar(me, session.name, myUserId);
     }
     backdrop.remove();
   };
@@ -1007,6 +1121,25 @@ function editProfile() {
   foot.appendChild(save);
   card.appendChild(foot);
   input.focus();
+}
+
+// Encrypt a profile photo with the instance key, upload it, and point the user's
+// avatar at the blob. Downscaled small; readable by every member, never the server.
+async function uploadAvatar(file) {
+  if (!instanceKey) throw new Error("no instance key");
+  const { bytes } = await processImage(file, 256);
+  if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+  const enc = await encryptBytes(instanceKey, bytes);
+  const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+  if (!res.ok) throw new Error("upload");
+  const { id } = await res.json();
+  await fetch("/api/avatar", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, blob_id: id }),
+  });
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (me) me.avatar = id; // so avatarFor() picks it up immediately
 }
 
 function leave() {

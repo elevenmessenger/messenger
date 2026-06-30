@@ -109,6 +109,10 @@ func (s *Server) handler() http.Handler {
 	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
+	// Instance key + profile photos: a shared key for all-members content (avatars).
+	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
+	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
+	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
@@ -457,6 +461,89 @@ func (s *Server) postThreadName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.setThreadName(threadID, body.NameBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// getInstanceKey returns the caller's wrapped instance key (if granted) plus the
+// list of users who already hold it, so a holder only re-wraps to those missing.
+func (s *Server) getInstanceKey(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"wrapped": "", "have": []string{}})
+		return
+	}
+	wrapped, _, err := s.db.instanceKeyFor(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	have, err := s.db.instanceKeyHolders()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"wrapped": wrapped, "have": have})
+}
+
+// postInstanceKey stores the (server-blind) instance key wrapped to one or more
+// members — used to bootstrap it and to grant it to members who lack it.
+func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string            `json:"token"`
+		Grants []ThreadMemberKey `json:"grants"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if _, ok := s.db.deviceTokenUser(body.Token); !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	for _, g := range body.Grants {
+		if g.UserID == "" || g.Wrapped == "" || len(g.Wrapped) > 4096 || !s.db.userExists(g.UserID) {
+			continue
+		}
+		if err := s.db.grantInstanceKey(g.UserID, g.Wrapped); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postAvatar sets the caller's profile photo (an encrypted blob id, or "" to clear).
+func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		BlobID string `json:"blob_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || len(body.BlobID) > 200 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setAvatar(uid, body.BlobID); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
