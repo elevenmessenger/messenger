@@ -671,12 +671,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   display: flex;
   gap: 8px;
   align-items: flex-end;
-  /* Bottom inset is dynamic, not fixed+inset: on desktop env() is 0 so it falls
-     back to 12px (matching the 12px top — symmetric); on mobile it becomes the
-     safe-area inset itself, clearing the Home indicator / Safari swipe bar
-     without stacking an extra 12px on top of it. */
+  /* The input hugs the bottom: no fixed bottom padding (env() is 0 on desktop),
+     just the safe-area inset on mobile to clear the Home indicator / swipe bar. */
   padding: 12px 16px;
-  padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
