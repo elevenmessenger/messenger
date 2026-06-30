@@ -23,6 +23,7 @@ import { shouldSend } from "/static/ui.js";
 import { richTokens, typingSummary, replySnippet } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -1889,7 +1890,14 @@ async function addDevice() {
   h.textContent = "Add a device";
   const note = document.createElement("p");
   note.className = "sub";
-  note.textContent = "Open this on your other device. It works once — anyone who uses it signs in as you.";
+  note.textContent = "Scan this on your other device, or open the link there. It works once — anyone who uses it signs in as you.";
+  const qr = document.createElement("div");
+  qr.className = "qr-wrap";
+  try {
+    qr.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    qr.textContent = "This link is too long to show as a QR code — use the link below.";
+  }
   const box = document.createElement("div");
   box.className = "key-box mono";
   box.textContent = link;
@@ -1921,6 +1929,7 @@ async function addDevice() {
   row.appendChild(done);
   card.appendChild(h);
   card.appendChild(note);
+  card.appendChild(qr);
   card.appendChild(box);
   card.appendChild(row);
 }
