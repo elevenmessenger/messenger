@@ -37,11 +37,15 @@ function showInstall() {
   card.classList.add("onboard");
   card.innerHTML = "";
   card.appendChild(document.getElementById("install-tpl").content.cloneNode(true));
+  // iOS has no API to add to the Home Screen from a page (no beforeinstallprompt),
+  // so this can only copy the link — the install itself is manual via the Share
+  // sheet. Keep the label a plain copy confirmation so it doesn't look like a step.
   const copy = card.querySelector("#install-copy");
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      copy.textContent = "Copied — now add to Home Screen";
+      copy.textContent = "Link copied ✓";
+      setTimeout(() => (copy.textContent = "Copy link"), 2500);
     } catch {
       copy.textContent = "Press and hold the address bar to copy the link";
     }
