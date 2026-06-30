@@ -681,6 +681,15 @@ func (db *DB) threadMember(threadID, userID string) bool {
 	return db.sql.QueryRow("SELECT 1 FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&x) == nil
 }
 
+// messageInThread reports whether message id lives in threadID. Binds a
+// reaction/edit to the thread the client names (membership is checked
+// separately), so a member of one thread can't react to or edit messages in a
+// thread they don't belong to.
+func (db *DB) messageInThread(id int64, threadID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM messages WHERE id = ? AND thread_id = ?", id, threadID).Scan(&x) == nil
+}
+
 // wrappedKeyFor returns a member's wrapped thread key (to unwrap client-side).
 func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 	var w string
