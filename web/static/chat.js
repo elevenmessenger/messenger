@@ -441,9 +441,19 @@ function renderApp() {
     fileInput.value = "";
   };
   const pane = document.getElementById("thread-view");
-  pane.addEventListener("dragover", (e) => e.preventDefault());
+  const dropOverlay = document.getElementById("drop-overlay");
+  pane.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (dropOverlay) dropOverlay.classList.remove("hidden");
+  });
+  pane.addEventListener("dragleave", (e) => {
+    // Hide only when the cursor truly leaves the pane — dragleave also fires when
+    // crossing onto a child element, so check relatedTarget.
+    if (dropOverlay && !pane.contains(e.relatedTarget)) dropOverlay.classList.add("hidden");
+  });
   pane.addEventListener("drop", (e) => {
     e.preventDefault();
+    if (dropOverlay) dropOverlay.classList.add("hidden");
     const f = e.dataTransfer.files && e.dataTransfer.files[0];
     if (f) addAttachment(f);
   });
