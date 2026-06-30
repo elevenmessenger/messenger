@@ -1,4 +1,15 @@
-import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
+import {
+  importKey,
+  encrypt,
+  decrypt,
+  encryptBytes,
+  decryptBytes,
+  randomSecret,
+  deriveInvite,
+  wrapGroupKey,
+  unwrapGroupKey,
+} from "/static/crypto.js";
+import { qrCanvas } from "/static/qrcode.js";
 import { shouldSend } from "/static/ui.js";
 import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount } from "/static/format.js";
 import { MESSAGE_TYPE_CHAT, acceptsMessageType } from "/static/message.js";
@@ -220,6 +231,12 @@ function setupMenu(session) {
     }
   };
 
+  document.getElementById("menu-add-device").onclick = async (e) => {
+    e.stopPropagation();
+    close();
+    await addDevice(session);
+  };
+
   document.getElementById("menu-leave").onclick = (e) => {
     e.stopPropagation();
     if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
@@ -275,6 +292,109 @@ function openLightbox(src, alt) {
   document.body.appendChild(backdrop);
 }
 
+// Mint a fresh single-use invite for the current user's OWN account (add another
+// device). The browser wraps the key it already holds; the server stays blind.
+async function addDevice(session) {
+  let link;
+  try {
+    const T = randomSecret();
+    const { id, wrapKey } = await deriveInvite(T);
+    const wrapped = await wrapGroupKey(session.key, wrapKey);
+    const res = await fetch("/api/device-invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+    });
+    if (!res.ok) throw new Error("server");
+    const slug =
+      (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
+    // Carry your name in the fragment (after the secret) so your other device
+    // joins as you without re-typing it. The fragment is never sent to the
+    // server, so the name stays private. "~" can't appear in T (base64url).
+    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
+  } catch {
+    showBanner("Couldn't create a device link. Try again.", true);
+    return;
+  }
+  showDeviceLinkModal(link);
+}
+
+function showDeviceLinkModal(link) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "qr-screen";
+  const card = document.createElement("div");
+  card.className = "card qr-modal";
+
+  const h = document.createElement("h2");
+  h.textContent = "Add a device";
+  card.appendChild(h);
+
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent =
+    "Open this on your other device, or scan the QR. It works once — anyone who uses it joins as you, so keep it to yourself.";
+  card.appendChild(note);
+
+  const wrap = document.createElement("div");
+  wrap.className = "qr-wrap";
+  try {
+    wrap.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    wrap.textContent = "Couldn't render a QR code.";
+  }
+  card.appendChild(wrap);
+
+  // Show the full link too, so it can be selected/copied by hand. Tap to select.
+  const linkBox = document.createElement("div");
+  linkBox.className = "key-box mono";
+  linkBox.textContent = link;
+  linkBox.onclick = () => {
+    const range = document.createRange();
+    range.selectNodeContents(linkBox);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  card.appendChild(linkBox);
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+
+  const row = document.createElement("div");
+  row.className = "row";
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "secondary";
+  copyBtn.textContent = "Copy link";
+  // In-modal feedback: a toast would render behind this full-screen overlay.
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copyBtn.textContent = "Link copied ✓";
+    } catch {
+      copyBtn.textContent = "Select the link above to copy";
+    }
+    setTimeout(() => (copyBtn.textContent = "Copy link"), 2000);
+  };
+  const doneBtn = document.createElement("button");
+  doneBtn.textContent = "Done";
+  doneBtn.onclick = close;
+  row.appendChild(copyBtn);
+  row.appendChild(doneBtn);
+  card.appendChild(row);
+
+  backdrop.appendChild(card);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
+}
+
 // Generic dismissible modal (used for the "blocked" recovery instructions).
 function openModal(innerHTML) {
   const backdrop = document.createElement("div");
@@ -316,32 +436,99 @@ function showNoInvite() {
     err.classList.remove("hidden");
   };
 
+  // Parse a pasted link into one of two shapes (see docs/invite-redesign.md):
+  //   legacy: /join/<token>#k=<key>        key carried directly in the fragment
+  //   new:    /join/<label>#<T>[~<name>]   T unwraps a server-stored key; the
+  //                                        optional ~name is a device-add link
+  //                                        that already knows who you are.
   const parse = (text) => {
     try {
       const u = new URL(text.trim());
-      const token = u.pathname.split("/").filter(Boolean).pop();
-      const key = new URLSearchParams(u.hash.slice(1)).get("k");
-      return token && key ? { token, key } : null;
+      const seg = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
+      const frag = u.hash.slice(1);
+      if (new URLSearchParams(frag).get("k")) {
+        return { kind: "legacy", token: seg, key: new URLSearchParams(frag).get("k") };
+      }
+      if (!frag) return null;
+      const i = frag.indexOf("~"); // "~" can't appear in T (base64url)
+      const T = i < 0 ? frag : frag.slice(0, i);
+      let name = "";
+      if (i >= 0) {
+        try {
+          name = decodeURIComponent(frag.slice(i + 1));
+        } catch {}
+      }
+      return { kind: "new", T, name, slug: seg };
     } catch {
       return null;
     }
   };
 
-  // Pre-fill the screen name from the invite's label, if the field is empty.
-  linkInput.addEventListener("change", async () => {
-    const p = parse(linkInput.value);
-    if (!p || nameInput.value.trim()) return;
+  let joining = false;
+  let autoTried = "";
+
+  // The screen name is a first-time-join thing: keep the field hidden until a
+  // pasted link turns out to need one. A device-add link already knows who you
+  // are, so it never appears for that.
+  function revealName(defaultName) {
+    const wasHidden = nameInput.classList.contains("hidden");
+    if (wasHidden) {
+      nameInput.classList.remove("hidden");
+      const intro = document.getElementById("join-intro");
+      if (intro) intro.textContent = "Almost there — pick a screen name.";
+    }
+    if (defaultName && !nameInput.value.trim()) nameInput.value = defaultName;
+    if (wasHidden) nameInput.focus();
+  }
+
+  // On paste: a device-add link already carries your name, so just join.
+  // A first-time invite (admin link or legacy) reveals the name field instead.
+  const onLink = async () => {
+    const raw = linkInput.value;
+    const p = parse(raw);
+    if (!p) return;
+    if (p.kind === "new" && p.name) {
+      if (joining || autoTried === raw) return;
+      autoTried = raw;
+      err.classList.add("hidden");
+      joining = true;
+      await joinNew(p, p.name);
+      joining = false;
+      return;
+    }
+    if (!nameInput.classList.contains("hidden")) return revealName("");
+    if (p.kind === "new") return revealName(p.slug || "");
+    let label = "";
     try {
-      const info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
-      if (info.label) nameInput.value = info.label;
+      label = (await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json()).label || "";
     } catch {}
-  });
+    revealName(label);
+  };
+  linkInput.addEventListener("input", onLink);
+  linkInput.addEventListener("change", onLink);
 
   document.getElementById("paste-join").onsubmit = async (e) => {
     e.preventDefault();
     err.classList.add("hidden");
     const p = parse(linkInput.value);
     if (!p) return showErr("That doesn't look like a valid invite link.");
+    if (joining) return;
+    // Device-add link: no name needed — just join.
+    if (p.kind === "new" && p.name) {
+      joining = true;
+      await joinNew(p, p.name);
+      joining = false;
+      return;
+    }
+    // First-time join needs a name; reveal the field before joining.
+    if (nameInput.classList.contains("hidden")) return onLink();
+    joining = true;
+    if (p.kind === "legacy") await joinLegacy(p);
+    else await joinNew(p, nameInput.value);
+    joining = false;
+  };
+
+  async function joinLegacy(p) {
     const name = nameInput.value.trim();
     if (!name) return showErr("Please enter a screen name.");
     try {
@@ -363,7 +550,51 @@ function showNoInvite() {
     } catch {}
     localStorage.setItem(SESSION_KEY, JSON.stringify({ token: p.token, key: p.key, name }));
     location.reload();
-  };
+  }
+
+  async function joinNew(p, rawName) {
+    const name = (rawName || "").trim();
+    if (!name) return showErr("Please enter a screen name.");
+    let id, wrapKey;
+    try {
+      ({ id, wrapKey } = await deriveInvite(p.T));
+    } catch {
+      return showErr("This link's secret is malformed.");
+    }
+    let info;
+    try {
+      info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
+    } catch {
+      return showErr("Couldn't reach the server. Try again.");
+    }
+    if (!info.ok || !info.wrapped) {
+      return showErr("This invite has been used or is no longer valid. Ask for a new one.");
+    }
+    let key;
+    try {
+      key = await unwrapGroupKey(info.wrapped, wrapKey);
+      await importKey(key); // sanity-check the unwrapped key
+    } catch {
+      return showErr("Couldn't unlock this invite (wrong or corrupt secret).");
+    }
+    let claim;
+    try {
+      claim = await (
+        await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: name }),
+        })
+      ).json();
+    } catch {
+      return showErr("Couldn't reach the server. Try again.");
+    }
+    if (!claim.ok || !claim.token) {
+      return showErr("This invite was just used. Ask for a new one.");
+    }
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, key, name }));
+    location.reload();
+  }
 }
 
 function loadSession() {

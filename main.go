@@ -114,9 +114,18 @@ func (s *Server) handler() http.Handler {
 	// caches it, and serves cached results immediately (refreshing stale ones).
 	mux.HandleFunc("GET /api/unfurl", s.unfurl)
 
-	// Invite lifecycle (used by the join page)
+	// Invite lifecycle (legacy join page)
 	mux.HandleFunc("GET /api/invite/{token}", s.getInvite)
 	mux.HandleFunc("POST /api/invite/{token}/claim", s.claimInvite)
+
+	// Key-invites (invite redesign): server stores a client-wrapped key it can't
+	// open; claiming mints a device token. See docs/invite-redesign.md.
+	mux.HandleFunc("GET /api/key-invite/{id}", s.getKeyInvite)
+	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
+	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
+	mux.HandleFunc("GET /api/admin/users", s.listUsers)
+	// A member can mint a fresh invite for their own account (add a device).
+	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
@@ -172,8 +181,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 
 func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
-	exists, revoked, err := s.db.inviteStatus(token)
-	if err != nil || !exists || revoked {
+	if !s.tokenOK(token) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}
@@ -188,6 +196,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	// `before` paginates older history (id < before); otherwise `after` returns
 	// the page after a cursor, or the most recent `limit` when after is 0.
 	var msgs []Message
+	var err error
 	if b := q.Get("before"); b != "" {
 		before, _ := strconv.ParseInt(b, 10, 64)
 		msgs, err = s.db.messagesBefore(before, limit)
@@ -214,10 +223,16 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
 }
 
-// tokenOK reports whether a token is a known, non-revoked invite.
+// tokenOK reports whether a token is a valid participant credential: either a
+// current non-revoked invite (legacy) or a device token (invite redesign).
 func (s *Server) tokenOK(token string) bool {
-	exists, revoked, err := s.db.inviteStatus(token)
-	return err == nil && exists && !revoked
+	if token == "" {
+		return false
+	}
+	if exists, revoked, err := s.db.inviteStatus(token); err == nil && exists && !revoked {
+		return true
+	}
+	return s.db.deviceTokenValid(token)
 }
 
 // ---- attachments --------------------------------------------------------
@@ -355,6 +370,136 @@ func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// ---- key-invites (invite redesign) --------------------------------------
+
+// createKeyInvite stores a client-wrapped group key (the admin's browser did the
+// wrapping; the server never sees the secret or plaintext key). Creates a user
+// when no user_id is given (re-issue passes an existing user_id).
+func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Label   string `json:"label"`
+		UserID  string `json:"user_id"`
+		ID      string `json:"id"`
+		Wrapped string `json:"wrapped"`
+		Expires int64  `json:"expires"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "missing id/wrapped")
+		return
+	}
+	userID := body.UserID
+	if userID == "" {
+		id, err := s.db.createUser(strings.TrimSpace(body.Label))
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		userID = id
+	} else if !s.db.userExists(userID) {
+		httpError(w, http.StatusBadRequest, "unknown user")
+		return
+	}
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.Expires); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
+}
+
+// getKeyInvite returns the wrapped key for an unused, unexpired invite. The id is
+// the client-derived handle; without the secret the wrapped blob is useless.
+func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
+	ki, found, err := s.db.getKeyInvite(r.PathValue("id"))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	ok := found && !ki.Used && !ki.Expired
+	resp := map[string]any{"ok": ok}
+	if ok {
+		resp["wrapped"] = ki.Wrapped
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// claimKeyInvite marks the invite used (single-use) and mints a device token for
+// ongoing auth. The secret never reaches the server — only this claim does.
+func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Label string `json:"label"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	tok, ok, err := s.db.claimKeyInvite(r.PathValue("id"), strings.TrimSpace(body.Label))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusForbidden, "invite unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": tok})
+}
+
+func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	users, err := s.db.listUsers()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// createDeviceInvite lets a member mint a fresh invite for their OWN account (to
+// add another device), authenticated by their existing token. The browser wraps
+// the key it already holds; the server stays blind. Ties to the device token's
+// user, or creates one for a legacy member.
+func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		Label   string `json:"label"`
+		ID      string `json:"id"`
+		Wrapped string `json:"wrapped"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "missing id/wrapped")
+		return
+	}
+	userID, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		// Legacy member (joined via an old #k= link) — give them a user now.
+		id, err := s.db.createUser(strings.TrimSpace(body.Label))
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		userID = id
+	}
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, 0); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // ---- admin API ----------------------------------------------------------
 
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
@@ -430,9 +575,8 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	// Only valid (non-revoked) participants may register for notifications.
-	exists, revoked, err := s.db.inviteStatus(body.Token)
-	if err != nil || !exists || revoked {
+	// Only valid participants (invite or device token) may register for push.
+	if !s.tokenOK(body.Token) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}

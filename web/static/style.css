@@ -712,6 +712,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
   background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 999px;
   font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  z-index: 100; /* above full-screen overlays (qr-screen) so it's never hidden */
 }
 .toast.show { opacity: 1; }
 
