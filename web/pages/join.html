@@ -1,7 +1,15 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-<title>Join the chat</title>
+<meta name="theme-color" content="#5b6cff" />
+<title>__GROUP_NAME__</title>
 <link rel="stylesheet" href="/static/style.css" />
+<!-- Same identity as the chat root, so "Add to Home Screen" from here installs as
+     __GROUP_NAME__ (not a generic "Join") and launches at the app's start_url ("/"). -->
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="/static/icon-192.png" />
+<link rel="apple-touch-icon" href="/static/icon-180.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="__GROUP_NAME__" />
 
 <div class="center">
   <div class="card" id="card">
@@ -9,21 +17,21 @@
   </div>
 </div>
 
-<template id="install-tpl">
+<template id="homescreen-tpl">
   <div class="onboard-icon">📲</div>
-  <h1>Add the chat to your Home Screen first</h1>
+  <h1>You're in! Add it to your Home Screen</h1>
   <p>
-    On iPhone &amp; iPad, add the chat to your Home Screen so it opens like an app —
-    and can send you notifications. Your invite link works only once, so set up the
-    app before you join.
+    You're signed in here in Safari. On iPhone &amp; iPad, add the chat to your Home
+    Screen too, so it opens like an app and can send you notifications. You'll sign in
+    there once, with the link below.
   </p>
   <ol class="steps">
-    <li>Tap <strong>Copy link</strong> below.</li>
+    <li>Tap <strong>Copy sign-in link</strong> below.</li>
     <li>Tap the <strong>Share</strong> button (the square with an up arrow) in Safari, then choose <strong>Add to Home Screen</strong>.</li>
-    <li>Open the chat from your Home Screen and <strong>paste your link</strong> to join.</li>
+    <li>Open the app from your Home Screen and <strong>paste the link</strong> to sign in.</li>
   </ol>
-  <div class="row"><button id="install-copy">Copy link</button></div>
-  <div class="row"><button id="install-continue" class="secondary">Join in Safari instead</button></div>
+  <div class="row"><button id="hs-copy">Copy sign-in link</button></div>
+  <div class="row"><button id="hs-open" class="secondary">Just use Safari for now</button></div>
 </template>
 
 <template id="form-tpl">

@@ -5,11 +5,14 @@
 //   device: /join/<label>#<T>~<name>       — same, plus your name, so adding
 //                                            your own device skips the prompt
 // The fragment is never sent to the server in any case.
-import { importKey, deriveInvite, unwrapGroupKey } from "/static/crypto.js";
+import { importKey, deriveInvite, unwrapGroupKey, randomSecret, wrapGroupKey } from "/static/crypto.js";
 import { needsHomeScreen } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
+
+const isStandalone =
+  window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
 const seg = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
 const params = new URLSearchParams(location.hash.slice(1));
@@ -23,39 +26,22 @@ const fragName = tilde < 0 ? "" : safeDecode(rawFrag.slice(tilde + 1));
 init();
 
 function init() {
+  // Already running as the installed app? The link in this URL was the one used
+  // to install it (likely already spent) — don't claim it here. Send them to the
+  // root, where the app signs in via paste-to-join.
+  if (isStandalone) return location.replace("/");
   if (!legacyKey && !T) return showError("This link is missing its secret.");
-  // iOS Safari can't get notifications until the chat is on the Home Screen, and
-  // a PWA there has its own storage — so joining here would land in Safari and
-  // burn the single-use link. Guide install-then-paste instead of claiming now.
-  if (needsHomeScreen()) return showInstall();
   if (legacyKey) return initLegacy();
   return initNew();
 }
 
-// iOS Safari: copy the link, add to Home Screen, then paste inside the app.
-function showInstall() {
-  card.classList.add("onboard");
-  card.innerHTML = "";
-  card.appendChild(document.getElementById("install-tpl").content.cloneNode(true));
-  // iOS has no API to add to the Home Screen from a page (no beforeinstallprompt),
-  // so this can only copy the link — the install itself is manual via the Share
-  // sheet. Keep the label a plain copy confirmation so it doesn't look like a step.
-  const copy = card.querySelector("#install-copy");
-  copy.onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(location.href);
-      copy.textContent = "Link copied ✓";
-      setTimeout(() => (copy.textContent = "Copy link"), 2500);
-    } catch {
-      copy.textContent = "Press and hold the address bar to copy the link";
-    }
-  };
-  // Escape hatch: join right here in Safari (no notifications, spends the link).
-  card.querySelector("#install-continue").onclick = () => {
-    card.classList.remove("onboard");
-    if (legacyKey) initLegacy();
-    else initNew();
-  };
+// After a successful claim: store the session, then either open the chat or — on
+// iOS Safari, where notifications need a Home Screen app with its own storage —
+// guide the Home Screen setup (mint a fresh link to paste inside the app).
+function finishJoin(session) {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  if (needsHomeScreen()) return showHomeScreenSetup(session);
+  location.href = "/"; // drop the fragment from the URL bar
 }
 
 // ---- new: T unwraps a server-stored wrapped key -------------------------
@@ -101,13 +87,12 @@ async function initNew() {
       return showError("This invite was just used. Ask for a new one.");
     }
     // token is now a device token (ongoing auth); key is the unwrapped group key.
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, key: groupKey, name }));
-    location.href = "/"; // drop the fragment from the URL bar
+    finishJoin({ token: claim.token, key: groupKey, name });
   };
 
   // A device-add link already carries your name — just join, no prompt.
   if (fragName) {
-    showStatus("Adding this device…");
+    showStatus("Signing you in…");
     return claimAndGo(fragName);
   }
   showForm(seg, claimAndGo);
@@ -140,9 +125,60 @@ async function initLegacy() {
     try {
       await fetch(`/api/invite/${encodeURIComponent(token)}/claim`, { method: "POST" });
     } catch {}
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ token, key: legacyKey, name }));
-    location.href = "/";
+    finishJoin({ token, key: legacyKey, name });
   });
+}
+
+// ---- iOS Safari: set up the Home Screen app -----------------------------
+
+// Mint a fresh single-use device link tied to this member, for them to paste
+// inside the installed app. The browser wraps the key it already holds, so the
+// server stays blind. Mirrors chat.js's "Add a device".
+async function mintDeviceLink(session) {
+  const t = randomSecret();
+  const { id, wrapKey } = await deriveInvite(t);
+  const wrapped = await wrapGroupKey(session.key, wrapKey);
+  const res = await fetch("/api/device-invites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+  });
+  if (!res.ok) throw new Error("mint failed");
+  const slug =
+    (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
+  return `${location.origin}/join/${encodeURIComponent(slug)}#${t}~${encodeURIComponent(session.name)}`;
+}
+
+async function showHomeScreenSetup(session) {
+  showStatus("Setting up…");
+  let link = "";
+  try {
+    link = await mintDeviceLink(session);
+  } catch {
+    // Couldn't mint — they can still use Safari, or "Add a device" from the app menu.
+  }
+
+  card.classList.add("onboard");
+  card.innerHTML = "";
+  card.appendChild(document.getElementById("homescreen-tpl").content.cloneNode(true));
+
+  const copy = card.querySelector("#hs-copy");
+  if (link) {
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        copy.textContent = "Link copied ✓";
+        setTimeout(() => (copy.textContent = "Copy sign-in link"), 2500);
+      } catch {
+        copy.textContent = "Press and hold to copy, or use “Add a device” in the app";
+      }
+    };
+  } else {
+    copy.disabled = true;
+    copy.textContent = "Couldn't make a link — use “Add a device” in the app";
+  }
+
+  card.querySelector("#hs-open").onclick = () => location.assign("/");
 }
 
 // ---- shared name form ---------------------------------------------------
@@ -170,6 +206,7 @@ function showStatus(msg) {
 }
 
 function showError(msg) {
+  card.classList.remove("onboard");
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;
