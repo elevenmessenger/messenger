@@ -329,6 +329,28 @@ function syncThreadKeysToSW() {
   idbSet("threadKeys", map).catch(() => {});
 }
 
+// The frontend build this page loaded with (server-injected into the HTML).
+const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
+
+// On returning to the app, ask the server for the current build hash; if it shipped
+// a newer frontend, reload to pick it up — unless that would clobber an unsent draft.
+let updateChecking = false;
+async function checkForUpdate() {
+  if (!APP_VERSION || updateChecking) return;
+  updateChecking = true;
+  try {
+    const r = await fetch("/api/version", { cache: "no-store" });
+    if (r.ok) {
+      const v = (await r.json()).version;
+      const text = document.getElementById("text");
+      if (v && v !== APP_VERSION && !(text && text.value.trim())) location.reload();
+    }
+  } catch {
+  } finally {
+    updateChecking = false;
+  }
+}
+
 // Heartbeat so push is suppressed while the app is open: write a timestamp the SW
 // checks, and tell the server this device is active (mutes its other devices).
 function startHeartbeat() {
@@ -340,6 +362,10 @@ function startHeartbeat() {
   beat();
   setInterval(beat, 30000);
   document.addEventListener("visibilitychange", beat);
+  // Returning to the app (tab/window visible again) → check for a newer build.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
 }
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
