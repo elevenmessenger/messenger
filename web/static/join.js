@@ -6,6 +6,7 @@
 //                                            your own device skips the prompt
 // The fragment is never sent to the server in any case.
 import { importKey, deriveInvite, unwrapGroupKey } from "/static/crypto.js";
+import { needsHomeScreen } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -21,10 +22,36 @@ const fragName = tilde < 0 ? "" : safeDecode(rawFrag.slice(tilde + 1));
 
 init();
 
-async function init() {
+function init() {
+  if (!legacyKey && !T) return showError("This link is missing its secret.");
+  // iOS Safari can't get notifications until the chat is on the Home Screen, and
+  // a PWA there has its own storage — so joining here would land in Safari and
+  // burn the single-use link. Guide install-then-paste instead of claiming now.
+  if (needsHomeScreen()) return showInstall();
   if (legacyKey) return initLegacy();
-  if (T) return initNew();
-  showError("This link is missing its secret.");
+  return initNew();
+}
+
+// iOS Safari: copy the link, add to Home Screen, then paste inside the app.
+function showInstall() {
+  card.classList.add("onboard");
+  card.innerHTML = "";
+  card.appendChild(document.getElementById("install-tpl").content.cloneNode(true));
+  const copy = card.querySelector("#install-copy");
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      copy.textContent = "Copied — now add to Home Screen";
+    } catch {
+      copy.textContent = "Press and hold the address bar to copy the link";
+    }
+  };
+  // Escape hatch: join right here in Safari (no notifications, spends the link).
+  card.querySelector("#install-continue").onclick = () => {
+    card.classList.remove("onboard");
+    if (legacyKey) initLegacy();
+    else initNew();
+  };
 }
 
 // ---- new: T unwraps a server-stored wrapped key -------------------------
