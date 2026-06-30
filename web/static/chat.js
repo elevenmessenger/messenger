@@ -1,4 +1,14 @@
-import { importKey, encrypt, decrypt, encryptBytes, decryptBytes } from "/static/crypto.js";
+import {
+  importKey,
+  encrypt,
+  decrypt,
+  encryptBytes,
+  decryptBytes,
+  randomSecret,
+  deriveInvite,
+  wrapGroupKey,
+} from "/static/crypto.js";
+import { qrCanvas } from "/static/qrcode.js";
 import { shouldSend } from "/static/ui.js";
 import { tokenizeText, formatBytes, replySnippet } from "/static/format.js";
 
@@ -219,6 +229,12 @@ function setupMenu(session) {
     }
   };
 
+  document.getElementById("menu-add-device").onclick = async (e) => {
+    e.stopPropagation();
+    close();
+    await addDevice(session);
+  };
+
   document.getElementById("menu-leave").onclick = (e) => {
     e.stopPropagation();
     if (confirm("Leave this chat on this device? You'll need your link to rejoin.")) {
@@ -270,6 +286,84 @@ function openLightbox(src, alt) {
     document.removeEventListener("keydown", onKey);
   }
   backdrop.addEventListener("click", close);
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(backdrop);
+}
+
+// Mint a fresh single-use invite for the current user's OWN account (add another
+// device). The browser wraps the key it already holds; the server stays blind.
+async function addDevice(session) {
+  let link;
+  try {
+    const T = randomSecret();
+    const { id, wrapKey } = await deriveInvite(T);
+    const wrapped = await wrapGroupKey(session.key, wrapKey);
+    const res = await fetch("/api/device-invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+    });
+    if (!res.ok) throw new Error("server");
+    const slug =
+      (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
+    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}`;
+  } catch {
+    showBanner("Couldn't create a device link. Try again.", true);
+    return;
+  }
+  showDeviceLinkModal(link);
+}
+
+function showDeviceLinkModal(link) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "qr-screen";
+  const card = document.createElement("div");
+  card.className = "card qr-modal";
+
+  const h = document.createElement("h2");
+  h.textContent = "Add a device";
+  card.appendChild(h);
+
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent =
+    "Open this on your other device, or scan the QR. It works once — anyone who uses it joins as you, so keep it to yourself.";
+  card.appendChild(note);
+
+  const wrap = document.createElement("div");
+  wrap.className = "qr-wrap";
+  try {
+    wrap.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+  } catch {
+    wrap.textContent = "Couldn't render a QR code.";
+  }
+  card.appendChild(wrap);
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+
+  const row = document.createElement("div");
+  row.className = "row";
+  const copyBtn = document.createElement("button");
+  copyBtn.className = "secondary";
+  copyBtn.textContent = "Copy link";
+  copyBtn.onclick = () => navigator.clipboard && navigator.clipboard.writeText(link).catch(() => {});
+  const doneBtn = document.createElement("button");
+  doneBtn.textContent = "Done";
+  doneBtn.onclick = close;
+  row.appendChild(copyBtn);
+  row.appendChild(doneBtn);
+  card.appendChild(row);
+
+  backdrop.appendChild(card);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
   document.addEventListener("keydown", onKey);
   document.body.appendChild(backdrop);
 }
