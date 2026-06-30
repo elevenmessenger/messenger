@@ -380,13 +380,9 @@ function renderApp() {
     closeTMenu();
     addPeople();
   };
-  document.getElementById("thread-photo").onclick = () => {
+  document.getElementById("thread-edit").onclick = () => {
     closeTMenu();
-    changeGroupPhoto();
-  };
-  document.getElementById("thread-rename").onclick = () => {
-    closeTMenu();
-    renameGroup();
+    editGroup();
   };
   document.getElementById("thread-members").onclick = () => {
     closeTMenu();
@@ -1449,26 +1445,116 @@ function resetTyping() {
 
 // ---- group actions (thread kebab) ---------------------------------------
 
-async function renameGroup() {
+// Edit group: photo + name in one modal (mirrors editProfile). The group photo
+// rides on the thread key (member-readable, server-blind), like its messages.
+function editGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
-  const next = (prompt("Group name:", threadName[activeId] || "") || "").trim();
-  if (!next) return;
-  try {
-    const name_blob = await encrypt(threadKeys[activeId], { name: next });
-    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/name`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, name_blob }),
-    });
-    if (!r.ok) throw new Error("server");
-    t.name_blob = name_blob;
-    threadName[activeId] = next;
-    document.getElementById("thread-title").textContent = next;
-    renderThreadList();
-  } catch {
-    alert("Couldn't rename the group. Try again.");
-  }
+  const id = activeId;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Edit group";
+  card.appendChild(h);
+
+  const loader = () => threadAvatarFor(id);
+  const av = avatarEl(threadName[id] || "?", loader);
+  av.classList.add("avatar-lg");
+  const photoBtn = document.createElement("button");
+  photoBtn.className = "linkish";
+  photoBtn.type = "button";
+  photoBtn.textContent = "Change photo";
+  const photoInput = document.createElement("input");
+  photoInput.type = "file";
+  photoInput.accept = "image/*";
+  photoInput.style.display = "none";
+  photoBtn.onclick = () => photoInput.click();
+  photoInput.onchange = async () => {
+    const f = photoInput.files[0];
+    photoInput.value = "";
+    if (!f) return;
+    photoBtn.disabled = true;
+    photoBtn.textContent = "Uploading…";
+    try {
+      const { bytes } = await processImage(f, 400);
+      if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+      const enc = await encryptBytes(threadKeys[id], bytes);
+      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      if (!up.ok) throw new Error("upload");
+      const { id: blobId } = await up.json();
+      const r = await fetch(`/api/threads/${encodeURIComponent(id)}/avatar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, blob_id: blobId }),
+      });
+      if (!r.ok) throw new Error("server");
+      t.avatar = blobId;
+      delete avatarURLs["t:" + id];
+      paintAvatar(av, threadName[id] || "?", loader);
+      if (activeId === id) paintHeaderAvatar(id);
+      renderThreadList();
+      photoBtn.textContent = "Change photo";
+    } catch (e) {
+      console.error(e);
+      photoBtn.textContent = "Couldn't upload — try again";
+    } finally {
+      photoBtn.disabled = false;
+    }
+  };
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  avWrap.appendChild(document.createElement("br"));
+  avWrap.appendChild(photoBtn);
+  avWrap.appendChild(photoInput);
+  card.appendChild(avWrap);
+
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.textContent = "Group name";
+  const input = document.createElement("input");
+  input.value = threadName[id] || "";
+  input.maxLength = 60;
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?", loader));
+  card.appendChild(label);
+  card.appendChild(input);
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const save = document.createElement("button");
+  save.textContent = "Save";
+  save.onclick = async () => {
+    const next = input.value.trim();
+    if (next && next !== threadName[id]) {
+      save.disabled = true;
+      try {
+        const name_blob = await encrypt(threadKeys[id], { name: next });
+        const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, name_blob }),
+        });
+        if (!r.ok) throw new Error("server");
+        t.name_blob = name_blob;
+        threadName[id] = next;
+        if (activeId === id) document.getElementById("thread-title").textContent = next;
+        renderThreadList();
+      } catch {
+        save.disabled = false;
+        save.textContent = "Couldn't save — try again";
+        return;
+      }
+    }
+    backdrop.remove();
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+  card.appendChild(foot);
+  input.focus();
 }
 
 function showMembers() {
@@ -1600,39 +1686,6 @@ function addPeople() {
 
 // Set a group photo: downscaled, encrypted with the THREAD key (so only members
 // can see it), uploaded, and pointed at via the thread's avatar_blob.
-function changeGroupPhoto() {
-  const t = threads.find((x) => x.id === activeId);
-  if (!t || t.kind !== "group") return;
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "image/*";
-  input.onchange = async () => {
-    const f = input.files[0];
-    if (!f) return;
-    try {
-      const { bytes } = await processImage(f, 400);
-      if (bytes.length > MAX_UPLOAD) throw new Error("too big");
-      const enc = await encryptBytes(threadKeys[activeId], bytes);
-      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
-      if (!up.ok) throw new Error("upload");
-      const { id } = await up.json();
-      const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/avatar`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: session.token, blob_id: id }),
-      });
-      if (!r.ok) throw new Error("server");
-      t.avatar = id;
-      delete avatarURLs["t:" + activeId];
-      renderThreadList();
-    } catch (e) {
-      console.error(e);
-      alert("Couldn't set the group photo. Try again.");
-    }
-  };
-  input.click();
-}
-
 async function leaveGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
