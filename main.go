@@ -105,6 +105,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/messages", s.getMessages)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
+	// Threads & roster (see docs/threads-and-dms.md). The roster is the open
+	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
+	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
+	mux.HandleFunc("GET /api/roster", s.getRoster)
+	mux.HandleFunc("GET /api/threads", s.getThreads)
+	mux.HandleFunc("POST /api/threads", s.postThread)
+	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
+
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
 	mux.HandleFunc("POST /api/upload", s.uploadBlob)
@@ -186,6 +194,13 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	// Messages are per-thread; you must be a member of the thread you ask for.
+	threadID := q.Get("thread")
+	userID, _ := s.db.deviceTokenUser(token)
+	if threadID == "" || !s.db.threadMember(threadID, userID) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
 	limit := 100
 	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 {
 		limit = n
@@ -199,10 +214,10 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if b := q.Get("before"); b != "" {
 		before, _ := strconv.ParseInt(b, 10, 64)
-		msgs, err = s.db.messagesBefore(before, limit)
+		msgs, err = s.db.messagesBefore(threadID, before, limit)
 	} else {
 		after, _ := strconv.ParseInt(q.Get("after"), 10, 64)
-		msgs, err = s.db.messagesAfter(after, limit)
+		msgs, err = s.db.messagesAfter(threadID, after, limit)
 	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
@@ -233,6 +248,185 @@ func (s *Server) tokenOK(token string) bool {
 		return true
 	}
 	return s.db.deviceTokenValid(token)
+}
+
+// ---- threads & roster (see docs/threads-and-dms.md) ---------------------
+
+// setPubkey registers the caller's ECDH public key in the roster (on first join,
+// or after a key rotation). Members wrap thread keys to this.
+func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		PublicKey string `json:"public_key"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.PublicKey == "" || len(body.PublicKey) > 500 {
+		httpError(w, http.StatusBadRequest, "bad public key")
+		return
+	}
+	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// getRoster returns the open directory of joined members (label + public key) so
+// any member can start a thread with anyone.
+func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	entries, err := s.db.roster()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
+}
+
+// getThreads returns the caller's threads, each with their wrapped key + members.
+func (s *Server) getThreads(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"threads": []Thread{}})
+		return
+	}
+	ts, err := s.db.threadsForUser(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threads": ts})
+}
+
+// postThread creates a DM, group, or self thread. The browser generates the
+// thread key and wraps it to each member's roster public key; the server only
+// stores the (server-blind) blobs. The caller must include themselves. DMs are
+// deduped to one per pair.
+func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token    string            `json:"token"`
+		Kind     string            `json:"kind"`
+		NameBlob string            `json:"name_blob"`
+		Members  []ThreadMemberKey `json:"members"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.Kind != "self" && body.Kind != "dm" && body.Kind != "group" {
+		httpError(w, http.StatusBadRequest, "bad kind")
+		return
+	}
+	if (body.Kind == "self" && len(body.Members) != 1) ||
+		(body.Kind == "dm" && len(body.Members) != 2) ||
+		(body.Kind == "group" && len(body.Members) < 1) {
+		httpError(w, http.StatusBadRequest, "bad member count")
+		return
+	}
+	inSet := false
+	for _, m := range body.Members {
+		if m.Wrapped == "" || len(m.Wrapped) > 4096 || !s.db.userExists(m.UserID) {
+			httpError(w, http.StatusBadRequest, "bad member")
+			return
+		}
+		if m.UserID == uid {
+			inSet = true
+		}
+	}
+	if !inSet {
+		httpError(w, http.StatusForbidden, "must include yourself")
+		return
+	}
+	// DM dedupe: one thread per pair.
+	if body.Kind == "dm" {
+		other := body.Members[0].UserID
+		if other == uid {
+			other = body.Members[1].UserID
+		}
+		if existing, found, _ := s.db.dmThreadFor(uid, other); found {
+			writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+			return
+		}
+	}
+	id, err := s.db.createThread(body.Kind, body.NameBlob, body.Members)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if body.Kind == "dm" {
+		other := body.Members[0].UserID
+		if other == uid {
+			other = body.Members[1].UserID
+		}
+		_ = s.db.recordDMPair(uid, other, id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"thread_id": id})
+}
+
+// postThreadMember adds an existing instance member to a thread the caller is in.
+// The caller's browser wraps the thread key to the new member's public key.
+func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		UserID  string `json:"user_id"`
+		Wrapped string `json:"wrapped"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if body.UserID == "" || !s.db.userExists(body.UserID) || body.Wrapped == "" || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad member")
+		return
+	}
+	if err := s.db.addThreadMember(threadID, body.UserID, body.Wrapped); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---- attachments --------------------------------------------------------

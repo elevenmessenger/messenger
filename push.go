@@ -87,17 +87,27 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 // pushNewMessage notifies everyone except the sender — you don't want a push on
 // your own devices for a message you just sent. The sender is identified by the
 // invite token from their WebSocket (their subscriptions carry the same token).
-func (s *Server) pushNewMessage(blob, senderToken string) {
-	payload, _ := json.Marshal(map[string]string{"blob": blob})
+func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
+	members, err := s.db.memberUserIDs(threadID)
+	if err != nil {
+		log.Println("push: thread members:", err)
+		return
+	}
+	set := make(map[string]bool, len(members))
+	for _, u := range members {
+		set[u] = true
+	}
+	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	// skipActive=true: don't notify people currently reading on another device.
-	s.sendToAll(payload, "msg", senderToken, true)
+	// recipients=set: only this thread's members, never non-members.
+	s.sendToRecipients(payload, "msg", senderToken, true, set)
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
 // bypassing the message flow (and ignoring active state, so it always lands).
 func (s *Server) sendTestPush() int {
 	payload, _ := json.Marshal(map[string]bool{"test": true})
-	return s.sendToAll(payload, "test", "", false)
+	return s.sendToRecipients(payload, "test", "", false, nil)
 }
 
 // maxPushConcurrency bounds simultaneous sends so a large group doesn't open
@@ -105,11 +115,13 @@ func (s *Server) sendTestPush() int {
 // so fanning out turns O(N) sequential latency into ~O(N/concurrency).
 const maxPushConcurrency = 32
 
-// sendToAll delivers a payload to every subscription, skipping any whose token
+// sendToRecipients delivers a payload to subscriptions, skipping any whose token
 // equals exceptToken and (when skipActive) any token currently active on some
-// device. Prunes dead subs (404/410). Sends run concurrently, bounded by
-// maxPushConcurrency. Returns the number of successful sends.
-func (s *Server) sendToAll(payload []byte, kind, exceptToken string, skipActive bool) int {
+// device. When recipients is non-nil, only subscriptions whose token belongs to
+// a user in that set are notified (thread membership). Prunes dead subs
+// (404/410). Sends run concurrently, bounded by maxPushConcurrency. Returns the
+// number of successful sends.
+func (s *Server) sendToRecipients(payload []byte, kind, exceptToken string, skipActive bool, recipients map[string]bool) int {
 	subs, err := s.db.listSubscriptions()
 	if err != nil {
 		log.Println("push: list subs:", err)
@@ -126,6 +138,12 @@ func (s *Server) sendToAll(payload []byte, kind, exceptToken string, skipActive 
 		}
 		if skipActive && s.isActive(sub.Token) {
 			continue // they're reading the chat on another device right now
+		}
+		if recipients != nil {
+			uid, ok := s.db.deviceTokenUser(sub.Token)
+			if !ok || !recipients[uid] {
+				continue // not a member of this thread
+			}
 		}
 		wg.Add(1)
 		sem <- struct{}{}

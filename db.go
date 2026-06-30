@@ -549,6 +549,12 @@ type Thread struct {
 	Kind      string `json:"kind"` // self | dm | group
 	NameBlob  string `json:"name_blob,omitempty"`
 	CreatedAt int64  `json:"created_at"`
+	// Wrapped is this thread's key, wrapped to the requesting user (set only by
+	// threadsForUser, so the client can unwrap and decrypt in one round trip).
+	Wrapped string `json:"wrapped,omitempty"`
+	// Members lists the thread's user ids (so the client can label a DM by the
+	// other person and render group membership).
+	Members []string `json:"members,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -623,11 +629,14 @@ func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 	return w, true, nil
 }
 
-// threadsForUser lists the threads a user belongs to (their chat list).
+// threadsForUser lists the threads a user belongs to (their chat list), each
+// with the thread key wrapped to that user and the member id list.
 func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	rows, err := db.sql.Query(`
-		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at
-		FROM threads t JOIN thread_members m ON m.thread_id = t.id
+		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, '')
+		FROM threads t
+		JOIN thread_members m ON m.thread_id = t.id
+		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ? ORDER BY t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -636,12 +645,20 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Members, err = db.memberUserIDs(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // memberUserIDs returns the user ids in a thread (for fan-out / rekey).
@@ -699,10 +716,10 @@ type Message struct {
 	Reactions []ReactionView `json:"reactions,omitempty"`
 }
 
-func (db *DB) insertMessage(blob, authorHash string) (Message, error) {
+func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
 	now := time.Now().Unix()
 	res, err := db.sql.Exec(
-		"INSERT INTO messages(created_at, blob, author_hash) VALUES(?, ?, ?)", now, blob, authorHash,
+		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)", now, blob, authorHash, threadID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -741,10 +758,10 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 
 // messagesBefore returns the `limit` messages immediately older than `before`
 // (id < before), ascending — used to paginate history upward.
-func (db *DB) messagesBefore(before int64, limit int) ([]Message, error) {
+func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Message, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-		before, limit,
+		"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+		threadID, before, limit,
 	)
 	if err != nil {
 		return nil, err
@@ -763,18 +780,18 @@ func (db *DB) messagesBefore(before int64, limit int) ([]Message, error) {
 
 // messagesAfter returns messages with id > after (ascending). When after is 0,
 // it returns the most recent `limit` messages instead of the entire history.
-func (db *DB) messagesAfter(after int64, limit int) ([]Message, error) {
+func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message, error) {
 	var rows *sql.Rows
 	var err error
 	if after == 0 {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
-			limit,
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM (SELECT id, created_at, blob, edited_at FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+			threadID, limit,
 		)
 	} else {
 		rows, err = db.sql.Query(
-			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
-			after, limit,
+			"SELECT id, created_at, blob, COALESCE(edited_at, 0) FROM messages WHERE thread_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+			threadID, after, limit,
 		)
 	}
 	if err != nil {

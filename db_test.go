@@ -62,17 +62,17 @@ func TestAdminToken(t *testing.T) {
 
 func TestMessages(t *testing.T) {
 	db := newTestDB(t)
-	m1, err := db.insertMessage("blob1", "author-a")
+	m1, err := db.insertMessage("t1", "blob1", "author-a")
 	if err != nil || m1.ID == 0 {
 		t.Fatalf("insertMessage: %v id=%d", err, m1.ID)
 	}
-	db.insertMessage("blob2", "author-a")
+	db.insertMessage("t1", "blob2", "author-a")
 
-	all, err := db.messagesAfter(0, 100)
+	all, err := db.messagesAfter("t1",0, 100)
 	if err != nil || len(all) != 2 {
 		t.Fatalf("messagesAfter(0): %v len=%d", err, len(all))
 	}
-	after, _ := db.messagesAfter(m1.ID, 100)
+	after, _ := db.messagesAfter("t1",m1.ID, 100)
 	if len(after) != 1 || after[0].Blob != "blob2" {
 		t.Fatalf("messagesAfter(id): %+v", after)
 	}
@@ -82,24 +82,24 @@ func TestMessagesPagination(t *testing.T) {
 	db := newTestDB(t)
 	ids := make([]int64, 0, 5)
 	for i := 0; i < 5; i++ {
-		m, _ := db.insertMessage("b", "author-a")
+		m, _ := db.insertMessage("t1", "b", "author-a")
 		ids = append(ids, m.ID)
 	}
 
 	// after==0 returns the most recent `limit`, ascending.
-	last2, _ := db.messagesAfter(0, 2)
+	last2, _ := db.messagesAfter("t1",0, 2)
 	if len(last2) != 2 || last2[0].ID != ids[3] || last2[1].ID != ids[4] {
 		t.Fatalf("messagesAfter(0,2): %+v", last2)
 	}
 
 	// before returns the `limit` messages just older than the cursor, ascending.
-	before, _ := db.messagesBefore(ids[3], 2)
+	before, _ := db.messagesBefore("t1",ids[3], 2)
 	if len(before) != 2 || before[0].ID != ids[1] || before[1].ID != ids[2] {
 		t.Fatalf("messagesBefore(ids[3],2): %+v", before)
 	}
 
 	// Fewer than `limit` near the start signals no more older messages.
-	head, _ := db.messagesBefore(ids[1], 5)
+	head, _ := db.messagesBefore("t1",ids[1], 5)
 	if len(head) != 1 || head[0].ID != ids[0] {
 		t.Fatalf("messagesBefore(ids[1],5): %+v", head)
 	}
@@ -107,7 +107,7 @@ func TestMessagesPagination(t *testing.T) {
 
 func TestEditMessage(t *testing.T) {
 	db := newTestDB(t)
-	m, err := db.insertMessage("orig", "author-a")
+	m, err := db.insertMessage("t1", "orig", "author-a")
 	if err != nil {
 		t.Fatalf("insertMessage: %v", err)
 	}
@@ -122,14 +122,14 @@ func TestEditMessage(t *testing.T) {
 	if err != nil || !ok || edited.Blob != "fixed" || edited.EditedAt == 0 {
 		t.Fatalf("edit by author should succeed: ok=%v err=%v m=%+v", ok, err, edited)
 	}
-	got, _ := db.messagesAfter(0, 100)
+	got, _ := db.messagesAfter("t1",0, 100)
 	if len(got) != 1 || got[0].Blob != "fixed" || got[0].EditedAt == 0 {
 		t.Fatalf("edit not persisted: %+v", got)
 	}
 
 	// Past the window the author is still refused. Backdate created_at so the
 	// real window logic is exercised (a fresh insert is always "now").
-	old, _ := db.insertMessage("old", "author-a")
+	old, _ := db.insertMessage("t1", "old", "author-a")
 	if _, err := db.sql.Exec(
 		"UPDATE messages SET created_at = ? WHERE id = ?", time.Now().Add(-time.Hour).Unix(), old.ID,
 	); err != nil {
@@ -168,7 +168,7 @@ func TestPushSubscriptions(t *testing.T) {
 
 func TestReactions(t *testing.T) {
 	db := newTestDB(t)
-	m, _ := db.insertMessage("blob", "author-a")
+	m, _ := db.insertMessage("t1", "blob", "author-a")
 
 	// Two people add 👍; one adds ❤️.
 	db.addReaction(m.ID, "tokA", "👍")

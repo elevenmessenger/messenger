@@ -61,7 +61,7 @@ func TestAdminAuthGating(t *testing.T) {
 }
 
 func TestInviteAndMessagesFlow(t *testing.T) {
-	ts, _ := newTestServer(t)
+	ts, srv := newTestServer(t)
 
 	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"Sophie"}`)
 	if resp.StatusCode != http.StatusOK {
@@ -86,32 +86,33 @@ func TestInviteAndMessagesFlow(t *testing.T) {
 		t.Fatalf("invite info: %+v", info)
 	}
 
-	// Messages need a valid, non-revoked token.
-	resp, _ = http.Get(ts.URL + "/api/messages?token=bogus")
+	// Messages are thread-scoped: a bad token is rejected; a real member reading
+	// their own thread is allowed; a member reading a thread they're not in is not.
+	resp, _ = http.Get(ts.URL + "/api/messages?token=bogus&thread=x")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("messages bad token: want 403, got %d", resp.StatusCode)
 	}
-	resp, _ = http.Get(ts.URL + "/api/messages?token=" + inv.Token)
+	tok, _, tid := joinedMember(t, srv, "Member")
+	resp, _ = http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("messages good token: want 200, got %d", resp.StatusCode)
+		t.Fatalf("messages member's thread: want 200, got %d", resp.StatusCode)
+	}
+	resp, _ = http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=not-my-thread")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("messages foreign thread: want 403, got %d", resp.StatusCode)
 	}
 }
 
 func TestMessagesIncludeReactions(t *testing.T) {
 	ts, srv := newTestServer(t)
-
-	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
-	var inv struct {
-		Token string `json:"token"`
-	}
-	json.NewDecoder(resp.Body).Decode(&inv)
+	tok, _, tid := joinedMember(t, srv, "x")
 
 	// Seed a message + reactions directly (they normally arrive over the WS).
-	m, _ := srv.db.insertMessage("ciphertext-blob", "author-x")
+	m, _ := srv.db.insertMessage(tid, "ciphertext-blob", "author-x")
 	srv.db.addReaction(m.ID, "someoneElse", "👍")
-	srv.db.addReaction(m.ID, inv.Token, "❤️")
+	srv.db.addReaction(m.ID, tok, "❤️")
 
-	resp, _ = http.Get(ts.URL + "/api/messages?token=" + inv.Token)
+	resp, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("messages: %d", resp.StatusCode)
 	}
@@ -188,10 +189,11 @@ func TestKeyInviteFlow(t *testing.T) {
 	if !claim.Ok || claim.Token == "" {
 		t.Fatalf("claim: %+v", claim)
 	}
-	// ...which then authorises the chat API.
-	r, _ = http.Get(ts.URL + "/api/messages?token=" + claim.Token)
+	// ...which then authorises the chat API (the thread list, here — messages are
+	// thread-scoped and this fresh member has none yet).
+	r, _ = http.Get(ts.URL + "/api/threads?token=" + claim.Token)
 	if r.StatusCode != http.StatusOK {
-		t.Fatalf("device-token messages: %d", r.StatusCode)
+		t.Fatalf("device-token threads: %d", r.StatusCode)
 	}
 
 	// Single-use: a second claim fails and the wrapped blob is no longer served.
@@ -285,19 +287,15 @@ func TestActiveTokenTracking(t *testing.T) {
 
 func TestMessagesPaginationAPI(t *testing.T) {
 	ts, srv := newTestServer(t)
-	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
-	var inv struct {
-		Token string `json:"token"`
-	}
-	json.NewDecoder(resp.Body).Decode(&inv)
+	tok, _, tid := joinedMember(t, srv, "x")
 
 	ids := []int64{}
 	for i := 0; i < 5; i++ {
-		m, _ := srv.db.insertMessage("b", "author-a")
+		m, _ := srv.db.insertMessage(tid, "b", "author-a")
 		ids = append(ids, m.ID)
 	}
 	get := func(q string) []int64 {
-		r, _ := http.Get(ts.URL + "/api/messages?token=" + inv.Token + q)
+		r, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid + q)
 		var out struct {
 			Messages []struct {
 				ID int64 `json:"id"`
@@ -426,4 +424,30 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 	if !strings.Contains(string(body), "&lt;script&gt;") {
 		t.Fatal("expected escaped group name in page")
 	}
+}
+
+// joinedMember sets up a real "joined" member — a user with a device token and a
+// registered public key — plus a thread they belong to, for exercising the
+// thread-scoped APIs. Returns the device token, the user id, and the thread id.
+func joinedMember(t *testing.T, srv *Server, label string) (token, userID, threadID string) {
+	t.Helper()
+	uid, err := srv.db.createUser(label)
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	if err := srv.db.createKeyInvite("inv-"+label, uid, "wrap", 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+	tok, ok, err := srv.db.claimKeyInvite("inv-"+label, label)
+	if err != nil || !ok {
+		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
+	}
+	if err := srv.db.setUserPublicKey(uid, "pub-"+label); err != nil {
+		t.Fatalf("setUserPublicKey: %v", err)
+	}
+	tid, err := srv.db.createThread("group", "", []ThreadMemberKey{{UserID: uid, Wrapped: "wrap"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	return tok, uid, tid
 }
