@@ -48,8 +48,12 @@ input, textarea {
   background: #fff;
   color: var(--ink);
   width: 100%;
+  caret-color: var(--accent); /* the typing cursor picks up the accent (à la iMessage) */
 }
 input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
+/* the message box doesn't get the bright focus ring (chat-app convention) — the
+   coloured caret is the cue. */
+.composer textarea:focus { outline: none; border-color: var(--border); }
 
 /* ---- centered card layout (join / fallback) ---- */
 .center {
