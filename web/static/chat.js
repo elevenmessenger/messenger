@@ -37,7 +37,10 @@ const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
 // The fixed reaction set (mirrors allowedReactions in hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
-let msgEls = {}; // message id -> its .msg element (for live reaction updates)
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
+let msgData = {}; // message id -> { mine, createdAt, data } (for editing)
+let editing = null; // message id being edited, or null
 const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
 
 const app = document.getElementById("app");
@@ -445,6 +448,8 @@ async function openThread(id) {
   const feed = document.getElementById("feed");
   feed.innerHTML = "";
   msgEls = {};
+  msgData = {};
+  cancelEdit();
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -498,6 +503,7 @@ async function appendMessage(threadId, m, scroll = true) {
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     renderText(bubble, data.text);
+    if (m.edited_at) markEdited(bubble);
     wrap.appendChild(bubble);
   }
   // Reactions: track which are mine (from the server's per-message flag), render
@@ -508,8 +514,18 @@ async function appendMessage(threadId, m, scroll = true) {
   renderReactions(wrap, m.id, m.reactions || []);
   attachReactionGesture(wrap, m.id);
   msgEls[m.id] = wrap;
+  msgData[m.id] = { mine, createdAt: m.created_at, data };
   feed.appendChild(wrap);
   if (scroll) feed.scrollTop = feed.scrollHeight;
+}
+
+// Append a muted "(edited)" marker to a bubble (once).
+function markEdited(bubble) {
+  if (bubble.querySelector(".edited")) return;
+  const e = document.createElement("span");
+  e.className = "edited";
+  e.textContent = " (edited)";
+  bubble.appendChild(e);
 }
 
 // Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
@@ -559,6 +575,18 @@ function openReactionPicker(msgId, anchor) {
     };
     pop.appendChild(b);
   }
+  // Edit, for your own messages still within the edit window (server enforces it).
+  const d = msgData[msgId];
+  if (d && d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
+    const edit = document.createElement("button");
+    edit.className = "picker-action";
+    edit.textContent = "Edit";
+    edit.onclick = () => {
+      startEdit(msgId);
+      pop.remove();
+    };
+    pop.appendChild(edit);
+  }
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
   pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
@@ -599,13 +627,62 @@ function attachReactionGesture(wrap, msgId) {
 
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  if ((!text && !pending) || !activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+  // Editing an existing message: re-encrypt the original payload with new text
+  // (preserving its name + any attachments) and send an edit.
+  if (editing != null) {
+    const orig = msgData[editing] && msgData[editing].data;
+    if (text && orig) {
+      encrypt(threadKeys[activeId], { ...orig, text }).then((blob) => {
+        ws.send(JSON.stringify({ type: "edit", thread_id: activeId, message_id: editing, blob }));
+      });
+    }
+    cancelEdit();
+    return;
+  }
+
+  if (!text && !pending) return;
   const payload = { name: session.name, text, ts: Date.now() };
   if (pending) payload.attachments = [pending]; // {id, name, type, w, h}
   clearPending();
   encrypt(threadKeys[activeId], payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
   });
+}
+
+// Enter edit mode: load the message text into the composer with an "Editing" banner.
+function startEdit(msgId) {
+  const d = msgData[msgId];
+  if (!d || !d.data) return;
+  editing = msgId;
+  const text = document.getElementById("text");
+  text.value = d.data.text || "";
+  text.dispatchEvent(new Event("input")); // resize + reveal send button
+  text.focus();
+  const banner = document.getElementById("composer-edit");
+  banner.textContent = "Editing message";
+  const x = document.createElement("button");
+  x.className = "banner-x";
+  x.type = "button";
+  x.textContent = "×";
+  x.onclick = cancelEdit;
+  banner.appendChild(x);
+  banner.classList.remove("hidden");
+}
+
+function cancelEdit() {
+  editing = null;
+  const banner = document.getElementById("composer-edit");
+  if (banner) {
+    banner.textContent = "";
+    banner.classList.add("hidden");
+  }
+  const text = document.getElementById("text");
+  if (text && document.activeElement === text) {
+    text.value = "";
+    text.dispatchEvent(new Event("input"));
+  }
 }
 
 // ---- attachments (images) -----------------------------------------------
@@ -724,7 +801,22 @@ function connectWS() {
       }
       return;
     }
-    if (msg.type !== "msg") return; // edits later
+    if (msg.type === "edit") {
+      if (msg.thread_id === activeId && msgEls[msg.id]) {
+        try {
+          const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
+          const bubble = msgEls[msg.id].querySelector(".bubble");
+          if (bubble) {
+            bubble.textContent = "";
+            renderText(bubble, nd.text || "");
+            markEdited(bubble);
+          }
+          if (msgData[msg.id]) msgData[msg.id].data = nd;
+        } catch {}
+      }
+      return;
+    }
+    if (msg.type !== "msg") return;
     const tid = msg.thread_id;
     if (!threadKeys[tid]) {
       // A thread we don't know yet (someone just added us / started a DM).

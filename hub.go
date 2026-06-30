@@ -212,7 +212,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			m, err := s.db.insertMessage(in.ThreadID, in.Blob, hashToken(token))
+			m, err := s.db.insertMessage(in.ThreadID, in.Blob, userID)
 			if err != nil {
 				log.Println("insert message:", err)
 				continue
@@ -226,7 +226,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue
 			}
-			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, hashToken(token), editWindow)
+			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)
 			if err != nil {
 				log.Println("edit message:", err)
 				continue
