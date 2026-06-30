@@ -1,8 +1,10 @@
-// Handles invite links. Two shapes (see docs/invite-redesign.md):
+// Handles invite links. Shapes (see docs/invite-redesign.md):
 //   legacy: /join/<token>#k=<key>          — key carried in the fragment
 //   new:    /join/<label>#<T>              — T (in the fragment) unwraps a
 //                                            server-stored, server-blind key
-// The fragment is never sent to the server in either case.
+//   device: /join/<label>#<T>~<name>       — same, plus your name, so adding
+//                                            your own device skips the prompt
+// The fragment is never sent to the server in any case.
 import { importKey, deriveInvite, unwrapGroupKey } from "/static/crypto.js";
 
 const SESSION_KEY = "lchat_session";
@@ -11,7 +13,11 @@ const card = document.getElementById("card");
 const seg = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
 const params = new URLSearchParams(location.hash.slice(1));
 const legacyKey = params.get("k");
-const T = legacyKey ? "" : location.hash.slice(1);
+// New-style fragment: "<T>" or "<T>~<encoded name>" ("~" can't appear in T).
+const rawFrag = legacyKey ? "" : location.hash.slice(1);
+const tilde = rawFrag.indexOf("~");
+const T = tilde < 0 ? rawFrag : rawFrag.slice(0, tilde);
+const fragName = tilde < 0 ? "" : safeDecode(rawFrag.slice(tilde + 1));
 
 init();
 
@@ -47,7 +53,7 @@ async function initNew() {
     return showError("Couldn't unlock this invite (wrong or corrupt secret).");
   }
 
-  showForm(seg, async (name) => {
+  const claimAndGo = async (name) => {
     let claim;
     try {
       claim = await (
@@ -66,7 +72,14 @@ async function initNew() {
     // token is now a device token (ongoing auth); key is the unwrapped group key.
     localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, key: groupKey, name }));
     location.href = "/"; // drop the fragment from the URL bar
-  });
+  };
+
+  // A device-add link already carries your name — just join, no prompt.
+  if (fragName) {
+    showStatus("Adding this device…");
+    return claimAndGo(fragName);
+  }
+  showForm(seg, claimAndGo);
 }
 
 // ---- legacy: key carried directly in the #fragment ----------------------
@@ -117,8 +130,24 @@ function showForm(defaultName, onSubmit) {
   };
 }
 
+function showStatus(msg) {
+  card.innerHTML = "";
+  const p = document.createElement("p");
+  p.className = "sub";
+  p.textContent = msg;
+  card.appendChild(p);
+}
+
 function showError(msg) {
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;
+}
+
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return "";
+  }
 }
