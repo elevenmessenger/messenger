@@ -660,9 +660,12 @@ function refreshAvatars() {
   if (activeId) paintHeaderAvatar(activeId);
 }
 
+let openSeq = 0; // bumped each openThread so a slow history load bails if you switch away
+
 async function openThread(id) {
   stopTyping(); // stop beating into the thread we're leaving
   resetTyping(); // clear any "X is typing…" carried over from another thread
+  const myOpen = ++openSeq;
   activeId = id;
   unread[id] = false;
   document.getElementById("thread-empty").classList.add("hidden");
@@ -683,17 +686,25 @@ async function openThread(id) {
   feed.innerHTML = "";
   msgEls = {};
   msgData = {};
+  myReactions.clear(); // per-thread highlight; repopulated from each message's `mine`
+  clearPending(); // don't carry a staged photo (encrypted to the old thread's key) over
   cancelEdit();
   cancelReply();
+  const composerText = document.getElementById("text");
+  if (composerText) {
+    composerText.value = ""; // drop any half-typed text from the previous thread
+    composerText.dispatchEvent(new Event("input"));
+  }
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
+    if (myOpen !== openSeq) return; // switched threads while loading — abandon this load
     for (const m of r.messages || []) await appendMessage(id, m, false);
   } catch (e) {
     console.error("load messages", e);
   }
-  feed.scrollTop = feed.scrollHeight;
+  if (myOpen === openSeq) feed.scrollTop = feed.scrollHeight;
   if (!isCoarse) document.getElementById("text").focus();
 }
 
@@ -707,6 +718,7 @@ async function appendMessage(threadId, m, scroll = true) {
   } catch {
     return; // can't decrypt — skip
   }
+  if (threadId !== activeId) return; // switched threads mid-decrypt — don't bleed into the new feed
   const feed = document.getElementById("feed");
   const mine = data.name === session.name;
   const t = threads.find((x) => x.id === threadId);
@@ -1361,6 +1373,9 @@ function connectWS() {
       if (msg.thread_id === activeId && msgEls[msg.id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
+          // Re-validate after the await: a fast thread switch could have cleared
+          // msgEls or changed the active thread while we were decrypting.
+          if (msg.thread_id !== activeId || !msgEls[msg.id]) return;
           const bubble = msgEls[msg.id].querySelector(".bubble");
           if (bubble) {
             bubble.textContent = "";
