@@ -10,6 +10,8 @@ import {
   importKey,
   encrypt,
   decrypt,
+  encryptBytes,
+  decryptBytes,
   generateKey,
   generateUserKeypair,
   wrapThreadKey,
@@ -24,6 +26,11 @@ import { needsHomeScreen } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 const isCoarse = matchMedia("(pointer: coarse)").matches;
+const MAX_UPLOAD = 10 * 1024 * 1024; // matches maxUploadBytes (main.go)
+const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
+
+let pending = null; // an attachment staged in the composer, to send with the next message
+const blobURLs = {}; // blob id -> decrypted object URL (cache)
 
 const app = document.getElementById("app");
 const session = loadSession();
@@ -111,8 +118,9 @@ async function loadThreads() {
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
-  const txt = (data.text || "").replace(/\s+/g, " ").trim();
-  return t.kind === "group" && data.name ? `${data.name}: ${txt}` : txt;
+  let body = (data.text || "").replace(/\s+/g, " ").trim();
+  if (!body && data.attachments && data.attachments.length) body = "📷 Photo";
+  return t.kind === "group" && data.name ? `${data.name}: ${body}` : body;
 }
 
 async function displayName(t) {
@@ -215,6 +223,25 @@ function renderApp() {
     sendBtn.hidden = true;
   };
 
+  // Attachments: pick / drag-drop / paste an image into the open thread.
+  const fileInput = document.getElementById("file-input");
+  document.getElementById("attach-btn").onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    if (fileInput.files[0]) addAttachment(fileInput.files[0]);
+    fileInput.value = "";
+  };
+  const pane = document.getElementById("thread-view");
+  pane.addEventListener("dragover", (e) => e.preventDefault());
+  pane.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) addAttachment(f);
+  });
+  text.addEventListener("paste", (e) => {
+    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
+    if (item) addAttachment(item.getAsFile());
+  });
+
   renderThreadList();
   if (!isCoarse && threads.length) openThread(threads[0].id);
 }
@@ -233,8 +260,9 @@ function renderThreadList() {
   for (const t of threads) {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
-    const dot = document.createElement("span");
-    dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+
+    row.appendChild(avatarEl(threadName[t.id] || "?"));
+
     const body = document.createElement("span");
     body.className = "thread-row-body";
     const name = document.createElement("span");
@@ -247,11 +275,38 @@ function renderThreadList() {
       prev.textContent = threadPreview[t.id];
       body.appendChild(prev);
     }
-    row.appendChild(dot);
     row.appendChild(body);
+
+    const meta = document.createElement("span");
+    meta.className = "thread-row-meta";
+    const time = document.createElement("span");
+    time.className = "thread-row-time";
+    time.textContent = relTime(t.last_at);
+    const dot = document.createElement("span");
+    dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+    meta.appendChild(time);
+    meta.appendChild(dot);
+    row.appendChild(meta);
+
     row.onclick = () => openThread(t.id);
     list.appendChild(row);
   }
+}
+
+// A compact "last activity" label: time today, "Yesterday", a weekday this week,
+// else a short date.
+function relTime(sec) {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if ((now - d) / 86400000 < 7) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
 }
 
 function showList() {
@@ -309,20 +364,139 @@ async function appendMessage(threadId, m, scroll = true) {
     nm.textContent = data.name || "";
     wrap.appendChild(nm);
   }
-  const bubble = document.createElement("div");
-  bubble.className = "bubble";
-  renderText(bubble, data.text || "");
-  wrap.appendChild(bubble);
+  // Image attachments render above the text bubble; a text-less photo has no bubble.
+  for (const a of data.attachments || []) {
+    if (!a.type || !a.type.startsWith("image/")) continue;
+    const img = document.createElement("img");
+    img.className = "msg-image";
+    img.alt = a.name || "photo";
+    if (a.w && a.h) img.style.aspectRatio = `${a.w} / ${a.h}`;
+    loadBlob(a.id, threadId).then((url) => {
+      if (url) {
+        img.src = url;
+        img.onclick = () => openLightbox(url);
+        if (scroll) feed.scrollTop = feed.scrollHeight;
+      }
+    });
+    wrap.appendChild(img);
+  }
+  if (data.text) {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    renderText(bubble, data.text);
+    wrap.appendChild(bubble);
+  }
   feed.appendChild(wrap);
   if (scroll) feed.scrollTop = feed.scrollHeight;
 }
 
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  if (!text || !activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
-  encrypt(threadKeys[activeId], { name: session.name, text, ts: Date.now() }).then((blob) => {
+  if ((!text && !pending) || !activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = { name: session.name, text, ts: Date.now() };
+  if (pending) payload.attachments = [pending]; // {id, name, type, w, h}
+  clearPending();
+  encrypt(threadKeys[activeId], payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
   });
+}
+
+// ---- attachments (images) -----------------------------------------------
+
+// Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
+async function processImage(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+  const out = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+  return { bytes: new Uint8Array(await out.arrayBuffer()), type: "image/jpeg", w, h };
+}
+
+// Encrypt an image with the active thread key and upload it; stage it in the
+// composer. The filename/type ride inside the (encrypted) message, never as
+// server metadata — the blob is opaque ciphertext.
+async function addAttachment(file) {
+  if (!activeId || !file || !file.type || !file.type.startsWith("image/")) return;
+  const preview = document.getElementById("composer-preview");
+  preview.classList.remove("hidden");
+  preview.textContent = "Adding photo…";
+  try {
+    const { bytes, type, w, h } = await processImage(file);
+    if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+    const enc = await encryptBytes(threadKeys[activeId], bytes);
+    const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+    if (!res.ok) throw new Error("upload");
+    const { id } = await res.json();
+    const name = (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg";
+    pending = { id, name, type, w, h };
+    renderPreview();
+    document.getElementById("send-btn").hidden = false;
+  } catch (e) {
+    console.error(e);
+    clearPending();
+    alert("Couldn't add that photo. Try a smaller one.");
+  }
+}
+
+function renderPreview() {
+  const preview = document.getElementById("composer-preview");
+  preview.textContent = "";
+  if (!pending) {
+    preview.classList.add("hidden");
+    return;
+  }
+  preview.classList.remove("hidden");
+  const img = document.createElement("img");
+  loadBlob(pending.id).then((url) => url && (img.src = url));
+  const x = document.createElement("button");
+  x.className = "preview-x";
+  x.type = "button";
+  x.textContent = "×";
+  x.onclick = clearPending;
+  preview.appendChild(img);
+  preview.appendChild(x);
+}
+
+function clearPending() {
+  pending = null;
+  const preview = document.getElementById("composer-preview");
+  if (preview) {
+    preview.textContent = "";
+    preview.classList.add("hidden");
+  }
+}
+
+// Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
+async function loadBlob(id, threadId = activeId) {
+  if (blobURLs[id]) return blobURLs[id];
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const plain = await decryptBytes(key, buf);
+    const url = URL.createObjectURL(new Blob([plain]));
+    blobURLs[id] = url;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function openLightbox(url) {
+  const back = document.createElement("div");
+  back.className = "lightbox";
+  const img = document.createElement("img");
+  img.src = url;
+  back.appendChild(img);
+  back.onclick = () => back.remove();
+  document.body.appendChild(back);
 }
 
 // ---- websocket ----------------------------------------------------------
@@ -351,9 +525,10 @@ function connectWS() {
       unread[tid] = true;
       bumpThread(tid);
     }
-    // Refresh the chat-list preview for this thread (mine or theirs).
+    // Refresh the chat-list preview + last-activity time for this thread.
     const t = threads.find((x) => x.id === tid);
     if (t) {
+      t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       try {
         threadPreview[tid] = previewText(t, await decrypt(threadKeys[tid], msg.blob));
       } catch {}

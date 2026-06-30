@@ -286,7 +286,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* inline attachments */
 .msg-image-wrap { max-width: 240px; }
 .msg-image {
-  max-width: 100%;
+  max-width: min(260px, 100%);
   max-height: 320px;
   border-radius: var(--radius);
   display: block;
@@ -380,7 +380,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* composer attachment preview */
-.composer-preview { padding: 10px 14px 0; }
+.composer-preview { padding: 10px 16px 0; position: relative; display: inline-block; }
+.composer-preview.hidden { display: none; }
+.composer-preview img { max-height: 80px; border-radius: 10px; display: block; }
+.preview-x {
+  position: absolute; top: 4px; left: 22px; width: 22px; height: 22px; padding: 0;
+  border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 16px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 .preview-chip {
   position: relative;
   display: inline-flex;
@@ -782,6 +789,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .thread-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-row-preview { font-size: 13px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none; }
+.thread-row-time { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
 .thread-pane { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }

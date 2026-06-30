@@ -65,7 +65,10 @@
           </div>
         </header>
         <div class="feed" id="feed"></div>
+        <div class="composer-preview hidden" id="composer-preview"></div>
         <form class="composer" id="composer" autocomplete="off">
+          <button type="button" class="attach-btn" id="attach-btn" aria-label="Add a photo">＋</button>
+          <input type="file" id="file-input" accept="image/*" hidden />
           <div class="composer-field">
             <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
             <button type="submit" class="send-btn" id="send-btn" aria-label="Send" hidden>
