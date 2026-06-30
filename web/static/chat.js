@@ -444,8 +444,22 @@ function showNoInvite() {
   let joining = false;
   let autoTried = "";
 
+  // The screen name is a first-time-join thing: keep the field hidden until a
+  // pasted link turns out to need one. A device-add link already knows who you
+  // are, so it never appears for that.
+  function revealName(defaultName) {
+    const wasHidden = nameInput.classList.contains("hidden");
+    if (wasHidden) {
+      nameInput.classList.remove("hidden");
+      const intro = document.getElementById("join-intro");
+      if (intro) intro.textContent = "Almost there — pick a screen name.";
+    }
+    if (defaultName && !nameInput.value.trim()) nameInput.value = defaultName;
+    if (wasHidden) nameInput.focus();
+  }
+
   // On paste: a device-add link already carries your name, so just join.
-  // Otherwise pre-fill the screen name from the link's label.
+  // A first-time invite (admin link or legacy) reveals the name field instead.
   const onLink = async () => {
     const raw = linkInput.value;
     const p = parse(raw);
@@ -459,15 +473,13 @@ function showNoInvite() {
       joining = false;
       return;
     }
-    if (nameInput.value.trim()) return;
-    if (p.kind === "new") {
-      nameInput.value = p.slug || "";
-      return;
-    }
+    if (!nameInput.classList.contains("hidden")) return revealName("");
+    if (p.kind === "new") return revealName(p.slug || "");
+    let label = "";
     try {
-      const info = await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json();
-      if (info.label) nameInput.value = info.label;
+      label = (await (await fetch(`/api/invite/${encodeURIComponent(p.token)}`)).json()).label || "";
     } catch {}
+    revealName(label);
   };
   linkInput.addEventListener("input", onLink);
   linkInput.addEventListener("change", onLink);
@@ -478,9 +490,18 @@ function showNoInvite() {
     const p = parse(linkInput.value);
     if (!p) return showErr("That doesn't look like a valid invite link.");
     if (joining) return;
+    // Device-add link: no name needed — just join.
+    if (p.kind === "new" && p.name) {
+      joining = true;
+      await joinNew(p, p.name);
+      joining = false;
+      return;
+    }
+    // First-time join needs a name; reveal the field before joining.
+    if (nameInput.classList.contains("hidden")) return onLink();
     joining = true;
     if (p.kind === "legacy") await joinLegacy(p);
-    else await joinNew(p, p.name || nameInput.value);
+    else await joinNew(p, nameInput.value);
     joining = false;
   };
 

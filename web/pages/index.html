@@ -57,10 +57,10 @@
   <div class="center">
     <div class="card">
       <h1>Join the chat</h1>
-      <p>Paste your secret invite link and pick a screen name.</p>
+      <p id="join-intro">Paste your secret invite link to join.</p>
       <form id="paste-join" autocomplete="off">
         <input id="link" placeholder="Paste your invite link" autocomplete="off" />
-        <input id="name" placeholder="Screen name (e.g. Sophie)" maxlength="32" autocomplete="off" style="margin-top: 10px" />
+        <input id="name" placeholder="Screen name (e.g. Sophie)" maxlength="32" autocomplete="off" class="hidden" style="margin-top: 10px" />
         <div class="row"><button type="submit">Join the chat</button></div>
       </form>
       <p id="join-err" class="banner warn hidden" style="text-align:left;padding:0;margin-top:10px"></p>
