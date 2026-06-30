@@ -21,7 +21,7 @@ struct AddChatView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Invite link").font(.subheadline.weight(.semibold))
-                        TextField("https://…/join/…#k=…", text: $link, axis: .vertical)
+                        TextField("https://…/join/…", text: $link, axis: .vertical)
                             .textFieldStyle(.roundedBorder)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -72,34 +72,59 @@ struct AddChatView: View {
 
     private func add() {
         error = nil
-        guard let p = LChatAPI.parseInvite(link) else {
-            error = "That doesn't look like a valid invite link."
-            return
-        }
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else {
+        let trimmedLink = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        let screenName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        guard !screenName.isEmpty else {
             error = "Please enter a screen name."
             return
         }
-        guard (try? GroupKey(base64url: p.keyB64)) != nil else {
-            error = "This link's secret key is malformed."
+
+        // Legacy `#k=` link: the key rides in the URL, so validate and claim natively.
+        if let p = LChatAPI.parseInvite(trimmedLink) {
+            guard (try? GroupKey(base64url: p.keyB64)) != nil else {
+                error = "This link's secret key is malformed."
+                return
+            }
+            busy = true
+            Task {
+                defer { busy = false }
+                guard let info = try? await LChatAPI.inviteInfo(baseURL: p.baseURL, token: p.token) else {
+                    error = "Couldn't reach the server. Try again."
+                    return
+                }
+                guard info.ok else {
+                    error = (info.revoked == true) ? "This invite was turned off." : "This invite link is invalid."
+                    return
+                }
+                await LChatAPI.claim(baseURL: p.baseURL, token: p.token)
+                app.add(url: trimmedLink, name: screenName)
+                dismiss()
+            }
             return
         }
-        busy = true
-        Task {
-            defer { busy = false }
-            guard let info = try? await LChatAPI.inviteInfo(baseURL: p.baseURL, token: p.token) else {
-                error = "Couldn't reach the server. Try again."
-                return
-            }
-            guard info.ok else {
-                error = (info.revoked == true) ? "This invite was turned off." : "This invite link is invalid."
-                return
-            }
-            await LChatAPI.claim(baseURL: p.baseURL, token: p.token)
-            app.add(url: link.trimmingCharacters(in: .whitespacesAndNewlines),
-                    name: String(trimmedName.prefix(32)))
-            dismiss()
+
+        // New-format (server-blind) link: the key isn't in the URL — it's fetched
+        // and unwrapped by the web join flow inside the WKWebView. We can't validate
+        // or claim it natively, so save the link (carrying the name so the web join
+        // is promptless) and open it; the webview does the rest.
+        guard let joinURL = newInviteURL(trimmedLink, name: screenName) else {
+            error = "That doesn't look like a valid invite link."
+            return
         }
+        app.add(url: joinURL, name: screenName)
+        dismiss()
+    }
+
+    // Validate a new-format `/join/<slug>#<T>` link and append `~<name>` so join.js
+    // signs in without re-prompting. Returns nil if it isn't a usable join link.
+    private func newInviteURL(_ link: String, name: String) -> String? {
+        guard let c = URLComponents(string: link),
+              let scheme = c.scheme, scheme == "http" || scheme == "https",
+              c.host != nil, c.path.contains("/join/"),
+              let frag = c.fragment, !frag.isEmpty, !frag.contains("k=")
+        else { return nil }
+        if frag.contains("~") { return link } // already carries a name
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? name
+        return "\(link)~\(encoded)"
     }
 }

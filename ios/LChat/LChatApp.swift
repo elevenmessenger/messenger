@@ -59,6 +59,21 @@ final class AppState: ObservableObject {
         ChatsStore.save(chats)
     }
 
+    /// Persist the session resolved by the webview's join flow (new-format,
+    /// server-blind invites), so later opens skip the join screen and the title can
+    /// fetch the group name. The webview already holds the live session in its
+    /// localStorage; this just mirrors it natively.
+    func resolveSession(token: String, key: String, name: String, for chat: SavedChat) {
+        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
+        chats[i].claimedToken = token
+        chats[i].claimedKey = key
+        if !name.isEmpty { chats[i].name = name }
+        ChatsStore.save(chats)
+        // Refresh the open chat so the view picks up the now-resolved session
+        // (without recreating the WKWebView — it's already showing the feed).
+        if current?.id == chat.id { current = chats[i] }
+    }
+
     func setName(_ name: String, for chat: SavedChat) {
         guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
         chats[i].name = name
