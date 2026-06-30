@@ -615,7 +615,16 @@ function paintHeaderAvatar(id) {
     const u = t && t.kind === "self" ? myUserId : t && (t.members || []).find((x) => x !== myUserId);
     loader = () => avatarFor(u);
   }
-  paintAvatar(el, threadName[id] || "?", loader);
+  // Tap the header avatar to see the full (400px) photo in a lightbox — only
+  // when there is one; an initials placeholder isn't clickable.
+  el.onclick = null;
+  el.classList.remove("zoomable");
+  paintAvatar(el, threadName[id] || "?", loader).then((url) => {
+    if (url) {
+      el.classList.add("zoomable");
+      el.onclick = () => openLightbox(url);
+    }
+  });
 }
 
 // Re-paint avatars across the UI (after a live avatar-change event).
@@ -1667,19 +1676,23 @@ function avatarColor(name) {
 }
 // Paint an initials circle; if a photo `loader` (() => Promise<url|null>) is given,
 // swap the photo in once it resolves.
+// Paints initials immediately, then the photo (if any) when its loader resolves.
+// Returns a promise of the photo URL (or null), so callers can react to it —
+// e.g. the header avatar wires a tap-to-zoom only when there's a real photo.
 function paintAvatar(el, name, loader) {
   el.style.backgroundImage = "";
   el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
   el.style.background = avatarColor(name);
   el.style.backgroundSize = "cover";
   el.style.backgroundPosition = "center";
-  if (loader)
-    loader().then((url) => {
-      if (url) {
-        el.textContent = "";
-        el.style.backgroundImage = `url(${url})`;
-      }
-    });
+  if (!loader) return Promise.resolve(null);
+  return loader().then((url) => {
+    if (url) {
+      el.textContent = "";
+      el.style.backgroundImage = `url(${url})`;
+    }
+    return url || null;
+  });
 }
 function avatarEl(name, loader) {
   const el = document.createElement("span");

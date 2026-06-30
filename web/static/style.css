@@ -851,6 +851,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .avatar-btn { background: transparent; padding: 0; border-radius: 50%; flex: none; }
 .avatar-lg { width: 64px; height: 64px; font-size: 28px; }
+.avatar.zoomable { cursor: pointer; } /* header avatar with a real photo: tap to zoom */
 .field-label { display: block; font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
