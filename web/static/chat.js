@@ -441,9 +441,19 @@ function renderApp() {
     fileInput.value = "";
   };
   const pane = document.getElementById("thread-view");
-  pane.addEventListener("dragover", (e) => e.preventDefault());
+  const dropOverlay = document.getElementById("drop-overlay");
+  pane.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (dropOverlay) dropOverlay.classList.remove("hidden");
+  });
+  pane.addEventListener("dragleave", (e) => {
+    // Hide only when the cursor truly leaves the pane — dragleave also fires when
+    // crossing onto a child element, so check relatedTarget.
+    if (dropOverlay && !pane.contains(e.relatedTarget)) dropOverlay.classList.add("hidden");
+  });
   pane.addEventListener("drop", (e) => {
     e.preventDefault();
+    if (dropOverlay) dropOverlay.classList.add("hidden");
     const f = e.dataTransfer.files && e.dataTransfer.files[0];
     if (f) addAttachment(f);
   });
@@ -463,7 +473,7 @@ function renderThreadList() {
   if (!threads.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
-    empty.textContent = "No chats yet. Tap ＋ to start one.";
+    empty.textContent = "No chats yet. Tap the compose button to start one.";
     list.appendChild(empty);
     return;
   }
@@ -616,13 +626,15 @@ function refreshSeparator(el) {
 // from one person is labelled once. Call after refreshSeparator (it reads whether
 // a .time-sep now sits directly above).
 function refreshSenderName(el) {
-  const name = el.querySelector(":scope > .name");
-  if (!name) return;
   const prevSib = el.previousElementSibling;
   const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
   const prev = prevMsgOf(el);
   const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
-  name.style.display = !afterSeparator && sameSender ? "none" : "";
+  // Continuation of a same-sender run (no separator between) → tighter top gap
+  // (.cont), so quick-succession messages aren't spaced like separate bursts.
+  el.classList.toggle("cont", sameSender && !afterSeparator);
+  const name = el.querySelector(":scope > .name");
+  if (name) name.style.display = !afterSeparator && sameSender ? "none" : "";
 }
 
 function showList() {
@@ -660,9 +672,12 @@ function refreshAvatars() {
   if (activeId) paintHeaderAvatar(activeId);
 }
 
+let openSeq = 0; // bumped each openThread so a slow history load bails if you switch away
+
 async function openThread(id) {
   stopTyping(); // stop beating into the thread we're leaving
   resetTyping(); // clear any "X is typing…" carried over from another thread
+  const myOpen = ++openSeq;
   activeId = id;
   unread[id] = false;
   document.getElementById("thread-empty").classList.add("hidden");
@@ -674,6 +689,9 @@ async function openThread(id) {
   const sub = document.getElementById("thread-sub");
   const n = t ? (t.members || []).length : 0;
   sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  // Tapping "N members" opens the member list (groups only).
+  sub.onclick = isGroup ? () => showMembers() : null;
+  sub.style.cursor = isGroup ? "pointer" : "";
   document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
   paintHeaderAvatar(id);
   document.getElementById("tt").classList.add("show-thread");
@@ -683,17 +701,25 @@ async function openThread(id) {
   feed.innerHTML = "";
   msgEls = {};
   msgData = {};
+  myReactions.clear(); // per-thread highlight; repopulated from each message's `mine`
+  clearPending(); // don't carry a staged photo (encrypted to the old thread's key) over
   cancelEdit();
   cancelReply();
+  const composerText = document.getElementById("text");
+  if (composerText) {
+    composerText.value = ""; // drop any half-typed text from the previous thread
+    composerText.dispatchEvent(new Event("input"));
+  }
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
+    if (myOpen !== openSeq) return; // switched threads while loading — abandon this load
     for (const m of r.messages || []) await appendMessage(id, m, false);
   } catch (e) {
     console.error("load messages", e);
   }
-  feed.scrollTop = feed.scrollHeight;
+  if (myOpen === openSeq) feed.scrollTop = feed.scrollHeight;
   if (!isCoarse) document.getElementById("text").focus();
 }
 
@@ -707,6 +733,7 @@ async function appendMessage(threadId, m, scroll = true) {
   } catch {
     return; // can't decrypt — skip
   }
+  if (threadId !== activeId) return; // switched threads mid-decrypt — don't bleed into the new feed
   const feed = document.getElementById("feed");
   const mine = data.name === session.name;
   const t = threads.find((x) => x.id === threadId);
@@ -761,21 +788,25 @@ async function appendMessage(threadId, m, scroll = true) {
   if (isCoarse) {
     attachSwipeReply(wrap, replyMeta);
   } else {
-    content.appendChild(buildHoverReact(m.id));
-    content.appendChild(buildHoverReply(replyMeta));
+    // Desktop: a full-height strip beside the bubble with the action icons and the
+    // exact time, all revealed on hover (see .msg-actions). Full height so the
+    // pointer can travel from anywhere in the bubble straight to an icon.
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    actions.appendChild(buildHoverReact(m.id));
+    actions.appendChild(buildHoverReply(replyMeta));
     const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
     if (mine && data.text && remaining > 0) {
       const editBtn = buildHoverEdit(m.id);
-      content.appendChild(editBtn);
+      actions.appendChild(editBtn);
       setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
     }
+    const timeEl = document.createElement("span");
+    timeEl.className = "msg-time";
+    timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
+    actions.appendChild(timeEl);
+    content.appendChild(actions);
   }
-  // Exact time, revealed on hover (desktop); the day/time context otherwise lives
-  // in the separators.
-  const timeEl = document.createElement("div");
-  timeEl.className = "msg-time";
-  timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
-  content.appendChild(timeEl);
   wrap.appendChild(content);
   // Reactions: track which are mine (server's per-message flag), render the chips
   // below the bubble (outside .content), and wire the press-hold / double-tap picker.
@@ -1361,6 +1392,9 @@ function connectWS() {
       if (msg.thread_id === activeId && msgEls[msg.id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
+          // Re-validate after the await: a fast thread switch could have cleared
+          // msgEls or changed the active thread while we were decrypting.
+          if (msg.thread_id !== activeId || !msgEls[msg.id]) return;
           const bubble = msgEls[msg.id].querySelector(".bubble");
           if (bubble) {
             bubble.textContent = "";

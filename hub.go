@@ -248,7 +248,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			go s.pushNewMessage(m.Blob, in.ThreadID, token)
 
 		case "edit":
-			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes {
+			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||
+				!s.db.messageInThread(in.MessageID, in.ThreadID) {
 				continue
 			}
 			m, ok, err := s.db.editMessage(in.MessageID, in.Blob, userID, editWindow)
@@ -263,7 +264,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.broadcastToThread(in.ThreadID, out)
 
 		case "react", "unreact":
-			if in.MessageID <= 0 || !allowedReactions[in.Emoji] {
+			if in.MessageID <= 0 || !allowedReactions[in.Emoji] ||
+				!s.db.messageInThread(in.MessageID, in.ThreadID) {
 				continue
 			}
 			if in.Type == "react" {
