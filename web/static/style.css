@@ -742,13 +742,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .steps strong { color: var(--ink); }
 
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
-.tt {
-  display: flex; height: 100%; max-width: 980px; margin: 0 auto;
-  background: var(--panel); border-left: 1px solid var(--border); border-right: 1px solid var(--border);
-}
-.sidebar { width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
-.side-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
+.sidebar { width: 320px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
 .side-head .title { font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
 .thread-row {
@@ -760,7 +758,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-row-kind { color: var(--muted); font-size: 12px; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
-.side-foot { border-top: 1px solid var(--border); padding: 6px; }
 .thread-pane { flex: 1; display: flex; min-height: 0; position: relative; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); gap: 6px; text-align: center; padding: 24px; }
 .empty-art { font-size: 42px; }
@@ -771,11 +768,23 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .feed { flex: 1; overflow-y: auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
 .feed::before { content: ""; margin-top: auto; }
 
-/* modal sheet (new chat / add device) */
-.sheet { max-width: 380px; }
-.pick-list { max-height: 50vh; overflow-y: auto; margin: 4px 0 12px; }
-.pick-row { display: flex; align-items: center; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--border); }
+/* modal sheet (new chat / add device) — centered overlay */
+.overlay {
+  position: fixed; inset: 0; z-index: 60; background: rgba(20, 30, 80, 0.45);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.sheet { max-width: 460px; width: 100%; max-height: 82vh; overflow-y: auto; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.sheet-head h2 { margin: 0; }
+.linkish { background: transparent; color: var(--accent); padding: 6px 8px; font-weight: 600; }
+.pick-list { max-height: 56vh; overflow-y: auto; margin: 4px 0 12px; }
+.pick-row { display: flex; align-items: center; gap: 10px; padding: 12px 8px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .pick-row input { width: auto; }
+.people-row {
+  display: block; width: 100%; text-align: left; background: transparent; color: var(--ink);
+  padding: 14px 10px; border-radius: 0; border-bottom: 1px solid var(--border); font-weight: 500; font-size: 16px;
+}
+.people-row:hover { background: var(--bubble-them); }
 
 /* mobile: show one pane at a time, toggled by .show-thread */
 @media (max-width: 720px) {

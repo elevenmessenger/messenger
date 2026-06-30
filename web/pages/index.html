@@ -19,15 +19,19 @@
     <aside class="sidebar">
       <header class="side-head">
         <div class="title">__GROUP_NAME__</div>
-        <button class="icon-btn" id="new-chat" aria-label="New chat" title="New chat">＋</button>
+        <div class="head-actions">
+          <button class="icon-btn" id="new-chat" aria-label="New chat" title="New chat">＋</button>
+          <div class="menu-wrap">
+            <button class="icon-btn" id="menu-btn" aria-label="Menu" aria-haspopup="true">⋮</button>
+            <div class="menu hidden" id="menu" role="menu">
+              <button class="menu-item" id="menu-add-device" role="menuitem">Add a device</button>
+              <button class="menu-item" id="menu-rename" role="menuitem">Change name</button>
+              <button class="menu-item danger" id="menu-leave" role="menuitem">Leave</button>
+            </div>
+          </div>
+        </div>
       </header>
       <div class="thread-list" id="thread-list"></div>
-      <div class="side-foot" id="side-foot">
-        <button class="menu-item" id="menu-notif"></button>
-        <button class="menu-item" id="menu-add-device">Add a device</button>
-        <button class="menu-item" id="menu-rename">Change name</button>
-        <button class="menu-item danger" id="menu-leave">Leave</button>
-      </div>
     </aside>
     <section class="thread-pane">
       <div class="empty" id="thread-empty">
