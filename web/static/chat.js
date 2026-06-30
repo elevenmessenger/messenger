@@ -19,6 +19,7 @@ import {
 } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
 import { richTokens } from "/static/format.js";
+import { emojify } from "/static/emoji.js";
 import { needsHomeScreen } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
@@ -157,8 +158,12 @@ function renderApp() {
       fn();
     });
   wireItem("menu-add-device", addDevice);
-  wireItem("menu-rename", renameSelf);
+  wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
+
+  // "Me" avatar (top-left) → edit profile.
+  paintAvatar(document.getElementById("me-avatar"), session.name);
+  document.getElementById("me-btn").onclick = editProfile;
 
   // Per-thread kebab (thread header): rename group / view members.
   const tmenu = document.getElementById("thread-menu");
@@ -312,8 +317,8 @@ async function appendMessage(threadId, m, scroll = true) {
   if (scroll) feed.scrollTop = feed.scrollHeight;
 }
 
-function sendMessage(text) {
-  text = (text || "").trim();
+function sendMessage(raw) {
+  const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
   if (!text || !activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
   encrypt(threadKeys[activeId], { name: session.name, text, ts: Date.now() }).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
@@ -401,9 +406,27 @@ function showMembers() {
   const list = document.createElement("div");
   list.className = "pick-list";
   for (const uid of t.members || []) {
-    const row = document.createElement("div");
-    row.className = "list-row static";
-    row.textContent = uid === myUserId ? `${rosterLabel(uid)} (you)` : rosterLabel(uid);
+    const name = rosterLabel(uid);
+    const me = uid === myUserId;
+    const row = document.createElement(me ? "div" : "button");
+    row.className = "list-row" + (me ? " static" : "");
+    row.appendChild(avatarEl(name));
+    const lbl = document.createElement("span");
+    lbl.textContent = me ? `${name} (you)` : name;
+    row.appendChild(lbl);
+    // Tapping another member opens (or reopens) a DM with them.
+    if (!me)
+      row.onclick = async () => {
+        backdrop.remove();
+        try {
+          const id = await createThread([uid], { group: false });
+          await loadThreads();
+          renderThreadList();
+          openThread(id);
+        } catch (e) {
+          console.error(e);
+        }
+      };
     list.appendChild(row);
   }
   card.appendChild(list);
@@ -738,12 +761,77 @@ async function addDevice() {
   card.appendChild(row);
 }
 
-function renameSelf() {
-  const next = (prompt("Your screen name:", session.name) || "").trim();
-  if (next && next !== session.name) {
-    session.name = next.slice(0, 32);
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  }
+// ---- avatars + profile --------------------------------------------------
+
+// A stable colour from a name, so each person's initial circle is consistent.
+function avatarColor(name) {
+  let h = 0;
+  for (const ch of name || "?") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360} 55% 52%)`;
+}
+function paintAvatar(el, name) {
+  el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
+  el.style.background = avatarColor(name);
+}
+function avatarEl(name) {
+  const el = document.createElement("span");
+  el.className = "avatar";
+  paintAvatar(el, name);
+  return el;
+}
+
+// Edit profile: avatar preview (initials) + screen name. Photo avatars later.
+function editProfile() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Edit profile";
+  card.appendChild(h);
+
+  const av = avatarEl(session.name);
+  av.classList.add("avatar-lg");
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 16px";
+  avWrap.appendChild(av);
+  card.appendChild(avWrap);
+
+  const label = document.createElement("label");
+  label.className = "field-label";
+  label.textContent = "Screen name";
+  const input = document.createElement("input");
+  input.value = session.name;
+  input.maxLength = 32;
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?"));
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.style.marginTop = "10px";
+  note.textContent = "Photo avatars are coming soon.";
+  card.appendChild(label);
+  card.appendChild(input);
+  card.appendChild(note);
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const save = document.createElement("button");
+  save.textContent = "Save";
+  save.onclick = () => {
+    const next = input.value.trim();
+    if (next && next !== session.name) {
+      session.name = next.slice(0, 32);
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      const me = document.getElementById("me-avatar");
+      if (me) paintAvatar(me, session.name);
+    }
+    backdrop.remove();
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(save);
+  card.appendChild(foot);
+  input.focus();
 }
 
 function leave() {

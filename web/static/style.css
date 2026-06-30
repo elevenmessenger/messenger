@@ -575,10 +575,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   flex: 1;
   resize: none;
   max-height: 140px;
-  /* 7+9 padding + 22 line + 2 border = 40px at rest, matching .attach-btn. The
-     1px-heavier bottom optically centers the text (a baseline sits low in its
-     line box); right padding leaves room for the inline send button. */
-  padding: 7px 46px 9px 14px;
+  /* 8+8 padding + 22 line + 2 border = 40px at rest. Symmetric so the text is
+     vertically centred in the box; right padding leaves room for the send button. */
+  padding: 8px 46px 8px 14px;
   line-height: 22px;
   min-height: 40px;
   border-radius: 20px;
@@ -763,9 +762,16 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .sidebar { width: 320px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
 /* Both headers share a height so their bottom borders line up across the panes. */
 .side-head, .thread-head { box-sizing: border-box; min-height: 62px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
-.side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.side-head .title { font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-head { display: flex; align-items: center; gap: 8px; }
+.side-head .title { flex: 1; min-width: 0; font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .head-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 34px; height: 34px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 15px; line-height: 1;
+}
+.avatar-btn { background: transparent; padding: 0; border-radius: 50%; flex: none; }
+.avatar-lg { width: 64px; height: 64px; font-size: 28px; }
+.field-label { display: block; font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
 .thread-row {

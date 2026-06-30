@@ -1,6 +1,7 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
 import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount } from "../web/static/format.js";
+import { emojify } from "../web/static/emoji.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -176,6 +177,24 @@ await test("richTokens: underscores mid-word do NOT italicize", () => {
 await test("richTokens: plain text passes through unmarked", () => {
   assert.deepEqual(richTokens("just text"), [{ text: "just text" }]);
   assert.equal(richText("a *b* c `d` e"), "a b c d e");
+});
+
+await test("emojify: known shortcodes → emoji, incl. +1 / -1", () => {
+  assert.equal(emojify("nice :tada:"), "nice 🎉");
+  assert.equal(emojify(":+1: / :-1:"), "👍 / 👎");
+  assert.equal(emojify(":fire::fire:"), "🔥🔥");
+});
+
+await test("emojify: unknown shortcodes are left untouched", () => {
+  assert.equal(emojify("a :notarealemoji: b"), "a :notarealemoji: b");
+});
+
+await test("emojify: a lone shortcode becomes a single emoji (jumbo-eligible)", () => {
+  assert.equal(emojiOnlyCount(emojify(":tada:")), 1);
+});
+
+await test("emojify: URLs and times are not mangled", () => {
+  assert.equal(emojify("see https://x.com at 10:30"), "see https://x.com at 10:30");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
