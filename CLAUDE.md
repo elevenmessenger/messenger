@@ -9,13 +9,20 @@ build and the decisions we've committed to.
 The whole point of lchat is **"if the server is compromised, the attacker gets
 nothing."** Every change must preserve that:
 
-- The server only ever stores/relays **opaque ciphertext**. It must never see
-  plaintext message content, screen names, or file bytes, and must never receive
-  or store the group key.
-- The shared **AES-GCM key lives in the URL `#fragment`** (`/join/<token>#k=…`
-  and `/admin#token=…&k=…`). Fragments are never sent to the server. All
-  encryption/decryption happens in the browser (`web/static/crypto.js`).
-- The **admin token** authorises invite management only — it is *not* a
+- The server only ever stores/relays **opaque ciphertext** plus key material it
+  cannot open. It must never see plaintext message content, screen names, or file
+  bytes, and must never receive any usable key — not a thread key, the instance
+  key, or a user's private key.
+- Each user has a **keypair** (ECDH P-256); the private key lives only in the
+  browser. Every **thread** has its own **AES-GCM key**, wrapped to each member's
+  public key via ECIES; the server stores only the wrapped blobs. There's also one
+  per-instance "instance key" (for all-members content like profile photos),
+  likewise wrapped per member. All wrap/unwrap + encrypt/decrypt is in the browser
+  (`web/static/crypto.js`).
+- Invite links carry a one-time secret in the URL `#fragment` (`/join/<name>#<T>`)
+  used only to bootstrap/ship the joiner's keys; fragments are never sent to the
+  server.
+- The **admin token** authorises roster management only — it is *not* a
   decryption key. Store only its hash; never log tokens or keys.
 - When you add a feature that handles user content, encrypt it client-side and
   store a blob. Example: attachments upload `encryptBytes` output; the filename
