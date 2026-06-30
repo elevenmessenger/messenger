@@ -20,7 +20,7 @@ import {
   deriveInvite,
 } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
-import { richTokens, typingSummary } from "/static/format.js";
+import { richTokens, typingSummary, replySnippet } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
@@ -62,9 +62,23 @@ const TYPING_EXPIRY_S = 15;
 // An exact per-message time is still available on hover (desktop).
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
 
+// Curved reply arrow (hover affordance, swipe icon, composer banner).
+const ICON_REPLY =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<polyline points="9 17 4 12 9 7"></polyline>' +
+  '<path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
+// Optically-centered close cross (the reply banner's cancel button).
+const ICON_X =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" ' +
+  'stroke-linecap="round" aria-hidden="true">' +
+  '<line x1="6" y1="6" x2="18" y2="18"></line>' +
+  '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
+
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
-let msgData = {}; // message id -> { mine, createdAt, data } (for editing)
+let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
 let editing = null; // message id being edited, or null
+let replyingTo = null; // { id, name, snippet } being replied to, or null
 const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
 
 // Typing presence (for the open thread only): sender name -> epoch ms at which
@@ -659,6 +673,7 @@ async function openThread(id) {
   msgEls = {};
   msgData = {};
   cancelEdit();
+  cancelReply();
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -686,6 +701,7 @@ async function appendMessage(threadId, m, scroll = true) {
   const t = threads.find((x) => x.id === threadId);
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them");
+  wrap.dataset.id = m.id; // lets a reply quote scroll back to this message
   wrap.dataset.t = data.ts || m.created_at * 1000; // drives the time separators
   wrap.dataset.sender = data.name || ""; // drives sender-name collapse
   if (!mine && t && t.kind === "group") {
@@ -694,6 +710,8 @@ async function appendMessage(threadId, m, scroll = true) {
     nm.textContent = data.name || "";
     wrap.appendChild(nm);
   }
+  // A reply shows a tappable quote of its parent above everything else.
+  if (data.replyTo) wrap.appendChild(buildReplyQuote(data.replyTo));
   // Image attachments render above the text bubble; a text-less photo has no bubble.
   for (const a of data.attachments || []) {
     if (!a.type || !a.type.startsWith("image/")) continue;
@@ -726,6 +744,11 @@ async function appendMessage(threadId, m, scroll = true) {
   }
   renderReactions(wrap, m.id, m.reactions || []);
   attachReactionGesture(wrap, m.id);
+  // Reply affordances: desktop hover icon, touch swipe-right. The reaction picker
+  // also offers Reply, via the replyMeta stored in msgData.
+  const replyMeta = { id: m.id, name: data.name, snippet: replySnippet(data) };
+  if (isCoarse) attachSwipeReply(wrap, replyMeta);
+  else wrap.appendChild(buildHoverReply(replyMeta));
   // Exact time, revealed on hover (desktop); the day/time context otherwise lives
   // in the separators.
   const timeEl = document.createElement("div");
@@ -733,7 +756,7 @@ async function appendMessage(threadId, m, scroll = true) {
   timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
   wrap.appendChild(timeEl);
   msgEls[m.id] = wrap;
-  msgData[m.id] = { mine, createdAt: m.created_at, data };
+  msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
   feed.appendChild(wrap);
   refreshSeparator(wrap); // centered time separator above, if the gap warrants
   refreshSenderName(wrap); // hide a repeated "them" name within a run
@@ -848,8 +871,19 @@ function openReactionPicker(msgId, anchor) {
     };
     pop.appendChild(b);
   }
-  // Edit, for your own messages still within the edit window (server enforces it).
   const d = msgData[msgId];
+  // Reply to any message.
+  if (d && d.replyMeta) {
+    const reply = document.createElement("button");
+    reply.className = "picker-action";
+    reply.textContent = "Reply";
+    reply.onclick = () => {
+      startReply(d.replyMeta);
+      pop.remove();
+    };
+    pop.appendChild(reply);
+  }
+  // Edit, for your own messages still within the edit window (server enforces it).
   if (d && d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
     const edit = document.createElement("button");
     edit.className = "picker-action";
@@ -898,6 +932,173 @@ function attachReactionGesture(wrap, msgId) {
   }
 }
 
+// ---- replies ------------------------------------------------------------
+// The reply link rides inside the encrypted payload (payload.replyTo =
+// {id, name, snippet}); the server never learns who replied to whom.
+
+// Scroll to the replied-to message and flash it, if it's still loaded.
+function scrollToMessage(id) {
+  const target = document.querySelector(`.msg[data-id="${id}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.remove("flash");
+  void target.offsetWidth; // restart the animation if it's still mid-flash
+  target.classList.add("flash");
+}
+
+// A tappable quote of the message being replied to, shown above the reply.
+function buildReplyQuote(rt) {
+  const q = document.createElement("button");
+  q.type = "button";
+  q.className = "reply-quote";
+  const who = document.createElement("div");
+  who.className = "reply-quote-name";
+  who.textContent = rt.name || "";
+  const txt = document.createElement("div");
+  txt.className = "reply-quote-text";
+  txt.textContent = rt.snippet || "";
+  q.appendChild(who);
+  q.appendChild(txt);
+  q.onclick = () => scrollToMessage(rt.id);
+  return q;
+}
+
+// Desktop-only: a reply icon revealed beside the bubble on hover, so reply is
+// discoverable without the press-and-hold. (Touch uses swipe-right instead.)
+function buildHoverReply(meta) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "reply-hover";
+  b.innerHTML = ICON_REPLY;
+  b.setAttribute("aria-label", "Reply");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    startReply(meta);
+  };
+  return b;
+}
+
+// Swipe a message to the right (touch) to reply — à la Messages/WhatsApp. The
+// message follows the finger; release past the threshold opens the reply.
+// touch-action: pan-y (CSS) keeps vertical scrolling native while we take the
+// horizontal drag; a small reply arrow fades in as you drag.
+function attachSwipeReply(el, meta) {
+  const TRIGGER = 56;
+  const MAX = 80;
+  let startX = 0,
+    startY = 0,
+    dx = 0,
+    mode = "", // "" undecided, "swipe", or "no" (vertical/other)
+    icon = null;
+
+  const cleanup = (animate) => {
+    if (icon) {
+      icon.remove();
+      icon = null;
+    }
+    if (animate) {
+      el.style.transition = "transform 0.18s ease";
+      el.style.transform = "translateX(0)";
+      const done = () => {
+        el.style.transition = "";
+        el.style.transform = "";
+        el.removeEventListener("transitionend", done);
+      };
+      el.addEventListener("transitionend", done);
+    } else {
+      el.style.transition = "";
+      el.style.transform = "";
+    }
+  };
+
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    startX = e.clientX;
+    startY = e.clientY;
+    dx = 0;
+    mode = "";
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") return;
+    const ax = e.clientX - startX;
+    const ay = e.clientY - startY;
+    if (mode === "") {
+      if (Math.abs(ax) < 10 && Math.abs(ay) < 10) return;
+      mode = ax > 0 && Math.abs(ax) > Math.abs(ay) * 1.3 ? "swipe" : "no";
+      if (mode === "swipe") {
+        icon = document.createElement("div");
+        icon.className = "swipe-reply-icon";
+        icon.innerHTML = ICON_REPLY;
+        el.appendChild(icon);
+      }
+    }
+    if (mode !== "swipe") return;
+    dx = Math.max(0, Math.min(ax, MAX));
+    el.style.transform = "translateX(" + dx + "px)";
+    if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
+  });
+  const onEnd = (e) => {
+    if (e.pointerType && e.pointerType !== "touch") return;
+    if (mode === "swipe") {
+      const trigger = dx >= TRIGGER;
+      cleanup(true);
+      if (trigger) startReply(meta);
+    }
+    mode = "";
+  };
+  el.addEventListener("pointerup", onEnd);
+  el.addEventListener("pointercancel", onEnd);
+}
+
+// Begin replying: stage the parent and show a cancelable banner above the
+// composer. Replying and editing are mutually exclusive.
+function startReply(meta) {
+  if (!meta) return;
+  cancelEdit();
+  replyingTo = meta;
+  const feed = document.getElementById("feed");
+  const atBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  const box = document.getElementById("composer-reply");
+  box.innerHTML = "";
+  const bar = document.createElement("div");
+  bar.className = "reply-bar";
+  const icon = document.createElement("span");
+  icon.className = "reply-bar-icon";
+  icon.innerHTML = ICON_REPLY;
+  const body = document.createElement("div");
+  body.className = "reply-bar-body";
+  const who = document.createElement("div");
+  who.className = "reply-bar-name";
+  who.textContent = "Replying to " + (meta.name || "");
+  const txt = document.createElement("div");
+  txt.className = "reply-bar-text";
+  txt.textContent = meta.snippet || "";
+  body.appendChild(who);
+  body.appendChild(txt);
+  const x = document.createElement("button");
+  x.type = "button";
+  x.className = "reply-bar-cancel";
+  x.innerHTML = ICON_X;
+  x.setAttribute("aria-label", "Cancel reply");
+  x.onclick = cancelReply;
+  bar.appendChild(icon);
+  bar.appendChild(body);
+  bar.appendChild(x);
+  box.appendChild(bar);
+  box.classList.remove("hidden");
+  if (atBottom && feed) feed.scrollTop = feed.scrollHeight;
+  document.getElementById("text").focus();
+}
+
+function cancelReply() {
+  replyingTo = null;
+  const box = document.getElementById("composer-reply");
+  if (box) {
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  }
+}
+
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
   if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -918,7 +1119,10 @@ function sendMessage(raw) {
   if (!text && !pending) return;
   const payload = { name: session.name, text, ts: Date.now() };
   if (pending) payload.attachments = [pending]; // {id, name, type, w, h}
+  // Carry the reply link inside the encrypted payload (the server stays blind).
+  if (replyingTo) payload.replyTo = replyingTo;
   clearPending();
+  cancelReply();
   encrypt(threadKeys[activeId], payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
   });
@@ -928,6 +1132,7 @@ function sendMessage(raw) {
 function startEdit(msgId) {
   const d = msgData[msgId];
   if (!d || !d.data) return;
+  cancelReply(); // editing and replying are mutually exclusive
   editing = msgId;
   const text = document.getElementById("text");
   text.value = d.data.text || "";
