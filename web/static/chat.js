@@ -463,7 +463,7 @@ function renderThreadList() {
   if (!threads.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
-    empty.textContent = "No chats yet. Tap ＋ to start one.";
+    empty.textContent = "No chats yet. Tap the compose button to start one.";
     list.appendChild(empty);
     return;
   }
@@ -616,13 +616,15 @@ function refreshSeparator(el) {
 // from one person is labelled once. Call after refreshSeparator (it reads whether
 // a .time-sep now sits directly above).
 function refreshSenderName(el) {
-  const name = el.querySelector(":scope > .name");
-  if (!name) return;
   const prevSib = el.previousElementSibling;
   const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
   const prev = prevMsgOf(el);
   const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
-  name.style.display = !afterSeparator && sameSender ? "none" : "";
+  // Continuation of a same-sender run (no separator between) → tighter top gap
+  // (.cont), so quick-succession messages aren't spaced like separate bursts.
+  el.classList.toggle("cont", sameSender && !afterSeparator);
+  const name = el.querySelector(":scope > .name");
+  if (name) name.style.display = !afterSeparator && sameSender ? "none" : "";
 }
 
 function showList() {
@@ -773,21 +775,25 @@ async function appendMessage(threadId, m, scroll = true) {
   if (isCoarse) {
     attachSwipeReply(wrap, replyMeta);
   } else {
-    content.appendChild(buildHoverReact(m.id));
-    content.appendChild(buildHoverReply(replyMeta));
+    // Desktop: a full-height strip beside the bubble with the action icons and the
+    // exact time, all revealed on hover (see .msg-actions). Full height so the
+    // pointer can travel from anywhere in the bubble straight to an icon.
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    actions.appendChild(buildHoverReact(m.id));
+    actions.appendChild(buildHoverReply(replyMeta));
     const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
     if (mine && data.text && remaining > 0) {
       const editBtn = buildHoverEdit(m.id);
-      content.appendChild(editBtn);
+      actions.appendChild(editBtn);
       setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
     }
+    const timeEl = document.createElement("span");
+    timeEl.className = "msg-time";
+    timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
+    actions.appendChild(timeEl);
+    content.appendChild(actions);
   }
-  // Exact time, revealed on hover (desktop); the day/time context otherwise lives
-  // in the separators.
-  const timeEl = document.createElement("div");
-  timeEl.className = "msg-time";
-  timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
-  content.appendChild(timeEl);
   wrap.appendChild(content);
   // Reactions: track which are mine (server's per-message flag), render the chips
   // below the bubble (outside .content), and wire the press-hold / double-tap picker.

@@ -223,9 +223,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg {
   display: flex;
   flex-direction: column;
+  align-self: flex-start; /* shrink to the bubble width (me overrides to flex-end) */
   max-width: 78%;
   margin-top: 10px;
-  position: relative; /* anchors the swipe-to-reply icon */
+  position: relative; /* anchors hover affordances + the swipe-to-reply icon */
   touch-action: pan-y; /* vertical scroll stays native; we handle horizontal swipes */
 }
 /* continuation of a same-sender, same-minute run — tighter gap (see refreshGrouping) */
@@ -282,35 +283,24 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* persistent "Edited" label under an edited bubble */
 .edited-tag { font-size: 11px; color: var(--muted); margin: 1px 6px 0; }
 
-/* exact per-message time, revealed on hover (desktop) just beyond the hover
-   reply/edit icons so they don't overlap */
-.msg-time {
+/* Hover affordances live in a full-height strip beside the bubble: the hover zone
+   spans the whole message height, so you can move straight from anywhere in the
+   bubble to an icon (no need to find the vertical centre), and the action icons +
+   the exact time sit in a row so they never overlap. Revealed on hover (desktop). */
+.msg-actions {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s;
 }
-.msg.them .msg-time { left: 100%; margin-left: 34px; }
-.msg.me .msg-time { right: 100%; margin-right: 62px; }
-@media (hover: hover) {
-  .msg:hover .msg-time { opacity: 1; }
-}
-
-/* desktop hover react/reply/edit icons — absolutely positioned just outside the
-   bubble so they reveal on hover without shifting any content. They abut the
-   bubble (no gap) so the pointer can travel from bubble to icon without losing
-   the hover. */
-.react-hover,
-.reply-hover,
-.edit-hover {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+.msg.them .msg-actions { left: 100%; padding-left: 4px; } /* just right of the bubble */
+.msg.me .msg-actions { right: 100%; padding-right: 4px; flex-direction: row-reverse; } /* just left */
+.msg-actions button {
   background: transparent;
   color: var(--muted);
   padding: 4px 6px;
@@ -318,27 +308,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   display: inline-flex;
   align-items: center;
   line-height: 1;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
 }
-/* them: icons to the right of the bubble; me: to the left. React sits beside the
-   reply icon; edit (your own in-window messages only) sits just beyond them. */
-.reply-hover { right: -30px; }
-.react-hover { right: -58px; }
-.msg.me .reply-hover { right: auto; left: -30px; }
-.msg.me .react-hover { right: auto; left: -58px; }
-.msg.me .edit-hover { right: auto; left: -86px; }
-.react-hover svg,
-.reply-hover svg,
-.edit-hover svg { width: 18px; height: 18px; }
-.react-hover:hover,
-.reply-hover:hover,
-.edit-hover:hover { background: var(--bubble-them); color: var(--accent); }
+.msg-actions button:hover { background: var(--bubble-them); color: var(--accent); }
+.msg-actions button svg { width: 18px; height: 18px; }
+.msg-actions .msg-time {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  margin: 0 4px;
+}
 @media (hover: hover) {
-  .msg:hover .react-hover,
-  .msg:hover .reply-hover,
-  .msg:hover .edit-hover { opacity: 1; pointer-events: auto; }
+  .msg:hover .msg-actions { opacity: 1; pointer-events: auto; }
 }
 
 /* message content (text bubble + any attachments) */
