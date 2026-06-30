@@ -450,6 +450,16 @@ func (db *DB) deviceTokenValid(token string) bool {
 	return db.sql.QueryRow("SELECT 1 FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&x) == nil
 }
 
+// deviceTokenUser returns the user a device token belongs to (for self-service
+// "add a device"). ok=false for unknown or legacy (non-device) tokens.
+func (db *DB) deviceTokenUser(token string) (string, bool) {
+	var uid string
+	if db.sql.QueryRow("SELECT user_id FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&uid) != nil {
+		return "", false
+	}
+	return uid, true
+}
+
 // ---- messages -----------------------------------------------------------
 
 type Message struct {

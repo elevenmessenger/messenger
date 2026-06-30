@@ -124,6 +124,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
+	// A member can mint a fresh invite for their own account (add a device).
+	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
@@ -456,6 +458,46 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// createDeviceInvite lets a member mint a fresh invite for their OWN account (to
+// add another device), authenticated by their existing token. The browser wraps
+// the key it already holds; the server stays blind. Ties to the device token's
+// user, or creates one for a legacy member.
+func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		Label   string `json:"label"`
+		ID      string `json:"id"`
+		Wrapped string `json:"wrapped"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "missing id/wrapped")
+		return
+	}
+	userID, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		// Legacy member (joined via an old #k= link) — give them a user now.
+		id, err := s.db.createUser(strings.TrimSpace(body.Label))
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		userID = id
+	}
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, 0); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ---- admin API ----------------------------------------------------------
