@@ -70,6 +70,28 @@ await test("newlines and text are preserved around links", () => {
   assert.equal(roundtrip(input), input);
 });
 
+await test("bare domain (no scheme) becomes a link", () => {
+  const link = tokenizeText("see rte.ie for news").find((t) => t.href);
+  assert.equal(link.text, "rte.ie");
+  assert.equal(link.href, "https://rte.ie");
+});
+
+await test("bare multi-part domain links, and a bare domain with a path", () => {
+  assert.equal(tokenizeText("on guardian.co.uk today").find((t) => t.href).href, "https://guardian.co.uk");
+  assert.equal(tokenizeText("rte.ie/news here").find((t) => t.href).href, "https://rte.ie/news");
+});
+
+await test("file names / abbreviations / versions are NOT linkified", () => {
+  for (const s of ["node.js", "index.html", "main.go", "see e.g. this", "v1.2.3"]) {
+    assert.ok(!tokenizeText(s).some((t) => t.href), s);
+    assert.equal(roundtrip(s), s);
+  }
+});
+
+await test("an email's domain is not linkified", () => {
+  assert.ok(!tokenizeText("ping paul@rte.ie now").some((t) => t.href));
+});
+
 await test("formatBytes is human readable", () => {
   assert.equal(formatBytes(500), "500 B");
   assert.equal(formatBytes(1536), "1.5 KB");
