@@ -75,6 +75,12 @@ const ICON_X =
   'stroke-linecap="round" aria-hidden="true">' +
   '<line x1="6" y1="6" x2="18" y2="18"></line>' +
   '<line x1="18" y1="6" x2="6" y2="18"></line></svg>';
+// Pencil, for the desktop hover edit affordance on your own messages.
+const ICON_EDIT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 20h9"></path>' +
+  '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
 
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
 let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
@@ -707,8 +713,14 @@ async function appendMessage(threadId, m, scroll = true) {
     nm.textContent = data.name || "";
     wrap.appendChild(nm);
   }
+  // The bubble + its quote/image/preview + hover icons + exact time live in
+  // .content, which is the positioning context for the hover affordances.
+  // Reactions sit OUTSIDE it (below), so the reply/edit icons and the hover time
+  // center on the bubble, not on the bubble-plus-reactions.
+  const content = document.createElement("div");
+  content.className = "content";
   // A reply shows a tappable quote of its parent above everything else.
-  if (data.replyTo) wrap.appendChild(buildReplyQuote(data.replyTo));
+  if (data.replyTo) content.appendChild(buildReplyQuote(data.replyTo));
   // Image attachments render above the text bubble; a text-less photo has no bubble.
   for (const a of data.attachments || []) {
     if (!a.type || !a.type.startsWith("image/")) continue;
@@ -723,35 +735,46 @@ async function appendMessage(threadId, m, scroll = true) {
         if (scroll) feed.scrollTop = feed.scrollHeight;
       }
     });
-    wrap.appendChild(img);
+    content.appendChild(img);
   }
   if (data.text) {
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     renderText(bubble, data.text);
     if (m.edited_at) markEdited(bubble);
-    wrap.appendChild(bubble);
+    content.appendChild(bubble);
     const link = (richTokens(data.text).find((t) => t.href) || {}).href;
-    if (link) addLinkPreview(wrap, link);
+    if (link) addLinkPreview(content, link);
   }
-  // Reactions: track which are mine (from the server's per-message flag), render
-  // the chips, and wire the picker gesture.
-  for (const r of m.reactions || []) {
-    if (r.mine) myReactions.add(`${m.id}|${r.emoji}`);
-  }
-  renderReactions(wrap, m.id, m.reactions || []);
-  attachReactionGesture(wrap, m.id);
-  // Reply affordances: desktop hover icon, touch swipe-right. The reaction picker
-  // also offers Reply, via the replyMeta stored in msgData.
+  // Reply/edit affordances: desktop hover icons (reply on any message; edit on
+  // your own in-window ones), touch swipe-right to reply. The press-hold /
+  // double-tap picker also offers both, via the replyMeta stored in msgData.
   const replyMeta = { id: m.id, name: data.name, snippet: replySnippet(data) };
-  if (isCoarse) attachSwipeReply(wrap, replyMeta);
-  else wrap.appendChild(buildHoverReply(replyMeta));
+  if (isCoarse) {
+    attachSwipeReply(wrap, replyMeta);
+  } else {
+    content.appendChild(buildHoverReply(replyMeta));
+    const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
+    if (mine && data.text && remaining > 0) {
+      const editBtn = buildHoverEdit(m.id);
+      content.appendChild(editBtn);
+      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
+    }
+  }
   // Exact time, revealed on hover (desktop); the day/time context otherwise lives
   // in the separators.
   const timeEl = document.createElement("div");
   timeEl.className = "msg-time";
   timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
-  wrap.appendChild(timeEl);
+  content.appendChild(timeEl);
+  wrap.appendChild(content);
+  // Reactions: track which are mine (server's per-message flag), render the chips
+  // below the bubble (outside .content), and wire the press-hold / double-tap picker.
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.id}|${r.emoji}`);
+  }
+  renderReactions(wrap, m.id, m.reactions || []);
+  attachReactionGesture(wrap, m.id);
   msgEls[m.id] = wrap;
   msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
   if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
@@ -972,6 +995,21 @@ function buildHoverReply(meta) {
   b.onclick = (e) => {
     e.stopPropagation();
     startReply(meta);
+  };
+  return b;
+}
+
+// Desktop-only edit icon, mirroring buildHoverReply — only for your own in-window
+// messages, so editing is discoverable without the press-and-hold picker.
+function buildHoverEdit(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "edit-hover";
+  b.innerHTML = ICON_EDIT;
+  b.setAttribute("aria-label", "Edit");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    startEdit(id);
   };
   return b;
 }
