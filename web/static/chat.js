@@ -626,6 +626,17 @@ async function start(session) {
   app.innerHTML = "";
   app.appendChild(tpl("chat-tpl"));
 
+  // The native shell (iOS/macOS) embeds only the message feed: it draws the title
+  // bar and composer itself, so hide the web header + composer and go full-width
+  // (rules live in style.css), and expose send hooks its native composer drives.
+  // The app sets window.__lchatEmbed before load; `?embed=1` is an equivalent
+  // trigger for testing the embedded layout in a plain browser. Normal browsers
+  // hit neither, so this is a no-op on the web.
+  const embedded =
+    window.__lchatEmbed === true ||
+    new URLSearchParams(location.search).get("embed") === "1";
+  if (embedded) document.body.classList.add("native-embed");
+
   const key = await importKey(session.key);
   const feed = document.getElementById("feed");
   const isCoarse =
@@ -1709,11 +1720,27 @@ async function start(session) {
     input.style.height = Math.min(input.scrollHeight + 2, 140) + "px";
   };
 
+  // In native embed mode, tell the shell whether an attachment is staged so its
+  // (native) send button can enable for an image-only message. No-op in a plain
+  // browser, where window.webkit is undefined.
+  function notifyNativeStaged(staged) {
+    if (!embedded) return;
+    try { window.webkit?.messageHandlers?.lchat?.postMessage({ staged }); } catch (e) {}
+  }
+
+  // Surface an attachment problem to the native shell so it can alert the user
+  // (rather than the upload silently failing). No-op in a plain browser.
+  function notifyNativeError(message) {
+    if (!embedded) return;
+    try { window.webkit?.messageHandlers?.lchat?.postMessage({ error: String(message || "") }); } catch (e) {}
+  }
+
   function clearPreview() {
     pendingAttachment = null;
     previewBox.classList.add("hidden");
     previewBox.innerHTML = "";
     syncSendBtn();
+    notifyNativeStaged(false);
     feed.scrollTop = feed.scrollHeight;
   }
 
@@ -1829,11 +1856,13 @@ async function start(session) {
     if (!meta) {
       clearPreview();
       showBanner("Couldn't upload that file. Try again.", true);
+      notifyNativeError("Couldn't upload that file. Try again.");
       return;
     }
     pendingAttachment = meta;
     showPreview(file, false, meta);
     syncSendBtn();
+    notifyNativeStaged(true);
     input.focus();
   }
 
@@ -1963,6 +1992,47 @@ async function start(session) {
     const blob = await encrypt(key, payload);
     ws.send(JSON.stringify({ type: "msg", blob }));
   };
+  // The native composer drives the same send() path, so all crypto + WebSocket
+  // logic stays here (one implementation). It routes through the hidden textarea
+  // so a staged reply (replyingTo, set by tapping a bubble) still rides along.
+  if (embedded) {
+    window.lchatNative = {
+      // Returns whether the message was accepted for sending, so the native
+      // composer only clears its field on success — if the socket isn't open yet
+      // (e.g. sending the instant the chat opens), the text is kept for retry.
+      // An empty message with a staged attachment is valid (image-only send).
+      sendText(t) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        const text = typeof t === "string" ? t : "";
+        if (!text.trim() && !pendingAttachment) return false;
+        input.value = text;
+        send();
+        return true;
+      },
+      // The native + button hands {b64, name, type} here (a single object so the
+      // native side can pass it via evaluateJavaScript); we reuse the web
+      // upload+encrypt+preview path (stageFile) so the attachment shows above the
+      // native composer and rides along with the next send — exactly like a
+      // drag-drop. Fire-and-forget: stageFile posts {staged:true} on success and
+      // {error} on failure via the native message handler. Staging uses HTTP
+      // upload, so it doesn't need the WebSocket open.
+      async stageAttachment(arg) {
+        try {
+          const b64 = (arg && arg.b64) || "";
+          const name = (arg && arg.name) || "file";
+          const type = (arg && arg.type) || "application/octet-stream";
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const file = new File([bytes], name, { type });
+          await stageFile(file);
+        } catch (e) {
+          console.log("[lchat] stageAttachment failed", e);
+          notifyNativeError("Couldn't attach that file.");
+        }
+      },
+    };
+  }
   input.addEventListener("input", () => {
     autosize();
     syncSendBtn();
