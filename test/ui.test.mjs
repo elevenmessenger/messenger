@@ -1,6 +1,6 @@
 // Tests for composer key handling.  node test/ui.test.mjs
 import assert from "node:assert/strict";
-import { shouldSend } from "../web/static/ui.js";
+import { shouldSend, fileExt, fileAllowed, fileMime, fileIcon } from "../web/static/ui.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -32,6 +32,38 @@ await test("mobile: Shift+Enter is a newline (does not send)", () => {
 await test("other keys never send", () => {
   assert.equal(shouldSend({ key: "a", shiftKey: false }, false), false);
   assert.equal(shouldSend({ key: "Tab", shiftKey: false }, false), false);
+});
+
+await test("fileExt: lowercased extension without the dot", () => {
+  assert.equal(fileExt("CLAUDE.local.md"), "md");
+  assert.equal(fileExt("Report.PDF"), "pdf");
+  assert.equal(fileExt("archive.tar.gz"), "gz");
+  assert.equal(fileExt("noext"), "");
+  assert.equal(fileExt(""), "");
+  assert.equal(fileExt(undefined), "");
+});
+
+await test("fileAllowed: docs yes, executables/scripts no", () => {
+  for (const ok of ["a.pdf", "notes.txt", "CLAUDE.local.md", "data.csv", "x.json", "deck.pptx", "sheet.xlsx", "memo.docx"]) {
+    assert.equal(fileAllowed(ok), true, ok);
+  }
+  for (const bad of ["evil.exe", "run.sh", "app.js", "lib.so", "photo.png", "noext", ""]) {
+    assert.equal(fileAllowed(bad), false, bad);
+  }
+});
+
+await test("fileMime: browser type wins, else mapped from extension", () => {
+  assert.equal(fileMime("x.bin", "image/png"), "image/png"); // browser-provided type wins
+  assert.equal(fileMime("CLAUDE.local.md", ""), "text/markdown"); // .md often has empty type
+  assert.equal(fileMime("data.csv", undefined), "text/csv");
+  assert.equal(fileMime("mystery.xyz", ""), "application/octet-stream"); // unknown ext
+});
+
+await test("fileIcon: mapped emoji, 📎 fallback", () => {
+  assert.equal(fileIcon("a.pdf"), "📕");
+  assert.equal(fileIcon("b.csv"), "📊");
+  assert.equal(fileIcon("c.docx"), "📘");
+  assert.equal(fileIcon("d.unknown"), "📎");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

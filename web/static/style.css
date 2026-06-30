@@ -421,6 +421,10 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   word-break: break-word;
 }
 .msg.me .file-chip { background: var(--bubble-me); color: #fff; }
+.file-chip .file-icon { font-size: 22px; line-height: 1; flex: none; }
+.file-chip .file-meta { display: flex; flex-direction: column; min-width: 0; }
+.file-chip .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip .file-sub { font-size: 12px; opacity: 0.7; }
 
 /* link (OpenGraph) preview card */
 .link-preview {
@@ -449,13 +453,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* composer attachment preview */
-.composer-preview { padding: 10px 16px 0; position: relative; display: inline-block; }
+.composer-preview { padding: 10px 16px 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .composer-preview.hidden { display: none; }
-.composer-preview img { max-height: 80px; border-radius: 10px; display: block; }
-.preview-x {
-  position: absolute; top: 4px; left: 22px; width: 22px; height: 22px; padding: 0;
-  border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 16px; line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center;
+.preview-spinner {
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite; flex: none;
 }
 .preview-chip {
   position: relative;
