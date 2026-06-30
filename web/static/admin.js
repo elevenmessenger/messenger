@@ -294,6 +294,21 @@ function showInviteModal(link, title) {
   }
   card.appendChild(wrap);
 
+  // Show the full link too, so it can be selected and copied by hand if the
+  // clipboard button is blocked. Tap to select all. It IS the secret — same
+  // caveat as the QR: anyone with it can read the whole chat.
+  const linkBox = document.createElement("div");
+  linkBox.className = "key-box mono";
+  linkBox.textContent = link;
+  linkBox.onclick = () => {
+    const range = document.createRange();
+    range.selectNodeContents(linkBox);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  card.appendChild(linkBox);
+
   const close = () => {
     backdrop.remove();
     document.removeEventListener("keydown", onKey);
@@ -307,7 +322,16 @@ function showInviteModal(link, title) {
   const copyBtn = document.createElement("button");
   copyBtn.className = "secondary";
   copyBtn.textContent = "Copy link";
-  copyBtn.onclick = () => copy(link, "Invite link copied");
+  // In-modal feedback: a toast would render behind this full-screen overlay.
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      copyBtn.textContent = "Link copied ✓";
+    } catch {
+      copyBtn.textContent = "Select the link above to copy";
+    }
+    setTimeout(() => (copyBtn.textContent = "Copy link"), 2000);
+  };
   const doneBtn = document.createElement("button");
   doneBtn.textContent = "Done";
   doneBtn.onclick = close;
