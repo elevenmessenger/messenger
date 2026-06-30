@@ -35,6 +35,11 @@ let instanceKey = null; // shared key for all-members content (profile photos)
 let instanceKeyB64 = null;
 const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 
+// The fixed reaction set (mirrors allowedReactions in hub.go).
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
+let msgEls = {}; // message id -> its .msg element (for live reaction updates)
+const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
+
 const app = document.getElementById("app");
 const session = loadSession();
 
@@ -426,11 +431,20 @@ async function openThread(id) {
   const n = t ? (t.members || []).length : 0;
   sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
   document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
+  // Header avatar: group photo, or the DM/self person's profile photo.
+  let headLoader;
+  if (isGroup) headLoader = () => threadAvatarFor(id);
+  else {
+    const u = t && t.kind === "self" ? myUserId : (t && (t.members || []).find((x) => x !== myUserId));
+    headLoader = () => avatarFor(u);
+  }
+  paintAvatar(document.getElementById("thread-avatar"), threadName[id] || "?", headLoader);
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
   const feed = document.getElementById("feed");
   feed.innerHTML = "";
+  msgEls = {};
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -486,8 +500,101 @@ async function appendMessage(threadId, m, scroll = true) {
     renderText(bubble, data.text);
     wrap.appendChild(bubble);
   }
+  // Reactions: track which are mine (from the server's per-message flag), render
+  // the chips, and wire the picker gesture.
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.id}|${r.emoji}`);
+  }
+  renderReactions(wrap, m.id, m.reactions || []);
+  attachReactionGesture(wrap, m.id);
+  msgEls[m.id] = wrap;
   feed.appendChild(wrap);
   if (scroll) feed.scrollTop = feed.scrollHeight;
+}
+
+// Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
+// highlighted; tapping a chip toggles that reaction.
+function renderReactions(wrap, msgId, reactions) {
+  const old = wrap.querySelector(".reactions");
+  if (old) old.remove();
+  if (!reactions || !reactions.length) return;
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const r of reactions) {
+    if (!r.count) continue;
+    const chip = document.createElement("button");
+    chip.className = "reaction-chip" + (myReactions.has(`${msgId}|${r.emoji}`) ? " mine" : "");
+    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      toggleReaction(msgId, r.emoji);
+    };
+    row.appendChild(chip);
+  }
+  wrap.appendChild(row);
+}
+
+function toggleReaction(msgId, emoji) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const key = `${msgId}|${emoji}`;
+  const mine = myReactions.has(key);
+  if (mine) myReactions.delete(key);
+  else myReactions.add(key);
+  ws.send(JSON.stringify({ type: mine ? "unreact" : "react", thread_id: activeId, message_id: msgId, emoji }));
+}
+
+// Open the emoji picker over a message; press-and-hold (desktop) or double-tap
+// (touch) trigger it. Tapping an emoji toggles that reaction.
+function openReactionPicker(msgId, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(msgId, emoji);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
+// Touch = double-tap; desktop = press-and-hold (≈450ms). Long-press on touch is
+// left free so text selection still works (see CLAUDE.md).
+function attachReactionGesture(wrap, msgId) {
+  if (isCoarse) {
+    let last = 0;
+    wrap.addEventListener("touchend", () => {
+      const now = Date.now();
+      if (now - last < 300) openReactionPicker(msgId, wrap);
+      last = now;
+    });
+  } else {
+    let timer = null;
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = null;
+    };
+    wrap.addEventListener("mousedown", () => {
+      timer = setTimeout(() => openReactionPicker(msgId, wrap), 450);
+    });
+    wrap.addEventListener("mouseup", cancel);
+    wrap.addEventListener("mouseleave", cancel);
+    wrap.addEventListener("mousemove", cancel);
+  }
 }
 
 function sendMessage(raw) {
@@ -611,7 +718,13 @@ function connectWS() {
     } catch {
       return;
     }
-    if (msg.type !== "msg") return; // edits/reactions deferred
+    if (msg.type === "reaction") {
+      if (msg.thread_id === activeId && msgEls[msg.message_id]) {
+        renderReactions(msgEls[msg.message_id], msg.message_id, msg.reactions || []);
+      }
+      return;
+    }
+    if (msg.type !== "msg") return; // edits later
     const tid = msg.thread_id;
     if (!threadKeys[tid]) {
       // A thread we don't know yet (someone just added us / started a DM).

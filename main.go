@@ -235,7 +235,7 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	for i, m := range msgs {
 		ids[i] = m.ID
 	}
-	if reMap, err := s.db.reactionsForMessages(ids, token); err == nil {
+	if reMap, err := s.db.reactionsForMessages(ids, userID); err == nil {
 		for i := range msgs {
 			if rs := reMap[msgs[i].ID]; len(rs) > 0 {
 				msgs[i].Reactions = rs

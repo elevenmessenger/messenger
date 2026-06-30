@@ -242,9 +242,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if in.Type == "react" {
-				err = s.db.addReaction(in.MessageID, token, in.Emoji)
+				err = s.db.addReaction(in.MessageID, userID, in.Emoji)
 			} else {
-				err = s.db.removeReaction(in.MessageID, token, in.Emoji)
+				err = s.db.removeReaction(in.MessageID, userID, in.Emoji)
 			}
 			if err != nil {
 				log.Println("reaction:", err)

@@ -959,18 +959,21 @@ type ReactionView struct {
 	Mine  bool   `json:"mine"`
 }
 
-func (db *DB) addReaction(messageID int64, token, emoji string) error {
+// Reactions are keyed by `actor` — a stable per-user id, so all a person's
+// devices share one reaction (and can't double-count). Stored in the legacy
+// `token` column.
+func (db *DB) addReaction(messageID int64, actor, emoji string) error {
 	_, err := db.sql.Exec(
 		"INSERT OR IGNORE INTO reactions(message_id, token, emoji, created_at) VALUES(?, ?, ?, ?)",
-		messageID, token, emoji, time.Now().Unix(),
+		messageID, actor, emoji, time.Now().Unix(),
 	)
 	return err
 }
 
-func (db *DB) removeReaction(messageID int64, token, emoji string) error {
+func (db *DB) removeReaction(messageID int64, actor, emoji string) error {
 	_, err := db.sql.Exec(
 		"DELETE FROM reactions WHERE message_id = ? AND token = ? AND emoji = ?",
-		messageID, token, emoji,
+		messageID, actor, emoji,
 	)
 	return err
 }
@@ -998,14 +1001,14 @@ func (db *DB) reactionCounts(messageID int64) ([]ReactionCount, error) {
 
 // reactionsForMessages returns per-message reaction views for the given message
 // ids, flagging which emojis the supplied token reacted with (for the toggle UI).
-func (db *DB) reactionsForMessages(ids []int64, token string) (map[int64][]ReactionView, error) {
+func (db *DB) reactionsForMessages(ids []int64, actor string) (map[int64][]ReactionView, error) {
 	out := map[int64][]ReactionView{}
 	if len(ids) == 0 {
 		return out, nil
 	}
 	ph := make([]string, len(ids))
 	args := make([]any, 0, len(ids)+1)
-	args = append(args, token) // first ? in the CASE expression
+	args = append(args, actor) // first ? in the CASE expression (mine = this user)
 	for i, id := range ids {
 		ph[i] = "?"
 		args = append(args, id)

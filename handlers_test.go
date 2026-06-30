@@ -105,12 +105,13 @@ func TestInviteAndMessagesFlow(t *testing.T) {
 
 func TestMessagesIncludeReactions(t *testing.T) {
 	ts, srv := newTestServer(t)
-	tok, _, tid := joinedMember(t, srv, "x")
+	tok, uid, tid := joinedMember(t, srv, "x")
 
 	// Seed a message + reactions directly (they normally arrive over the WS).
+	// Reactions are keyed by user id; uid's ❤️ should come back as "mine".
 	m, _ := srv.db.insertMessage(tid, "ciphertext-blob", "author-x")
 	srv.db.addReaction(m.ID, "someoneElse", "👍")
-	srv.db.addReaction(m.ID, tok, "❤️")
+	srv.db.addReaction(m.ID, uid, "❤️")
 
 	resp, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid)
 	if resp.StatusCode != http.StatusOK {
