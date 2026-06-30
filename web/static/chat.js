@@ -81,6 +81,14 @@ const ICON_EDIT =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 20h9"></path>' +
   '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+// Smiley, for the desktop hover "react" affordance (opens the emoji picker).
+const ICON_REACT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="9"></circle>' +
+  '<path d="M8 14s1.5 2 4 2 4-2 4-2"></path>' +
+  '<line x1="9" y1="9" x2="9.01" y2="9"></line>' +
+  '<line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
 
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
 let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
@@ -753,6 +761,7 @@ async function appendMessage(threadId, m, scroll = true) {
   if (isCoarse) {
     attachSwipeReply(wrap, replyMeta);
   } else {
+    content.appendChild(buildHoverReact(m.id));
     content.appendChild(buildHoverReply(replyMeta));
     const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
     if (mine && data.text && remaining > 0) {
@@ -1010,6 +1019,21 @@ function buildHoverEdit(id) {
   b.onclick = (e) => {
     e.stopPropagation();
     startEdit(id);
+  };
+  return b;
+}
+
+// Desktop-only react icon beside the reply icon; opens the emoji picker anchored
+// to itself.
+function buildHoverReact(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "react-hover";
+  b.innerHTML = ICON_REACT;
+  b.setAttribute("aria-label", "React");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    openReactionPicker(id, b);
   };
   return b;
 }

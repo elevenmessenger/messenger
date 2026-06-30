@@ -296,9 +296,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .msg:hover .msg-time { opacity: 1; }
 }
 
-/* desktop hover reply/edit icons — absolutely positioned just outside the bubble
-   so they reveal on hover without shifting any content. They abut the bubble (no
-   gap) so the pointer can travel from bubble to icon without losing the hover. */
+/* desktop hover react/reply/edit icons — absolutely positioned just outside the
+   bubble so they reveal on hover without shifting any content. They abut the
+   bubble (no gap) so the pointer can travel from bubble to icon without losing
+   the hover. */
+.react-hover,
 .reply-hover,
 .edit-hover {
   position: absolute;
@@ -315,16 +317,21 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   pointer-events: none;
   transition: opacity 0.12s;
 }
-/* them: icon to the right of the bubble; me: to the left. Edit only appears on
-   your own messages, sitting just beyond the reply icon. */
+/* them: icons to the right of the bubble; me: to the left. React sits beside the
+   reply icon; edit (your own in-window messages only) sits just beyond them. */
 .reply-hover { right: -30px; }
+.react-hover { right: -58px; }
 .msg.me .reply-hover { right: auto; left: -30px; }
-.msg.me .edit-hover { right: auto; left: -58px; }
+.msg.me .react-hover { right: auto; left: -58px; }
+.msg.me .edit-hover { right: auto; left: -86px; }
+.react-hover svg,
 .reply-hover svg,
 .edit-hover svg { width: 18px; height: 18px; }
+.react-hover:hover,
 .reply-hover:hover,
 .edit-hover:hover { background: var(--bubble-them); color: var(--accent); }
 @media (hover: hover) {
+  .msg:hover .react-hover,
   .msg:hover .reply-hover,
   .msg:hover .edit-hover { opacity: 1; pointer-events: auto; }
 }
