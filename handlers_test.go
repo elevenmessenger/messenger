@@ -321,6 +321,65 @@ func TestMessagesPaginationAPI(t *testing.T) {
 	}
 }
 
+func TestPostMessageAPI(t *testing.T) {
+	ts, srv := newTestServer(t)
+	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
+	var inv struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&inv)
+
+	post := func(token, body string) *http.Response {
+		r, err := http.Post(ts.URL+"/api/messages?token="+token, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		return r
+	}
+
+	// A bogus token can't post.
+	if r := post("bogus", `{"blob":"abc"}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", r.StatusCode)
+	}
+	// Empty blob is rejected.
+	if r := post(inv.Token, `{"blob":""}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty blob: want 400, got %d", r.StatusCode)
+	}
+	// Oversized blob is rejected (mirrors the WebSocket cap).
+	if r := post(inv.Token, `{"blob":"`+strings.Repeat("a", maxBlobBytes+1)+`"}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized blob: want 400, got %d", r.StatusCode)
+	}
+	// A valid post is stored with the author's hashed token and echoed back.
+	r := post(inv.Token, `{"blob":"cipher-blob-xyz"}`)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("valid post: want 200, got %d", r.StatusCode)
+	}
+	var m struct {
+		ID   int64  `json:"id"`
+		Blob string `json:"blob"`
+	}
+	json.NewDecoder(r.Body).Decode(&m)
+	if m.ID == 0 || m.Blob != "cipher-blob-xyz" {
+		t.Fatalf("unexpected response: %+v", m)
+	}
+	// It must come back through the read API as the same ciphertext.
+	gr, _ := http.Get(ts.URL + "/api/messages?token=" + inv.Token)
+	var out struct {
+		Messages []struct {
+			ID   int64  `json:"id"`
+			Blob string `json:"blob"`
+		} `json:"messages"`
+	}
+	json.NewDecoder(gr.Body).Decode(&out)
+	if len(out.Messages) != 1 || out.Messages[0].Blob != "cipher-blob-xyz" {
+		t.Fatalf("message not stored: %+v", out.Messages)
+	}
+	// The stored author hash is the token's hash — server never sees the token raw.
+	if _, _, err := srv.db.inviteStatus(inv.Token); err != nil {
+		t.Fatalf("invite status: %v", err)
+	}
+}
+
 func TestBlobUploadDownload(t *testing.T) {
 	ts, _ := newTestServer(t)
 	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)

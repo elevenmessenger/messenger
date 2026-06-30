@@ -174,6 +174,36 @@ https://group.luan.chat/admin#token=<ADMIN_TOKEN>
 2. **A guest** opens their link, picks a screen name, and joins.
 3. Everyone shares **one feed**, like an iMessage group chat.
 
+## Posting from a script (bots, cron, CI)
+
+You can post into a chat from outside the browser **without weakening the
+encryption**. The trick: the encryption stays on *your* side, never the server's.
+A secret link already carries both halves needed — the invite token (the path)
+and the group key (the `#fragment`) — so a small helper can encrypt locally and
+hand the server only ciphertext, exactly like the browser does.
+
+```sh
+# text as an argument
+tools/lchat-post.mjs --link "https://group.luan.chat/join/TOKEN#k=KEY" "deploy finished ✅"
+
+# or pipe it in, with a custom screen name
+echo "build #42 passed" | tools/lchat-post.mjs --link "$LCHAT_LINK" --name CI
+```
+
+Config can come from flags or `LCHAT_*` env vars (`LCHAT_LINK`, or the split
+`LCHAT_HOST` / `LCHAT_TOKEN` / `LCHAT_KEY`; `LCHAT_NAME` for the screen name;
+`--type` / `LCHAT_TYPE` for the payload kind, default `chat` — a client only
+renders kinds it accepts, see `web/static/message.js`).
+The helper reuses `web/static/crypto.js`, so its blobs are byte-for-byte what the
+browser produces and render as ordinary chat messages.
+
+Under the hood it `POST`s to `/api/messages?token=…` with `{"blob":"<ciphertext>"}`.
+The server stores, broadcasts, and pushes it just like a WebSocket `msg` frame —
+**it never sees the plaintext or the key.** Writing the encrypt step in another
+language is ~15 lines (AES-256-GCM, random 12-byte IV, `base64url(iv||ct)`); keep
+the key on the calling host, never on the server, and the "compromise the server,
+get nothing" guarantee holds.
+
 ## Tests
 
 ```sh
@@ -195,6 +225,7 @@ db.go              SQLite: config, invites, messages (ciphertext only)
 hub.go             WebSocket fan-out hub + message ingest
 web/pages/*.html   chat / join / admin pages
 web/static/*       crypto.js (Web Crypto), chat.js, join.js, admin.js, style.css
+tools/lchat-post.mjs  CLI to post an encrypted message from a script (see above)
 ```
 
 ## Not in this first slice (candidates for next)
