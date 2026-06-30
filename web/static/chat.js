@@ -505,6 +505,8 @@ async function appendMessage(threadId, m, scroll = true) {
     renderText(bubble, data.text);
     if (m.edited_at) markEdited(bubble);
     wrap.appendChild(bubble);
+    const link = (richTokens(data.text).find((t) => t.href) || {}).href;
+    if (link) addLinkPreview(wrap, link);
   }
   // Reactions: track which are mine (from the server's per-message flag), render
   // the chips, and wire the picker gesture.
@@ -517,6 +519,58 @@ async function appendMessage(threadId, m, scroll = true) {
   msgData[m.id] = { mine, createdAt: m.created_at, data };
   feed.appendChild(wrap);
   if (scroll) feed.scrollTop = feed.scrollHeight;
+}
+
+// Fetch an OpenGraph preview for a URL and append a card below the bubble. The
+// server briefly sees the URL to build the card (the one documented exception);
+// the card image loads from its origin (no proxy).
+async function addLinkPreview(wrap, url) {
+  let pv;
+  try {
+    pv = await (
+      await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+    ).json();
+  } catch {
+    return;
+  }
+  if (!pv || !pv.ok || (!pv.title && !pv.image)) return;
+  const card = document.createElement("a");
+  card.className = "link-preview";
+  card.href = url;
+  card.target = "_blank";
+  card.rel = "noopener noreferrer";
+  if (pv.image) {
+    const img = document.createElement("img");
+    img.className = "lp-image";
+    img.alt = "";
+    img.src = pv.image;
+    img.onerror = () => img.remove();
+    card.appendChild(img);
+  }
+  const body = document.createElement("div");
+  body.className = "lp-body";
+  if (pv.title) {
+    const t = document.createElement("div");
+    t.className = "lp-title";
+    t.textContent = pv.title;
+    body.appendChild(t);
+  }
+  if (pv.description) {
+    const d = document.createElement("div");
+    d.className = "lp-desc";
+    d.textContent = pv.description;
+    body.appendChild(d);
+  }
+  const host = document.createElement("div");
+  host.className = "lp-host";
+  try {
+    host.textContent = new URL(url).host;
+  } catch {}
+  body.appendChild(host);
+  card.appendChild(body);
+  const reactions = wrap.querySelector(".reactions");
+  if (reactions) wrap.insertBefore(card, reactions);
+  else wrap.appendChild(card);
 }
 
 // Append a muted "(edited)" marker to a bubble (once).
