@@ -40,9 +40,9 @@
   --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --bg: light-dark(#f6f7fb, #15171c);
   --panel: light-dark(#ffffff, #1d2026);
-  --sidebar: light-dark(#f4f6fb, #1a1d22);
+  --sidebar: light-dark(#f8f9fc, #1a1d22);
   --ink: light-dark(#1c2333, #e7e9f0);
-  --muted: light-dark(#5e6575, #9aa1b3);
+  --muted: light-dark(#5a6170, #9aa1b3);
   --border: light-dark(#e7e9f0, rgba(255, 255, 255, 0.10));
   --accent: light-dark(#5666f0, #7d8bff);
   --accent-ink: light-dark(#ffffff, #0a0e2a);
@@ -50,7 +50,7 @@
   --bubble-me: light-dark(#5666f0, #5666f0);
   --bubble-me-ink: light-dark(#ffffff, #ffffff);
   --bubble-them: light-dark(#eef0f6, #2a2e38);
-  --row-active: light-dark(#e3e7f1, #2a2e38);
+  --row-active: light-dark(#d9dfec, #2a2e38);
 }
 
 /* Lagoon — cool, fresh; a coral accent that pops */
