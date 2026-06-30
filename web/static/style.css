@@ -858,6 +858,22 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
 .tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
+/* floating connection-status pill (only shown during a sustained outage) */
+.conn-status {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  background: var(--ink);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 999px;
+  box-shadow: 0 6px 20px rgba(20, 30, 80, 0.25);
+}
+.conn-status.hidden { display: none; }
 .sidebar { width: 320px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
 /* Both headers share a height so their bottom borders line up across the panes. */
 .side-head, .thread-head { box-sizing: border-box; min-height: 62px; padding: 8px 16px; border-bottom: 1px solid var(--border); }

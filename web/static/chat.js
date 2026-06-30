@@ -124,6 +124,8 @@ const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
 let activeId = null;
 let ws = null;
+let pingTimer = null; // keepalive ping interval while the socket is open
+let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
 route();
 
@@ -1466,15 +1468,45 @@ function openLightbox(url) {
   const img = document.createElement("img");
   img.src = url;
   back.appendChild(img);
-  back.onclick = () => back.remove();
+  const close = () => {
+    back.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+  back.onclick = close;
+  document.addEventListener("keydown", onKey);
   document.body.appendChild(back);
 }
 
 // ---- websocket ----------------------------------------------------------
 
+// Show (or hide, with "") the floating connection-status pill.
+function showConnStatus(text) {
+  const el = document.getElementById("conn-status");
+  if (!el) return;
+  el.textContent = text || "Reconnecting…";
+  el.classList.toggle("hidden", !text);
+}
+
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
   ws = new WebSocket(`${proto}${location.host}/ws?token=${encodeURIComponent(session.token)}`);
+  ws.onopen = () => {
+    // (Re)connected: hide the pill and (re)start the keepalive.
+    if (reconnectStatusTimer) {
+      clearTimeout(reconnectStatusTimer);
+      reconnectStatusTimer = null;
+    }
+    showConnStatus("");
+    if (pingTimer) clearInterval(pingTimer);
+    // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
+    // The server ignores unknown frame types (see hub.go).
+    pingTimer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+    }, 25000);
+  };
   ws.onmessage = async (ev) => {
     let msg;
     try {
@@ -1574,7 +1606,22 @@ function connectWS() {
     }
     renderThreadList();
   };
-  ws.onclose = () => setTimeout(connectWS, 2000);
+  ws.onclose = () => {
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    // Only flash "Reconnecting…" if the outage persists past a brief blip.
+    if (!reconnectStatusTimer) {
+      reconnectStatusTimer = setTimeout(() => showConnStatus("Reconnecting…"), 2500);
+    }
+    setTimeout(connectWS, 2000);
+  };
+  ws.onerror = () => {
+    try {
+      ws.close();
+    } catch {}
+  };
 }
 
 function bumpThread(id) {
