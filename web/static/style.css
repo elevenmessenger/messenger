@@ -21,6 +21,11 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+/* The app shell must fill the viewport so the flex height chain (.tt → .thread-view
+   → .feed flex:1) resolves and the composer pins to the bottom. Without an explicit
+   height here, .tt's height:100% resolves against an auto-height parent, the layout
+   collapses to content height, and the composer floats with blank space below it. */
+#app { height: 100%; }
 
 button {
   font: inherit;
