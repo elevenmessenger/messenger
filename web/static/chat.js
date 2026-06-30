@@ -92,6 +92,10 @@ const ICON_REACT =
 
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
 let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
+// Reply threading, keyed by the parent's message id: how many replies it has
+// (drives the "N Replies" tag) and the tag element to repaint as they arrive.
+let replyCounts = {};
+let replyCountEls = {};
 let editing = null; // message id being edited, or null
 let replyingTo = null; // { id, name, snippet } being replied to, or null
 const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
@@ -105,7 +109,29 @@ let typingBeat = null;
 let typingIdle = null;
 
 const app = document.getElementById("app");
-const session = loadSession();
+// The native shell (iOS/macOS) injects window.__lchatEmbed at documentStart with
+// everything needed to render ONE thread: {token, name, myUserId, threadId,
+// threadKey, instanceKey?}. In embed mode we render just that thread's feed — the
+// app draws its own sidebar, title bar and composer. The user *private* key is
+// never handed to the webview: native unwraps the thread key and passes only it,
+// so a single thread's page can't reach any other thread's content.
+const embed = window.__lchatEmbed || null;
+const session = embed ? { token: embed.token, name: embed.name } : loadSession();
+
+// Post a message back to the native shell's "lchat" handler (no-op in a browser).
+function nativePost(msg) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat) {
+      window.webkit.messageHandlers.lchat.postMessage(msg);
+    }
+  } catch {}
+}
+// Surface a problem to the user. In the webview an alert() would freeze the page
+// (a modal dialog blocks the native message channel), so route errors to the shell.
+function notifyError(msg) {
+  if (embed) nativePost({ error: msg });
+  else alert(msg);
+}
 
 // App state.
 let roster = []; // [{user_id, label, public_key}]
@@ -122,6 +148,7 @@ let ws = null;
 route();
 
 function route() {
+  if (embed) return bootEmbed();
   if (!session) return showNoInvite();
   if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
     return showA2HS(boot);
@@ -146,6 +173,78 @@ async function boot() {
   }
 }
 
+// Embed bootstrap: render a single thread's feed for the native shell. Skips the
+// normal roster/instance/thread *unwrap* path (the webview has no user private key)
+// — native already unwrapped this thread's key and handed it over. Everything past
+// that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
+async function bootEmbed() {
+  document.body.classList.add("native-embed");
+  try {
+    myUserId = embed.myUserId || "";
+    await loadRoster(); // token-only; gives sender labels + profile photos
+    if (embed.instanceKey) {
+      try {
+        instanceKeyB64 = embed.instanceKey;
+        instanceKey = await importKey(embed.instanceKey);
+      } catch {}
+    }
+    const tid = embed.threadId;
+    threadKeyB64[tid] = embed.threadKey;
+    threadKeys[tid] = await importKey(embed.threadKey);
+    // Fetch thread objects for kind/members/name_blob, but only the active thread
+    // has a key — the others can't be unwrapped here without the private key.
+    try {
+      const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+      threads = r.threads || [];
+    } catch {
+      threads = [];
+    }
+    if (!threads.find((t) => t.id === tid)) threads.push({ id: tid, kind: "dm", members: [] });
+    threadName[tid] = await displayName(threads.find((t) => t.id === tid));
+    renderApp();
+    await openThread(tid);
+    connectWS();
+    installNativeBridge();
+    startHeartbeat();
+  } catch (e) {
+    console.error(e);
+    nativePost({ error: "Couldn't open this chat." });
+  }
+}
+
+// The bridge the native composer drives: forward typed text and staged photos into
+// the one crypto/WebSocket path (chat.js). Mirrors the hooks ChatView's WebBridge
+// calls; staged-attachment state + errors are posted back on the "lchat" handler.
+function installNativeBridge() {
+  window.lchatNative = {
+    // Returns whether the text was accepted (socket open + something to send), so
+    // the native field knows whether to clear itself.
+    sendText(text) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      const t = (text || "").trim();
+      if (!t && !pending) return false;
+      sendMessage(t);
+      return true;
+    },
+    // Stage a photo picked by the native + button (base64, standard alphabet). The
+    // web composer only handles images; anything else is rejected with an error.
+    stageAttachment(att) {
+      try {
+        if (!att || !att.type || !att.type.startsWith("image/")) {
+          nativePost({ error: "Only photos can be attached." });
+          return;
+        }
+        const bin = atob(att.b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        addAttachment(new File([bytes], att.name || "photo.jpg", { type: att.type }));
+      } catch {
+        nativePost({ error: "Couldn't attach that photo." });
+      }
+    },
+  };
+}
+
 // ---- data ---------------------------------------------------------------
 
 function ensurePubkey() {
@@ -159,8 +258,12 @@ function ensurePubkey() {
 async function loadRoster() {
   const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
   roster = r.roster || [];
-  const me = roster.find((e) => e.public_key === session.userPub);
-  myUserId = me ? me.user_id : "";
+  // In embed mode the shell tells us our user id up front (it can't be matched by
+  // public key — the webview never holds one). Otherwise find ourselves by pubkey.
+  if (!myUserId) {
+    const me = roster.find((e) => e.public_key === session.userPub);
+    myUserId = me ? me.user_id : "";
+  }
 }
 
 function rosterLabel(userId) {
@@ -453,7 +556,8 @@ function renderApp() {
   });
 
   renderThreadList();
-  if (!isCoarse && threads.length) openThread(threads[0].id);
+  // Embed mode opens its one thread explicitly (bootEmbed); don't auto-pick here.
+  if (!embed && !isCoarse && threads.length) openThread(threads[0].id);
 }
 
 function renderThreadList() {
@@ -683,6 +787,8 @@ async function openThread(id) {
   feed.innerHTML = "";
   msgEls = {};
   msgData = {};
+  replyCounts = {};
+  replyCountEls = {};
   cancelEdit();
   cancelReply();
   try {
@@ -715,6 +821,7 @@ async function appendMessage(threadId, m, scroll = true) {
   wrap.dataset.id = m.id; // lets a reply quote scroll back to this message
   wrap.dataset.t = data.ts || m.created_at * 1000; // drives the time separators
   wrap.dataset.sender = data.name || ""; // drives sender-name collapse
+  if (data.replyTo && data.replyTo.id) wrap.dataset.replyTo = data.replyTo.id;
   if (!mine && t && t.kind === "group") {
     const nm = document.createElement("div");
     nm.className = "name";
@@ -749,7 +856,6 @@ async function appendMessage(threadId, m, scroll = true) {
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     renderText(bubble, data.text);
-    if (m.edited_at) markEdited(bubble);
     content.appendChild(bubble);
     const link = (richTokens(data.text).find((t) => t.href) || {}).href;
     if (link) addLinkPreview(content, link);
@@ -784,6 +890,21 @@ async function appendMessage(threadId, m, scroll = true) {
   }
   renderReactions(wrap, m.id, m.reactions || []);
   attachReactionGesture(wrap, m.id);
+  // Count this reply against its parent, so the parent's tag can show "N Replies".
+  if (data.replyTo && data.replyTo.id) bumpReplyCount(data.replyTo.id);
+  // A persistent "N Replies" tag below the message, tappable to jump to the first
+  // reply. Hidden until a reply arrives.
+  const replyCount = document.createElement("div");
+  replyCount.className = "reply-count";
+  replyCount.hidden = true;
+  replyCount.onclick = () => {
+    const first = feed.querySelector(`.msg[data-reply-to="${m.id}"]`);
+    if (first) scrollToMessage(first.dataset.id);
+  };
+  wrap.appendChild(replyCount);
+  replyCountEls[m.id] = replyCount;
+  paintReplyCount(m.id); // reflect replies that may already have arrived
+  if (m.edited_at) markEdited(wrap); // persistent "Edited" label below the bubble
   msgEls[m.id] = wrap;
   msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
   if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
@@ -845,13 +966,27 @@ async function addLinkPreview(wrap, url) {
   else wrap.appendChild(card);
 }
 
-// Append a muted "(edited)" marker to a bubble (once).
-function markEdited(bubble) {
-  if (bubble.querySelector(".edited")) return;
-  const e = document.createElement("span");
-  e.className = "edited";
-  e.textContent = " (edited)";
-  bubble.appendChild(e);
+// Append a persistent "Edited" label below a message (once).
+function markEdited(wrap) {
+  if (wrap.querySelector(".edited-tag")) return;
+  const e = document.createElement("div");
+  e.className = "edited-tag";
+  e.textContent = "Edited";
+  wrap.appendChild(e);
+}
+
+// Bump (and repaint) the reply tally for a parent message as replies to it arrive.
+function bumpReplyCount(parentId) {
+  replyCounts[parentId] = (replyCounts[parentId] || 0) + 1;
+  paintReplyCount(parentId);
+}
+
+function paintReplyCount(parentId) {
+  const el = replyCountEls[parentId];
+  if (!el) return; // parent older than the loaded window — nothing to mark
+  const n = replyCounts[parentId] || 0;
+  el.textContent = n === 1 ? "1 Reply" : n + " Replies";
+  el.hidden = n === 0;
 }
 
 // Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
@@ -873,7 +1008,10 @@ function renderReactions(wrap, msgId, reactions) {
     };
     row.appendChild(chip);
   }
-  wrap.appendChild(row);
+  // Keep chips above the reply/edited tags even when re-rendered on a live update.
+  const anchor = wrap.querySelector(".reply-count");
+  if (anchor) wrap.insertBefore(row, anchor);
+  else wrap.appendChild(row);
 }
 
 function toggleReaction(msgId, emoji) {
@@ -1265,11 +1403,13 @@ async function addAttachment(file) {
   } catch (e) {
     console.error(e);
     clearPending();
-    alert("Couldn't add that photo. Try a smaller one.");
+    notifyError("Couldn't add that photo. Try a smaller one.");
   }
 }
 
 function renderPreview() {
+  // Tell the native shell an attachment is (un)staged, so its send button enables.
+  if (embed) nativePost({ staged: !!pending });
   const preview = document.getElementById("composer-preview");
   preview.textContent = "";
   if (!pending) {
@@ -1290,6 +1430,7 @@ function renderPreview() {
 
 function clearPending() {
   pending = null;
+  if (embed) nativePost({ staged: false });
   const preview = document.getElementById("composer-preview");
   if (preview) {
     preview.textContent = "";
@@ -1365,7 +1506,7 @@ function connectWS() {
           if (bubble) {
             bubble.textContent = "";
             renderText(bubble, nd.text || "");
-            markEdited(bubble);
+            markEdited(msgEls[msg.id]);
           }
           if (msgData[msg.id]) msgData[msg.id].data = nd;
         } catch {}
@@ -1379,7 +1520,10 @@ function connectWS() {
     if (msg.type !== "msg") return;
     const tid = msg.thread_id;
     if (!threadKeys[tid]) {
-      // A thread we don't know yet (someone just added us / started a DM).
+      // A thread we don't know yet (someone just added us / started a DM). In embed
+      // mode the native sidebar owns the other threads and we have no private key to
+      // unwrap them, so ignore anything but the active thread.
+      if (embed) return;
       await loadThreads();
       renderThreadList();
       return;

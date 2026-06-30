@@ -20,7 +20,7 @@ init();
 function init() {
   // Already installed? The link in this URL is likely spent — go to the app,
   // which signs in via paste-to-join.
-  if (isStandalone) return location.replace("/");
+  if (isStandalone && !window.__lchatEmbed) return location.replace("/");
   if (!T) return showError("This link is missing its secret.");
   start();
 }
@@ -81,6 +81,17 @@ async function finish(id, name, pub, priv) {
     });
   } catch {}
   localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+  if (window.__lchatEmbed) {
+    // Native add-instance flow: hand the resolved identity back to the shell, which
+    // moves the private key into the Keychain. Don't navigate — the shell tears the
+    // one-shot join webview down once it has this.
+    try {
+      window.webkit.messageHandlers.lchat.postMessage({
+        joined: { token: claim.token, name, userPub: pub, userPriv: priv },
+      });
+    } catch {}
+    return;
+  }
   location.href = "/"; // drop the fragment from the URL bar
 }
 

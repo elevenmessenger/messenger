@@ -2,24 +2,43 @@
 
 A native SwiftUI client for [lchat](../README.md), running on **iPhone/iPad** and
 on **macOS via Mac Catalyst** (same target, same code). Same end-to-end
-encryption contract as the web app: the AES-GCM group key lives only in the
-invite link's `#fragment`, stays on-device (Keychain), and the server only ever
-sees opaque ciphertext and blob ids.
+encryption contract as the web app, in the multi-thread model: each instance is a
+**workspace of threads** (DMs, groups, Notes); identity is a per-instance **ECDH
+P-256 keypair**; and every thread has its own AES key **wrapped to each member's
+public key** (ECIES). The user **private key never leaves the device** (Keychain),
+and the server only ever sees opaque ciphertext and wrapped key blobs it can't open.
+
+## Shape: native sidebar, webview feed
+
+The app is a hybrid. The **shell is native** — a workspace switcher → a thread
+sidebar (decrypted names + last-message previews) → a feed with a native composer.
+The **message feed is the web client** (`chat.js`) running in a `WKWebView` in embed
+mode, so rendering, reactions, edits, replies, typing and attachments ship from one
+codebase.
+
+Crucially, native does the **identity crypto** (`Crypto.swift`): it unwraps each
+thread's key with the Keychain private key (ECIES) and decrypts just the sidebar's
+names/previews. It then hands the webview **only the active thread's key** — never
+the private key, never another thread's key — so a single thread's page can't reach
+any other thread's content. Message-content crypto stays single-sourced in `chat.js`,
+reached through `window.__lchatEmbed` (seed in) and `window.lchatNative` (send/attach).
 
 ## What it does
 
-- **Join** by pasting an invite link (`https://host/join/<token>#k=…`). The host
-  is taken from the link — nothing is hardcoded.
-- **Read** history + live messages (text, inline images, reply quotes) over the
-  `/ws` WebSocket, with auto-reconnect and gap-fill.
-- **Send** text and **photos** (downscaled + re-encoded on-device, which also
-  strips EXIF/GPS — there is no server-side image proxy).
-- **React** (long-press a message → pick from the same six-emoji set the server
-  allows) and **reply** (quoted, iMessage-style; the thread link rides inside the
-  encrypted payload).
+- **Add a workspace** by pasting a new-format invite link
+  (`https://host/join/<slug>#<T>`). The keypair setup + claim runs in a one-shot
+  join webview (`join.js`), which hands the resolved identity back to native; the
+  private key is stored in the Keychain. The host is taken from the link.
+- **Browse threads** natively: DMs, groups and Notes, each with a decrypted title
+  and last-message preview, ordered by recency.
+- **Read + send** in a thread: history and live messages over `/ws`, text and
+  **photos** (downscaled + re-encoded on-device, stripping EXIF/GPS). Reactions,
+  edits, replies and typing render in the webview feed.
 
-Out of scope for this first cut: push notifications (needs APNs + a paid Apple
-developer account + server work) and link-preview cards.
+Out of scope for this cut (deferred follow-ups): creating threads / managing members
+from native (do it in the web app for now), native reply/edit banners above the
+composer, profile/group avatar editing, and push notifications (needs APNs + server
+work; unread refreshes on foreground for now).
 
 ## Build & run
 
@@ -99,19 +118,34 @@ can fire off several messages without clicking back in.
 
 `NSAllowsLocalNetworking` is enabled so you can point the app at a `go run .`
 instance over plain HTTP on the LAN/loopback. In production, instances are HTTPS
-and no ATS exception is needed. Mint an invite from the admin console, then paste
-that `…/join/…#k=…` link into the app's join screen.
+and no ATS exception is needed. Mint a key-invite from the admin console, then paste
+that new-format `…/join/<slug>#<T>` link into "Add workspace".
+
+> The webview loads the `web/` assets from the server (`go:embed`), so the embed
+> mode + bridge changes only take effect against a server **built from this branch**.
+> Rebuild/redeploy the binary before testing the app, or the feed will run the old
+> single-thread code and the bridge will be missing.
 
 ## How it maps to the server
 
 | iOS file | Responsibility | Web counterpart |
 |---|---|---|
-| `Crypto.swift` | AES-GCM via CryptoKit; `iv(12)‖ct‖tag` base64url | `crypto.js` |
-| `LChatAPI.swift` | REST: invite, messages, upload, blob, group | `fetch` calls in `chat.js` |
-| `ChatSocket.swift` | `/ws` send/receive, ping keepalive, reconnect | WebSocket block in `chat.js` |
-| `ChatStore.swift` | decrypt, dedupe, reactions, reply counts | render/state in `chat.js` |
-| `Models.swift` | payload shape + `replySnippet` + reaction set | `format.js`, `hub.go` |
+| `Crypto.swift` | AES-GCM + **ECIES key-unwrap** via CryptoKit | `crypto.js` |
+| `LChatAPI.swift` | REST: pubkey, roster, threads, instance-key, messages, group | `fetch` in `chat.js` |
+| `ThreadStore.swift` | unwrap thread keys, decrypt sidebar titles/previews, unread | `loadThreads`/`displayName` in `chat.js` |
+| `LChatApp.swift` | `AppState` (instances) + `NavModel` + the three-pane shell | — |
+| `Views/ChatView.swift` | the embed `WKWebView` + native composer + `WebBridge` | embed hooks in `chat.js` |
+| `Views/JoinView.swift` | add-workspace; delegates join to a webview, captures keypair | `join.js` |
+| `Models.swift` | `SavedInstance`, server JSON, sidebar `Thread`, `previewText` | `db.go` JSON, `chat.js` |
 
-The wire format is byte-identical to the web client in both directions
-(CryptoKit's `SealedBox.combined` is exactly `iv‖ciphertext‖tag`), so iOS and
-browser participants interoperate in the same chat.
+The wire format is byte-identical to the web client (CryptoKit's `SealedBox.combined`
+is exactly `iv‖ciphertext‖tag`; the ECIES wrap is `ephPub(65)‖iv(12)‖ct`, HKDF-SHA256
+salt-empty info `lchat-thread-wrap`). A cross-implementation test vector
+(`LChatTests/thread-key-vector.json`, generated by `test/threadkey.test.mjs`) gates
+the native ECIES against drift — run it with:
+
+```sh
+cd ios && swiftc -parse-as-library LChat/Crypto.swift \
+  LChatTests/ECIESVectorTest.swift -o /tmp/eciesvec \
+  && /tmp/eciesvec LChatTests/thread-key-vector.json
+```

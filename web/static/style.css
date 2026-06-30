@@ -92,26 +92,22 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-right: 1px solid var(--border);
   position: relative; /* anchors the drag-and-drop overlay */
 }
-/* Native shell (iOS/macOS) embeds only the message feed — the app draws its own
-   title bar and composer. Drop the centered max-width column + side borders so the
-   feed is full width, and hide the web header/composer. Gated on body.native-embed,
-   which only chat.js sets when window.__lchatEmbed is injected; browsers are
-   unaffected. */
-.native-embed .chat {
-  max-width: none;
-  border-left: none;
-  border-right: none;
-}
-.native-embed .chat header,
+/* Native shell (iOS/macOS) embeds ONE thread's feed — the app draws its own
+   sidebar, title bar, and composer. Hide the web sidebar / thread header / composer
+   and let the feed fill the view (overriding the mobile one-pane-at-a-time rules).
+   Gated on body.native-embed, which only chat.js sets when window.__lchatEmbed is
+   injected; browsers are unaffected. */
+.native-embed .sidebar { display: none !important; }
+.native-embed .thread-pane { display: flex !important; }
+.native-embed .thread-head,
 .native-embed .composer,
 .native-embed .composer-reply,
 .native-embed .composer-edit {
   display: none;
 }
-/* Keep the attachment preview visible: it's how a staged photo/file shows up just
-   above the native composer (drag-drop or the native + button stage into it). The
-   composer below is hidden, so add the bottom padding the composer would have
-   provided. */
+/* Keep the attachment preview visible: it's how a staged photo shows up just above
+   the native composer (drag-drop or the native + button stage into it). The composer
+   below is hidden, so add the bottom padding it would have provided. */
 .native-embed .composer-preview { padding-bottom: 10px; }
 
 .chat header {
@@ -621,7 +617,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .composer-edit.hidden { display: none; }
 .composer-edit { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 14px; }
 .banner-x { background: transparent; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 6px; }
-.edited { font-size: 11px; opacity: 0.6; margin-left: 6px; }
 .reply-bar { display: flex; align-items: center; gap: 10px; }
 .reply-bar-icon { flex: none; color: var(--accent); display: inline-flex; }
 .reply-bar-icon svg { width: 18px; height: 18px; }

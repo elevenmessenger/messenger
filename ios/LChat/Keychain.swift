@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-// Keychain-backed JSON storage. The saved chats live here (not UserDefaults)
-// because their invite URLs carry the group key — the "key is load-bearing" rule
+// Keychain-backed JSON storage. The saved instances live here (not UserDefaults)
+// because each carries its user *private* key — the "key is load-bearing" rule
 // from CLAUDE.md.
 //
 // Every query sets kSecUseDataProtectionKeychain so Mac Catalyst uses the same
@@ -55,16 +55,10 @@ enum Keychain {
     }
 }
 
-// The persisted list of chats.
-enum ChatsStore {
-    private static let account = "chats"
-    static func load() -> [SavedChat] { Keychain.load([SavedChat].self, account: account) ?? [] }
-    static func save(_ chats: [SavedChat]) { Keychain.save(chats, account: account) }
-}
-
-// Legacy single-session slot, kept only to migrate old installs into the list.
-enum SessionStore {
-    private static let account = "session"
-    static func load() -> Session? { Keychain.load(Session.self, account: account) }
-    static func clear() { Keychain.clear(account: account) }
+// The persisted list of instances (each with its keypair). Keychain-backed because
+// it holds the user private keys.
+enum InstancesStore {
+    private static let account = "instances"
+    static func load() -> [SavedInstance] { Keychain.load([SavedInstance].self, account: account) ?? [] }
+    static func save(_ instances: [SavedInstance]) { Keychain.save(instances, account: account) }
 }
