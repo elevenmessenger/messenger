@@ -451,6 +451,15 @@ function renderApp() {
       e.preventDefault();
       composer.requestSubmit();
     }
+    // ↑ on an empty composer edits your most recent still-editable message (à la
+    // iMessage/Slack). Only when empty so it doesn't fight cursor movement.
+    if (e.key === "ArrowUp" && editing == null && text.value === "") {
+      const id = lastEditableMine();
+      if (id != null) {
+        e.preventDefault();
+        startEdit(id);
+      }
+    }
   });
   composer.onsubmit = (e) => {
     e.preventDefault();
@@ -1253,6 +1262,19 @@ function sendMessage(raw) {
   encrypt(threadKeys[activeId], payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
   });
+}
+
+// The id of your most recent message that's still editable (yours, has text, and
+// within the edit window), or null. Drives ↑-to-edit. Message ids are ascending.
+function lastEditableMine() {
+  let best = null;
+  for (const [id, d] of Object.entries(msgData)) {
+    if (d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
+      const n = Number(id);
+      if (best === null || n > best) best = n;
+    }
+  }
+  return best;
 }
 
 // Enter edit mode: load the message text into the composer with an "Editing" banner.
