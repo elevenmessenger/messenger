@@ -162,6 +162,25 @@ async function avatarFor(userId) {
   }
 }
 
+// A group's decrypted photo object URL (thread key), or null.
+async function threadAvatarFor(threadId) {
+  const cacheKey = "t:" + threadId;
+  if (avatarURLs[cacheKey]) return avatarURLs[cacheKey];
+  const t = threads.find((x) => x.id === threadId);
+  const key = threadKeys[threadId];
+  if (!t || !t.avatar || !key) return null;
+  try {
+    const buf = new Uint8Array(
+      await (await fetch(`/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+    );
+    const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
+    avatarURLs[cacheKey] = url;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 async function loadThreads() {
   const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
   threads = r.threads || [];
@@ -239,7 +258,7 @@ function renderApp() {
   wireItem("menu-leave", leave);
 
   // "Me" avatar (top-left) → edit profile.
-  paintAvatar(document.getElementById("me-avatar"), session.name, myUserId);
+  paintAvatar(document.getElementById("me-avatar"), session.name, () => avatarFor(myUserId));
   document.getElementById("me-btn").onclick = editProfile;
 
   // Per-thread kebab (thread header): rename group / view members.
@@ -256,6 +275,10 @@ function renderApp() {
   document.getElementById("thread-add").onclick = () => {
     closeTMenu();
     addPeople();
+  };
+  document.getElementById("thread-photo").onclick = () => {
+    closeTMenu();
+    changeGroupPhoto();
   };
   document.getElementById("thread-rename").onclick = () => {
     closeTMenu();
@@ -332,10 +355,13 @@ function renderThreadList() {
 
     // DM/self rows show the person's profile photo; groups use initials (group
     // photos are thread-scoped — phase 2).
-    let avatarUser = null;
-    if (t.kind === "dm") avatarUser = (t.members || []).find((id) => id !== myUserId);
-    else if (t.kind === "self") avatarUser = myUserId;
-    row.appendChild(avatarEl(threadName[t.id] || "?", avatarUser));
+    let loader = null;
+    if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+    else {
+      const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+      loader = () => avatarFor(u);
+    }
+    row.appendChild(avatarEl(threadName[t.id] || "?", loader));
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
@@ -659,7 +685,7 @@ function showMembers() {
     const me = uid === myUserId;
     const row = document.createElement(me ? "div" : "button");
     row.className = "list-row" + (me ? " static" : "");
-    row.appendChild(avatarEl(name, uid));
+    row.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
     row.appendChild(lbl);
@@ -769,6 +795,41 @@ function addPeople() {
   foot.appendChild(cancel);
   foot.appendChild(add);
   card.appendChild(foot);
+}
+
+// Set a group photo: downscaled, encrypted with the THREAD key (so only members
+// can see it), uploaded, and pointed at via the thread's avatar_blob.
+function changeGroupPhoto() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.onchange = async () => {
+    const f = input.files[0];
+    if (!f) return;
+    try {
+      const { bytes } = await processImage(f, 400);
+      if (bytes.length > MAX_UPLOAD) throw new Error("too big");
+      const enc = await encryptBytes(threadKeys[activeId], bytes);
+      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      if (!up.ok) throw new Error("upload");
+      const { id } = await up.json();
+      const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/avatar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, blob_id: id }),
+      });
+      if (!r.ok) throw new Error("server");
+      t.avatar = id;
+      delete avatarURLs["t:" + activeId];
+      renderThreadList();
+    } catch (e) {
+      console.error(e);
+      alert("Couldn't set the group photo. Try again.");
+    }
+  };
+  input.click();
 }
 
 async function leaveGroup() {
@@ -1018,26 +1079,26 @@ function avatarColor(name) {
   for (const ch of name || "?") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return `hsl(${h % 360} 55% 52%)`;
 }
-// Paint an initials circle; if userId has a profile photo, swap it in once loaded.
-function paintAvatar(el, name, userId) {
+// Paint an initials circle; if a photo `loader` (() => Promise<url|null>) is given,
+// swap the photo in once it resolves.
+function paintAvatar(el, name, loader) {
   el.style.backgroundImage = "";
   el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
   el.style.background = avatarColor(name);
   el.style.backgroundSize = "cover";
   el.style.backgroundPosition = "center";
-  if (userId) {
-    avatarFor(userId).then((url) => {
+  if (loader)
+    loader().then((url) => {
       if (url) {
         el.textContent = "";
         el.style.backgroundImage = `url(${url})`;
       }
     });
-  }
 }
-function avatarEl(name, userId) {
+function avatarEl(name, loader) {
   const el = document.createElement("span");
   el.className = "avatar";
-  paintAvatar(el, name, userId);
+  paintAvatar(el, name, loader);
   return el;
 }
 
@@ -1049,7 +1110,8 @@ function editProfile() {
   h.textContent = "Edit profile";
   card.appendChild(h);
 
-  const av = avatarEl(session.name, myUserId);
+  const meAvatar = () => avatarFor(myUserId);
+  const av = avatarEl(session.name, meAvatar);
   av.classList.add("avatar-lg");
   const photoBtn = document.createElement("button");
   photoBtn.className = "linkish";
@@ -1070,9 +1132,9 @@ function editProfile() {
     try {
       await uploadAvatar(f);
       delete avatarURLs[myUserId];
-      paintAvatar(av, session.name, myUserId);
+      paintAvatar(av, session.name, meAvatar);
       const me = document.getElementById("me-avatar");
-      if (me) paintAvatar(me, session.name, myUserId);
+      if (me) paintAvatar(me, session.name, meAvatar);
       photoBtn.textContent = "Change photo";
     } catch (e) {
       console.error(e);
@@ -1095,7 +1157,7 @@ function editProfile() {
   const input = document.createElement("input");
   input.value = session.name;
   input.maxLength = 32;
-  input.addEventListener("input", () => paintAvatar(av, input.value || "?", myUserId));
+  input.addEventListener("input", () => paintAvatar(av, input.value || "?", meAvatar));
   card.appendChild(label);
   card.appendChild(input);
 
@@ -1113,7 +1175,7 @@ function editProfile() {
       session.name = next.slice(0, 32);
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
       const me = document.getElementById("me-avatar");
-      if (me) paintAvatar(me, session.name, myUserId);
+      if (me) paintAvatar(me, session.name, meAvatar);
     }
     backdrop.remove();
   };
@@ -1127,7 +1189,7 @@ function editProfile() {
 // avatar at the blob. Downscaled small; readable by every member, never the server.
 async function uploadAvatar(file) {
   if (!instanceKey) throw new Error("no instance key");
-  const { bytes } = await processImage(file, 256);
+  const { bytes } = await processImage(file, 400);
   if (bytes.length > MAX_UPLOAD) throw new Error("too big");
   const enc = await encryptBytes(instanceKey, bytes);
   const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });

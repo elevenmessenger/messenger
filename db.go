@@ -618,6 +618,8 @@ type Thread struct {
 	// chat list can show a (client-decrypted) preview without opening the thread.
 	LastBlob string `json:"last_blob,omitempty"`
 	LastAt   int64  `json:"last_at,omitempty"`
+	// Avatar is the group photo's blob id (encrypted with the thread key).
+	Avatar string `json:"avatar,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -698,7 +700,8 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	rows, err := db.sql.Query(`
 		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
-		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0)
+		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
+		  COALESCE(t.avatar_blob, '')
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
@@ -712,7 +715,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -749,6 +752,16 @@ func (db *DB) removeThreadMember(threadID, userID string) error {
 // setThreadName updates a group's (client-encrypted) name. Server-blind.
 func (db *DB) setThreadName(threadID, nameBlob string) error {
 	_, err := db.sql.Exec("UPDATE threads SET name_blob = ? WHERE id = ?", nameBlob, threadID)
+	return err
+}
+
+// setThreadAvatar sets a group's photo (an encrypted blob id, or "" to clear).
+func (db *DB) setThreadAvatar(threadID, blobID string) error {
+	var b any
+	if blobID != "" {
+		b = blobID
+	}
+	_, err := db.sql.Exec("UPDATE threads SET avatar_blob = ? WHERE id = ?", b, threadID)
 	return err
 }
 
