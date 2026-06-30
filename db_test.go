@@ -285,3 +285,79 @@ func TestUserStatus(t *testing.T) {
 		t.Fatalf("two devices: got devices=%d pending=%v", u.Devices, u.Pending)
 	}
 }
+
+func TestThreadsAndRoster(t *testing.T) {
+	db := newTestDB(t)
+
+	// Three users join (register a public key) → they appear in the roster.
+	ids := map[string]string{}
+	for _, name := range []string{"Paul", "Wife", "Kid1"} {
+		id, err := db.createUser(name)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", name, err)
+		}
+		if err := db.setUserPublicKey(id, "pub-"+name); err != nil {
+			t.Fatalf("setUserPublicKey: %v", err)
+		}
+		ids[name] = id
+	}
+	// A user with no public key is not yet in the roster.
+	if _, err := db.createUser("Invited"); err != nil {
+		t.Fatalf("createUser Invited: %v", err)
+	}
+	r, err := db.roster()
+	if err != nil {
+		t.Fatalf("roster: %v", err)
+	}
+	if len(r) != 3 {
+		t.Fatalf("roster: want 3 joined users, got %d", len(r))
+	}
+
+	// A DM between Paul and Wife: each gets the key wrapped to them.
+	dm, err := db.createThread("dm", "", []ThreadMemberKey{
+		{UserID: ids["Paul"], Wrapped: "wrap-paul"},
+		{UserID: ids["Wife"], Wrapped: "wrap-wife"},
+	})
+	if err != nil {
+		t.Fatalf("createThread dm: %v", err)
+	}
+	if err := db.recordDMPair(ids["Paul"], ids["Wife"], dm); err != nil {
+		t.Fatalf("recordDMPair: %v", err)
+	}
+
+	// Membership gate + per-member wrapped key.
+	if !db.threadMember(dm, ids["Paul"]) || !db.threadMember(dm, ids["Wife"]) {
+		t.Fatal("both DM members should pass the membership gate")
+	}
+	if db.threadMember(dm, ids["Kid1"]) {
+		t.Fatal("a non-member must not pass the gate")
+	}
+	if w, ok, _ := db.wrappedKeyFor(dm, ids["Wife"]); !ok || w != "wrap-wife" {
+		t.Fatalf("wrappedKeyFor: got %q ok=%v", w, ok)
+	}
+
+	// DM dedupe: the pair resolves back to the same thread, order-independent.
+	if got, ok, _ := db.dmThreadFor(ids["Wife"], ids["Paul"]); !ok || got != dm {
+		t.Fatalf("dmThreadFor: got %q ok=%v want %q", got, ok, dm)
+	}
+
+	// A group of all three, then add nobody new but verify listing.
+	grp, err := db.createThread("group", "name-blob", []ThreadMemberKey{
+		{UserID: ids["Paul"], Wrapped: "g-paul"},
+		{UserID: ids["Wife"], Wrapped: "g-wife"},
+		{UserID: ids["Kid1"], Wrapped: "g-kid1"},
+	})
+	if err != nil {
+		t.Fatalf("createThread group: %v", err)
+	}
+	// Paul is in both threads; Kid1 only in the group.
+	if ts, _ := db.threadsForUser(ids["Paul"]); len(ts) != 2 {
+		t.Fatalf("Paul threads: want 2, got %d", len(ts))
+	}
+	if ts, _ := db.threadsForUser(ids["Kid1"]); len(ts) != 1 || ts[0].ID != grp {
+		t.Fatalf("Kid1 threads: want [group], got %v", ts)
+	}
+	if m, _ := db.memberUserIDs(grp); len(m) != 3 {
+		t.Fatalf("group members: want 3, got %d", len(m))
+	}
+}

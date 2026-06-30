@@ -123,6 +123,30 @@ CREATE TABLE IF NOT EXISTS link_previews (
   image       TEXT NOT NULL DEFAULT '',
   ok          INTEGER NOT NULL DEFAULT 0,
   fetched_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,          -- self | dm | group
+  name_blob  TEXT,                   -- client-encrypted group name (null for dm/self)
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS thread_members (
+  thread_id  TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS thread_keys (
+  thread_id TEXT NOT NULL,           -- the thread's AES key, wrapped to each
+  user_id   TEXT NOT NULL,           -- member's user public key (server-blind)
+  wrapped   TEXT NOT NULL,
+  PRIMARY KEY (thread_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS dm_pairs (
+  user_a    TEXT NOT NULL,           -- canonical (user_a < user_b) so there is
+  user_b    TEXT NOT NULL,           -- exactly one DM thread per pair
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_a, user_b)
 );`)
 	if err != nil {
 		return err
@@ -134,6 +158,10 @@ CREATE TABLE IF NOT EXISTS link_previews (
 	for _, c := range []string{
 		"ALTER TABLE messages ADD COLUMN author_hash TEXT",
 		"ALTER TABLE messages ADD COLUMN edited_at INTEGER",
+		// Multi-thread (docs/threads-and-dms.md): which thread a message belongs to,
+		// and each user's ECDH public key (the roster). Both additive over old DBs.
+		"ALTER TABLE messages ADD COLUMN thread_id TEXT",
+		"ALTER TABLE users ADD COLUMN public_key TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -478,6 +506,187 @@ func (db *DB) deviceTokenUser(token string) (string, bool) {
 		return "", false
 	}
 	return uid, true
+}
+
+// ---- roster + threads (see docs/threads-and-dms.md) ---------------------
+
+// RosterEntry is one discoverable person: their label + ECDH public key, which
+// a member needs to wrap a thread key to them.
+type RosterEntry struct {
+	UserID    string `json:"user_id"`
+	Label     string `json:"label"`
+	PublicKey string `json:"public_key"`
+}
+
+func (db *DB) setUserPublicKey(userID, pub string) error {
+	_, err := db.sql.Exec("UPDATE users SET public_key = ? WHERE id = ?", pub, userID)
+	return err
+}
+
+// roster lists everyone who has joined (registered a public key). Open roster:
+// any member may read it to start a thread with anyone.
+func (db *DB) roster() ([]RosterEntry, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, label, public_key FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RosterEntry{}
+	for rows.Next() {
+		var e RosterEntry
+		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+type Thread struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // self | dm | group
+	NameBlob  string `json:"name_blob,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
+type ThreadMemberKey struct {
+	UserID  string `json:"user_id"`
+	Wrapped string `json:"wrapped"`
+}
+
+// createThread creates a thread with its members and their wrapped key blobs in
+// one transaction. nameBlob is the client-encrypted group name ("" for dm/self).
+func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	var nb any
+	if nameBlob != "" {
+		nb = nameBlob
+	}
+	if _, err := tx.Exec("INSERT INTO threads(id, kind, name_blob, created_at) VALUES(?, ?, ?, ?)", id, kind, nb, now); err != nil {
+		return "", err
+	}
+	for _, m := range members {
+		if _, err := tx.Exec("INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", id, m.UserID, now); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec("INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", id, m.UserID, m.Wrapped); err != nil {
+			return "", err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// addThreadMember adds (or re-keys) one member of an existing thread.
+func (db *DB) addThreadMember(threadID, userID, wrapped string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", threadID, userID, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT OR REPLACE INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", threadID, userID, wrapped); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (db *DB) threadMember(threadID, userID string) bool {
+	var x int
+	return db.sql.QueryRow("SELECT 1 FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&x) == nil
+}
+
+// wrappedKeyFor returns a member's wrapped thread key (to unwrap client-side).
+func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
+	var w string
+	err := db.sql.QueryRow("SELECT wrapped FROM thread_keys WHERE thread_id = ? AND user_id = ?", threadID, userID).Scan(&w)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return w, true, nil
+}
+
+// threadsForUser lists the threads a user belongs to (their chat list).
+func (db *DB) threadsForUser(userID string) ([]Thread, error) {
+	rows, err := db.sql.Query(`
+		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at
+		FROM threads t JOIN thread_members m ON m.thread_id = t.id
+		WHERE m.user_id = ? ORDER BY t.created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Thread{}
+	for rows.Next() {
+		var t Thread
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// memberUserIDs returns the user ids in a thread (for fan-out / rekey).
+func (db *DB) memberUserIDs(threadID string) ([]string, error) {
+	rows, err := db.sql.Query("SELECT user_id FROM thread_members WHERE thread_id = ?", threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// dmThreadFor returns the existing DM thread between two users, if any (so DMs
+// are deduped — exactly one per pair).
+func (db *DB) dmThreadFor(a, b string) (string, bool, error) {
+	lo, hi := a, b
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	var id string
+	err := db.sql.QueryRow("SELECT thread_id FROM dm_pairs WHERE user_a = ? AND user_b = ?", lo, hi).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, true, nil
+}
+
+func (db *DB) recordDMPair(a, b, threadID string) error {
+	lo, hi := a, b
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	_, err := db.sql.Exec("INSERT INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", lo, hi, threadID)
+	return err
 }
 
 // ---- messages -----------------------------------------------------------
