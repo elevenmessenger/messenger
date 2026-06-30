@@ -1170,10 +1170,14 @@ function sendMessage(raw) {
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
   if (editing != null) {
-    const orig = msgData[editing] && msgData[editing].data;
+    // Capture the id before cancelEdit() (below) resets `editing` to null — the
+    // encrypt().then() send is async, so reading `editing` inside it would race
+    // and ship message_id: null, which the server drops.
+    const id = editing;
+    const orig = msgData[id] && msgData[id].data;
     if (text && orig) {
       encrypt(threadKeys[activeId], { ...orig, text }).then((blob) => {
-        ws.send(JSON.stringify({ type: "edit", thread_id: activeId, message_id: editing, blob }));
+        ws.send(JSON.stringify({ type: "edit", thread_id: activeId, message_id: id, blob }));
       });
     }
     cancelEdit();
