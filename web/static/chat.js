@@ -18,6 +18,7 @@ import {
   deriveInvite,
 } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
+import { richTokens } from "/static/format.js";
 import { needsHomeScreen } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
@@ -305,7 +306,7 @@ async function appendMessage(threadId, m, scroll = true) {
   }
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.textContent = data.text || "";
+  renderText(bubble, data.text || "");
   wrap.appendChild(bubble);
   feed.appendChild(wrap);
   if (scroll) feed.scrollTop = feed.scrollHeight;
@@ -889,6 +890,28 @@ function loadSession() {
 
 function tpl(id) {
   return document.getElementById(id).content.cloneNode(true);
+}
+
+// Render message text into `el` with auto-linking + inline formatting. Builds
+// text nodes + a single wrapper element per token (never innerHTML) — XSS-safe.
+const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+function renderText(el, text) {
+  for (const t of richTokens(text)) {
+    if (t.href) {
+      const a = document.createElement("a");
+      a.href = t.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = t.text;
+      el.appendChild(a);
+    } else if (t.mark) {
+      const w = document.createElement(MARK_TAG[t.mark]);
+      w.textContent = t.text;
+      el.appendChild(w);
+    } else {
+      el.appendChild(document.createTextNode(t.text));
+    }
+  }
 }
 
 // A centered modal sheet. Click the backdrop or Esc to dismiss.

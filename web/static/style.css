@@ -217,9 +217,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: var(--radius);
   background: var(--bubble-them);
   line-height: 1.35;
-  word-wrap: break-word;
   white-space: pre-wrap;
+  /* break long unbroken strings (e.g. a giant URL) instead of overflowing */
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
+.msg .bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+.msg.me .bubble code { background: rgba(255, 255, 255, 0.22); }
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.me .bubble { background: var(--bubble-me); color: #fff; border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
@@ -768,16 +778,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-row-preview { font-size: 13px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
-.thread-pane { flex: 1; display: flex; min-height: 0; position: relative; }
+.thread-pane { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); gap: 6px; text-align: center; padding: 24px; }
 .empty-art { font-size: 42px; }
-.thread-view { flex: 1; display: flex; flex-direction: column; min-height: 0; width: 100%; }
+/* min-width:0 lets these panes shrink below their content so a long unbroken
+   URL wraps inside a bubble instead of widening the whole column. */
+.thread-view { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; width: 100%; }
 .thread-head { display: flex; align-items: center; gap: 6px; }
 .thread-head-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .thread-title { font-weight: 700; font-size: 16px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .back-btn { display: none; font-size: 24px; padding: 0 8px; }
-.feed { flex: 1; overflow-y: auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.feed { flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.feed > .msg { max-width: 78%; }
 .feed::before { content: ""; margin-top: auto; }
 
 /* modal sheet (new chat / add device) — centered overlay */

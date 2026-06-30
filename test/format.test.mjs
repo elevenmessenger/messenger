@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, formatBytes, replySnippet, emojiOnlyCount } from "../web/static/format.js";
+import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount } from "../web/static/format.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -136,6 +136,46 @@ await test("emojiOnlyCount is 0 for empty or whitespace-only text", () => {
   assert.equal(emojiOnlyCount(""), 0);
   assert.equal(emojiOnlyCount("   "), 0);
   assert.equal(emojiOnlyCount(null), 0);
+});
+
+// Reconstructing richTokens text must equal the input (no data lost) — markers
+// are consumed, so compare against the input with markers stripped.
+const richText = (s) => richTokens(s).map((t) => t.text).join("");
+
+await test("richTokens: bold / italic / strike / code", () => {
+  assert.deepEqual(richTokens("**big**"), [{ text: "big", mark: "b" }]);
+  assert.deepEqual(richTokens("*em*"), [{ text: "em", mark: "i" }]);
+  assert.deepEqual(richTokens("_em_"), [{ text: "em", mark: "i" }]);
+  assert.deepEqual(richTokens("~no~"), [{ text: "no", mark: "s" }]);
+  assert.deepEqual(richTokens("`x = 1`"), [{ text: "x = 1", mark: "code" }]);
+});
+
+await test("richTokens: bold beats italic at a double asterisk", () => {
+  assert.deepEqual(richTokens("**b**"), [{ text: "b", mark: "b" }]);
+});
+
+await test("richTokens: mixes plain text, a mark, and a link", () => {
+  const t = richTokens("hi *there* see https://x.com");
+  assert.deepEqual(t[0], { text: "hi " });
+  assert.deepEqual(t[1], { text: "there", mark: "i" });
+  assert.equal(t[2].text, " see ");
+  assert.equal(t[t.length - 1].href, "https://x.com");
+});
+
+await test("richTokens: no formatting inside a URL", () => {
+  const t = richTokens("https://x.com/a_b_c");
+  assert.equal(t.length, 1);
+  assert.equal(t[0].href, "https://x.com/a_b_c");
+  assert.equal(t[0].mark, undefined);
+});
+
+await test("richTokens: underscores mid-word do NOT italicize", () => {
+  assert.deepEqual(richTokens("my_file_name"), [{ text: "my_file_name" }]);
+});
+
+await test("richTokens: plain text passes through unmarked", () => {
+  assert.deepEqual(richTokens("just text"), [{ text: "just text" }]);
+  assert.equal(richText("a *b* c `d` e"), "a b c d e");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
