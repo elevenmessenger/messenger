@@ -12,44 +12,48 @@
 <div id="app"></div>
 <div id="toast" class="toast"></div>
 
-<template id="chat-tpl">
-  <div class="chat">
-    <header>
-      <div class="title">__GROUP_NAME__</div>
-      <div class="menu-wrap">
-        <button class="icon-btn" id="menu-btn" aria-label="Settings" aria-haspopup="true">⋮</button>
-        <div class="menu hidden" id="menu" role="menu">
-          <div class="menu-who" id="menu-who"></div>
-          <button class="menu-item" id="menu-notif" role="menuitem"></button>
-          <button class="menu-item" id="menu-rename" role="menuitem">Change screen name</button>
-          <button class="menu-item" id="menu-add-device" role="menuitem">Add a device</button>
-          <button class="menu-item" id="menu-refresh" role="menuitem">Refresh</button>
-          <button class="menu-item danger" id="menu-leave" role="menuitem">Leave chat</button>
-        </div>
+<!-- The multi-thread shell: a thread list (master) + an open thread (detail).
+     On mobile the two panes stack and we toggle .show-thread to navigate. -->
+<template id="app-tpl">
+  <div class="tt" id="tt">
+    <aside class="sidebar">
+      <header class="side-head">
+        <div class="title">__GROUP_NAME__</div>
+        <button class="icon-btn" id="new-chat" aria-label="New chat" title="New chat">＋</button>
+      </header>
+      <div class="thread-list" id="thread-list"></div>
+      <div class="side-foot" id="side-foot">
+        <button class="menu-item" id="menu-notif"></button>
+        <button class="menu-item" id="menu-add-device">Add a device</button>
+        <button class="menu-item" id="menu-rename">Change name</button>
+        <button class="menu-item danger" id="menu-leave">Leave</button>
       </div>
-    </header>
-    <div class="feed-wrap">
-      <div class="banner hidden" id="banner"></div>
-      <div id="feed"></div>
-    </div>
-    <div class="drop-overlay hidden" id="drop-overlay">Drop a photo to send</div>
-    <div class="composer-reply hidden" id="composer-reply"></div>
-    <div class="composer-edit hidden" id="composer-edit"></div>
-    <div class="composer-preview hidden" id="composer-preview"></div>
-    <form class="composer" id="composer" autocomplete="off">
-      <button type="button" class="attach-btn" id="attach-btn" aria-label="Attach a photo or file">＋</button>
-      <input type="file" id="file-input" hidden />
-      <div class="composer-field">
-        <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
-        <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" hidden>
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-               stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="19" x2="12" y2="5"></line>
-            <polyline points="6 11 12 5 18 11"></polyline>
-          </svg>
-        </button>
+    </aside>
+    <section class="thread-pane">
+      <div class="empty" id="thread-empty">
+        <div class="empty-art">💬</div>
+        <p>Pick a chat on the left, or start a new one.</p>
       </div>
-    </form>
+      <div class="thread-view hidden" id="thread-view">
+        <header class="thread-head">
+          <button class="icon-btn back-btn" id="back-btn" aria-label="Back to chats">‹</button>
+          <div class="thread-title" id="thread-title"></div>
+        </header>
+        <div class="feed" id="feed"></div>
+        <form class="composer" id="composer" autocomplete="off">
+          <div class="composer-field">
+            <textarea id="text" placeholder="Message" rows="1" autocomplete="off"></textarea>
+            <button type="submit" class="send-btn" id="send-btn" aria-label="Send" hidden>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                   stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="19" x2="12" y2="5"></line>
+                <polyline points="6 11 12 5 18 11"></polyline>
+              </svg>
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
   </div>
 </template>
 

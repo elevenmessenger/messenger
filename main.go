@@ -584,8 +584,11 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
-		httpError(w, http.StatusBadRequest, "missing id/wrapped")
+	// Wrapped is optional now: a fresh-person invite carries no key (the joiner
+	// generates their own user keypair). Only an add-device invite wraps the
+	// user's private key. See docs/threads-and-dms.md.
+	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "missing id")
 		return
 	}
 	userID := body.UserID

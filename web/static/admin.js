@@ -188,19 +188,15 @@ function wireCreate() {
 // key under it, and store only {id, wrapped} server-side. Pass a userId to
 // re-issue for an existing person (add/recover a device). Returns the link.
 async function mintInvite(label, userId) {
-  const groupKey = localStorage.getItem(GROUP_KEY);
-  if (!groupKey) {
-    toast("No chat key in this browser");
-    return null;
-  }
+  // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
+  // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
-  const { id, wrapKey } = await deriveInvite(T);
-  const wrapped = await wrapGroupKey(groupKey, wrapKey);
+  const { id } = await deriveInvite(T);
   const res = await api("POST", "/api/admin/key-invites", {
     label,
     user_id: userId || "",
     id,
-    wrapped,
+    wrapped: "",
   });
   if (!res.ok) {
     toast("Couldn't create invite");

@@ -740,3 +740,48 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .steps li { margin-bottom: 6px; }
 .steps strong { color: var(--ink); }
+
+/* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
+.tt {
+  display: flex; height: 100%; max-width: 980px; margin: 0 auto;
+  background: var(--panel); border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+}
+.sidebar { width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--border); min-height: 0; }
+.side-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.side-head .title { font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; }
+.thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
+.thread-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  background: transparent; color: var(--ink); border-radius: 12px; padding: 11px 12px; font-weight: 500;
+}
+.thread-row:hover, .thread-row.active { background: var(--bubble-them); }
+.thread-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-kind { color: var(--muted); font-size: 12px; }
+.unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
+.unread-dot.on { background: var(--accent); }
+.side-foot { border-top: 1px solid var(--border); padding: 6px; }
+.thread-pane { flex: 1; display: flex; min-height: 0; position: relative; }
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); gap: 6px; text-align: center; padding: 24px; }
+.empty-art { font-size: 42px; }
+.thread-view { flex: 1; display: flex; flex-direction: column; min-height: 0; width: 100%; }
+.thread-head { display: flex; align-items: center; gap: 6px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.thread-title { font-weight: 700; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back-btn { display: none; font-size: 24px; padding: 0 8px; }
+.feed { flex: 1; overflow-y: auto; min-height: 0; padding: 16px; display: flex; flex-direction: column; gap: 4px; }
+.feed::before { content: ""; margin-top: auto; }
+
+/* modal sheet (new chat / add device) */
+.sheet { max-width: 380px; }
+.pick-list { max-height: 50vh; overflow-y: auto; margin: 4px 0 12px; }
+.pick-row { display: flex; align-items: center; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--border); }
+.pick-row input { width: auto; }
+
+/* mobile: show one pane at a time, toggled by .show-thread */
+@media (max-width: 720px) {
+  .sidebar { width: 100%; border-right: none; }
+  .thread-pane { display: none; }
+  .tt.show-thread .sidebar { display: none; }
+  .tt.show-thread .thread-pane { display: flex; }
+  .back-btn { display: inline-flex; }
+}
