@@ -28,24 +28,52 @@ struct Session: Codable, Equatable {
     }
 }
 
-// A saved chat: just the invite URL (which carries host, token and key in its
-// #fragment) plus the screen name — persisted between runs. lastSeenId drives the
-// unread count shown in the chat list.
+// A saved chat: the invite URL (which carries host, token and key in its
+// #fragment for legacy links) plus the screen name — persisted between runs.
+// lastSeenId drives the unread count shown in the chat list.
+//
+// New-format (server-blind) invite links don't carry the key — it's fetched and
+// unwrapped by the web join flow inside the WKWebView, which then hands the
+// resolved session back to us. We persist that as claimedToken/claimedKey so
+// later opens skip the join screen and the native title can fetch the group name.
 struct SavedChat: Codable, Identifiable, Equatable {
     var url: String
     var name: String
     var lastSeenId: Int64 = 0
+    // Filled in once a new-format invite has been claimed via the webview. nil for
+    // legacy links (whose token/key come straight from the URL).
+    var claimedToken: String?
+    var claimedKey: String?
 
     var id: String { url }
 
-    /// Parse the stored invite URL into a usable Session (nil if malformed).
+    /// The origin (scheme://host[:port]) of the stored link.
+    var origin: URL? {
+        guard let c = URLComponents(string: url), let scheme = c.scheme, let host = c.host else { return nil }
+        var o = URLComponents()
+        o.scheme = scheme
+        o.host = host
+        o.port = c.port
+        return o.url
+    }
+
+    /// A usable Session, or nil if we don't have the key yet. Prefers a resolved
+    /// (claimed) new-format session; otherwise parses a legacy `#k=` link.
     var session: Session? {
+        if let token = claimedToken, let key = claimedKey, let base = origin {
+            return Session(baseURL: base, token: token, keyB64: key, name: name)
+        }
         guard let p = LChatAPI.parseInvite(url) else { return nil }
         return Session(baseURL: p.baseURL, token: p.token, keyB64: p.keyB64, name: name)
     }
 
-    /// The invite token, used to de-duplicate chats.
-    var token: String? { LChatAPI.parseInvite(url)?.token }
+    /// The URL the WKWebView should load: the chat origin (`/`) once we have a
+    /// session to seed, otherwise the raw `/join/…` link so the web claims it.
+    var loadURL: URL? { session?.baseURL ?? URL(string: url) }
+
+    /// The token used to de-duplicate chats (claimed device token, else the legacy
+    /// invite token from the URL).
+    var token: String? { claimedToken ?? LChatAPI.parseInvite(url)?.token }
 }
 
 // What /api/messages and the "msg" WebSocket frame return. Opaque to the server.

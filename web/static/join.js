@@ -30,9 +30,21 @@ function init() {
   // to install it (likely already spent) — don't claim it here. Send them to the
   // root, where the app signs in via paste-to-join.
   if (isStandalone) return location.replace("/");
+  // Inside the native app's WKWebView: if this chat is already joined (its session
+  // is in localStorage), don't re-claim the single-use invite — just show the feed.
+  if (window.__lchatEmbed && hasStoredSession()) return location.replace("/");
   if (!legacyKey && !T) return showError("This link is missing its secret.");
   if (legacyKey) return initLegacy();
   return initNew();
+}
+
+function hasStoredSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    return !!(s && s.token && s.key && s.name);
+  } catch {
+    return false;
+  }
 }
 
 // After a successful claim: store the session, then either open the chat or — on
@@ -40,6 +52,17 @@ function init() {
 // guide the Home Screen setup (mint a fresh link to paste inside the app).
 function finishJoin(session) {
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  // Inside the native app's WKWebView: hand the resolved session to the app so it
+  // persists it (future opens skip this join screen) and go straight to the feed —
+  // there's no "Add to Home Screen" step inside the app.
+  if (window.__lchatEmbed) {
+    try {
+      window.webkit?.messageHandlers?.lchat?.postMessage({
+        joined: { token: session.token, key: session.key, name: session.name },
+      });
+    } catch (e) {}
+    return location.replace("/");
+  }
   if (needsHomeScreen()) return showHomeScreenSetup(session);
   location.href = "/"; // drop the fragment from the URL bar
 }

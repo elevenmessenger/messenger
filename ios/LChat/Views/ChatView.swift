@@ -41,8 +41,9 @@ struct ChatView: View {
     private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
 
     // The chat's own name (group name), fetched from the server; falls back to the
-    // host until it loads. This is the title — not the URL/host.
-    private var title: String { groupName ?? chat.session?.baseURL.host ?? "lchat" }
+    // host until it loads (and before a new-format chat is claimed, when there's no
+    // session yet). This is the title — not the URL/host.
+    private var title: String { groupName ?? chat.session?.baseURL.host ?? chat.origin?.host ?? "lchat" }
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bridge.attachmentStaged
@@ -51,8 +52,11 @@ struct ChatView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let session = chat.session {
-                    ChatWebView(session: session, bridge: bridge)
+                if chat.loadURL != nil {
+                    // The webview loads `/` (seeded) for a known session, or the
+                    // `/join/…` link for an unclaimed new-format invite (the web
+                    // claims + unwraps it, then hands the session back to us).
+                    ChatWebView(chat: chat, bridge: bridge)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     composer
                 } else {
@@ -72,7 +76,9 @@ struct ChatView: View {
             .background(MacWindowTitle(title: title))
             #endif
         }
-        .task { await loadGroupName() }
+        // Re-fetch when a new-format invite becomes claimed (token appears), since
+        // the group-name lookup needs the session's token.
+        .task(id: chat.claimedToken) { await loadGroupName() }
         .confirmationDialog("Leave this chat?", isPresented: $showLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { leaveChat() }
             Button("Cancel", role: .cancel) {}
@@ -91,6 +97,14 @@ struct ChatView: View {
         // them rather than letting an attachment silently vanish.
         .onChange(of: bridge.lastError) { _, msg in
             if let msg { attachError = msg; bridge.lastError = nil }
+        }
+        // The webview's join flow resolved a new-format invite — persist the
+        // session so future opens skip the join screen.
+        .onChange(of: bridge.joinedSession) { _, joined in
+            if let joined {
+                app.resolveSession(token: joined.token, key: joined.key, name: joined.name, for: chat)
+                bridge.joinedSession = nil
+            }
         }
     }
 
@@ -309,28 +323,47 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler {
         }
     }
 
+    // A session the web join flow resolved for a new-format invite, for the view to
+    // persist. Equatable so .onChange fires.
+    struct JoinedSession: Equatable {
+        let token: String
+        let key: String
+        let name: String
+    }
+    @Published var joinedSession: JoinedSession?
+
     // chat.js posts {staged: Bool} whenever an attachment is staged or cleared
     // (picker, drag-drop, send, or the preview's remove button) and {error: String}
-    // when an upload/stage fails — so the native send button can enable/disable and
-    // failures surface instead of vanishing.
+    // when an upload/stage fails. join.js posts {joined: {token,key,name}} after it
+    // claims + unwraps a new-format invite. All arrive on the one "lchat" handler.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
         if let staged = body["staged"] as? Bool { attachmentStaged = staged }
         if let err = body["error"] as? String { lastError = err }
+        if let j = body["joined"] as? [String: Any],
+           let token = j["token"] as? String, let key = j["key"] as? String, let name = j["name"] as? String {
+            joinedSession = JoinedSession(token: token, key: key, name: name)
+        }
     }
 }
 
-// WKWebView host for one chat's message feed. We load the origin root (`/`), NOT
-// the saved `/join/<token>#k=` URL: join.js re-prompts for a screen name every
-// visit, whereas `/` (chat.js) renders the chat directly when a session is present
-// in localStorage. So we seed that session — and the embed flag — before any page
-// script runs.
+// WKWebView host for one chat's message feed.
+//
+// When we already have the session (legacy `#k=` link, or a new-format invite we
+// claimed earlier), we load the origin root (`/`) and seed the session into
+// localStorage before any page script runs, so chat.js renders the feed directly
+// (no join prompt).
+//
+// For an unclaimed new-format invite we have no key, so we load the saved
+// `/join/<slug>#<T>` link instead: join.js claims it, unwraps the server-stored
+// key, stores the session in localStorage, hands it back to us (the "lchat"
+// message handler) and redirects to `/`. Either way the embed flag is set.
 //
 // The default (persistent) data store means this storage and chat.js's cached
 // state survive between opens. Each chat is its own origin (per-instance
 // subdomain), so the browser partitions their storage automatically.
 struct ChatWebView: UIViewRepresentable {
-    let session: Session
+    let chat: SavedChat
     let bridge: WebBridge
 
     func makeUIView(context: Context) -> WKWebView {
@@ -340,7 +373,8 @@ struct ChatWebView: UIViewRepresentable {
         if let script = bootScript() {
             cfg.userContentController.addUserScript(script)
         }
-        // Receive staged-attachment state from chat.js (window.webkit.messageHandlers.lchat).
+        // Receive staged-attachment state + the resolved join session from the web
+        // (window.webkit.messageHandlers.lchat).
         cfg.userContentController.add(bridge, name: "lchat")
         let web = WKWebView(frame: .zero, configuration: cfg)
         bridge.webView = web
@@ -349,26 +383,30 @@ struct ChatWebView: UIViewRepresentable {
         #if DEBUG
         if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
         #endif
-        web.load(URLRequest(url: session.baseURL))   // origin root → chat.js renders the feed
+        // session present → origin `/` (seeded); else the `/join/…` link.
+        if let url = chat.loadURL { web.load(URLRequest(url: url)) }
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
 
-    // Runs before any page script: marks this as the native embed (so chat.js hides
-    // its header/composer and exposes the send hook) and seeds the web session
-    // (token/key/screen name) into localStorage so chat.js renders directly.
+    // Runs before any page script: marks this as the native embed (so chat.js/join.js
+    // hide the web header/composer, expose the send hook, and use the native join
+    // path) and — when we have a session — seeds it into localStorage so chat.js
+    // renders directly. For an unclaimed new-format invite there's no session to
+    // seed; join.js establishes it.
     private func bootScript() -> WKUserScript? {
-        let payload = ["token": session.token, "key": session.keyB64, "name": session.name]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let objJSON = String(data: data, encoding: .utf8) else { return nil }
-        // objJSON is a JSON object literal (valid JS); JSON.stringify turns it back
-        // into the string chat.js JSON.parses, sidestepping manual escaping of a
-        // screen name that might contain quotes.
-        let js = """
-        window.__lchatEmbed = true;
-        try { localStorage.setItem('lchat_session', JSON.stringify(\(objJSON))); } catch (e) {}
-        """
+        var js = "window.__lchatEmbed = true;"
+        if let session = chat.session {
+            let payload = ["token": session.token, "key": session.keyB64, "name": session.name]
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let objJSON = String(data: data, encoding: .utf8) {
+                // objJSON is a JSON object literal (valid JS); JSON.stringify turns it
+                // back into the string chat.js JSON.parses, sidestepping manual
+                // escaping of a screen name that might contain quotes.
+                js += "\ntry { localStorage.setItem('lchat_session', JSON.stringify(\(objJSON))); } catch (e) {}"
+            }
+        }
         return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 }
