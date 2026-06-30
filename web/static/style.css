@@ -541,6 +541,19 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-bar-cancel svg { width: 15px; height: 15px; }
 .reply-bar-cancel:hover { background: var(--bubble-them); }
 
+/* Subtle "… is typing" line, just above the composer. Transient presence only. */
+.typing {
+  padding: 2px 16px 6px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  background: var(--panel);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.typing.hidden { display: none; }
+
 .composer {
   display: flex;
   gap: 8px;

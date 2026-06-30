@@ -103,6 +103,14 @@ type wsReactionOut struct {
 	Reactions []ReactionCount `json:"reactions"`
 }
 
+// wsTypingOut relays a typing indicator. Like everything else it carries only an
+// opaque blob (the sender's name + expiry ride encrypted inside) — the server
+// never stores it and never pushes it; it's a transient presence hint.
+type wsTypingOut struct {
+	Type string `json:"type"`
+	Blob string `json:"blob"`
+}
+
 // allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
 // the (plaintext) emoji column to known values — no arbitrary strings.
 var allowedReactions = map[string]bool{
@@ -158,7 +166,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.markActive(token) // this device is open + focused; mute its siblings' push
 			continue
 		}
-		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" {
+		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" && in.Type != "typing" {
 			continue
 		}
 		// Re-check the credential so a revoked invite / removed device can't keep
@@ -168,6 +176,22 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch in.Type {
+		case "typing":
+			// Transient presence hint: relay the opaque blob to everyone (the
+			// sender ignores its own echo) without storing or pushing it. The
+			// receiver decrypts the name + expiry and shows it briefly.
+			//
+			// This is a dedicated relay-only frame, like "active"/"ping" — typing
+			// isn't message-shaped (no id, created_at, reactions). If more
+			// ephemeral kinds appear later, consider generalising to a plaintext
+			// `ephemeral` flag on the frame (read by the server to skip storage —
+			// it must live on the envelope, not the ciphertext, which stays E2E).
+			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
+				continue
+			}
+			out, _ := json.Marshal(wsTypingOut{Type: "typing", Blob: in.Blob})
+			s.hub.broadcast <- out
+
 		case "msg":
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 				continue

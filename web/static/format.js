@@ -75,6 +75,18 @@ export function emojiOnlyCount(text) {
   return count;
 }
 
+// Summarise who's currently typing into a subtle one-liner. Past two names it
+// collapses to "Several people…" so the line never grows unbounded. Pure so the
+// presence UI in chat.js stays testable; the caller renders it with textContent
+// (the names are attacker-controlled).
+export function typingSummary(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  if (list.length === 0) return "";
+  if (list.length === 1) return `${list[0]} is typing…`;
+  if (list.length === 2) return `${list[0]} and ${list[1]} are typing…`;
+  return "Several people are typing…";
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";
