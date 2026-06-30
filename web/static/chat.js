@@ -689,6 +689,9 @@ async function openThread(id) {
   const sub = document.getElementById("thread-sub");
   const n = t ? (t.members || []).length : 0;
   sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  // Tapping "N members" opens the member list (groups only).
+  sub.onclick = isGroup ? () => showMembers() : null;
+  sub.style.cursor = isGroup ? "pointer" : "";
   document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
   paintHeaderAvatar(id);
   document.getElementById("tt").classList.add("show-thread");
