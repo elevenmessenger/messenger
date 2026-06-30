@@ -750,12 +750,13 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }
 .thread-row {
-  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-  background: transparent; color: var(--ink); border-radius: 12px; padding: 11px 12px; font-weight: 500;
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  background: transparent; color: var(--ink); border-radius: 12px; padding: 10px 12px;
 }
 .thread-row:hover, .thread-row.active { background: var(--bubble-them); }
-.thread-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thread-row-kind { color: var(--muted); font-size: 12px; }
+.thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.thread-row-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-preview { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
 .thread-pane { flex: 1; display: flex; min-height: 0; position: relative; }

@@ -32,6 +32,7 @@ let myUserId = "";
 let threads = []; // server Thread objects (id, kind, name_blob, members, wrapped)
 const threadKeys = {}; // thread id -> CryptoKey
 const threadName = {}; // thread id -> display name
+const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
 let activeId = null;
 let ws = null;
@@ -95,7 +96,18 @@ async function loadThreads() {
       }
     }
     threadName[t.id] = await displayName(t);
+    if (t.last_blob && threadKeys[t.id]) {
+      try {
+        threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
+      } catch {}
+    }
   }
+}
+
+// A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
+function previewText(t, data) {
+  const txt = (data.text || "").replace(/\s+/g, " ").trim();
+  return t.kind === "group" && data.name ? `${data.name}: ${txt}` : txt;
 }
 
 async function displayName(t) {
@@ -186,15 +198,20 @@ function renderThreadList() {
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
     const dot = document.createElement("span");
     dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
+    const body = document.createElement("span");
+    body.className = "thread-row-body";
     const name = document.createElement("span");
     name.className = "thread-row-name";
     name.textContent = threadName[t.id] || "Chat";
-    const kind = document.createElement("span");
-    kind.className = "thread-row-kind";
-    kind.textContent = t.kind === "group" ? `${(t.members || []).length}` : "";
+    body.appendChild(name);
+    if (threadPreview[t.id]) {
+      const prev = document.createElement("span");
+      prev.className = "thread-row-preview";
+      prev.textContent = threadPreview[t.id];
+      body.appendChild(prev);
+    }
     row.appendChild(dot);
-    row.appendChild(name);
-    row.appendChild(kind);
+    row.appendChild(body);
     row.onclick = () => openThread(t.id);
     list.appendChild(row);
   }
@@ -289,8 +306,15 @@ function connectWS() {
     } else {
       unread[tid] = true;
       bumpThread(tid);
-      renderThreadList();
     }
+    // Refresh the chat-list preview for this thread (mine or theirs).
+    const t = threads.find((x) => x.id === tid);
+    if (t) {
+      try {
+        threadPreview[tid] = previewText(t, await decrypt(threadKeys[tid], msg.blob));
+      } catch {}
+    }
+    renderThreadList();
   };
   ws.onclose = () => setTimeout(connectWS, 2000);
 }

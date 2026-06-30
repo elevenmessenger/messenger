@@ -555,6 +555,10 @@ type Thread struct {
 	// Members lists the thread's user ids (so the client can label a DM by the
 	// other person and render group membership).
 	Members []string `json:"members,omitempty"`
+	// LastBlob/LastAt are the most recent message's ciphertext + time, so the
+	// chat list can show a (client-decrypted) preview without opening the thread.
+	LastBlob string `json:"last_blob,omitempty"`
+	LastAt   int64  `json:"last_at,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -633,11 +637,14 @@ func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 // with the thread key wrapped to that user and the member id list.
 func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	rows, err := db.sql.Query(`
-		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, '')
+		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
+		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
+		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
-		WHERE m.user_id = ? ORDER BY t.created_at DESC`, userID)
+		WHERE m.user_id = ?
+		ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +652,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
