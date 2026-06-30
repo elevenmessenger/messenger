@@ -601,7 +601,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .composer-edit.hidden { display: none; }
 .composer-edit { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 14px; }
 .banner-x { background: transparent; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 6px; }
-.edited { font-size: 11px; opacity: 0.6; margin-left: 6px; }
 .reply-bar { display: flex; align-items: center; gap: 10px; }
 .reply-bar-icon { flex: none; color: var(--accent); display: inline-flex; }
 .reply-bar-icon svg { width: 18px; height: 18px; }
