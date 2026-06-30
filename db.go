@@ -690,6 +690,35 @@ func (db *DB) messageInThread(id int64, threadID string) bool {
 	return db.sql.QueryRow("SELECT 1 FROM messages WHERE id = ? AND thread_id = ?", id, threadID).Scan(&x) == nil
 }
 
+// threadKind returns a thread's kind ("self"/"dm"/"group"), or "" if unknown.
+func (db *DB) threadKind(threadID string) string {
+	var k string
+	if db.sql.QueryRow("SELECT kind FROM threads WHERE id = ?", threadID).Scan(&k) != nil {
+		return ""
+	}
+	return k
+}
+
+// deleteThread removes a thread and its membership/key rows. Used to roll back a
+// DM thread that lost the dedupe race (see postThread).
+func (db *DB) deleteThread(id string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"DELETE FROM thread_keys WHERE thread_id = ?",
+		"DELETE FROM thread_members WHERE thread_id = ?",
+		"DELETE FROM threads WHERE id = ?",
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // wrappedKeyFor returns a member's wrapped thread key (to unwrap client-side).
 func (db *DB) wrappedKeyFor(threadID, userID string) (string, bool, error) {
 	var w string

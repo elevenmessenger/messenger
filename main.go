@@ -450,7 +450,18 @@ func (s *Server) postThread(w http.ResponseWriter, r *http.Request) {
 		if other == uid {
 			other = body.Members[1].UserID
 		}
-		_ = s.db.recordDMPair(uid, other, id)
+		// recordDMPair fails on the dm_pairs PK if a concurrent request already
+		// created the DM. In that case drop the duplicate thread we just made and
+		// return the winner, so a fast double-tap can't spawn two DM threads.
+		if err := s.db.recordDMPair(uid, other, id); err != nil {
+			if existing, found, _ := s.db.dmThreadFor(uid, other); found {
+				_ = s.db.deleteThread(id)
+				writeJSON(w, http.StatusOK, map[string]any{"thread_id": existing, "existing": true})
+				return
+			}
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"thread_id": id})
 }
@@ -479,6 +490,12 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 	threadID := r.PathValue("id")
 	if !s.db.threadMember(threadID, uid) {
 		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	// Only groups grow. Adding to a DM/self thread would break the one-thread-per-
+	// pair invariant (dm_pairs) and silently turn a 2-person DM into a 3-way thread.
+	if s.db.threadKind(threadID) != "group" {
+		httpError(w, http.StatusBadRequest, "can only add people to a group")
 		return
 	}
 	if body.UserID == "" || !s.db.userExists(body.UserID) || body.Wrapped == "" || len(body.Wrapped) > 4096 {
