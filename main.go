@@ -17,8 +17,10 @@ import (
 	"time"
 )
 
-// maxUploadBytes caps an encrypted attachment upload (10 MB of ciphertext).
-const maxUploadBytes = 10 << 20
+// maxUploadBytes caps an encrypted attachment upload: ~25 MB of plaintext (the
+// client's MAX_UPLOAD ceiling) plus AES-GCM overhead. The blob is opaque
+// ciphertext — the server can't tell an image from a document.
+const maxUploadBytes = 26 << 20
 
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
@@ -713,7 +715,7 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
-		httpError(w, http.StatusRequestEntityTooLarge, "file too large (max 10 MB)")
+		httpError(w, http.StatusRequestEntityTooLarge, "file too large (max 25 MB)")
 		return
 	}
 	if len(data) == 0 {

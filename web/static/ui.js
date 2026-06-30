@@ -8,3 +8,49 @@
 export function shouldSend(e, coarse) {
   return e.key === "Enter" && !e.shiftKey && !coarse;
 }
+
+// ---- attachment policy --------------------------------------------------
+// Which non-image file types may be shared, keyed by extension. It's extension-
+// driven (not MIME) because browsers report inconsistent — often empty — types
+// for documents like .md and .csv. This allowlist IS the safety guard: there's
+// no entry for executables or scripts, so they're rejected. Images take a
+// separate path (downscaled + re-encoded to JPEG before upload).
+const FILE_TYPES = {
+  pdf: { mime: "application/pdf", icon: "📕" },
+  txt: { mime: "text/plain", icon: "📄" },
+  md: { mime: "text/markdown", icon: "📄" },
+  markdown: { mime: "text/markdown", icon: "📄" },
+  csv: { mime: "text/csv", icon: "📊" },
+  json: { mime: "application/json", icon: "📄" },
+  doc: { mime: "application/msword", icon: "📘" },
+  docx: { mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", icon: "📘" },
+  xls: { mime: "application/vnd.ms-excel", icon: "📊" },
+  xlsx: { mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon: "📊" },
+  ppt: { mime: "application/vnd.ms-powerpoint", icon: "📙" },
+  pptx: { mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", icon: "📙" },
+};
+
+// The lowercased extension of a filename (without the dot), or "".
+export function fileExt(name) {
+  const m = /\.([a-z0-9]+)$/i.exec(name || "");
+  return m ? m[1].toLowerCase() : "";
+}
+
+// True if a (non-image) file is allowed to be attached, decided by extension.
+export function fileAllowed(name) {
+  return Object.prototype.hasOwnProperty.call(FILE_TYPES, fileExt(name));
+}
+
+// Best-effort MIME for an attachment: the browser's reported type if it gave
+// one, else mapped from the extension so .md/.csv still download/open sensibly.
+export function fileMime(name, type) {
+  if (type) return type;
+  const t = FILE_TYPES[fileExt(name)];
+  return t ? t.mime : "application/octet-stream";
+}
+
+// A document emoji for an attachment, by extension. 📎 for anything unmapped.
+export function fileIcon(name) {
+  const t = FILE_TYPES[fileExt(name)];
+  return t ? t.icon : "📎";
+}

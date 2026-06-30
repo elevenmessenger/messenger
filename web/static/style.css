@@ -307,6 +307,24 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   color: var(--accent);
   pointer-events: none;
 }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bubble-them);
+  color: var(--ink);
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-size: 14px;
+  max-width: 260px;
+  word-break: break-word;
+}
+.msg.me .file-chip { background: var(--bubble-me); color: #fff; }
+.file-chip .file-icon { font-size: 22px; line-height: 1; flex: none; }
+.file-chip .file-meta { display: flex; flex-direction: column; min-width: 0; }
+.file-chip .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip .file-sub { font-size: 12px; opacity: 0.7; }
 
 /* link (OpenGraph) preview card */
 .link-preview {
@@ -335,14 +353,49 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
 /* composer attachment preview */
-.composer-preview { padding: 10px 16px 0; position: relative; display: inline-block; }
+.composer-preview { padding: 10px 16px 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .composer-preview.hidden { display: none; }
-.composer-preview img { max-height: 80px; border-radius: 10px; display: block; }
-.preview-x {
-  position: absolute; top: 4px; left: 22px; width: 22px; height: 22px; padding: 0;
-  border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 16px; line-height: 1;
-  display: inline-flex; align-items: center; justify-content: center;
+.preview-spinner {
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--border); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite; flex: none;
 }
+.preview-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bubble-them);
+  border-radius: 12px;
+  padding: 6px 34px 6px 8px;
+  max-width: 100%;
+}
+.preview-chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }
+.preview-file { font-size: 24px; }
+.preview-name {
+  font-size: 13px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.preview-remove {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--ink);
+  color: #fff;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.preview-remove svg { width: 13px; height: 13px; }
 
 /* Text selection works everywhere now: desktop reacts with a stationary hold
    (drag-select cancels it) and touch reacts with a double-tap, so long-press is
@@ -546,6 +599,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   color: #fff;
 }
 .send-btn[hidden] { display: none; }
+.send-btn:disabled { opacity: 0.45; cursor: default; }
 /* left-side attach (＋) button */
 .attach-btn {
   flex: none;
