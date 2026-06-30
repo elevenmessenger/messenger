@@ -256,6 +256,7 @@ const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new me
 const threadName = {}; // thread id -> display name
 const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
+let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
 let pingTimer = null; // keepalive ping interval while the socket is open
@@ -361,9 +362,20 @@ async function pollForInstanceKey(tries = 6) {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
         instanceKey = await importKey(instanceKeyB64);
         refreshAvatars();
+        refreshProfilePhotoBtn();
       } catch {}
       return;
     }
+  }
+}
+
+// Flip the open Edit-profile sheet's photo control from "Photo syncing…" to
+// "Change photo" the moment the instance key arrives (live, no reload needed).
+function refreshProfilePhotoBtn() {
+  const b = document.getElementById("me-photo-btn");
+  if (b && instanceKey) {
+    b.disabled = false;
+    b.textContent = "Change photo";
   }
 }
 
@@ -458,6 +470,28 @@ function syncThreadKeysToSW() {
   idbSet("threadKeys", map).catch(() => {});
 }
 
+// The frontend build this page loaded with (server-injected into the HTML).
+const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
+
+// On returning to the app, ask the server for the current build hash; if it shipped
+// a newer frontend, reload to pick it up — unless that would clobber an unsent draft.
+let updateChecking = false;
+async function checkForUpdate() {
+  if (!APP_VERSION || updateChecking) return;
+  updateChecking = true;
+  try {
+    const r = await fetch("/api/version", { cache: "no-store" });
+    if (r.ok) {
+      const v = (await r.json()).version;
+      const text = document.getElementById("text");
+      if (v && v !== APP_VERSION && !(text && text.value.trim())) location.reload();
+    }
+  } catch {
+  } finally {
+    updateChecking = false;
+  }
+}
+
 // Heartbeat so push is suppressed while the app is open: write a timestamp the SW
 // checks, and tell the server this device is active (mutes its other devices).
 function startHeartbeat() {
@@ -469,6 +503,10 @@ function startHeartbeat() {
   beat();
   setInterval(beat, 30000);
   document.addEventListener("visibilitychange", beat);
+  // Returning to the app (tab/window visible again) → check for a newer build.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
 }
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
@@ -511,6 +549,14 @@ function renderApp() {
 
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
+
+  // Filter the chat list as you type (name match only; never sent anywhere).
+  const filter = document.getElementById("chat-filter");
+  if (filter)
+    filter.oninput = () => {
+      chatFilter = filter.value.trim().toLowerCase();
+      renderThreadList();
+    };
 
   // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
@@ -657,6 +703,9 @@ function renderThreadList() {
   const list = document.getElementById("thread-list");
   if (!list) return;
   list.innerHTML = "";
+  // The search box only earns its space once there's a list to filter.
+  const search = document.getElementById("chat-search");
+  if (search) search.classList.toggle("hidden", !threads.length);
   if (!threads.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -664,7 +713,17 @@ function renderThreadList() {
     list.appendChild(empty);
     return;
   }
-  for (const t of threads) {
+  const shown = chatFilter
+    ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
+    : threads;
+  if (!shown.length) {
+    const empty = document.createElement("p");
+    empty.className = "thread-empty-note";
+    empty.textContent = "No chats match your search.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const t of shown) {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
 
@@ -1832,6 +1891,18 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "instance_key_granted") {
+      // A holder just wrapped the instance key to us. Pick it up live (fetch +
+      // unwrap) so an open tab stops showing "Photo syncing…" without a reload.
+      if (!instanceKey) {
+        await setupInstanceKey();
+        if (instanceKey) {
+          refreshAvatars();
+          refreshProfilePhotoBtn();
+        }
+      }
+      return;
+    }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e) e.avatar = msg.blob_id;
@@ -2594,8 +2665,15 @@ function editProfile() {
   const photoBtn = document.createElement("button");
   photoBtn.className = "linkish";
   photoBtn.type = "button";
+  photoBtn.id = "me-photo-btn"; // so refreshProfilePhotoBtn() can flip it live
   photoBtn.textContent = instanceKey ? "Change photo" : "Photo syncing…";
   photoBtn.disabled = !instanceKey;
+  // Don't just sit on "Photo syncing…": prod any online holder to wrap the key to
+  // us now, then poll for it. Picks up live via refreshProfilePhotoBtn().
+  if (!instanceKey) {
+    fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+    pollForInstanceKey();
+  }
   const photoInput = document.createElement("input");
   photoInput.type = "file";
   photoInput.accept = "image/*";

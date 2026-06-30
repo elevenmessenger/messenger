@@ -1,6 +1,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
 <meta name="theme-color" content="#5b6cff" />
+<meta name="app-version" content="__APP_VERSION__" />
 <title>__GROUP_NAME__</title>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
@@ -69,6 +70,9 @@
           </button>
         </div>
       </header>
+      <div class="chat-search hidden" id="chat-search">
+        <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off" />
+      </div>
       <div class="thread-list" id="thread-list"></div>
     </aside>
     <section class="thread-pane">

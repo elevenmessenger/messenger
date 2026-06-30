@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"html"
 	"io"
 	"io/fs"
@@ -29,6 +31,7 @@ type Server struct {
 	db        *DB
 	hub       *Hub
 	pages     map[string][]byte
+	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
 	vapidPub  string
 	vapidPriv string
 	// inflight de-duplicates concurrent unfurls of the same URL.
@@ -73,7 +76,7 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages}
+	s := &Server{db: db, hub: hub, pages: pages, version: frontendVersion()}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -148,6 +151,9 @@ func (s *Server) handler() http.Handler {
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
+	// Frontend build version — clients poll this on returning to the app and reload
+	// if it changed (auto-update). No auth: it's just a build hash.
+	mux.HandleFunc("GET /api/version", s.getVersion)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
 	// Admin API (requires admin token)
@@ -190,10 +196,38 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// Inject the configurable group name (HTML-escaped — it's admin-set).
+		// Inject the configurable group name (HTML-escaped — it's admin-set) and the
+		// build version (so the page knows which frontend it loaded — see /api/version).
 		page := strings.ReplaceAll(string(s.pages[name]), "__GROUP_NAME__", html.EscapeString(s.db.getGroupName()))
+		page = strings.ReplaceAll(page, "__APP_VERSION__", s.version)
 		w.Write([]byte(page))
 	}
+}
+
+// frontendVersion is a short hash of the embedded frontend (web/), computed once at
+// startup. It changes whenever any UI file changes, so a redeploy that ships new
+// frontend code yields a new version — clients notice and reload (see getVersion +
+// the visibility check in chat.js). A server-only change leaves it unchanged.
+func frontendVersion() string {
+	h := sha256.New()
+	_ = fs.WalkDir(webFS, "web", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		b, e := webFS.ReadFile(p)
+		if e != nil {
+			return nil
+		}
+		h.Write([]byte(p))
+		h.Write(b)
+		return nil
+	})
+	return fmt.Sprintf("%x", h.Sum(nil))[:12]
+}
+
+// getVersion returns the current frontend build hash.
+func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"version": s.version})
 }
 
 // ---- chat API -----------------------------------------------------------
@@ -588,6 +622,7 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "no user for token")
 		return
 	}
+	granted := map[string]bool{}
 	for _, g := range body.Grants {
 		if g.UserID == "" || g.Wrapped == "" || len(g.Wrapped) > 4096 || !s.db.userExists(g.UserID) {
 			continue
@@ -596,6 +631,14 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
+		granted[g.UserID] = true
+	}
+	// Nudge the just-granted users' open tabs to fetch + unwrap right away, so a
+	// member stops showing "Photo syncing…" the instant a holder wraps the key to
+	// them — without waiting for a reload. Keyless signal, routed only to them.
+	if len(granted) > 0 {
+		out, _ := json.Marshal(map[string]any{"type": "instance_key_granted"})
+		s.hub.broadcast <- outbound{members: granted, data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
