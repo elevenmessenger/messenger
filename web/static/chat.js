@@ -233,9 +233,20 @@ async function pollForInstanceKey(tries = 6) {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
         instanceKey = await importKey(instanceKeyB64);
         refreshAvatars();
+        refreshProfilePhotoBtn();
       } catch {}
       return;
     }
+  }
+}
+
+// Flip the open Edit-profile sheet's photo control from "Photo syncing…" to
+// "Change photo" the moment the instance key arrives (live, no reload needed).
+function refreshProfilePhotoBtn() {
+  const b = document.getElementById("me-photo-btn");
+  if (b && instanceKey) {
+    b.disabled = false;
+    b.textContent = "Change photo";
   }
 }
 
@@ -1750,6 +1761,18 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "instance_key_granted") {
+      // A holder just wrapped the instance key to us. Pick it up live (fetch +
+      // unwrap) so an open tab stops showing "Photo syncing…" without a reload.
+      if (!instanceKey) {
+        await setupInstanceKey();
+        if (instanceKey) {
+          refreshAvatars();
+          refreshProfilePhotoBtn();
+        }
+      }
+      return;
+    }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e) e.avatar = msg.blob_id;
@@ -2512,8 +2535,15 @@ function editProfile() {
   const photoBtn = document.createElement("button");
   photoBtn.className = "linkish";
   photoBtn.type = "button";
+  photoBtn.id = "me-photo-btn"; // so refreshProfilePhotoBtn() can flip it live
   photoBtn.textContent = instanceKey ? "Change photo" : "Photo syncing…";
   photoBtn.disabled = !instanceKey;
+  // Don't just sit on "Photo syncing…": prod any online holder to wrap the key to
+  // us now, then poll for it. Picks up live via refreshProfilePhotoBtn().
+  if (!instanceKey) {
+    fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+    pollForInstanceKey();
+  }
   const photoInput = document.createElement("input");
   photoInput.type = "file";
   photoInput.accept = "image/*";
