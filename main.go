@@ -103,6 +103,7 @@ func (s *Server) handler() http.Handler {
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
+	mux.HandleFunc("POST /api/messages", s.postMessage)
 	mux.HandleFunc("GET /ws", s.handleWS)
 
 	// Threads & roster (see docs/threads-and-dms.md). The roster is the open
@@ -243,6 +244,60 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+// postMessage is a non-WebSocket doorway to the exact same path as the "msg"
+// frame in handleWS: a caller that holds a valid invite token POSTs an already
+// AES-GCM-encrypted ciphertext blob, and we store + broadcast + push it. It lets
+// bots, cron jobs and webhooks post without holding a WebSocket open.
+//
+// The end-to-end property is preserved precisely because the caller encrypts:
+// the group key never reaches the server, and (as everywhere else) we store only
+// the opaque blob and the author's hashed token — never plaintext. The companion
+// `lchat-post` helper turns plaintext into the blob in the *caller's* trust
+// domain.
+func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	// Cap the body before decoding so a valid-token holder can't force a huge
+	// allocation — the length check below would fire too late on its own. Mirrors
+	// uploadBlob's MaxBytesReader and handleWS's SetReadLimit.
+	r.Body = http.MaxBytesReader(w, r.Body, maxBlobBytes+1024)
+	var body struct {
+		ThreadID string `json:"thread_id"`
+		Blob     string `json:"blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Same guards as the WebSocket "msg" case: non-empty, within the blob cap.
+	if body.Blob == "" || len(body.Blob) > maxBlobBytes {
+		httpError(w, http.StatusBadRequest, "missing or oversized blob")
+		return
+	}
+	// Thread-scoped like every other write: the poster must be a member of the
+	// thread (a script posts only where its user belongs). Same gate as the
+	// WebSocket "msg" case.
+	userID, _ := s.db.deviceTokenUser(token)
+	if body.ThreadID == "" || !s.db.threadMember(body.ThreadID, userID) {
+		httpError(w, http.StatusForbidden, "not a member of that thread")
+		return
+	}
+	m, err := s.db.insertMessage(body.ThreadID, body.Blob, userID)
+	if err != nil {
+		log.Println("insert message:", err)
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
+	s.broadcastToThread(body.ThreadID, out)
+	// Notify the thread's other members (not the poster), best-effort, async.
+	go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	writeJSON(w, http.StatusOK, m)
 }
 
 // tokenOK reports whether a token is a valid participant credential: either a

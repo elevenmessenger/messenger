@@ -174,6 +174,38 @@ https://group.luan.chat/admin#token=<ADMIN_TOKEN>
 2. **A guest** opens their link, picks a screen name, and joins.
 3. Everyone shares **one feed**, like an iMessage group chat.
 
+## Posting from a script (bots, cron, CI)
+
+You can post into a thread from outside the browser **without weakening the
+encryption**. The trick: the encryption stays on *your* side, never the server's.
+Each thread has its own AES key, wrapped to every member's keypair. So a script
+posts as a real member: give it that user's **device token** (authorises the API)
+and **private key** (unwraps the thread key), plus the **thread id**. The helper
+fetches the thread's wrapped key, unwraps it locally, encrypts the message, and
+hands the server only ciphertext — exactly like the browser does.
+
+```sh
+# text as an argument
+tools/lchat-post.mjs --host https://group.luan.chat \
+  --token "$TOKEN" --priv "$PRIV" --thread "$TID" "deploy finished ✅"
+
+# or pipe it in, with a custom screen name (config via env)
+echo "build #42 passed" | tools/lchat-post.mjs --thread "$TID" --name CI
+```
+
+Config can come from flags or `LCHAT_*` env vars (`LCHAT_HOST` / `LCHAT_TOKEN` /
+`LCHAT_PRIV` / `LCHAT_THREAD`, and `LCHAT_NAME` for the screen name). The token
+and private key come from a joined session (or an add-device link). The helper
+reuses `web/static/crypto.js`, so its blobs are byte-for-byte what the browser
+produces and render as ordinary chat messages.
+
+Under the hood it `POST`s to `/api/messages?token=…` with
+`{"thread_id":"…","blob":"<ciphertext>"}`. The server checks the poster is a
+member of that thread, then stores, broadcasts, and pushes it just like a
+WebSocket `msg` frame — **it never sees the plaintext, the private key, or the
+thread key.** Keep those on the calling host, never on the server, and the
+"compromise the server, get nothing" guarantee holds.
+
 ## Tests
 
 ```sh
@@ -195,6 +227,7 @@ db.go              SQLite: config, invites, messages (ciphertext only)
 hub.go             WebSocket fan-out hub + message ingest
 web/pages/*.html   chat / join / admin pages
 web/static/*       crypto.js (Web Crypto), chat.js, join.js, admin.js, style.css
+tools/lchat-post.mjs  CLI to post an encrypted message from a script (see above)
 ```
 
 ## Not in this first slice (candidates for next)

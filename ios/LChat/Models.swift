@@ -81,6 +81,11 @@ enum MessageType {
     // The type this client stamps on every message it sends.
     static let chat = "chat"
 
+    // A transient "is typing" presence hint. It rides its own WebSocket frame
+    // (never stored, never pushed) and is handled before the feed, so it stays
+    // out of `accepted` below — it must never render as a message.
+    static let typing = "typing"
+
     // The types this client will render. A nil/absent type is a legacy message
     // from before payloads were tagged, so it's treated as a chat. Narrowing
     // this set — or dropping the nil allowance — is how we get "more limited".
@@ -91,6 +96,16 @@ enum MessageType {
         guard let type else { return true }
         return accepted.contains(type)
     }
+}
+
+// A typing indicator's decrypted body — the sender's name and how long (seconds)
+// receivers should keep showing it. Encoded keys match web/static/chat.js exactly
+// (`type`/`name`/`expiry`) so the blob crosses platforms. `expiry` is integer
+// seconds; keep it Int so a peer's `15` decodes cleanly.
+struct TypingPayload: Codable {
+    var type: String = MessageType.typing
+    var name: String
+    var expiry: Int
 }
 
 struct Attachment: Codable, Hashable {
@@ -123,6 +138,16 @@ struct InviteInfo: Codable {
 let kReactions = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
 
 // MARK: - Reply snippet (mirrors format.js replySnippet)
+
+// Summarise who's currently typing into a subtle one-liner — mirrors
+// typingSummary in web/static/format.js so both clients read identically.
+func typingSummary(_ names: [String]) -> String {
+    let list = names.filter { !$0.isEmpty }
+    if list.isEmpty { return "" }
+    if list.count == 1 { return "\(list[0]) is typing…" }
+    if list.count == 2 { return "\(list[0]) and \(list[1]) are typing…" }
+    return "Several people are typing…"
+}
 
 func replySnippet(_ payload: MessagePayload, max: Int = 140) -> String {
     func clamp(_ s: String) -> String {

@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount } from "../web/static/format.js";
+import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "../web/static/format.js";
 import { emojify } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -195,6 +195,24 @@ await test("emojify: a lone shortcode becomes a single emoji (jumbo-eligible)", 
 
 await test("emojify: URLs and times are not mangled", () => {
   assert.equal(emojify("see https://x.com at 10:30"), "see https://x.com at 10:30");
+});
+
+await test("typingSummary is empty when no one is typing", () => {
+  assert.equal(typingSummary([]), "");
+  assert.equal(typingSummary(null), "");
+});
+
+await test("typingSummary names one and two typers", () => {
+  assert.equal(typingSummary(["Sophie"]), "Sophie is typing…");
+  assert.equal(typingSummary(["Sophie", "James"]), "Sophie and James are typing…");
+});
+
+await test("typingSummary collapses three or more typers", () => {
+  assert.equal(typingSummary(["A", "B", "C"]), "Several people are typing…");
+});
+
+await test("typingSummary ignores empty names", () => {
+  assert.equal(typingSummary(["Sophie", ""]), "Sophie is typing…");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

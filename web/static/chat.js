@@ -20,8 +20,9 @@ import {
   deriveInvite,
 } from "/static/crypto.js";
 import { shouldSend } from "/static/ui.js";
-import { richTokens } from "/static/format.js";
+import { richTokens, typingSummary } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
+import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -48,10 +49,31 @@ const avatarURLs = {}; // user id -> decrypted profile-photo object URL (cache)
 // The fixed reaction set (mirrors allowedReactions in hub.go).
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+
+// Typing indicators. While you're typing we re-broadcast every TYPING_INTERVAL_MS
+// so others know you're still at it; each beat tells them to keep showing it for
+// TYPING_EXPIRY_S — comfortably longer than the beat, so a single late/dropped
+// beat doesn't flicker, and once you stop the receivers expire it on their own.
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
+
+// Open a burst with a centered time separator when consecutive messages are more
+// than this far apart (or land on a different day), rather than stamping each one.
+// An exact per-message time is still available on hover (desktop).
+const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000;
+
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
 let msgData = {}; // message id -> { mine, createdAt, data } (for editing)
 let editing = null; // message id being edited, or null
 const myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
+
+// Typing presence (for the open thread only): sender name -> epoch ms at which
+// their "typing" lapses, plus the timers driving our own beat and the receiver
+// expiry sweep.
+const typingUntil = new Map();
+let typingSweep = null;
+let typingBeat = null;
+let typingIdle = null;
 
 const app = document.getElementById("app");
 const session = loadSession();
@@ -368,6 +390,8 @@ function renderApp() {
     sendBtn.hidden = text.value.trim() === "";
     text.style.height = "auto";
     text.style.height = Math.min(text.scrollHeight, 140) + "px";
+    if (text.value.trim()) noteTyping();
+    else stopTyping();
   });
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && shouldSend(e, isCoarse)) {
@@ -377,6 +401,7 @@ function renderApp() {
   });
   composer.onsubmit = (e) => {
     e.preventDefault();
+    stopTyping(); // sending means you've stopped typing this message
     sendMessage(text.value);
     text.value = "";
     text.style.height = "auto";
@@ -477,6 +502,104 @@ function relTime(sec) {
   return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
 }
 
+// ---- time separators + sender-name collapse (feed grouping) -------------
+
+function formatTime(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function sameDay(a, b) {
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}
+
+// "Today" / "Yesterday" / a weekday (within the past week) / a date, for the
+// time-separator day label.
+function dayLabel(ms) {
+  const now = Date.now();
+  if (sameDay(ms, now)) return "Today";
+  if (sameDay(ms, now - 86400000)) return "Yesterday";
+  const d = new Date(ms);
+  if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  return d.toLocaleDateString(
+    [],
+    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }
+  );
+}
+
+// A centered separator that opens a burst. `withDay` prepends a bold day label
+// ("Today 9:41 AM"); a within-day gap shows just the time ("2:15 PM").
+function buildTimeSeparator(ms, withDay) {
+  const sep = document.createElement("div");
+  sep.className = "time-sep";
+  if (withDay) {
+    const day = document.createElement("strong");
+    day.textContent = dayLabel(ms);
+    sep.appendChild(day);
+    sep.appendChild(document.createTextNode(" " + formatTime(ms)));
+  } else {
+    sep.textContent = formatTime(ms);
+  }
+  return sep;
+}
+
+// Nearest .msg sibling above `el`, skipping any .time-sep between messages.
+function prevMsgOf(el) {
+  let p = el && el.previousElementSibling;
+  while (p && !p.classList.contains("msg")) p = p.previousElementSibling;
+  return p;
+}
+
+// Ensure the right separator (or none) sits before `el`, based on the gap to the
+// previous message. `el.dataset.t` is the message time (ms). The feed only grows
+// at the bottom here (no history paging), so refreshing the appended message is
+// enough.
+function refreshSeparator(el) {
+  if (!el || !el.classList || !el.classList.contains("msg")) return;
+  const prev = prevMsgOf(el);
+  const existing =
+    el.previousElementSibling && el.previousElementSibling.classList.contains("time-sep")
+      ? el.previousElementSibling
+      : null;
+  const curT = Number(el.dataset.t);
+  let show, withDay;
+  if (!prev) {
+    show = true; // the oldest message always opens with a dated separator
+    withDay = true;
+  } else {
+    const newDay = !sameDay(curT, Number(prev.dataset.t));
+    show = newDay || curT - Number(prev.dataset.t) > TIME_SEPARATOR_GAP_MS;
+    withDay = newDay;
+  }
+  if (show) {
+    const sep = buildTimeSeparator(curT, withDay);
+    if (existing) existing.replaceWith(sep);
+    else el.parentNode.insertBefore(sep, el);
+  } else if (existing) {
+    existing.remove();
+  }
+}
+
+// Collapse repeated sender names: a "them" message shows its name only when the
+// sender differs from the message above, or a separator precedes it — so a run
+// from one person is labelled once. Call after refreshSeparator (it reads whether
+// a .time-sep now sits directly above).
+function refreshSenderName(el) {
+  const name = el.querySelector(":scope > .name");
+  if (!name) return;
+  const prevSib = el.previousElementSibling;
+  const afterSeparator = !!prevSib && prevSib.classList.contains("time-sep");
+  const prev = prevMsgOf(el);
+  const sameSender = !!prev && prev.dataset.sender === el.dataset.sender;
+  name.style.display = !afterSeparator && sameSender ? "none" : "";
+}
+
 function showList() {
   document.getElementById("tt").classList.remove("show-thread");
 }
@@ -504,6 +627,8 @@ function refreshAvatars() {
 }
 
 async function openThread(id) {
+  stopTyping(); // stop beating into the thread we're leaving
+  resetTyping(); // clear any "X is typing…" carried over from another thread
   activeId = id;
   unread[id] = false;
   document.getElementById("thread-empty").classList.add("hidden");
@@ -552,6 +677,8 @@ async function appendMessage(threadId, m, scroll = true) {
   const t = threads.find((x) => x.id === threadId);
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them");
+  wrap.dataset.t = data.ts || m.created_at * 1000; // drives the time separators
+  wrap.dataset.sender = data.name || ""; // drives sender-name collapse
   if (!mine && t && t.kind === "group") {
     const nm = document.createElement("div");
     nm.className = "name";
@@ -590,9 +717,17 @@ async function appendMessage(threadId, m, scroll = true) {
   }
   renderReactions(wrap, m.id, m.reactions || []);
   attachReactionGesture(wrap, m.id);
+  // Exact time, revealed on hover (desktop); the day/time context otherwise lives
+  // in the separators.
+  const timeEl = document.createElement("div");
+  timeEl.className = "msg-time";
+  timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
+  wrap.appendChild(timeEl);
   msgEls[m.id] = wrap;
   msgData[m.id] = { mine, createdAt: m.created_at, data };
   feed.appendChild(wrap);
+  refreshSeparator(wrap); // centered time separator above, if the gap warrants
+  refreshSenderName(wrap); // hide a repeated "them" name within a run
   if (scroll) feed.scrollTop = feed.scrollHeight;
 }
 
@@ -959,6 +1094,10 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "typing") {
+      onTyping(msg);
+      return;
+    }
     if (msg.type !== "msg") return;
     const tid = msg.thread_id;
     if (!threadKeys[tid]) {
@@ -992,6 +1131,105 @@ function bumpThread(id) {
     const [t] = threads.splice(i, 1);
     threads.unshift(t);
   }
+}
+
+// ---- typing indicators (thread-scoped, ephemeral) -----------------------
+// The name + expiry ride encrypted inside the blob; the server is a blind relay
+// (see hub.go's "typing" case) and fans it only to the thread's other members.
+
+// Paint the "X is typing…" line from the live set, keeping the latest message
+// visible as the line appears/disappears below the feed.
+function renderTyping() {
+  const typingEl = document.getElementById("typing");
+  if (!typingEl) return;
+  const feed = document.getElementById("feed");
+  const wasAtBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  const names = [...typingUntil.keys()];
+  typingEl.textContent = typingSummary(names); // textContent: names are untrusted
+  typingEl.classList.toggle("hidden", names.length === 0);
+  if (wasAtBottom && feed) feed.scrollTop = feed.scrollHeight;
+}
+
+// Prune lapsed typers once a second, but only while someone's typing — the timer
+// stops itself when the set empties, so a quiet chat runs no idle interval.
+function ensureTypingSweep() {
+  if (typingSweep) return;
+  typingSweep = setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const [name, until] of typingUntil) {
+      if (until <= now) {
+        typingUntil.delete(name);
+        changed = true;
+      }
+    }
+    if (changed) renderTyping();
+    if (typingUntil.size === 0) {
+      clearInterval(typingSweep);
+      typingSweep = null;
+    }
+  }, 1000);
+}
+
+// A received typing beat: ignore other threads, decrypt to learn who, drop our
+// own echo, and (re)set that sender's expiry to now + their requested duration.
+async function onTyping(msg) {
+  if (msg.thread_id !== activeId) return; // only show typing for the open thread
+  const key = threadKeys[msg.thread_id];
+  if (!key) return;
+  let payload;
+  try {
+    payload = await decrypt(key, msg.blob);
+  } catch {
+    return; // wrong key or corrupt — ignore
+  }
+  if (!payload || !payload.name || payload.name === session.name) return;
+  const secs = Math.min(Math.max(Number(payload.expiry) || 0, 0), 60); // clamp; bad input → 0
+  if (!secs) return;
+  typingUntil.set(payload.name, Date.now() + secs * 1000);
+  renderTyping();
+  ensureTypingSweep();
+}
+
+// Broadcast one typing beat for the open thread, encrypted with its key.
+async function sendTyping() {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !activeId) return;
+  const key = threadKeys[activeId];
+  if (!key) return;
+  const blob = await encrypt(key, {
+    type: MESSAGE_TYPE_TYPING,
+    name: session.name,
+    expiry: TYPING_EXPIRY_S,
+  });
+  ws.send(JSON.stringify({ type: "typing", thread_id: activeId, blob }));
+}
+
+function stopTyping() {
+  if (typingBeat) clearInterval(typingBeat);
+  if (typingIdle) clearTimeout(typingIdle);
+  typingBeat = null;
+  typingIdle = null;
+}
+
+// Called on each keystroke while there's text: beat now if we weren't already,
+// then keep beating every interval until a pause stops us.
+function noteTyping() {
+  if (!typingBeat) {
+    sendTyping();
+    typingBeat = setInterval(sendTyping, TYPING_INTERVAL_MS);
+  }
+  if (typingIdle) clearTimeout(typingIdle);
+  typingIdle = setTimeout(stopTyping, TYPING_INTERVAL_MS);
+}
+
+// Clear the receiver-side state + UI (e.g. when switching threads).
+function resetTyping() {
+  typingUntil.clear();
+  if (typingSweep) {
+    clearInterval(typingSweep);
+    typingSweep = null;
+  }
+  renderTyping();
 }
 
 // ---- group actions (thread kebab) ---------------------------------------

@@ -320,6 +320,61 @@ func TestMessagesPaginationAPI(t *testing.T) {
 	}
 }
 
+func TestPostMessageAPI(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "bot")
+
+	post := func(token, body string) *http.Response {
+		r, err := http.Post(ts.URL+"/api/messages?token="+token, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		return r
+	}
+
+	// A bogus token can't post.
+	if r := post("bogus", `{"thread_id":"`+tid+`","blob":"abc"}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", r.StatusCode)
+	}
+	// Empty blob is rejected.
+	if r := post(tok, `{"thread_id":"`+tid+`","blob":""}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty blob: want 400, got %d", r.StatusCode)
+	}
+	// Oversized blob is rejected (mirrors the WebSocket cap).
+	if r := post(tok, `{"thread_id":"`+tid+`","blob":"`+strings.Repeat("a", maxBlobBytes+1)+`"}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("oversized blob: want 400, got %d", r.StatusCode)
+	}
+	// A member can't post to a thread they don't belong to (thread-scoped gate).
+	if r := post(tok, `{"thread_id":"not-my-thread","blob":"cipher"}`); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-member thread: want 403, got %d", r.StatusCode)
+	}
+	// A valid post is stored and echoed back.
+	r := post(tok, `{"thread_id":"`+tid+`","blob":"cipher-blob-xyz"}`)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("valid post: want 200, got %d", r.StatusCode)
+	}
+	var m struct {
+		ID   int64  `json:"id"`
+		Blob string `json:"blob"`
+	}
+	json.NewDecoder(r.Body).Decode(&m)
+	if m.ID == 0 || m.Blob != "cipher-blob-xyz" {
+		t.Fatalf("unexpected response: %+v", m)
+	}
+	// It must come back through the thread-scoped read API as the same ciphertext.
+	gr, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid)
+	var out struct {
+		Messages []struct {
+			ID   int64  `json:"id"`
+			Blob string `json:"blob"`
+		} `json:"messages"`
+	}
+	json.NewDecoder(gr.Body).Decode(&out)
+	if len(out.Messages) != 1 || out.Messages[0].Blob != "cipher-blob-xyz" {
+		t.Fatalf("message not stored: %+v", out.Messages)
+	}
+}
+
 func TestBlobUploadDownload(t *testing.T) {
 	ts, _ := newTestServer(t)
 	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
