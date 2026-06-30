@@ -31,6 +31,7 @@ let roster = []; // [{user_id, label, public_key}]
 let myUserId = "";
 let threads = []; // server Thread objects (id, kind, name_blob, members, wrapped)
 const threadKeys = {}; // thread id -> CryptoKey
+const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
 const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
@@ -89,7 +90,9 @@ async function loadThreads() {
   for (const t of threads) {
     if (!threadKeys[t.id] && t.wrapped) {
       try {
-        threadKeys[t.id] = await importKey(await unwrapThreadKey(t.wrapped, session.userPriv));
+        const b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
+        threadKeys[t.id] = await importKey(b64);
+        threadKeyB64[t.id] = b64;
       } catch (e) {
         console.error("unwrap thread", t.id, e);
         continue;
@@ -167,6 +170,10 @@ function renderApp() {
   document.addEventListener("click", (e) => {
     if (e.target !== tmenuBtn && !tmenu.contains(e.target)) closeTMenu();
   });
+  document.getElementById("thread-add").onclick = () => {
+    closeTMenu();
+    addPeople();
+  };
   document.getElementById("thread-rename").onclick = () => {
     closeTMenu();
     renameGroup();
@@ -401,6 +408,96 @@ function showMembers() {
   card.appendChild(list);
 }
 
+// addPeople adds joined instance members (not already in the group) by wrapping
+// the group key to each of their roster public keys.
+function addPeople() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const here = new Set(t.members || []);
+  const candidates = roster.filter((e) => !here.has(e.user_id));
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Add people";
+  card.appendChild(h);
+  if (!candidates.length) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = "Everyone who's joined is already in this group.";
+    card.appendChild(p);
+    return;
+  }
+
+  const filter = document.createElement("input");
+  filter.placeholder = "Search people";
+  filter.className = "sheet-input";
+  card.appendChild(filter);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+
+  const selected = new Set();
+  const add = document.createElement("button");
+  const renderList = () => {
+    const q = filter.value.trim().toLowerCase();
+    list.innerHTML = "";
+    for (const e of candidates.filter((x) => x.label.toLowerCase().includes(q))) {
+      const row = document.createElement("label");
+      row.className = "list-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = selected.has(e.user_id);
+      cb.onchange = () => {
+        cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
+        add.disabled = selected.size === 0;
+      };
+      const nm = document.createElement("span");
+      nm.textContent = e.label;
+      row.appendChild(cb);
+      row.appendChild(nm);
+      list.appendChild(row);
+    }
+  };
+  filter.addEventListener("input", renderList);
+  renderList();
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  add.textContent = "Add";
+  add.disabled = true;
+  add.onclick = async () => {
+    add.disabled = true;
+    try {
+      const b64 = threadKeyB64[activeId];
+      for (const uid of selected) {
+        const e = roster.find((x) => x.user_id === uid);
+        const wrapped = await wrapThreadKey(b64, e.public_key);
+        const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/members`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
+        });
+        if (!r.ok) throw new Error("server");
+      }
+      backdrop.remove();
+      await loadThreads();
+      renderThreadList();
+      openThread(activeId); // refresh the header member count
+    } catch (e) {
+      console.error(e);
+      add.disabled = false;
+      add.textContent = "Couldn't add — try again";
+    }
+  };
+  foot.appendChild(cancel);
+  foot.appendChild(add);
+  card.appendChild(foot);
+}
+
 async function leaveGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
@@ -574,6 +671,7 @@ async function createThread(otherIds, opts = {}) {
   ).json();
   if (!r.thread_id) throw new Error("no thread id");
   threadKeys[r.thread_id] = key;
+  threadKeyB64[r.thread_id] = b64;
   return r.thread_id;
 }
 
