@@ -421,6 +421,28 @@ function showList() {
   document.getElementById("tt").classList.remove("show-thread");
 }
 
+// Header avatar: a group's photo, or the DM/self person's profile photo.
+function paintHeaderAvatar(id) {
+  const el = document.getElementById("thread-avatar");
+  if (!el) return;
+  const t = threads.find((x) => x.id === id);
+  let loader;
+  if (t && t.kind === "group") loader = () => threadAvatarFor(id);
+  else {
+    const u = t && t.kind === "self" ? myUserId : t && (t.members || []).find((x) => x !== myUserId);
+    loader = () => avatarFor(u);
+  }
+  paintAvatar(el, threadName[id] || "?", loader);
+}
+
+// Re-paint avatars across the UI (after a live avatar-change event).
+function refreshAvatars() {
+  renderThreadList();
+  const me = document.getElementById("me-avatar");
+  if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
+  if (activeId) paintHeaderAvatar(activeId);
+}
+
 async function openThread(id) {
   activeId = id;
   unread[id] = false;
@@ -434,14 +456,7 @@ async function openThread(id) {
   const n = t ? (t.members || []).length : 0;
   sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
   document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
-  // Header avatar: group photo, or the DM/self person's profile photo.
-  let headLoader;
-  if (isGroup) headLoader = () => threadAvatarFor(id);
-  else {
-    const u = t && t.kind === "self" ? myUserId : (t && (t.members || []).find((x) => x !== myUserId));
-    headLoader = () => avatarFor(u);
-  }
-  paintAvatar(document.getElementById("thread-avatar"), threadName[id] || "?", headLoader);
+  paintHeaderAvatar(id);
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -847,6 +862,20 @@ function connectWS() {
     try {
       msg = JSON.parse(ev.data);
     } catch {
+      return;
+    }
+    if (msg.type === "avatar") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) e.avatar = msg.blob_id;
+      delete avatarURLs[msg.user_id];
+      refreshAvatars();
+      return;
+    }
+    if (msg.type === "thread_avatar") {
+      const t = threads.find((x) => x.id === msg.thread_id);
+      if (t) t.avatar = msg.blob_id;
+      delete avatarURLs["t:" + msg.thread_id];
+      refreshAvatars();
       return;
     }
     if (msg.type === "reaction") {

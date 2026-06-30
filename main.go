@@ -548,6 +548,10 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Tell every connected client to refresh this user's avatar (profile photos
+	// are instance-wide). members:nil → broadcast to everyone.
+	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID})
+	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -579,6 +583,9 @@ func (s *Server) postThreadAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Refresh the group photo for the thread's members (only they can see it).
+	out, _ := json.Marshal(map[string]any{"type": "thread_avatar", "thread_id": threadID, "blob_id": body.BlobID})
+	s.broadcastToThread(threadID, out)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
