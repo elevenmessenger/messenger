@@ -19,7 +19,15 @@ import {
   randomSecret,
   deriveInvite,
 } from "/static/crypto.js";
-import { shouldSend, fileAllowed, fileMime, fileIcon } from "/static/ui.js";
+import {
+  shouldSend,
+  fileAllowed,
+  fileMime,
+  fileIcon,
+  normalizeTheme,
+  normalizeAppearance,
+  colorScheme,
+} from "/static/ui.js";
 import { richTokens, typingSummary, replySnippet, formatBytes } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
@@ -40,6 +48,127 @@ const SESSION_KEY = "lchat_session";
 const isCoarse = matchMedia("(pointer: coarse)").matches;
 const MAX_UPLOAD = 25 * 1024 * 1024; // matches maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
+
+// ---- themes -------------------------------------------------------------
+// The colour theme + appearance are a purely local preference (localStorage),
+// never sent to the server. Valid values + defaults live in ui.js; the palettes
+// live in style.css; a tiny copy of this list runs pre-paint in the page <head>.
+const THEME_KEY = "lchat_theme";
+const APPEARANCE_KEY = "lchat_appearance";
+// Picker swatch colour + the light/dark surface colour (the mobile status-bar
+// tint). Keep keys in sync with THEMES in ui.js.
+const THEME_META = {
+  litroom: { name: "Lit Room", disc: "#ffb23e", panel: { light: "#fff8f0", dark: "#241a1e" } },
+  lagoon: { name: "Lagoon", disc: "#16a4a0", panel: { light: "#f3fbfa", dark: "#0c2a29" } },
+  sunny: { name: "Sunny", disc: "#ffc62e", panel: { light: "#fffaf0", dark: "#241d12" } },
+  plum: { name: "Plum", disc: "#9d5cd6", panel: { light: "#fdf8fd", dark: "#221829" } },
+  linen: { name: "Linen", disc: "#7d94a8", panel: { light: "#f5f1ea", dark: "#211f1b" } },
+  classic: { name: "Classic", disc: "#5b6cff", panel: { light: "#ffffff", dark: "#1d2026" } },
+};
+const THEME_ORDER = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+
+const currentTheme = () => normalizeTheme(localStorage.getItem(THEME_KEY));
+const currentAppearance = () => normalizeAppearance(localStorage.getItem(APPEARANCE_KEY));
+
+// Reflect the choice onto <html>: data-theme drives the palette, color-scheme
+// drives light-dark(), and the meta tag keeps the status bar in step.
+function applyTheme(theme, appearance) {
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.style.colorScheme = colorScheme(appearance);
+  const dark =
+    appearance === "dark" ||
+    (appearance !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", THEME_META[theme].panel[dark ? "dark" : "light"]);
+}
+function setTheme(theme) {
+  localStorage.setItem(THEME_KEY, theme);
+  applyTheme(theme, currentAppearance());
+}
+function setAppearance(appearance) {
+  localStorage.setItem(APPEARANCE_KEY, appearance);
+  applyTheme(currentTheme(), appearance);
+}
+// Re-tint the status bar when the OS flips light/dark and we're following it.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  if (currentAppearance() === "system") applyTheme(currentTheme(), "system");
+});
+applyTheme(currentTheme(), currentAppearance());
+
+// Theme picker sheet (kebab → Theme): an appearance segmented control + a grid
+// of colour swatches. Both apply live and persist; nothing leaves the browser.
+function showThemePicker() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+
+  const h = document.createElement("h2");
+  h.textContent = "Theme";
+  card.appendChild(h);
+
+  const apLabel = document.createElement("label");
+  apLabel.className = "field-label";
+  apLabel.textContent = "Appearance";
+  card.appendChild(apLabel);
+
+  const seg = document.createElement("div");
+  seg.className = "appearance-seg";
+  const appBtns = {};
+  for (const [val, lab] of [
+    ["light", "Light"],
+    ["system", "System"],
+    ["dark", "Dark"],
+  ]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = lab;
+    b.setAttribute("aria-pressed", String(currentAppearance() === val));
+    b.onclick = () => {
+      setAppearance(val);
+      for (const [v, el] of Object.entries(appBtns)) el.setAttribute("aria-pressed", String(v === val));
+    };
+    appBtns[val] = b;
+    seg.appendChild(b);
+  }
+  card.appendChild(seg);
+
+  const thLabel = document.createElement("label");
+  thLabel.className = "field-label";
+  thLabel.textContent = "Scheme";
+  thLabel.style.marginTop = "14px";
+  card.appendChild(thLabel);
+
+  const grid = document.createElement("div");
+  grid.className = "theme-grid";
+  const swatches = {};
+  for (const id of THEME_ORDER) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "theme-swatch" + (currentTheme() === id ? " active" : "");
+    const disc = document.createElement("span");
+    disc.className = "disc";
+    disc.style.background = THEME_META[id].disc;
+    const nm = document.createElement("span");
+    nm.textContent = THEME_META[id].name;
+    b.appendChild(disc);
+    b.appendChild(nm);
+    b.onclick = () => {
+      setTheme(id);
+      for (const [v, el] of Object.entries(swatches)) el.classList.toggle("active", v === id);
+    };
+    swatches[id] = b;
+    grid.appendChild(b);
+  }
+  card.appendChild(grid);
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const done = document.createElement("button");
+  done.textContent = "Done";
+  done.onclick = () => backdrop.remove();
+  foot.appendChild(done);
+  card.appendChild(foot);
+}
 
 let pending = []; // attachments staged in the composer, to send with the next message
 let attachSeq = 0; // local id counter for staged attachments (drives per-chip removal)
@@ -445,6 +574,7 @@ function renderApp() {
       closeMenu();
       fn();
     });
+  wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);

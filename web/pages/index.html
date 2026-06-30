@@ -10,6 +10,32 @@
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-title" content="__GROUP_NAME__" />
 
+<!-- Apply the saved theme + appearance before first paint (no flash of the
+     default). The canonical list + defaults live in web/static/ui.js; this small
+     copy must stay in sync. The choice is a local preference only — it is never
+     sent to the server. -->
+<script>
+  (function () {
+    try {
+      var THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+      var PANEL = {
+        litroom: ["#fff8f0", "#241a1e"], lagoon: ["#f3fbfa", "#0c2a29"],
+        sunny: ["#fffaf0", "#241d12"], plum: ["#fdf8fd", "#221829"],
+        linen: ["#f5f1ea", "#211f1b"], classic: ["#ffffff", "#1d2026"],
+      };
+      var t = localStorage.getItem("lchat_theme");
+      if (THEMES.indexOf(t) < 0) t = "classic";
+      var a = localStorage.getItem("lchat_appearance");
+      var root = document.documentElement;
+      root.dataset.theme = t;
+      root.style.colorScheme = a === "light" ? "light" : a === "dark" ? "dark" : "light dark";
+      var dark = a === "dark" || (a !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute("content", PANEL[t][dark ? 1 : 0]);
+    } catch (e) {}
+  })();
+</script>
+
 <div id="app"></div>
 <div id="toast" class="toast"></div>
 
@@ -29,6 +55,7 @@
             <button class="icon-btn" id="menu-btn" aria-label="Menu" aria-haspopup="true">⋮</button>
             <div class="menu hidden" id="menu" role="menu">
               <button class="menu-item" id="menu-notif" role="menuitem">Notifications</button>
+              <button class="menu-item" id="menu-theme" role="menuitem">Theme</button>
               <button class="menu-item" id="menu-add-device" role="menuitem">Add a device</button>
               <button class="menu-item" id="menu-rename" role="menuitem">Edit profile</button>
               <button class="menu-item danger" id="menu-leave" role="menuitem">Leave</button>

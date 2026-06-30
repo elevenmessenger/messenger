@@ -3,6 +3,22 @@
 <title>lchat · admin</title>
 <link rel="stylesheet" href="/static/style.css" />
 
+<!-- Apply the saved theme before first paint (see web/static/ui.js — the canonical
+     list; this copy must stay in sync). A local preference, never sent to the server. -->
+<script>
+  (function () {
+    try {
+      var THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+      var t = localStorage.getItem("lchat_theme");
+      if (THEMES.indexOf(t) < 0) t = "classic";
+      var a = localStorage.getItem("lchat_appearance");
+      var root = document.documentElement;
+      root.dataset.theme = t;
+      root.style.colorScheme = a === "light" ? "light" : a === "dark" ? "dark" : "light dark";
+    } catch (e) {}
+  })();
+</script>
+
 <div class="admin" id="admin">
   <h1>lchat admin</h1>
   <p class="sub">Create secret invite links. Each one lets someone pick a screen name and join the chat.</p>
