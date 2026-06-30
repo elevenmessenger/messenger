@@ -2,11 +2,11 @@
    Every colour is light-dark(LIGHT, DARK); the chosen appearance sets
    `color-scheme` on <html> (light / dark / "light dark" = follow the OS), so a
    single set of tokens drives both modes. Themes are selected with a
-   data-theme attribute on <html>. The default (no/unknown attribute) is Lit
-   Room, shared with [data-theme="litroom"] below. Structural tokens (radius,
-   fonts, shadow, pills, status colours) live here once; theme blocks only
-   override what differs. Order matters: themes come after this block so they
-   win on equal specificity. */
+   data-theme attribute on <html>. The app sets it to "classic" by default (see
+   DEFAULT_THEME in ui.js); the bare :root values below double as the Lit Room
+   theme and the no-JS fallback. Structural tokens (radius, fonts, shadow, pills,
+   status colours) live here once; theme blocks only override what differs. Order
+   matters: themes come after this block so they win on equal specificity. */
 :root,
 [data-theme="litroom"] {
   --radius: 18px;

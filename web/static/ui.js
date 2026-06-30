@@ -7,7 +7,7 @@
 // page <head> mirrors this list (keep them in sync).
 export const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
 export const APPEARANCES = ["light", "dark", "system"];
-export const DEFAULT_THEME = "litroom";
+export const DEFAULT_THEME = "classic";
 export const DEFAULT_APPEARANCE = "system";
 
 // Coerce a stored (possibly stale/garbage) value to a valid theme/appearance.
