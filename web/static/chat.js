@@ -757,6 +757,7 @@ async function appendMessage(threadId, m, scroll = true) {
   wrap.appendChild(timeEl);
   msgEls[m.id] = wrap;
   msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
+  if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
   feed.appendChild(wrap);
   refreshSeparator(wrap); // centered time separator above, if the gap warrants
   refreshSenderName(wrap); // hide a repeated "them" name within a run
