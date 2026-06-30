@@ -202,7 +202,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.markActive(token) // this device is open + focused; mute its siblings' push
 			continue
 		}
-		if in.Type != "msg" && in.Type != "edit" && in.Type != "react" && in.Type != "unreact" && in.Type != "typing" {
+		if in.Type != "msg" && in.Type != "edit" && in.Type != "delete" && in.Type != "react" && in.Type != "unreact" && in.Type != "typing" {
 			continue
 		}
 		// Re-check the credential so a revoked invite / removed device can't keep
@@ -261,6 +261,21 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				continue // wrong author, too old, or unknown id — silently ignore
 			}
 			out, _ := json.Marshal(wsOut{Type: "edit", ThreadID: in.ThreadID, ID: m.ID, Blob: m.Blob, EditedAt: m.EditedAt})
+			s.broadcastToThread(in.ThreadID, out)
+
+		case "delete":
+			if in.MessageID <= 0 || !s.db.messageInThread(in.MessageID, in.ThreadID) {
+				continue
+			}
+			ok, err := s.db.deleteMessage(in.MessageID, userID)
+			if err != nil {
+				log.Println("delete message:", err)
+				continue
+			}
+			if !ok {
+				continue // not the author, or unknown id — silently ignore
+			}
+			out, _ := json.Marshal(wsOut{Type: "delete", ThreadID: in.ThreadID, ID: in.MessageID})
 			s.broadcastToThread(in.ThreadID, out)
 
 		case "react", "unreact":

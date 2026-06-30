@@ -89,6 +89,12 @@ const ICON_REACT =
   '<path d="M8 14s1.5 2 4 2 4-2 4-2"></path>' +
   '<line x1="9" y1="9" x2="9.01" y2="9"></line>' +
   '<line x1="15" y1="9" x2="15.01" y2="9"></line></svg>';
+// Trash, for the "Delete" action in the message picker.
+const ICON_TRASH =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<polyline points="3 6 5 6 21 6"></polyline>' +
+  '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
 
 let msgEls = {}; // message id -> its .msg element (for live reaction/edit updates)
 let msgData = {}; // message id -> { mine, createdAt, data, replyMeta } (edit/reply)
@@ -628,6 +634,13 @@ function prevMsgOf(el) {
   return p;
 }
 
+// Nearest .msg sibling below `el`, skipping any .time-sep between messages.
+function nextMsgOf(el) {
+  let n = el && el.nextElementSibling;
+  while (n && !n.classList.contains("msg")) n = n.nextElementSibling;
+  return n;
+}
+
 // Ensure the right separator (or none) sits before `el`, based on the gap to the
 // previous message. `el.dataset.t` is the message time (ms). The feed only grows
 // at the bottom here (no history paging), so refreshing the appended message is
@@ -996,6 +1009,19 @@ function openReactionPicker(msgId, anchor) {
     };
     pop.appendChild(edit);
   }
+  // Delete (unsend), for your own messages — any time.
+  if (d && d.mine) {
+    const del = document.createElement("button");
+    del.className = "picker-action";
+    del.innerHTML = ICON_TRASH; // static in-code SVG (safe)
+    del.setAttribute("aria-label", "Delete");
+    del.title = "Delete";
+    del.onclick = () => {
+      pop.remove();
+      if (confirm("Delete this message for everyone? This can't be undone.")) deleteMessage(msgId);
+    };
+    pop.appendChild(del);
+  }
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
   pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
@@ -1312,6 +1338,13 @@ function cancelEdit() {
   }
 }
 
+// Unsend a message (server deletes it for everyone if we're the author).
+function deleteMessage(msgId) {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !activeId) return;
+  if (editing === msgId) cancelEdit(); // don't keep editing a message we're deleting
+  ws.send(JSON.stringify({ type: "delete", thread_id: activeId, message_id: msgId }));
+}
+
 // ---- attachments (images) -----------------------------------------------
 
 // Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
@@ -1468,6 +1501,21 @@ function connectWS() {
           }
           if (msgData[msg.id]) msgData[msg.id].data = nd;
         } catch {}
+      }
+      return;
+    }
+    if (msg.type === "delete") {
+      // Hard-deleted upstream: drop the bubble + its tracked state. (A separator
+      // above it may briefly linger; harmless and gone on next thread open.)
+      if (msg.thread_id === activeId && msgEls[msg.id]) {
+        const next = nextMsgOf(msgEls[msg.id]);
+        msgEls[msg.id].remove();
+        delete msgEls[msg.id];
+        delete msgData[msg.id];
+        if (next) {
+          refreshSeparator(next);
+          refreshSenderName(next);
+        }
       }
       return;
     }

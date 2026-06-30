@@ -898,6 +898,32 @@ func (db *DB) editMessage(id int64, blob, authorHash string, window time.Duratio
 	return Message{ID: id, Blob: blob, EditedAt: now.Unix()}, true, nil
 }
 
+// deleteMessage hard-deletes a message (and its reactions) if authorHash is the
+// author — unsend-style, so the ciphertext is actually gone, not just hidden.
+// Returns whether a row was removed (false = not the author / unknown id).
+func (db *DB) deleteMessage(id int64, authorHash string) (bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("DELETE FROM messages WHERE id = ? AND author_hash = ?", id, authorHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, tx.Commit()
+	}
+	if _, err := tx.Exec("DELETE FROM reactions WHERE message_id = ?", id); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // messagesBefore returns the `limit` messages immediately older than `before`
 // (id < before), ascending — used to paginate history upward.
 func (db *DB) messagesBefore(threadID string, before int64, limit int) ([]Message, error) {

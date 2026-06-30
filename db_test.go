@@ -78,6 +78,28 @@ func TestMessages(t *testing.T) {
 	}
 }
 
+func TestDeleteMessage(t *testing.T) {
+	db := newTestDB(t)
+	m1, _ := db.insertMessage("t1", "blob1", "author-a")
+	db.insertMessage("t1", "blob2", "author-b")
+
+	// A non-author can't delete it.
+	if ok, err := db.deleteMessage(m1.ID, "author-b"); err != nil || ok {
+		t.Fatalf("non-author delete: ok=%v err=%v (want ok=false)", ok, err)
+	}
+	if all, _ := db.messagesAfter("t1", 0, 100); len(all) != 2 {
+		t.Fatalf("message wrongly deleted by a non-author")
+	}
+	// The author can delete it; the other message survives.
+	if ok, err := db.deleteMessage(m1.ID, "author-a"); err != nil || !ok {
+		t.Fatalf("author delete: ok=%v err=%v (want ok=true)", ok, err)
+	}
+	all, _ := db.messagesAfter("t1", 0, 100)
+	if len(all) != 1 || all[0].Blob != "blob2" {
+		t.Fatalf("after delete: %+v (want only blob2)", all)
+	}
+}
+
 func TestMessagesPagination(t *testing.T) {
 	db := newTestDB(t)
 	ids := make([]int64, 0, 5)
