@@ -23,10 +23,11 @@
   --panel: light-dark(#fff8f0, #241a1e);
   --sidebar: light-dark(#fbf1e6, #1f161a);
   --ink: light-dark(#2a211b, #f4e9dc);
-  --muted: light-dark(#9c8b7c, #b09a89);
+  --muted: light-dark(#776a5e, #b09a89);
   --border: light-dark(#ece2d4, rgba(255, 255, 255, 0.10));
   --accent: light-dark(#f0a93c, #ffb23e);
   --accent-ink: light-dark(#3a2412, #2a1808);
+  --link: light-dark(#956925, #ffb23e);
   --bubble-me: light-dark(#ffb23e, #ffb23e);
   --bubble-me-ink: light-dark(#3a2412, #2a1808);
   --bubble-them: light-dark(#f1ece4, #2f2329);
@@ -39,11 +40,12 @@
   --panel: light-dark(#ffffff, #1d2026);
   --sidebar: light-dark(#eef0f5, #1a1d22);
   --ink: light-dark(#1c2333, #e7e9f0);
-  --muted: light-dark(#7a8295, #9aa1b3);
+  --muted: light-dark(#646b7a, #9aa1b3);
   --border: light-dark(#e7e9f0, rgba(255, 255, 255, 0.10));
-  --accent: light-dark(#5b6cff, #7d8bff);
+  --accent: light-dark(#5666f0, #7d8bff);
   --accent-ink: light-dark(#ffffff, #0a0e2a);
-  --bubble-me: light-dark(#5b6cff, #5b6cff);
+  --link: light-dark(#5666f0, #7d8bff);
+  --bubble-me: light-dark(#5666f0, #5666f0);
   --bubble-me-ink: light-dark(#ffffff, #ffffff);
   --bubble-them: light-dark(#eef0f6, #2a2e38);
 }
@@ -54,11 +56,12 @@
   --panel: light-dark(#f3fbfa, #0c2a29);
   --sidebar: light-dark(#e7f6f4, #082523);
   --ink: light-dark(#123a3a, #d8efec);
-  --muted: light-dark(#5f8f8d, #6fa6a3);
+  --muted: light-dark(#4c7271, #6fa6a3);
   --border: light-dark(#d2e8e6, rgba(255, 255, 255, 0.10));
-  --accent: light-dark(#ff7a59, #ff8a6a);
+  --accent: light-dark(#b85840, #ff8a6a);
   --accent-ink: light-dark(#ffffff, #2a0f08);
-  --bubble-me: light-dark(#12a39e, #16b3ad);
+  --link: light-dark(#b2553e, #ff8a6a);
+  --bubble-me: light-dark(#0e827e, #16b3ad);
   --bubble-me-ink: light-dark(#ffffff, #042220);
   --bubble-them: light-dark(#ffffff, #123634);
 }
@@ -69,11 +72,12 @@
   --panel: light-dark(#fffaf0, #241d12);
   --sidebar: light-dark(#fff4df, #1f190f);
   --ink: light-dark(#3a2f1c, #f6ecd6);
-  --muted: light-dark(#ad9c7d, #b6a079);
+  --muted: light-dark(#796d57, #b6a079);
   --border: light-dark(#f0e6d0, rgba(255, 255, 255, 0.10));
   --accent: light-dark(#ffc62e, #ffc62e);
   --accent-ink: light-dark(#3a2f1c, #2a2106);
-  --bubble-me: light-dark(#3aa0e8, #3aa0e8);
+  --link: light-dark(#8a6b19, #ffc62e);
+  --bubble-me: light-dark(#2c7ab0, #3aa0e8);
   --bubble-me-ink: light-dark(#ffffff, #04243a);
   --bubble-them: light-dark(#ffffff, #2e2616);
 }
@@ -85,11 +89,12 @@
   --panel: light-dark(#f5f1ea, #211f1b);
   --sidebar: light-dark(#ece6dc, #1c1b17);
   --ink: light-dark(#33302a, #ece7dd);
-  --muted: light-dark(#9b9488, #9c958a);
+  --muted: light-dark(#69655c, #9c958a);
   --border: light-dark(#e2dccf, rgba(255, 255, 255, 0.10));
-  --accent: light-dark(#7d94a8, #93a8ba);
+  --accent: light-dark(#647686, #93a8ba);
   --accent-ink: light-dark(#ffffff, #0c1217);
-  --bubble-me: light-dark(#7d94a8, #7d94a8);
+  --link: light-dark(#5c6e7c, #93a8ba);
+  --bubble-me: light-dark(#647686, #7d94a8);
   --bubble-me-ink: light-dark(#ffffff, #0c1217);
   --bubble-them: light-dark(#fbf9f4, #2a2823);
 }
@@ -100,11 +105,12 @@
   --panel: light-dark(#fdf8fd, #221829);
   --sidebar: light-dark(#f4ecf6, #1e1525);
   --ink: light-dark(#2f2436, #f0e6f4);
-  --muted: light-dark(#8b7e96, #ab9bb5);
+  --muted: light-dark(#6f6578, #ab9bb5);
   --border: light-dark(#e7dced, rgba(255, 255, 255, 0.10));
-  --accent: light-dark(#9d5cd6, #b57ae8);
+  --accent: light-dark(#9456c9, #b57ae8);
   --accent-ink: light-dark(#ffffff, #20102e);
-  --bubble-me: light-dark(#9d5cd6, #b57ae8);
+  --link: light-dark(#9456c9, #b57ae8);
+  --bubble-me: light-dark(#9456c9, #b57ae8);
   --bubble-me-ink: light-dark(#ffffff, #20102e);
   --bubble-them: light-dark(#f1e8f5, #2e2238);
 }
@@ -259,7 +265,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   top: 50%;
   left: 0;
   transform: translate(-130%, -50%);
-  color: var(--accent);
+  color: var(--link);
   opacity: 0;
   pointer-events: none;
   display: inline-flex;
@@ -406,7 +412,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   justify-content: center;
   font-weight: 700;
   font-size: 18px;
-  color: var(--accent);
+  color: var(--link);
   pointer-events: none;
 }
 .file-chip {
@@ -538,7 +544,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* the "Reply" action in the message menu, set off from the emoji row */
 .picker-action {
   background: transparent;
-  color: var(--accent);
+  color: var(--link);
   padding: 4px 8px;
   margin-left: 2px;
   border-radius: 50%;
@@ -580,7 +586,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-count {
   font-size: 11px;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--link);
   margin: 3px 6px 0;
   cursor: pointer;
 }
@@ -605,7 +611,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .composer-edit { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 14px; }
 .banner-x { background: transparent; color: var(--muted); font-size: 20px; line-height: 1; padding: 0 6px; }
 .reply-bar { display: flex; align-items: center; gap: 10px; }
-.reply-bar-icon { flex: none; color: var(--accent); display: inline-flex; }
+.reply-bar-icon { flex: none; color: var(--link); display: inline-flex; }
 .reply-bar-icon svg { width: 18px; height: 18px; }
 .reply-bar-body {
   flex: 1;
@@ -901,7 +907,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .sheet { max-width: 460px; width: 100%; max-height: 82vh; overflow-y: auto; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .sheet-head h2 { margin: 0; }
-.linkish { background: transparent; color: var(--accent); padding: 6px 8px; font-weight: 600; }
+.linkish { background: transparent; color: var(--link); padding: 6px 8px; font-weight: 600; }
 .sheet-input { margin-bottom: 10px; }
 /* full-bleed list inside the sheet: rows span the card edges (which pads 28px) */
 .pick-list { margin: 4px -28px 0; max-height: 56vh; overflow-y: auto; }
