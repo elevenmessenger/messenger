@@ -232,3 +232,56 @@ func TestVAPIDPersists(t *testing.T) {
 		t.Fatal("VAPID keys should persist across calls")
 	}
 }
+
+func findUser(t *testing.T, users []User, id string) User {
+	t.Helper()
+	for _, u := range users {
+		if u.ID == id {
+			return u
+		}
+	}
+	t.Fatalf("user %s not in list", id)
+	return User{}
+}
+
+func TestUserStatus(t *testing.T) {
+	db := newTestDB(t)
+
+	uid, err := db.createUser("Tester")
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	if err := db.createKeyInvite("inv1", uid, "wrapped", 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+
+	// Invited but not joined: no devices, no join time, link still outstanding.
+	users, err := db.listUsers()
+	if err != nil {
+		t.Fatalf("listUsers: %v", err)
+	}
+	if u := findUser(t, users, uid); u.Devices != 0 || u.JoinedAt != nil || !u.Pending {
+		t.Fatalf("invited: got devices=%d joinedAt=%v pending=%v", u.Devices, u.JoinedAt, u.Pending)
+	}
+
+	// Claim it: now joined on one device, no longer pending.
+	if _, ok, err := db.claimKeyInvite("inv1", "phone"); err != nil || !ok {
+		t.Fatalf("claim inv1: ok=%v err=%v", ok, err)
+	}
+	users, _ = db.listUsers()
+	if u := findUser(t, users, uid); u.Devices != 1 || u.JoinedAt == nil || u.Pending {
+		t.Fatalf("joined: got devices=%d joinedAt=%v pending=%v", u.Devices, u.JoinedAt, u.Pending)
+	}
+
+	// A second device link, claimed → two devices.
+	if err := db.createKeyInvite("inv2", uid, "wrapped", 0); err != nil {
+		t.Fatalf("createKeyInvite inv2: %v", err)
+	}
+	if _, ok, err := db.claimKeyInvite("inv2", "laptop"); err != nil || !ok {
+		t.Fatalf("claim inv2: ok=%v err=%v", ok, err)
+	}
+	users, _ = db.listUsers()
+	if u := findUser(t, users, uid); u.Devices != 2 || u.Pending {
+		t.Fatalf("two devices: got devices=%d pending=%v", u.Devices, u.Pending)
+	}
+}

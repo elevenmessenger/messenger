@@ -231,19 +231,31 @@ function renderUsers(users) {
     const label = document.createElement("div");
     label.className = "label";
     label.textContent = u.label || "(no name)";
+    const joined = u.devices > 0;
+    const date = (t) => new Date(t * 1000).toLocaleDateString();
     const status = document.createElement("div");
     status.className = "status";
-    status.textContent = "joined " + new Date(u.created_at * 1000).toLocaleDateString();
+    if (joined) {
+      const when = date(u.joined_at || u.created_at);
+      status.textContent = u.devices > 1 ? `joined ${when} · ${u.devices} devices` : `joined ${when}`;
+    } else if (u.pending) {
+      status.textContent = `invited ${date(u.created_at)} · not joined yet`;
+    } else {
+      status.textContent = `invited ${date(u.created_at)} · link expired`;
+    }
     meta.appendChild(label);
     meta.appendChild(status);
     row.appendChild(meta);
 
+    // Both actions mint a fresh single-use link for this same person; the wording
+    // reflects intent (add a device vs. re-send an invite that hasn't landed yet).
+    // Any earlier link still works — the server can't revoke what it can't unlock.
     const reissue = document.createElement("button");
     reissue.className = "secondary";
-    reissue.textContent = "New device link";
+    reissue.textContent = joined ? "New device link" : "Resend link";
     reissue.onclick = async () => {
       const minted = await mintInvite(u.label, u.id);
-      if (minted) showInviteModal(minted.link, u.label || "New device");
+      if (minted) showInviteModal(minted.link, u.label || (joined ? "New device" : "Invite"));
     };
     row.appendChild(reissue);
 

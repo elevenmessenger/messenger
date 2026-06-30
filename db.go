@@ -345,6 +345,12 @@ type User struct {
 	ID        string `json:"id"`
 	Label     string `json:"label"`
 	CreatedAt int64  `json:"created_at"`
+	// Devices is how many devices have claimed in (0 = invited but not joined).
+	Devices int `json:"devices"`
+	// JoinedAt is when they first claimed a device (nil until they join).
+	JoinedAt *int64 `json:"joined_at,omitempty"`
+	// Pending is true while an unused, unexpired invite link is still out there.
+	Pending bool `json:"pending"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -357,7 +363,14 @@ func (db *DB) createUser(label string) (string, error) {
 }
 
 func (db *DB) listUsers() ([]User, error) {
-	rows, err := db.sql.Query("SELECT id, label, created_at FROM users ORDER BY created_at DESC")
+	now := time.Now().Unix()
+	rows, err := db.sql.Query(`
+		SELECT u.id, u.label, u.created_at,
+		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
+		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
+		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
+		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?))
+		FROM users u ORDER BY u.created_at DESC`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -365,9 +378,16 @@ func (db *DB) listUsers() ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt); err != nil {
+		var joinedAt sql.NullInt64
+		var pending int
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &u.Devices, &joinedAt, &pending); err != nil {
 			return nil, err
 		}
+		if joinedAt.Valid {
+			j := joinedAt.Int64
+			u.JoinedAt = &j
+		}
+		u.Pending = pending > 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
