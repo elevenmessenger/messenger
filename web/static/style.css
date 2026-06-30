@@ -83,6 +83,28 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-right: 1px solid var(--border);
   position: relative; /* anchors the drag-and-drop overlay */
 }
+/* Native shell (iOS/macOS) embeds only the message feed — the app draws its own
+   title bar and composer. Drop the centered max-width column + side borders so the
+   feed is full width, and hide the web header/composer. Gated on body.native-embed,
+   which only chat.js sets when window.__lchatEmbed is injected; browsers are
+   unaffected. */
+.native-embed .chat {
+  max-width: none;
+  border-left: none;
+  border-right: none;
+}
+.native-embed .chat header,
+.native-embed .composer,
+.native-embed .composer-reply,
+.native-embed .composer-edit {
+  display: none;
+}
+/* Keep the attachment preview visible: it's how a staged photo/file shows up just
+   above the native composer (drag-drop or the native + button stage into it). The
+   composer below is hidden, so add the bottom padding the composer would have
+   provided. */
+.native-embed .composer-preview { padding-bottom: 10px; }
+
 .chat header {
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
