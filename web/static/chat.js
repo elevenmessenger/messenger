@@ -156,6 +156,30 @@ function renderApp() {
   wireItem("menu-rename", renameSelf);
   wireItem("menu-leave", leave);
 
+  // Per-thread kebab (thread header): rename group / view members.
+  const tmenu = document.getElementById("thread-menu");
+  const tmenuBtn = document.getElementById("thread-menu-btn");
+  const closeTMenu = () => tmenu.classList.add("hidden");
+  tmenuBtn.onclick = (e) => {
+    e.stopPropagation();
+    tmenu.classList.toggle("hidden");
+  };
+  document.addEventListener("click", (e) => {
+    if (e.target !== tmenuBtn && !tmenu.contains(e.target)) closeTMenu();
+  });
+  document.getElementById("thread-rename").onclick = () => {
+    closeTMenu();
+    renameGroup();
+  };
+  document.getElementById("thread-members").onclick = () => {
+    closeTMenu();
+    showMembers();
+  };
+  document.getElementById("thread-leave").onclick = () => {
+    closeTMenu();
+    leaveGroup();
+  };
+
   const text = document.getElementById("text");
   const sendBtn = document.getElementById("send-btn");
   const composer = document.getElementById("composer");
@@ -227,6 +251,13 @@ async function openThread(id) {
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
   document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  // Subtitle + kebab: a member count and rename/members menu, for groups only.
+  const t = threads.find((x) => x.id === id);
+  const isGroup = t && t.kind === "group";
+  const sub = document.getElementById("thread-sub");
+  const n = t ? (t.members || []).length : 0;
+  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -327,6 +358,72 @@ function bumpThread(id) {
   }
 }
 
+// ---- group actions (thread kebab) ---------------------------------------
+
+async function renameGroup() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const next = (prompt("Group name:", threadName[activeId] || "") || "").trim();
+  if (!next) return;
+  try {
+    const name_blob = await encrypt(threadKeys[activeId], { name: next });
+    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/name`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, name_blob }),
+    });
+    if (!r.ok) throw new Error("server");
+    t.name_blob = name_blob;
+    threadName[activeId] = next;
+    document.getElementById("thread-title").textContent = next;
+    renderThreadList();
+  } catch {
+    alert("Couldn't rename the group. Try again.");
+  }
+}
+
+function showMembers() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t) return;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Members";
+  card.appendChild(h);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  for (const uid of t.members || []) {
+    const row = document.createElement("div");
+    row.className = "list-row static";
+    row.textContent = uid === myUserId ? `${rosterLabel(uid)} (you)` : rosterLabel(uid);
+    list.appendChild(row);
+  }
+  card.appendChild(list);
+}
+
+async function leaveGroup() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  if (!confirm(`Leave "${threadName[activeId] || "this group"}"? You won't get new messages.`)) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/leave`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    return alert("Couldn't leave the group. Try again.");
+  }
+  threads = threads.filter((x) => x.id !== activeId);
+  delete threadKeys[activeId];
+  activeId = null;
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
+}
+
 // ---- new chat (roster picker) -------------------------------------------
 
 function showNewChat() {
@@ -350,7 +447,7 @@ function showNewChat() {
     }
   };
 
-  // Two modes: "people" (tap a name → DM) and "group" (multi-select → group).
+  // "people": tap a name → DM. "group": multi-select + name → group.
   const render = (mode) => {
     card.innerHTML = "";
     const head = document.createElement("div");
@@ -358,11 +455,11 @@ function showNewChat() {
     const h = document.createElement("h2");
     h.textContent = mode === "group" ? "New group" : "New chat";
     head.appendChild(h);
-    if (others.length) {
+    if (mode !== "group" && others.length) {
       const toggle = document.createElement("button");
       toggle.className = "linkish";
-      toggle.textContent = mode === "group" ? "‹ People" : "New group";
-      toggle.onclick = () => render(mode === "group" ? "people" : "group");
+      toggle.textContent = "New group";
+      toggle.onclick = () => render("group");
       head.appendChild(toggle);
     }
     card.appendChild(head);
@@ -375,52 +472,81 @@ function showNewChat() {
       return;
     }
 
+    let nameInput;
+    if (mode === "group") {
+      nameInput = document.createElement("input");
+      nameInput.placeholder = "Group name";
+      nameInput.maxLength = 60;
+      nameInput.className = "sheet-input";
+      card.appendChild(nameInput);
+    }
+
+    const filter = document.createElement("input");
+    filter.placeholder = "Search people";
+    filter.className = "sheet-input";
+    card.appendChild(filter);
+
     const list = document.createElement("div");
     list.className = "pick-list";
+    card.appendChild(list);
+
+    const selected = new Set();
+    const create = document.createElement("button");
+
+    const renderList = () => {
+      const q = filter.value.trim().toLowerCase();
+      list.innerHTML = "";
+      const matches = others.filter((e) => e.label.toLowerCase().includes(q));
+      if (!matches.length) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.padding = "12px 28px";
+        p.textContent = "No matches.";
+        list.appendChild(p);
+        return;
+      }
+      for (const e of matches) {
+        if (mode === "group") {
+          const row = document.createElement("label");
+          row.className = "list-row";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = selected.has(e.user_id);
+          cb.onchange = () => {
+            cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
+            create.disabled = selected.size === 0;
+          };
+          const nm = document.createElement("span");
+          nm.textContent = e.label;
+          row.appendChild(cb);
+          row.appendChild(nm);
+          list.appendChild(row);
+        } else {
+          const b = document.createElement("button");
+          b.className = "list-row";
+          b.textContent = e.label;
+          b.onclick = () => go(createThread([e.user_id], { group: false }), b);
+          list.appendChild(b);
+        }
+      }
+    };
+    filter.addEventListener("input", renderList);
+    renderList();
 
     if (mode === "group") {
-      const name = document.createElement("input");
-      name.placeholder = "Group name";
-      name.maxLength = 60;
-      name.style.marginBottom = "10px";
-      card.appendChild(name);
-
-      const create = document.createElement("button");
-      const selected = new Set();
-      for (const e of others) {
-        const row = document.createElement("label");
-        row.className = "pick-row";
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.onchange = () => {
-          cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
-          create.disabled = selected.size === 0;
-        };
-        const nm = document.createElement("span");
-        nm.textContent = e.label;
-        row.appendChild(cb);
-        row.appendChild(nm);
-        list.appendChild(row);
-      }
-      card.appendChild(list);
-
+      const foot = document.createElement("div");
+      foot.className = "sheet-foot";
+      const cancel = document.createElement("button");
+      cancel.className = "secondary";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => render("people");
       create.textContent = "Create group";
       create.disabled = true;
       create.onclick = () =>
-        go(createThread([...selected], { group: true, name: name.value.trim() }), create);
-      const row = document.createElement("div");
-      row.className = "row";
-      row.appendChild(create);
-      card.appendChild(row);
-    } else {
-      for (const e of others) {
-        const b = document.createElement("button");
-        b.className = "people-row";
-        b.textContent = e.label;
-        b.onclick = () => go(createThread([e.user_id], { group: false }), b);
-        list.appendChild(b);
-      }
-      card.appendChild(list);
+        go(createThread([...selected], { group: true, name: nameInput.value.trim() }), create);
+      foot.appendChild(cancel);
+      foot.appendChild(create);
+      card.appendChild(foot);
     }
   };
   render("people");

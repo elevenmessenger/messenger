@@ -644,7 +644,8 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ?
-		ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC`, userID)
+		ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		         t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -666,6 +667,30 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		}
 	}
 	return out, nil
+}
+
+// removeThreadMember drops a user from a thread (their membership + key copy).
+// Note: the thread key isn't rotated, so this stops the server delivering future
+// messages to them, but isn't forward-secret (rekey-on-leave is deferred).
+func (db *DB) removeThreadMember(threadID, userID string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM thread_members WHERE thread_id = ? AND user_id = ?", threadID, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM thread_keys WHERE thread_id = ? AND user_id = ?", threadID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setThreadName updates a group's (client-encrypted) name. Server-blind.
+func (db *DB) setThreadName(threadID, nameBlob string) error {
+	_, err := db.sql.Exec("UPDATE threads SET name_blob = ? WHERE id = ?", nameBlob, threadID)
+	return err
 }
 
 // memberUserIDs returns the user ids in a thread (for fan-out / rekey).

@@ -112,6 +112,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
+	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
+	mux.HandleFunc("POST /api/threads/{id}/leave", s.postThreadLeave)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
@@ -423,6 +425,63 @@ func (s *Server) postThreadMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.addThreadMember(threadID, body.UserID, body.Wrapped); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadName renames a thread (the group name is client-encrypted, so the
+// server only stores the new blob). Any member may rename.
+func (s *Server) postThreadName(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token    string `json:"token"`
+		NameBlob string `json:"name_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || len(body.NameBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if err := s.db.setThreadName(threadID, body.NameBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadLeave removes the caller from a thread.
+func (s *Server) postThreadLeave(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if err := s.db.removeThreadMember(r.PathValue("id"), uid); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
