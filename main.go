@@ -622,6 +622,7 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "no user for token")
 		return
 	}
+	granted := map[string]bool{}
 	for _, g := range body.Grants {
 		if g.UserID == "" || g.Wrapped == "" || len(g.Wrapped) > 4096 || !s.db.userExists(g.UserID) {
 			continue
@@ -630,6 +631,14 @@ func (s *Server) postInstanceKey(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
+		granted[g.UserID] = true
+	}
+	// Nudge the just-granted users' open tabs to fetch + unwrap right away, so a
+	// member stops showing "Photo syncing…" the instant a holder wraps the key to
+	// them — without waiting for a reload. Keyless signal, routed only to them.
+	if len(granted) > 0 {
+		out, _ := json.Marshal(map[string]any{"type": "instance_key_granted"})
+		s.hub.broadcast <- outbound{members: granted, data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
