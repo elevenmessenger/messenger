@@ -1,6 +1,17 @@
 // Tests for composer key handling.  node test/ui.test.mjs
 import assert from "node:assert/strict";
-import { shouldSend, fileExt, fileAllowed, fileMime, fileIcon } from "../web/static/ui.js";
+import {
+  shouldSend,
+  fileExt,
+  fileAllowed,
+  fileMime,
+  fileIcon,
+  normalizeTheme,
+  normalizeAppearance,
+  colorScheme,
+  DEFAULT_THEME,
+  DEFAULT_APPEARANCE,
+} from "../web/static/ui.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -64,6 +75,31 @@ await test("fileIcon: mapped emoji, 📎 fallback", () => {
   assert.equal(fileIcon("b.csv"), "📊");
   assert.equal(fileIcon("c.docx"), "📘");
   assert.equal(fileIcon("d.unknown"), "📎");
+});
+
+await test("normalizeTheme: valid passes through, junk falls back", () => {
+  for (const ok of ["litroom", "lagoon", "sunny", "linen", "classic"]) {
+    assert.equal(normalizeTheme(ok), ok);
+  }
+  assert.equal(normalizeTheme("neon"), DEFAULT_THEME);
+  assert.equal(normalizeTheme(null), DEFAULT_THEME);
+  assert.equal(normalizeTheme(undefined), DEFAULT_THEME);
+  assert.equal(normalizeTheme(""), DEFAULT_THEME);
+});
+
+await test("normalizeAppearance: valid passes through, junk falls back", () => {
+  for (const ok of ["light", "dark", "system"]) {
+    assert.equal(normalizeAppearance(ok), ok);
+  }
+  assert.equal(normalizeAppearance("sepia"), DEFAULT_APPEARANCE);
+  assert.equal(normalizeAppearance(null), DEFAULT_APPEARANCE);
+});
+
+await test("colorScheme: system maps to 'light dark' so light-dark() follows the OS", () => {
+  assert.equal(colorScheme("light"), "light");
+  assert.equal(colorScheme("dark"), "dark");
+  assert.equal(colorScheme("system"), "light dark");
+  assert.equal(colorScheme("anything-else"), "light dark");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

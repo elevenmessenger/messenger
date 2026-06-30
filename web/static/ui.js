@@ -1,5 +1,31 @@
 // Small, framework-free UI helpers, kept here so they can be unit-tested in Node.
 
+// ---- themes -------------------------------------------------------------
+// Colour themes + appearance live entirely client-side (a localStorage pref,
+// never the server). These pure helpers are the single source of truth for the
+// valid values + defaults; chat.js applies them and the pre-paint script in the
+// page <head> mirrors this list (keep them in sync).
+export const THEMES = ["litroom", "lagoon", "sunny", "linen", "classic"];
+export const APPEARANCES = ["light", "dark", "system"];
+export const DEFAULT_THEME = "litroom";
+export const DEFAULT_APPEARANCE = "system";
+
+// Coerce a stored (possibly stale/garbage) value to a valid theme/appearance.
+export function normalizeTheme(v) {
+  return THEMES.includes(v) ? v : DEFAULT_THEME;
+}
+export function normalizeAppearance(v) {
+  return APPEARANCES.includes(v) ? v : DEFAULT_APPEARANCE;
+}
+
+// The CSS `color-scheme` value for an appearance choice. "system" yields
+// "light dark" so light-dark() in the stylesheet follows the OS setting.
+export function colorScheme(appearance) {
+  if (appearance === "light") return "light";
+  if (appearance === "dark") return "dark";
+  return "light dark";
+}
+
 // shouldSend decides whether a keydown in the composer should send the message.
 //
 // Desktop (precise pointer): Enter sends, Shift+Enter inserts a newline.
