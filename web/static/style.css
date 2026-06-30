@@ -17,6 +17,8 @@
   --warn: light-dark(#b4530a, #e29457);
   --pill-bg: light-dark(#23252e, #eef0f6);
   --pill-ink: light-dark(#ffffff, #1c2333);
+  /* selected-chat row background; defaults to the hover grey, themes may override */
+  --row-active: var(--bubble-them);
 
   /* Lit Room — warm dusk, honey glow */
   --bg: light-dark(#efe3d6, #1b1418);
@@ -40,7 +42,7 @@
   --panel: light-dark(#ffffff, #1d2026);
   --sidebar: light-dark(#f4f6fb, #1a1d22);
   --ink: light-dark(#1c2333, #e7e9f0);
-  --muted: light-dark(#646b7a, #9aa1b3);
+  --muted: light-dark(#5e6575, #9aa1b3);
   --border: light-dark(#e7e9f0, rgba(255, 255, 255, 0.10));
   --accent: light-dark(#5666f0, #7d8bff);
   --accent-ink: light-dark(#ffffff, #0a0e2a);
@@ -48,6 +50,7 @@
   --bubble-me: light-dark(#5666f0, #5666f0);
   --bubble-me-ink: light-dark(#ffffff, #ffffff);
   --bubble-them: light-dark(#eef0f6, #2a2e38);
+  --row-active: light-dark(#e3e7f1, #2a2e38);
 }
 
 /* Lagoon — cool, fresh; a coral accent that pops */
@@ -869,10 +872,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   background: transparent; color: var(--ink); border-radius: 14px; padding: 9px 14px;
 }
 .thread-row:hover { background: var(--bubble-them); }
-/* Selected chat: the neutral highlight plus an accent bar down the left edge.
-   The bar uses --link (a contrast-safe accent) so the selection is clearly
-   visible in every theme + light/dark, without tinting the row's text. */
-.thread-row.active { background: var(--bubble-them); box-shadow: inset 3px 0 0 var(--link); }
+.thread-row.active { background: var(--row-active); }
 /* Bigger avatar in the chat list (à la WhatsApp/iMessage); scoped to the list so
    header/profile/reaction avatars keep their sizes. */
 .thread-row .avatar { width: 52px; height: 52px; font-size: 21px; }
