@@ -702,6 +702,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   color: #fff;
 }
 .send-btn[hidden] { display: none; }
+.send-btn:disabled { opacity: 0.45; cursor: default; }
 /* left-side attach (＋) button */
 .attach-btn {
   flex: none;

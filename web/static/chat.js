@@ -478,8 +478,8 @@ function renderApp() {
   });
   composer.onsubmit = (e) => {
     e.preventDefault();
+    if (!sendMessage(text.value)) return; // still uploading — keep what's typed
     stopTyping(); // sending means you've stopped typing this message
-    sendMessage(text.value);
     text.value = "";
     text.style.height = "auto";
     sendBtn.hidden = true;
@@ -1296,9 +1296,12 @@ function cancelReply() {
   }
 }
 
+// Returns true when the composer should be reset (message sent, or nothing to
+// send), and false when it should be left intact — i.e. an attachment is still
+// uploading, so the caller keeps the typed text rather than wiping it.
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return true;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -1314,16 +1317,18 @@ function sendMessage(raw) {
       });
     }
     cancelEdit();
-    return;
+    return true;
   }
 
-  // Only attachments whose upload finished ride this message (an in-flight one
-  // would have no blob id yet); strip the local-only fields before encrypting.
-  const ready = pending.filter((p) => p.id && !p.loading);
-  if (!text && !ready.length) return;
+  // Don't send while any attachment is still uploading — the send button is
+  // disabled meanwhile, but Enter can still reach here. Bail so the typed text
+  // is kept; the user sends once every chip resolves.
+  if (pending.some((p) => p.loading)) return false;
+  if (!text && !pending.length) return true;
   const payload = { name: session.name, text, ts: Date.now() };
-  if (ready.length) {
-    payload.attachments = ready.map((a) => {
+  if (pending.length) {
+    // The name/type/size ride inside the encrypted payload; strip local-only fields.
+    payload.attachments = pending.map((a) => {
       const out = { id: a.id, name: a.name, type: a.type };
       if (a.w) out.w = a.w;
       if (a.h) out.h = a.h;
@@ -1338,6 +1343,7 @@ function sendMessage(raw) {
   encrypt(threadKeys[activeId], payload).then((blob) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
   });
+  return true;
 }
 
 // The id of your most recent message that's still editable (yours, has text, and
@@ -1525,11 +1531,15 @@ function clearPending() {
   }
 }
 
-// The send button shows when there's text OR at least one uploaded attachment.
+// The send button shows when there's text or any staged attachment, but stays
+// disabled until every attachment has finished uploading — so a still-uploading
+// file can't be silently dropped from the message.
 function updateSendVisibility() {
   const text = document.getElementById("text");
   const sendBtn = document.getElementById("send-btn");
-  if (text && sendBtn) sendBtn.hidden = text.value.trim() === "" && !pending.some((p) => p.id);
+  if (!text || !sendBtn) return;
+  sendBtn.hidden = text.value.trim() === "" && pending.length === 0;
+  sendBtn.disabled = pending.some((p) => p.loading);
 }
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
