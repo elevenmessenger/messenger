@@ -5,7 +5,7 @@
 // never the server). These pure helpers are the single source of truth for the
 // valid values + defaults; chat.js applies them and the pre-paint script in the
 // page <head> mirrors this list (keep them in sync).
-export const THEMES = ["litroom", "lagoon", "sunny", "linen", "classic"];
+export const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
 export const APPEARANCES = ["light", "dark", "system"];
 export const DEFAULT_THEME = "litroom";
 export const DEFAULT_APPEARANCE = "system";

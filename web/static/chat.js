@@ -61,10 +61,11 @@ const THEME_META = {
   litroom: { name: "Lit Room", disc: "#ffb23e", panel: { light: "#fff8f0", dark: "#241a1e" } },
   lagoon: { name: "Lagoon", disc: "#16a4a0", panel: { light: "#f3fbfa", dark: "#0c2a29" } },
   sunny: { name: "Sunny", disc: "#ffc62e", panel: { light: "#fffaf0", dark: "#241d12" } },
+  plum: { name: "Plum", disc: "#9d5cd6", panel: { light: "#fdf8fd", dark: "#221829" } },
   linen: { name: "Linen", disc: "#7d94a8", panel: { light: "#f5f1ea", dark: "#211f1b" } },
   classic: { name: "Classic", disc: "#5b6cff", panel: { light: "#ffffff", dark: "#1d2026" } },
 };
-const THEME_ORDER = ["litroom", "lagoon", "sunny", "linen", "classic"];
+const THEME_ORDER = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
 
 const currentTheme = () => normalizeTheme(localStorage.getItem(THEME_KEY));
 const currentAppearance = () => normalizeAppearance(localStorage.getItem(APPEARANCE_KEY));
@@ -133,7 +134,7 @@ function showThemePicker() {
 
   const thLabel = document.createElement("label");
   thLabel.className = "field-label";
-  thLabel.textContent = "Colour";
+  thLabel.textContent = "Scheme";
   thLabel.style.marginTop = "14px";
   card.appendChild(thLabel);
 

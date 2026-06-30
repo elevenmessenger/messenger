@@ -37,7 +37,7 @@
   --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --bg: light-dark(#f6f7fb, #15171c);
   --panel: light-dark(#ffffff, #1d2026);
-  --sidebar: light-dark(#ffffff, #1a1d22);
+  --sidebar: light-dark(#eef0f5, #1a1d22);
   --ink: light-dark(#1c2333, #e7e9f0);
   --muted: light-dark(#7a8295, #9aa1b3);
   --border: light-dark(#e7e9f0, rgba(255, 255, 255, 0.10));
@@ -92,6 +92,21 @@
   --bubble-me: light-dark(#7d94a8, #7d94a8);
   --bubble-me-ink: light-dark(#ffffff, #0c1217);
   --bubble-them: light-dark(#fbf9f4, #2a2823);
+}
+
+/* Plum — soft grape; playful but not childish, light or deep-aubergine dark */
+[data-theme="plum"] {
+  --bg: light-dark(#ece2f0, #1a1320);
+  --panel: light-dark(#fdf8fd, #221829);
+  --sidebar: light-dark(#f4ecf6, #1e1525);
+  --ink: light-dark(#2f2436, #f0e6f4);
+  --muted: light-dark(#8b7e96, #ab9bb5);
+  --border: light-dark(#e7dced, rgba(255, 255, 255, 0.10));
+  --accent: light-dark(#9d5cd6, #b57ae8);
+  --accent-ink: light-dark(#ffffff, #20102e);
+  --bubble-me: light-dark(#9d5cd6, #b57ae8);
+  --bubble-me-ink: light-dark(#ffffff, #20102e);
+  --bubble-them: light-dark(#f1e8f5, #2e2238);
 }
 
 /* Default appearance: follow the OS. The app overrides this on <html> per the

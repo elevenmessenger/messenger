@@ -78,7 +78,7 @@ await test("fileIcon: mapped emoji, 📎 fallback", () => {
 });
 
 await test("normalizeTheme: valid passes through, junk falls back", () => {
-  for (const ok of ["litroom", "lagoon", "sunny", "linen", "classic"]) {
+  for (const ok of ["litroom", "lagoon", "sunny", "plum", "linen", "classic"]) {
     assert.equal(normalizeTheme(ok), ok);
   }
   assert.equal(normalizeTheme("neon"), DEFAULT_THEME);
