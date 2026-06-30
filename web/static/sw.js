@@ -80,15 +80,20 @@ async function handlePush(event) {
     // Real message: skip if the app is open/active (you're already seeing it).
     if (await appIsActive()) return;
     try {
-      const keyB64 = await idbGet("groupKey");
-      if (data.blob && keyB64) {
-        const msg = await decryptBlob(data.blob, keyB64);
-        title = msg.name || "New message";
-        body = msg.text || "";
-        if (!body && Array.isArray(msg.attachments) && msg.attachments.length) {
+      // Per-thread keys (id -> {key, name, kind}) the page syncs to IndexedDB.
+      const threads = (await idbGet("threadKeys")) || {};
+      const t = data.thread && threads[data.thread];
+      if (data.blob && t && t.key) {
+        const msg = await decryptBlob(data.blob, t.key);
+        const sender = msg.name || "";
+        let text = msg.text || "";
+        if (!text && Array.isArray(msg.attachments) && msg.attachments.length) {
           const a = msg.attachments[0];
-          body = a.type && a.type.startsWith("image/") ? "📷 Photo" : "📎 " + (a.name || "File");
+          text = a.type && a.type.startsWith("image/") ? "📷 Photo" : "📎 " + (a.name || "File");
         }
+        title = t.name || sender || "New message";
+        // In groups, prefix the sender; a DM's title is already the person.
+        body = t.kind === "group" && sender ? `${sender}: ${text}` : text;
       }
     } catch (e) {
       // fall back to the generic notification

@@ -52,15 +52,11 @@ export function pushDenied() {
 
 let swReg = null;
 
-// Register the service worker and hand it the group key (in IndexedDB) so it can
-// decrypt push payloads. Best-effort; keeps any existing subscription in sync.
+// Register the service worker. The per-thread keys it needs to decrypt push
+// payloads are written to IndexedDB separately by chat.js (idbSet "threadKeys").
+// Best-effort; keeps any existing subscription in sync.
 export async function registerSW(session) {
   if (!("serviceWorker" in navigator)) return;
-  try {
-    await idbSet("groupKey", session.key);
-  } catch (e) {
-    console.warn("idb set failed", e);
-  }
   try {
     swReg = await navigator.serviceWorker.register("/sw.js");
   } catch (e) {

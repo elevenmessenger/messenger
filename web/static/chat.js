@@ -22,7 +22,17 @@ import {
 import { shouldSend } from "/static/ui.js";
 import { richTokens } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
-import { needsHomeScreen } from "/static/push.js";
+import {
+  needsHomeScreen,
+  pushAvailable,
+  pushEnabled,
+  pushDenied,
+  registerSW,
+  subscribePush,
+  unsubscribePush,
+  isSubscribed,
+  idbSet,
+} from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
 const isCoarse = matchMedia("(pointer: coarse)").matches;
@@ -75,6 +85,8 @@ async function boot() {
     await Promise.all([setupInstanceKey(), loadThreads()]);
     renderApp();
     connectWS();
+    registerSW(session); // best-effort; subscribes if notifications already on
+    startHeartbeat();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -210,6 +222,32 @@ async function loadThreads() {
       } catch {}
     }
   }
+  syncThreadKeysToSW();
+}
+
+// Hand the service worker the per-thread keys (+ name/kind) it needs to decrypt
+// push payloads. Stored in IndexedDB (the SW can't read localStorage).
+function syncThreadKeysToSW() {
+  const map = {};
+  for (const t of threads) {
+    if (threadKeyB64[t.id]) {
+      map[t.id] = { key: threadKeyB64[t.id], name: threadName[t.id] || "Chat", kind: t.kind };
+    }
+  }
+  idbSet("threadKeys", map).catch(() => {});
+}
+
+// Heartbeat so push is suppressed while the app is open: write a timestamp the SW
+// checks, and tell the server this device is active (mutes its other devices).
+function startHeartbeat() {
+  const beat = () => {
+    if (document.visibilityState !== "visible") return;
+    idbSet("lastActiveAt", Date.now()).catch(() => {});
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "active" }));
+  };
+  beat();
+  setInterval(beat, 30000);
+  document.addEventListener("visibilitychange", beat);
 }
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
@@ -264,6 +302,28 @@ function renderApp() {
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
+
+  // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
+  const notif = document.getElementById("menu-notif");
+  const refreshNotif = async () => {
+    if (!pushAvailable()) {
+      notif.style.display = "none";
+      return;
+    }
+    notif.textContent =
+      pushEnabled() && (await isSubscribed()) ? "Turn off notifications" : "Turn on notifications";
+  };
+  refreshNotif();
+  notif.onclick = async () => {
+    closeMenu();
+    if (pushDenied()) {
+      alert("Notifications are blocked for this site in your browser settings.");
+      return;
+    }
+    if (pushEnabled() && (await isSubscribed())) await unsubscribePush();
+    else await subscribePush(session);
+    refreshNotif();
+  };
 
   // "Me" avatar (top-left) → edit profile.
   paintAvatar(document.getElementById("me-avatar"), session.name, () => avatarFor(myUserId));
