@@ -1302,10 +1302,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    the normal arrow, not the web "hand" cursor. Content stays as-is — message URLs and
    link-preview cards keep the pointer, images keep zoom-in — so only chrome is listed.
    `button` covers the nav rows, header/composer controls, reaction chips and menu
-   items (all <button>); the rest are the non-button pointer bits. Mirror new chrome
-   cursors here. */
+   items (all <button>); the rest are the non-button pointer bits. !important because
+   #thread-sub sets its cursor via an inline JS style, which only !important can beat.
+   Mirror new chrome cursors here. */
 html.native button,
+html.native #thread-sub,
 html.native .toggle-row,
 html.native .reply-count,
 html.native .mention-link,
-html.native .avatar.zoomable { cursor: default; }
+html.native .avatar.zoomable { cursor: default !important; }
