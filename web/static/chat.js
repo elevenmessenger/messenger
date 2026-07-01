@@ -431,6 +431,23 @@ function installNativeBridge() {
         nativePost({ error: "Couldn't attach that photo." });
       }
     },
+    // The native reply banner's ✕ — clears the staged reply on both sides
+    // (cancelReply posts {replying: null} back).
+    cancelReply() {
+      cancelReply();
+    },
+    // Composer typeahead for the native input: same token detection + ranking
+    // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
+    // offset, matching JS string indexing. Returns {start, items} or null.
+    typeahead(text, caret) {
+      const tok = composerToken(text, caret);
+      if (!tok) return null;
+      const items = typeaheadItems(tok).map((it) => ({
+        label: it.glyph ? `${it.glyph} :${it.code}:` : it.name,
+        insert: it.insert,
+      }));
+      return items.length ? { start: tok.start, items } : null;
+    },
   };
 }
 
@@ -850,6 +867,19 @@ function renderApp() {
     feedForBlur.addEventListener("pointerdown", () => {
       if (document.activeElement === text) text.blur();
     });
+  // A tap on the composer's own blank padding must never close the keyboard.
+  // The .send-btn::after hit extension is clipped by the field's overflow:hidden,
+  // so the gutter just right of Send falls through to here — treat a near-miss
+  // at Send's height as a send; anything else only keeps focus where it is.
+  composer.addEventListener("pointerdown", (e) => {
+    if (e.target !== composer) return;
+    e.preventDefault(); // don't blur the field
+    if (sendBtn.hidden || sendBtn.disabled) return;
+    const r = sendBtn.getBoundingClientRect();
+    if (e.clientX >= r.left - 8 && Math.abs(e.clientY - (r.top + r.height / 2)) <= r.height) {
+      sendBtn.click();
+    }
+  });
   text.addEventListener("input", () => {
     updateSendVisibility();
     text.style.height = "auto";
@@ -2267,7 +2297,10 @@ function startReply(meta) {
   box.appendChild(bar);
   box.classList.remove("hidden");
   if (atBottom && feed) feed.scrollTop = feed.scrollHeight;
-  document.getElementById("text").focus();
+  // The native shell draws its own reply banner (this one is display:none in
+  // embed mode) and focuses its own composer.
+  if (embed) nativePost({ replying: { name: meta.name || "", snippet: meta.snippet || "" } });
+  else document.getElementById("text").focus();
 }
 
 function cancelReply() {
@@ -2277,6 +2310,7 @@ function cancelReply() {
     box.innerHTML = "";
     box.classList.add("hidden");
   }
+  if (embed) nativePost({ replying: null });
 }
 
 // Returns true when the composer should be reset (message sent, or nothing to
@@ -4307,19 +4341,23 @@ function updateTypeahead() {
   if (!text) return closeTypeahead();
   const tok = composerToken(text.value, text.selectionStart);
   if (!tok) return closeTypeahead();
-  let items;
-  if (tok.kind === "emoji") {
-    items = emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
-  } else {
-    const q = tok.query.toLowerCase();
-    items = roster
-      .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
-      .slice(0, 8)
-      .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " }));
-  }
+  const items = typeaheadItems(tok);
   if (!items.length) return closeTypeahead();
   typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
   renderTypeahead();
+}
+
+// Candidates for a composer token — shared by the web menu above and the native
+// shell's strip (window.lchatNative.typeahead), so both rank identically.
+function typeaheadItems(tok) {
+  if (tok.kind === "emoji") {
+    return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
+  }
+  const q = tok.query.toLowerCase();
+  return roster
+    .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
+    .slice(0, 8)
+    .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " }));
 }
 
 function renderTypeahead() {

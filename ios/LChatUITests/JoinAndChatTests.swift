@@ -83,9 +83,43 @@ final class JoinAndChatTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 15), "no composer")
         sleep(2) // let the feed render + settle
         shoot(app, "10-chat-floating")
+
+        // Swipe-right on a message → the native reply banner appears; ✕ clears it.
+        let bubble = webElement(app, "hello back from Paula")
+        if bubble.waitForExistence(timeout: 5) {
+            bubble.swipeRight()
+            let banner = app.staticTexts["Replying to Paula"].firstMatch
+            XCTAssertTrue(banner.waitForExistence(timeout: 5), "reply banner never appeared")
+            shoot(app, "12-reply-banner")
+            app.buttons["Cancel reply"].firstMatch.tap()
+            XCTAssertTrue(waitGone(banner, timeout: 5), "reply banner didn't clear")
+        }
+
         composer.tap()
         sleep(2) // keyboard animation
         shoot(app, "11-chat-keyboard")
+
+        // :emoji typeahead — the strip appears with ranked glyphs; a tap splices.
+        composer.typeText(":tada")
+        let emojiChip = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", ":tada:")).firstMatch
+        XCTAssertTrue(emojiChip.waitForExistence(timeout: 5), "emoji typeahead never appeared")
+        shoot(app, "13-emoji-typeahead")
+        emojiChip.tap()
+        XCTAssertTrue(((composer.value as? String) ?? "").contains("🎉"), "emoji wasn't spliced in")
+
+        // @mention typeahead over the roster.
+        composer.typeText(" @Pa")
+        let mentionChip = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Paula")).firstMatch
+        XCTAssertTrue(mentionChip.waitForExistence(timeout: 5), "mention typeahead never appeared")
+        shoot(app, "14-mention-typeahead")
+        mentionChip.tap()
+        XCTAssertTrue(((composer.value as? String) ?? "").contains("@Paula"), "mention wasn't spliced in")
+    }
+
+    private func waitGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let p = NSPredicate(format: "exists == false")
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: element)],
+                                timeout: timeout) == .completed
     }
 
     // Web content exposes elements inconsistently (button vs link vs static text
