@@ -74,8 +74,11 @@ Frontend module layout:
 - **Platform split** via `isCoarse` (`matchMedia("(pointer: coarse)")`):
   - Composer: desktop Enter sends / Shift+Enter newlines; touch Enter newlines,
     the send button sends (`shouldSend`).
-  - Reactions: **touch = double-tap, desktop = press-and-hold.** Long-press is
-    left free on touch so native text selection/copy works.
+  - Message actions: **touch = long-press** opens the message menu (emoji
+    reactions above the bubble, a labelled Reply/Copy/Edit/Delete menu below);
+    **desktop = hover strip + press-and-hold** for the picker. Native touch
+    selection/callout is suppressed on bubbles so long-press opens the menu — Copy
+    lives in the menu instead. Swipe-right still quick-replies on touch.
 - **Images** are downscaled in the browser before upload (`processImage`, max
   2048px long edge) — there is no server-side image proxy (it only has
   ciphertext). Re-encoding also strips EXIF/GPS.

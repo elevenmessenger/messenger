@@ -496,7 +496,7 @@ func TestPostThreadDedupesDM(t *testing.T) {
 		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", 0); err != nil {
 			t.Fatalf("createKeyInvite %s: %v", label, err)
 		}
-		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label)
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "")
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
@@ -556,7 +556,7 @@ func joinedMember(t *testing.T, srv *Server, label string) (token, userID, threa
 	if err := srv.db.createKeyInvite("inv-"+label, uid, "wrap", 0); err != nil {
 		t.Fatalf("createKeyInvite: %v", err)
 	}
-	tok, ok, err := srv.db.claimKeyInvite("inv-"+label, label)
+	tok, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "")
 	if err != nil || !ok {
 		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
 	}

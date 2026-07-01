@@ -225,6 +225,12 @@ const ICON_TRASH =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<polyline points="3 6 5 6 21 6"></polyline>' +
   '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
+// Overlapping pages, for the "Copy" action in the mobile long-press menu.
+const ICON_COPY =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="9" y="9" width="12" height="12" rx="2"></rect>' +
+  '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
 
 // These five always ALIAS the open thread's feed-cache entry (see feedCache /
 // bindThreadState). All the render/update code operates on "the active thread"
@@ -258,6 +264,10 @@ const threadKeys = {}; // thread id -> CryptoKey
 const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
 const threadPreview = {}; // thread id -> last-message snippet
+// Pending-invite links, keyed by the (pending DM) thread id. Only known in the
+// session that minted them — the secret never reaches the server, so it can't be
+// recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
+const inviteLinks = {};
 const unread = {}; // thread id -> bool
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
@@ -282,9 +292,16 @@ async function boot() {
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
     renderApp();
+    // Just joined via an invite link? Open that chat first (set by the join flow).
+    const openId = localStorage.getItem("lchat_open_thread");
+    if (openId) {
+      localStorage.removeItem("lchat_open_thread");
+      openThreadById(openId);
+    }
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
+    setTimeout(maybeNudgeBackup, 2500); // once, nudge single-device users to back up
     // Tapping a notification while a tab is already open posts us the thread to
     // open (the SW can't navigate a live SPA) — jump straight to it.
     if (navigator.serviceWorker) {
@@ -484,6 +501,10 @@ function syncThreadKeysToSW() {
 // The frontend build this page loaded with (server-injected into the HTML).
 const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
 
+// Whether ordinary members may invite people (server-injected admin setting). Gates
+// the invite UI only; the server enforces it regardless.
+const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
+
 // On returning to the app, ask the server for the current build hash; if it shipped
 // a newer frontend, reload to pick it up — unless that would clobber an unsent draft.
 let updateChecking = false;
@@ -654,6 +675,16 @@ function renderApp() {
   const text = document.getElementById("text");
   const sendBtn = document.getElementById("send-btn");
   const composer = document.getElementById("composer");
+  // Touch: while the keyboard is up the composer sits above it, so the home-indicator
+  // safe-area inset below would just be dead space — drop it while focused.
+  text.addEventListener("focus", () => composer.classList.add("editing"));
+  text.addEventListener("blur", () => composer.classList.remove("editing"));
+  // Tapping the conversation dismisses the keyboard (it otherwise stays up across sends).
+  const feedForBlur = document.getElementById("feed");
+  if (feedForBlur)
+    feedForBlur.addEventListener("pointerdown", () => {
+      if (document.activeElement === text) text.blur();
+    });
   text.addEventListener("input", () => {
     updateSendVisibility();
     text.style.height = "auto";
@@ -683,6 +714,7 @@ function renderApp() {
     text.value = "";
     text.style.height = "auto";
     sendBtn.hidden = true;
+    if (isCoarse) text.focus(); // keep the on-screen keyboard up after sending
   };
 
   // Attachments: pick / drag-drop / paste an image into the open thread.
@@ -1043,6 +1075,9 @@ async function openThread(id) {
   sub.style.cursor = isGroup ? "pointer" : "";
   document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
   paintHeaderAvatar(id);
+  // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
+  // share link; a normal chat clears any stale banner.
+  updatePendingBanner(t);
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -1236,7 +1271,15 @@ async function appendMessage(threadId, m, scroll = true) {
   feed.appendChild(wrap);
   refreshSeparator(wrap); // centered time separator above, if the gap warrants
   refreshSenderName(wrap); // hide a repeated "them" name within a run
-  if (scroll) feed.scrollTop = feed.scrollHeight;
+  if (scroll) {
+    // A live send/receive glides the feed up so the new bubble eases into view.
+    // Reduced-motion falls back to an instant jump.
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      feed.scrollTop = feed.scrollHeight;
+    } else {
+      feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+    }
+  }
 }
 
 // Fetch an OpenGraph preview for a URL and append a card below the bubble. The
@@ -1417,15 +1460,240 @@ function openReactionPicker(msgId, anchor) {
   setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
 }
 
-// Touch = double-tap; desktop = press-and-hold (≈450ms). Long-press on touch is
-// left free so text selection still works (see CLAUDE.md).
+// The actions in the mobile long-press menu, in a sensible order: Reply, Copy, then
+// your-own Edit (in-window) and Delete. Each: { label, icon, danger?, run }.
+function messageActions(msgId) {
+  const d = msgData[msgId];
+  if (!d) return [];
+  const acts = [];
+  if (d.replyMeta) acts.push({ label: "Reply", icon: ICON_REPLY, run: () => startReply(d.replyMeta) });
+  if (d.data && d.data.text) acts.push({ label: "Copy", icon: ICON_COPY, run: () => copyMessageText(d.data.text) });
+  if (d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS)
+    acts.push({ label: "Edit", icon: ICON_EDIT, run: () => startEdit(msgId) });
+  if (d.mine)
+    acts.push({
+      label: "Delete",
+      icon: ICON_TRASH,
+      danger: true,
+      run: () => {
+        if (confirm("Delete this message for everyone? This can't be undone.")) deleteMessage(msgId);
+      },
+    });
+  return acts;
+}
+
+async function copyMessageText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    toast("Couldn't copy");
+  }
+}
+
+// A brief status pill (reuses the #toast element).
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+// Mobile long-press menu (WhatsApp-style): a dim backdrop with the emoji reactions
+// floating above the message and a labelled action menu below it.
+function openMessageSheet(msgId, wrap) {
+  document.querySelector(".msg-sheet")?.remove();
+  const bubble = wrap.querySelector(".bubble") || wrap;
+  const brect = bubble.getBoundingClientRect(); // for horizontal alignment
+  const rect = wrap.getBoundingClientRect(); // the whole message (what we lift)
+  const mine = !!(msgData[msgId] && msgData[msgId].mine);
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "msg-sheet";
+
+  // A non-interactive copy of the message, lifted above the dim so it stays legible
+  // while the reactions float above it and the menu below — the whole cluster is
+  // repositioned vertically so both fit even when the message is at the screen edge.
+  const clone = wrap.cloneNode(true);
+  clone.classList.add("msg-sheet-clone");
+  clone.classList.remove("appear");
+  clone.style.left = rect.left + "px";
+  clone.style.width = rect.width + "px";
+
+  const reactions = document.createElement("div");
+  reactions.className = "msg-sheet-reactions";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "sheet-emoji";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(msgId, emoji);
+      close();
+    };
+    reactions.appendChild(b);
+  }
+
+  const menu = document.createElement("div");
+  menu.className = "msg-sheet-menu";
+  for (const a of messageActions(msgId)) {
+    const item = document.createElement("button");
+    item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
+    const label = document.createElement("span");
+    label.textContent = a.label;
+    const icon = document.createElement("span");
+    icon.className = "msg-sheet-icon";
+    icon.innerHTML = a.icon; // static in-code SVG (safe)
+    item.appendChild(label);
+    item.appendChild(icon);
+    item.onclick = () => {
+      a.run();
+      close();
+    };
+    menu.appendChild(item);
+  }
+
+  backdrop.appendChild(clone);
+  backdrop.appendChild(reactions);
+  backdrop.appendChild(menu);
+  document.body.appendChild(backdrop);
+
+  const M = 8;
+  const GAP = 10;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const rH = reactions.offsetHeight;
+  const mH = menu.offsetHeight;
+  // Cap the lifted message so the reactions + menu always fit around it.
+  const maxMsgH = Math.max(60, vh - 2 * M - rH - mH - 2 * GAP);
+  const bH = Math.min(rect.height, maxMsgH);
+  if (rect.height > bH) {
+    clone.style.maxHeight = bH + "px";
+    clone.style.overflow = "hidden";
+  }
+  // Keep the message near where it was, but slide it just enough that the reactions
+  // fit above and the menu below.
+  const minTop = M + rH + GAP;
+  const maxTop = Math.max(minTop, vh - M - mH - GAP - bH);
+  const msgTop = Math.max(minTop, Math.min(rect.top, maxTop));
+  clone.style.top = msgTop + "px";
+
+  const placeX = (el) => {
+    const w = el.offsetWidth;
+    const left = mine ? brect.right - w : brect.left;
+    return Math.max(M, Math.min(left, vw - w - M));
+  };
+  reactions.style.top = msgTop - GAP - rH + "px";
+  reactions.style.left = placeX(reactions) + "px";
+  menu.style.top = msgTop + bH + GAP + "px";
+  menu.style.left = placeX(menu) + "px";
+
+  // Hide the original while its lifted copy is shown; restore on close.
+  wrap.style.visibility = "hidden";
+
+  function close() {
+    wrap.style.visibility = "";
+    backdrop.remove();
+    document.removeEventListener("pointerdown", onDoc, true);
+  }
+  const onDoc = (e) => {
+    if (!reactions.contains(e.target) && !menu.contains(e.target)) close();
+  };
+  // Deferred so the press that opened the sheet doesn't immediately close it.
+  setTimeout(() => document.addEventListener("pointerdown", onDoc, true), 0);
+}
+
+// Double-tap (touch) → a quick emoji reactions bar. Just the emojis: the actions
+// (reply/copy/edit/delete) live in the long-press menu. Reuses the compact picker.
+function openReactionBar(msgId, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(msgId, emoji);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
+// Touch: long-press → the message menu (reactions + reply/copy/edit/delete); a quick
+// double-tap → the reactions bar. Desktop keeps press-and-hold (≈450ms) opening the
+// emoji/action picker + the hover strip.
 function attachReactionGesture(wrap, msgId) {
   if (isCoarse) {
-    let last = 0;
+    let timer = null;
+    let sx = 0;
+    let sy = 0;
+    let lastTap = 0;
+    let longFired = false;
+    const cancel = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    wrap.addEventListener(
+      "touchstart",
+      (e) => {
+        cancel();
+        longFired = false;
+        if (e.touches.length !== 1) return;
+        sx = e.touches[0].clientX;
+        sy = e.touches[0].clientY;
+        timer = setTimeout(() => {
+          timer = null;
+          longFired = true;
+          openMessageSheet(msgId, wrap);
+        }, 500);
+      },
+      { passive: true }
+    );
+    wrap.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!timer) return;
+        const t = e.touches[0];
+        // A drag (swipe-to-reply or a scroll) isn't a long-press.
+        if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) cancel();
+      },
+      { passive: true }
+    );
     wrap.addEventListener("touchend", () => {
+      const wasLong = longFired;
+      cancel();
+      if (wasLong) {
+        lastTap = 0; // the long-press already opened the menu — not a tap
+        return;
+      }
       const now = Date.now();
-      if (now - last < 300) openReactionPicker(msgId, wrap);
-      last = now;
+      if (now - lastTap < 300) {
+        lastTap = 0;
+        openReactionBar(msgId, wrap); // second quick tap
+      } else {
+        lastTap = now;
+      }
+    });
+    wrap.addEventListener("touchcancel", () => {
+      cancel();
+      lastTap = 0;
     });
   } else {
     let timer = null;
@@ -1944,6 +2212,7 @@ function openLightbox(url) {
   back.className = "lightbox";
   const img = document.createElement("img");
   img.src = url;
+  img.draggable = false;
   back.appendChild(img);
   const close = () => {
     back.remove();
@@ -1952,9 +2221,91 @@ function openLightbox(url) {
   const onKey = (e) => {
     if (e.key === "Escape") close();
   };
-  back.onclick = close;
+  // Tapping the backdrop (not the image) closes.
+  back.addEventListener("click", (e) => {
+    if (e.target === back) close();
+  });
   document.addEventListener("keydown", onKey);
   document.body.appendChild(back);
+
+  // Flick-to-dismiss with momentum: drag the image and a fast flick (or a big drag)
+  // flings it off in the release direction, carrying its velocity; otherwise it
+  // springs back. A plain tap closes. Velocity is px/ms, sampled between moves.
+  let dragging = false;
+  let moved = false;
+  let startX = 0;
+  let startY = 0;
+  let x = 0;
+  let y = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let lastT = 0;
+  let vx = 0;
+  let vy = 0;
+  img.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    moved = false;
+    startX = lastX = e.clientX;
+    startY = lastY = e.clientY;
+    lastT = e.timeStamp || performance.now();
+    vx = vy = x = y = 0;
+    img.style.transition = "none";
+    img.setPointerCapture?.(e.pointerId);
+  });
+  img.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    x = e.clientX - startX;
+    y = e.clientY - startY;
+    if (Math.abs(x) > 6 || Math.abs(y) > 6) moved = true;
+    const now = e.timeStamp || performance.now();
+    const dt = now - lastT;
+    if (dt > 0) {
+      vx = (e.clientX - lastX) / dt;
+      vy = (e.clientY - lastY) / dt;
+    }
+    lastX = e.clientX;
+    lastY = e.clientY;
+    lastT = now;
+    // Fade the backdrop as the image is dragged away.
+    back.style.background = `rgba(0,0,0,${Math.max(0, 0.9 - Math.hypot(x, y) / 700)})`;
+    img.style.transform = `translate(${x}px, ${y}px) rotate(${x / 40}deg)`;
+  });
+  const release = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    const speed = Math.hypot(vx, vy); // px/ms
+    const dist = Math.hypot(x, y);
+    if (speed < 0.55 && dist < 130) {
+      if (!moved) return close(); // a tap
+      // Not enough — spring back.
+      img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
+      img.style.transform = "translate(0,0)";
+      back.style.transition = "background 0.28s";
+      back.style.background = "";
+      return;
+    }
+    // Fling: continue in the release direction (fall back to the drag direction if it
+    // was a slow long drag), far enough to clear the screen, backdrop fading out.
+    let dx = vx;
+    let dy = vy;
+    if (speed < 0.05) {
+      dx = x;
+      dy = y;
+    }
+    const norm = Math.hypot(dx, dy) || 1;
+    const reach = Math.max(window.innerWidth, window.innerHeight) * 1.25;
+    const tx = x + (dx / norm) * reach;
+    const ty = y + (dy / norm) * reach;
+    const spin = Math.max(-65, Math.min(65, tx / 20)); // tumbles more as it leaves
+    img.style.transition = "transform 0.5s cubic-bezier(0.25,0.8,0.35,1)";
+    img.style.transform = `translate(${tx}px, ${ty}px) rotate(${spin}deg)`;
+    back.style.transition = "opacity 0.45s, background 0.45s";
+    back.style.background = "rgba(0,0,0,0)";
+    back.style.opacity = "0";
+    setTimeout(close, 480);
+  };
+  img.addEventListener("pointerup", release);
+  img.addEventListener("pointercancel", release);
 }
 
 // ---- websocket ----------------------------------------------------------
@@ -2135,6 +2486,14 @@ function connectWS() {
     }
     if (msg.type !== "msg") return;
     const tid = msg.thread_id;
+    // A message in a DM we thought was pending means the invited person has joined
+    // and started chatting — refresh roster + threads so their identity lands and the
+    // "waiting to join" state clears (only they can post here until they've joined).
+    const knownPending = threads.find((x) => x.id === tid);
+    if (knownPending && pendingInvitee(knownPending)) {
+      await loadRoster();
+      await loadThreads();
+    }
     if (!threadKeys[tid]) {
       // A thread we don't know yet (someone just added us / started a DM).
       await loadThreads();
@@ -2156,6 +2515,9 @@ function connectWS() {
       } catch {}
     }
     renderThreadList();
+    // If the just-joined invitee's message cleared the pending state, drop the
+    // waiting card and reveal the normal feed/composer.
+    if (tid === activeId) updatePendingBanner(threads.find((x) => x.id === tid));
   };
   ws.onclose = () => {
     if (pingTimer) {
@@ -2571,8 +2933,21 @@ function existingDM(userId) {
   return threads.find((t) => t.kind === "dm" && (t.members || []).includes(userId));
 }
 
+// Press Enter in a sheet field to fire its primary action (create / open the top
+// match). Ignores Shift+Enter and IME composition.
+function submitOnEnter(input, action) {
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      action();
+    }
+  });
+}
+
 function showNewChat() {
-  const others = roster.filter((e) => e.user_id !== myUserId);
+  // Only joined connections can be picked for a new DM/group. Keyless entries are
+  // pending invitees who haven't joined yet — they already have their own chat.
+  const others = roster.filter((e) => e.user_id !== myUserId && e.public_key);
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
 
@@ -2598,22 +2973,74 @@ function showNewChat() {
     const head = document.createElement("div");
     head.className = "sheet-head";
     const h = document.createElement("h2");
-    h.textContent = mode === "group" ? "New group" : "New chat";
+    h.textContent = mode === "group" ? "New group" : mode === "invite" ? "Invite someone" : "New chat";
     head.appendChild(h);
-    if (mode !== "group" && others.length) {
-      const toggle = document.createElement("button");
-      toggle.className = "linkish";
-      toggle.textContent = "New group";
-      toggle.onclick = () => render("group");
-      head.appendChild(toggle);
+    // Secondary actions for the default "people" view: switch to a group, and — when
+    // the admin allows it — invite someone new to the server.
+    if (mode === "people") {
+      if (others.length) {
+        const toggle = document.createElement("button");
+        toggle.className = "linkish";
+        toggle.textContent = "New group";
+        toggle.onclick = () => render("group");
+        head.appendChild(toggle);
+      }
+      if (USER_INVITES) {
+        const inv = document.createElement("button");
+        inv.className = "linkish";
+        inv.textContent = "Invite someone";
+        inv.onclick = () => render("invite");
+        head.appendChild(inv);
+      }
     }
     card.appendChild(head);
+
+    // Invite a brand-new person: name them, mint a link, open the pending DM.
+    if (mode === "invite") {
+      const note = document.createElement("p");
+      note.className = "sub";
+      note.style.padding = "0 4px 6px";
+      note.textContent =
+        "They'll get a private chat with you and a link to join. Anyone with the link can read that chat, so share it directly with them.";
+      card.appendChild(note);
+      const who = document.createElement("input");
+      who.placeholder = "Their name (e.g. Grandma)";
+      who.maxLength = 60;
+      who.className = "sheet-input";
+      card.appendChild(who);
+      const foot = document.createElement("div");
+      foot.className = "sheet-foot";
+      const cancel = document.createElement("button");
+      cancel.className = "secondary";
+      cancel.textContent = "Cancel";
+      cancel.onclick = () => render("people");
+      const create = document.createElement("button");
+      create.textContent = "Create invite";
+      create.disabled = true;
+      who.addEventListener("input", () => (create.disabled = !who.value.trim()));
+      create.onclick = () => go(inviteSomeone(who.value.trim()), create);
+      submitOnEnter(who, () => create.click());
+      foot.appendChild(cancel);
+      foot.appendChild(create);
+      card.appendChild(foot);
+      who.focus();
+      return;
+    }
 
     if (!others.length) {
       const p = document.createElement("p");
       p.className = "sub";
-      p.textContent = "No one else has joined yet. Invite people from the admin page.";
-      card.appendChild(p);
+      if (USER_INVITES) {
+        p.textContent = "No connections yet — invite someone to start chatting.";
+        card.appendChild(p);
+        const btn = document.createElement("button");
+        btn.textContent = "Invite someone";
+        btn.onclick = () => render("invite");
+        card.appendChild(btn);
+      } else {
+        p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
+        card.appendChild(p);
+      }
       return;
     }
 
@@ -2686,6 +3113,14 @@ function showNewChat() {
     filter.addEventListener("input", renderList);
     renderList();
 
+    // Enter submits: in a group, create it; in the picker, open the top match.
+    submitOnEnter(filter, () => {
+      if (mode === "group") return create.click();
+      const first = list.querySelector("button.list-row");
+      if (first) first.click();
+    });
+    if (mode === "group") submitOnEnter(nameInput, () => create.click());
+
     if (mode === "group") {
       const foot = document.createElement("div");
       foot.className = "sheet-foot";
@@ -2736,6 +3171,190 @@ async function createThread(otherIds, opts = {}) {
   return r.thread_id;
 }
 
+// ---- inviting a new person straight into a DM ---------------------------
+
+// inviteSomeone creates a pending DM with a brand-new person plus a link they use
+// to join. The browser generates the DM key, wraps it to us (so we hold it) and
+// encrypts it to the invite secret (so the joiner recovers it) — the server only
+// stores blobs. Returns the pending thread id; the link lands in inviteLinks.
+async function inviteSomeone(name) {
+  const T = randomSecret();
+  const { id, wrapKey } = await deriveInvite(T);
+  const { key, b64 } = await generateKey();
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (!me || !me.public_key) throw new Error("your account isn't loaded yet");
+  const selfWrapped = await wrapThreadKey(b64, me.public_key);
+  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  const r = await (
+    await fetch("/api/invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label: name, id, wrapped, self_wrapped: selfWrapped }),
+    })
+  ).json();
+  if (!r.thread_id) throw new Error("invite failed");
+  threadKeys[r.thread_id] = key;
+  threadKeyB64[r.thread_id] = b64;
+  inviteLinks[r.thread_id] = inviteLink(name, T);
+  // Add the (keyless) invitee to our local roster now, so the pending DM titles by
+  // their name straight away — without waiting for the next connections reload.
+  if (r.user_id && !roster.some((e) => e.user_id === r.user_id)) {
+    roster.push({ user_id: r.user_id, label: name, public_key: "", avatar: "" });
+  }
+  return r.thread_id;
+}
+
+// resendInvite mints a fresh link for a pending invitee whose earlier link was lost
+// (the secret is never recoverable from the server). Re-encrypts the DM key we
+// still hold to a new secret, tied to the same pending chat. Returns the new link.
+async function resendInvite(threadId) {
+  const b64 = threadKeyB64[threadId];
+  if (!b64) throw new Error("no key");
+  const t = threads.find((x) => x.id === threadId);
+  const other = (t.members || []).find((uid) => uid !== myUserId);
+  const name = rosterLabel(other);
+  const T = randomSecret();
+  const { id, wrapKey } = await deriveInvite(T);
+  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  const r = await (
+    await fetch("/api/invites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, id, wrapped, thread_id: threadId }),
+    })
+  ).json();
+  if (!r.ok) throw new Error("resend failed");
+  inviteLinks[threadId] = inviteLink(name, T);
+  return inviteLinks[threadId];
+}
+
+// cancelInvitedChat tears down a pending DM whose invitee never joined.
+async function cancelInvitedChat(threadId) {
+  if (!confirm("Cancel this invite and remove the chat?")) return;
+  try {
+    await fetch(`/api/threads/${encodeURIComponent(threadId)}/cancel-invite`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token }),
+    });
+  } catch {}
+  delete inviteLinks[threadId];
+  delete threadKeys[threadId];
+  delete threadKeyB64[threadId];
+  delete feedCache[threadId];
+  activeId = null;
+  await loadThreads();
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
+}
+
+// pendingInvitee returns the roster entry of a DM's other member when they haven't
+// joined yet (keyless), so a caller can show their name — or null for a normal chat.
+function pendingInvitee(t) {
+  if (!t || t.kind !== "dm") return null;
+  const other = (t.members || []).find((uid) => uid !== myUserId);
+  const e = roster.find((x) => x.user_id === other);
+  return e && !e.public_key ? e : null;
+}
+
+// The waiting-to-join state for a pending DM: a centered card (the feed + composer
+// are hidden via the `.waiting` class while there's no one to talk to yet) showing
+// the join link with copy, or a re-send button, plus cancel. Clears — restoring the
+// normal feed/composer — once the invitee has joined.
+function updatePendingBanner(t) {
+  const view = document.getElementById("thread-view");
+  let banner = document.getElementById("pending-banner");
+  const invitee = pendingInvitee(t);
+  if (!invitee) {
+    view.classList.remove("waiting");
+    if (banner) banner.remove();
+    return;
+  }
+  view.classList.add("waiting");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "pending-banner";
+    banner.className = "pending-banner";
+    view.appendChild(banner); // feed/composer are hidden by .waiting, so order is moot
+  }
+  banner.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "pending-card";
+
+  const msg = document.createElement("p");
+  msg.textContent = `${invitee.label || "They"} hasn't joined yet. Share this link so they can — anyone with it can read this chat.`;
+  card.appendChild(msg);
+
+  const link = inviteLinks[t.id];
+  if (link) {
+    const box = document.createElement("div");
+    box.className = "key-box mono";
+    box.textContent = link;
+    box.onclick = () => selectAllText(box);
+    card.appendChild(box);
+  }
+
+  const row = document.createElement("div");
+  row.className = "row";
+  if (link) {
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "secondary";
+    copyBtn.textContent = "Copy link";
+    copyBtn.onclick = () => copyToButton(link, copyBtn);
+    row.appendChild(copyBtn);
+  } else {
+    const get = document.createElement("button");
+    get.className = "secondary";
+    get.textContent = "Get invite link";
+    get.onclick = async () => {
+      get.disabled = true;
+      get.textContent = "Creating…";
+      try {
+        await resendInvite(t.id);
+        updatePendingBanner(t);
+      } catch {
+        get.disabled = false;
+        get.textContent = "Couldn't — try again";
+      }
+    };
+    row.appendChild(get);
+  }
+  const cancel = document.createElement("button");
+  cancel.className = "linkish danger";
+  cancel.textContent = "Cancel invite";
+  cancel.onclick = () => cancelInvitedChat(t.id);
+  row.appendChild(cancel);
+  card.appendChild(row);
+  banner.appendChild(card);
+}
+
+// /join/<slug>#<secret> — the slug is cosmetic; the secret is the whole key.
+function inviteLink(name, T) {
+  const slug = (name || "join").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "join";
+  return `${location.origin}/join/${encodeURIComponent(slug)}#${T}`;
+}
+
+function selectAllText(el) {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+async function copyToButton(text, btn) {
+  const label = btn.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = "Link copied ✓";
+  } catch {
+    btn.textContent = "Select the link above to copy";
+  }
+  setTimeout(() => (btn.textContent = label), 2000);
+}
+
 // ---- add a device -------------------------------------------------------
 
 async function addDevice() {
@@ -2759,10 +3378,10 @@ async function addDevice() {
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
-  h.textContent = "Add a device";
+  h.textContent = "Add a device or back up";
   const note = document.createElement("p");
   note.className = "sub";
-  note.textContent = "Scan this on your other device, or open the link there. It works once — anyone who uses it signs in as you.";
+  note.textContent = "Open this on another device to sign in there — or save it somewhere safe (like a password manager) as your backup: it's the only way back in if you lose this device. It works once, and anyone who uses it signs in as you.";
   const qr = document.createElement("div");
   qr.className = "qr-wrap";
   try {
@@ -2950,11 +3569,77 @@ async function uploadAvatar(file) {
   if (me) me.avatar = id; // so avatarFor() picks it up immediately
 }
 
-function leave() {
-  if (confirm("Leave the chat on this device? You'll need an invite link to rejoin.")) {
-    localStorage.removeItem(SESSION_KEY);
-    location.reload();
+async function leave() {
+  // How many devices hold this account's key? Signing out the LAST one loses the key
+  // — and every chat encrypted to it — for good (there's no server-side copy).
+  let count = 1;
+  try {
+    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+    if (typeof me.device_count === "number") count = me.device_count;
+  } catch {}
+
+  if (count > 1) {
+    if (confirm("Sign out on this device? Your other devices stay signed in.")) doSignout();
+    return;
   }
+
+  // Only device: warn hard and offer to save a backup link first.
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Sign out of your only device?";
+  const p = document.createElement("p");
+  p.className = "sub";
+  p.textContent =
+    "Your chats are encrypted to a key that lives only on this device. Sign out and you'll lose access to them for good — there's no way to recover it. Save a backup link first so you can get back in.";
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const out = document.createElement("button");
+  out.className = "secondary";
+  out.textContent = "Sign out anyway";
+  out.onclick = () => {
+    backdrop.remove();
+    doSignout();
+  };
+  const backup = document.createElement("button");
+  backup.textContent = "Save a backup first";
+  backup.onclick = () => {
+    backdrop.remove();
+    addDevice(); // save that link, then sign out later if you still want to
+  };
+  foot.appendChild(out);
+  foot.appendChild(backup);
+  card.appendChild(h);
+  card.appendChild(p);
+  card.appendChild(foot);
+}
+
+// Once, gently nudge a single-device user to save a backup, so a lost device doesn't
+// mean lost chats. Cheap: skips the network check entirely after the first nudge.
+async function maybeNudgeBackup() {
+  if (localStorage.getItem("lchat_backup_nudged")) return;
+  try {
+    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+    if (me && me.device_count === 1) {
+      localStorage.setItem("lchat_backup_nudged", "1");
+      toast("Tip: back up your account via the ⋮ menu → “Add a device / back up”, so you never lose your chats.");
+    }
+  } catch {}
+}
+
+// Revoke this device's token server-side (so it stops counting / receiving push) and
+// clear the local session.
+function doSignout() {
+  fetch("/api/device/signout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token }),
+  })
+    .catch(() => {})
+    .finally(() => {
+      localStorage.removeItem(SESSION_KEY);
+      location.reload();
+    });
 }
 
 // ---- onboarding: paste-to-join + iOS install ----------------------------
@@ -2966,12 +3651,24 @@ async function claimInvite(T, name) {
   const { id, wrapKey } = await deriveInvite(T);
   const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
-  let pub, priv;
+  let pub, priv, wrappedSelf = "";
   if (info.wrapped) {
-    const kp = await decrypt(wrapKey, info.wrapped); // add-device: {pub, priv}
-    pub = kp.pub;
-    priv = kp.priv;
-  } else {
+    const payload = await decrypt(wrapKey, info.wrapped);
+    if (payload.priv) {
+      // Add-device link: it carries this user's own keypair.
+      pub = payload.pub;
+      priv = payload.priv;
+    } else if (payload.threadKey) {
+      // User invite: a new person joining into a DM — fresh keypair, and re-wrap the
+      // DM key to it so we can read the chat straight away. (Paste-to-join only runs
+      // with no existing session, so this is always a brand-new person.)
+      const kp = await generateUserKeypair();
+      pub = kp.publicKey;
+      priv = kp.privateKey;
+      wrappedSelf = await wrapThreadKey(payload.threadKey, pub);
+    }
+  }
+  if (!pub) {
     const kp = await generateUserKeypair();
     pub = kp.publicKey;
     priv = kp.privateKey;
@@ -2980,7 +3677,7 @@ async function claimInvite(T, name) {
     await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label: name }),
+      body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");
@@ -2990,6 +3687,8 @@ async function claimInvite(T, name) {
     body: JSON.stringify({ token: claim.token, public_key: pub }),
   });
   localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+  // Land straight in the DM this invite created (boot opens it).
+  if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
 }
 
 function parseLink(text) {

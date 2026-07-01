@@ -3,7 +3,7 @@
 // the server. Joining sets up the user's keypair — generated fresh for a new
 // person, or unwrapped from the link for an added device — registers the public
 // key in the roster, claims a device token, and stores the session.
-import { decrypt, generateUserKeypair, deriveInvite } from "/static/crypto.js";
+import { decrypt, generateUserKeypair, deriveInvite, wrapThreadKey } from "/static/crypto.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
@@ -38,33 +38,54 @@ async function start() {
   }
 
   if (info.wrapped) {
-    // Add-device link: it carries this user's keypair (and name) — just sign in.
-    let kp;
+    let payload;
     try {
-      kp = await decrypt(wrapKey, info.wrapped);
+      payload = await decrypt(wrapKey, info.wrapped);
     } catch {
       return showError("Couldn't unlock this link (wrong or corrupt secret).");
     }
-    showStatus("Signing you in…");
-    return finish(id, fragName || "Me", kp.pub, kp.priv);
+    if (payload.priv) {
+      // Add-device link: it carries this user's keypair (and name) — just sign in.
+      showStatus("Signing you in…");
+      return finish(id, fragName || "Me", payload.pub, payload.priv);
+    }
+    if (payload.threadKey) {
+      // User invite: it drops the joiner into a DM with the person who invited them.
+      const existing = loadSession();
+      if (existing && existing.token && existing.userPub && existing.userPriv) {
+        // Already a member on this device → join that DM as your existing self.
+        showStatus("Opening your chat…");
+        return adoptExisting(id, payload.threadKey, existing);
+      }
+      // New person: pick a screen name (pre-filled with the inviter's suggestion),
+      // generate a keypair, join into the DM.
+      return showForm(fragName || info.label, async (name) => {
+        showStatus("Setting up…");
+        const kp = await generateUserKeypair();
+        const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+        finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
+      });
+    }
+    // Unknown payload shape — fall through and treat as a fresh join.
   }
 
-  // New person: pick a screen name, then generate a fresh keypair.
-  showForm(fragName, async (name) => {
+  // New person: pick a screen name (pre-filled if the inviter suggested one), then
+  // generate a fresh keypair.
+  showForm(fragName || info.label, async (name) => {
     showStatus("Setting up…");
     const kp = await generateUserKeypair();
     finish(id, name, kp.publicKey, kp.privateKey);
   });
 }
 
-async function finish(id, name, pub, priv) {
+async function finish(id, name, pub, priv, wrappedSelf = "") {
   let claim;
   try {
     claim = await (
       await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: name }),
+        body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
       })
     ).json();
   } catch {
@@ -81,13 +102,46 @@ async function finish(id, name, pub, priv) {
     });
   } catch {}
   localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+  // Land straight in the DM this invite created (the app opens it on boot).
+  if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
   location.href = "/"; // drop the fragment from the URL bar
+}
+
+// adoptExisting joins the invite's pending DM as the member already signed in on
+// this device (rather than creating a new person). We wrap the DM key to our
+// existing public key and let the server swap us in for the placeholder.
+async function adoptExisting(id, threadKeyB64, existing) {
+  try {
+    const wrapped = await wrapThreadKey(threadKeyB64, existing.userPub);
+    const r = await (
+      await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: existing.token, wrapped }),
+      })
+    ).json();
+    if (!r.ok) {
+      return showError("This invite has been used or is no longer valid. Ask for a new one.");
+    }
+    if (r.thread_id) localStorage.setItem("lchat_open_thread", r.thread_id);
+    location.href = "/";
+  } catch {
+    showError("Couldn't reach the server. Try again.");
+  }
+}
+
+function loadSession() {
+  try {
+    return JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+  } catch {
+    return null;
+  }
 }
 
 // ---- views --------------------------------------------------------------
 
 function showForm(defaultName, onSubmit) {
-  card.classList.remove("onboard");
+  card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
   const input = card.querySelector("#name");
@@ -103,15 +157,19 @@ function showForm(defaultName, onSubmit) {
 
 function showStatus(msg) {
   card.classList.remove("onboard");
+  card.classList.add("status"); // centers the spinner + message in the card
   card.innerHTML = "";
+  const spinner = document.createElement("div");
+  spinner.className = "status-spinner";
   const p = document.createElement("p");
-  p.className = "sub";
+  p.className = "status-msg";
   p.textContent = msg;
+  card.appendChild(spinner);
   card.appendChild(p);
 }
 
 function showError(msg) {
-  card.classList.remove("onboard");
+  card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;

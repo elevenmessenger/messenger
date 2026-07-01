@@ -50,12 +50,16 @@
     </section>
 
     <section>
-      <h2>Invite someone</h2>
-      <p class="sub" style="margin:0 0 8px">Creates a short, single-use link (and QR) for one person to join. They pick a screen name and their device generates its own keys — the server never sees any key.</p>
-      <form id="createForm" class="inline-form" autocomplete="off">
-        <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
-        <button type="submit">Create invite</button>
-      </form>
+      <h2>Who can invite</h2>
+      <p class="sub" style="margin:0 0 8px">
+        By default only you (the admin) can invite people. Turn this on to let members
+        invite each other — each member can then start a chat with someone new and
+        share a join link themselves. The server never sees any key either way.
+      </p>
+      <label class="toggle-row">
+        <input type="checkbox" id="userInvites" />
+        <span>Let members invite other people</span>
+      </label>
     </section>
 
     <section>
@@ -66,8 +70,15 @@
 
     <section>
       <h2>People</h2>
-      <p class="sub" style="margin:0 0 8px">Each person can have several devices. Re-issue a link to add a device or recover a lost one.</p>
-      <div id="people"><p class="sub">Loading…</p></div>
+      <div id="bootstrapInvite">
+        <p class="sub" style="margin:0 0 10px">Invite the first person with a short, single-use link (and QR) — they pick a screen name and their device makes its own keys, so the server never sees any key. After someone joins, people are added from inside the chat.</p>
+        <form id="createForm" class="inline-form" autocomplete="off">
+          <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
+          <button type="submit">Create invite</button>
+        </form>
+      </div>
+      <p id="inviteGuidance" class="sub hidden" style="margin:0 0 10px">People are added from inside the chat now — turn on “Let members invite other people” above, then use “Invite someone” when starting a new chat. That way the new person is connected the moment they join.</p>
+      <div id="people" style="margin-top:16px"><p class="sub">Loading…</p></div>
     </section>
   </div>
 </div>
