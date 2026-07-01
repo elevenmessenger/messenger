@@ -357,6 +357,43 @@ func TestUserStatus(t *testing.T) {
 	}
 }
 
+func TestClaimFillsEmptyLabel(t *testing.T) {
+	db := newTestDB(t)
+
+	// Admin invites create a label-less user; the joiner picks their screen name
+	// at claim time, and it must land on the user row (it's what the roster shows).
+	anon, err := db.createUser("")
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	if err := db.createKeyInvite("inv-anon", anon, "", 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+	if _, ok, err := db.claimKeyInvite("inv-anon", "bob", ""); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	users, _ := db.listUsers()
+	if u := findUser(t, users, anon); u.Label != "bob" {
+		t.Fatalf("label after claim: got %q, want %q", u.Label, "bob")
+	}
+
+	// A user invite's label was chosen by the inviter — the claim must not clobber it.
+	named, err := db.createUser("Grandma")
+	if err != nil {
+		t.Fatalf("createUser named: %v", err)
+	}
+	if err := db.createKeyInvite("inv-named", named, "", 0); err != nil {
+		t.Fatalf("createKeyInvite named: %v", err)
+	}
+	if _, ok, err := db.claimKeyInvite("inv-named", "gran's phone", ""); err != nil || !ok {
+		t.Fatalf("claim named: ok=%v err=%v", ok, err)
+	}
+	users, _ = db.listUsers()
+	if u := findUser(t, users, named); u.Label != "Grandma" {
+		t.Fatalf("label after named claim: got %q, want %q", u.Label, "Grandma")
+	}
+}
+
 func TestThreadsAndRoster(t *testing.T) {
 	db := newTestDB(t)
 

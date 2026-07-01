@@ -653,6 +653,14 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf string) (string, bool,
 	if err != nil {
 		return "", false, err
 	}
+	// Admin invites create the user row with no label — the joiner picks their
+	// screen name at claim time, so record it there. User invites already carry
+	// the label the inviter chose; leave those alone.
+	if deviceLabel != "" {
+		if _, err := db.sql.Exec("UPDATE users SET label = ? WHERE id = ? AND label = ''", deviceLabel, ki.UserID); err != nil {
+			return "", false, err
+		}
+	}
 	if ki.ThreadID != "" && wrappedSelf != "" {
 		// They're already a member of the pending DM (added at invite time); this
 		// records the key wrapped to the fresh keypair they just generated.
