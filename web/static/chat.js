@@ -3360,13 +3360,70 @@ function appendTextWithMentions(el, text) {
     const prev = text[m.index - 1];
     if (prev !== undefined && /[\w@.]/.test(prev)) continue; // mid-word / email → not a mention
     if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
-    const span = document.createElement("span");
-    span.className = "mention";
-    span.textContent = m[0]; // "@Name"
-    el.appendChild(span);
+    el.appendChild(buildMention(m[0]));
     last = m.index + m[0].length;
   }
   if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
+
+// A single "@Name" chip. When it resolves to a member other than you, it's
+// tappable and opens a little menu (Message them). Otherwise it's just bold text.
+function buildMention(display) {
+  const entry = roster.find((e) => e.label === display.slice(1)); // strip the "@"
+  const span = document.createElement("span");
+  span.className = "mention";
+  span.textContent = display;
+  if (entry && entry.user_id !== myUserId) {
+    span.classList.add("mention-link");
+    span.setAttribute("role", "button");
+    span.tabIndex = 0;
+    const open = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMentionMenu(entry, span);
+    };
+    span.addEventListener("click", open);
+    span.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") open(e);
+    });
+  }
+  return span;
+}
+
+// Small menu anchored to a tapped @mention. One action for now — message the
+// person (reopen the existing DM, or start one) — with room to grow.
+function openMentionMenu(entry, anchor) {
+  document.querySelector(".mention-menu")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "mention-menu";
+  const msg = document.createElement("button");
+  msg.className = "mention-menu-item";
+  msg.textContent = `Message ${entry.label}`;
+  msg.onclick = async () => {
+    pop.remove();
+    const dm = existingDM(entry.user_id);
+    if (dm) return openThread(dm.id);
+    try {
+      const id = await createThread([entry.user_id], { group: false });
+      await loadThreads();
+      renderThreadList();
+      openThread(id);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  pop.appendChild(msg);
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
 }
 
 function renderText(el, text) {
