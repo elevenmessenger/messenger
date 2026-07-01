@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
 export const WS_BASE = BASE.replace(/^http/, "ws");
 
-export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
+export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Eleven";
 export const MODEL = process.env.LCHAT_MODEL || "claude-opus-4-8";
 
 // Session lives next to this module by default so `node agent.mjs` works from
