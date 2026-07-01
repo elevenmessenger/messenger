@@ -2308,10 +2308,29 @@ function resetTyping() {
 
 // Edit group: photo + name in one modal (mirrors editProfile). The group photo
 // rides on the thread key (member-readable, server-blind), like its messages.
-function editGroup() {
+// The explicit name stored for a group (decrypted from name_blob), or "" when
+// none is set — distinct from the display title, which falls back to the member
+// names. The edit field shows THIS, so a nameless group reads as blank (and
+// keeps auto-generating) rather than looking like its members are its name.
+async function storedGroupName(t) {
+  if (t && t.kind === "group" && t.name_blob && threadKeys[t.id]) {
+    try {
+      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+async function editGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
   const id = activeId;
+  // The auto-title (member names) — shown as the field's placeholder, and the
+  // display name to fall back to if the explicit name is cleared.
+  const autoName = autoGroupTitle((t.members || []).filter((x) => x !== myUserId).map(rosterLabel));
+  const stored = await storedGroupName(t);
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -2374,9 +2393,11 @@ function editGroup() {
   label.className = "field-label";
   label.textContent = "Group name";
   const input = document.createElement("input");
-  input.value = threadName[id] || "";
+  input.value = stored; // the explicit name, blank if none — not the auto-title
+  input.placeholder = autoName; // ghost text previews the auto-generated name
   input.maxLength = 60;
-  input.addEventListener("input", () => paintAvatar(av, input.value || "?", loader));
+  // A blank field still shows the auto-name's initial on the avatar.
+  input.addEventListener("input", () => paintAvatar(av, input.value || autoName || "?", loader));
   card.appendChild(label);
   card.appendChild(input);
 
@@ -2390,10 +2411,12 @@ function editGroup() {
   save.textContent = "Save";
   save.onclick = async () => {
     const next = input.value.trim();
-    if (next && next !== threadName[id]) {
+    if (next !== stored) {
       save.disabled = true;
       try {
-        const name_blob = await encrypt(threadKeys[id], { name: next });
+        // A blank name clears it (name_blob=""), so the group reverts to its
+        // auto-generated member-name title.
+        const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
         const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2401,8 +2424,8 @@ function editGroup() {
         });
         if (!r.ok) throw new Error("server");
         t.name_blob = name_blob;
-        threadName[id] = next;
-        if (activeId === id) document.getElementById("thread-title").textContent = next;
+        threadName[id] = next || autoName;
+        if (activeId === id) document.getElementById("thread-title").textContent = threadName[id];
         renderThreadList();
       } catch {
         save.disabled = false;
@@ -2633,7 +2656,7 @@ function showNewChat() {
     let nameInput;
     if (mode === "group") {
       nameInput = document.createElement("input");
-      nameInput.placeholder = "Group name";
+      nameInput.placeholder = "Group name (optional)";
       nameInput.maxLength = 60;
       nameInput.className = "sheet-input";
       card.appendChild(nameInput);
