@@ -746,6 +746,16 @@ function renderApp() {
         startEdit(id);
       }
     }
+    // ↓ undoes an accidental ↑-to-edit: only when nothing was typed (still the
+    // original message) and there's no line below the cursor to navigate to.
+    if (e.key === "ArrowDown" && editing != null) {
+      const original = msgData[editing]?.data?.text ?? "";
+      const afterCursor = text.value.slice(text.selectionEnd);
+      if (text.value === original && !afterCursor.includes("\n")) {
+        e.preventDefault();
+        cancelEdit();
+      }
+    }
   });
   // Caret moves (click / arrows) can enter or leave a token too — re-check.
   text.addEventListener("keyup", (e) => {
