@@ -1297,3 +1297,16 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .tt.show-thread .thread-pane { display: flex; }
   .back-btn { display: inline-flex; }
 }
+
+/* Native wrapper (html.native, set from the "lchatMac" user agent): use the normal
+   arrow instead of the web "hand" cursor on clickable things — links included, since
+   they get pointer from the browser default, not our CSS. Text I-beam and zoom-in are
+   left alone. Mirror any new `cursor: pointer` rule here. */
+html.native a,
+html.native button,
+html.native .reply-count,
+html.native .mention-link,
+html.native .toggle-row,
+html.native .avatar.zoomable,
+html.native .list-row,
+html.native .member-main { cursor: default; }
