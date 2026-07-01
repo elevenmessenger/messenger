@@ -9,6 +9,7 @@ import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
 import { BASE, WS_BASE, AGENT_NAME, MODEL, requireBase, loadSession } from "./config.mjs";
 import { provision } from "./provision.mjs";
+import { startAnnouncer } from "./announcer.mjs";
 
 // Synchronous logging: async stdout to a pipe is buffered and lost if the
 // container is killed (e.g. a failed health check), so write key lines with
@@ -273,3 +274,7 @@ async function catchUp() {
 await loadConfig();
 await loadThreads();
 connect();
+
+// The deploy announcer rides in the same process as its own write-only identity
+// (see announcer.mjs). No-op unless its session or LCHAT_ANNOUNCER_INVITE exists.
+startAnnouncer();
