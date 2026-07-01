@@ -1298,15 +1298,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .back-btn { display: inline-flex; }
 }
 
-/* Native wrapper (html.native, set from the "lchatMac" user agent): use the normal
-   arrow instead of the web "hand" cursor on clickable things — links included, since
-   they get pointer from the browser default, not our CSS. Text I-beam and zoom-in are
-   left alone. Mirror any new `cursor: pointer` rule here. */
-html.native a,
+/* Native wrapper (html.native, set from the "lchatMac" user agent): app chrome uses
+   the normal arrow, not the web "hand" cursor. Content stays as-is — message URLs and
+   link-preview cards keep the pointer, images keep zoom-in — so only chrome is listed.
+   `button` covers the nav rows, header/composer controls, reaction chips and menu
+   items (all <button>); the rest are the non-button pointer bits. Mirror new chrome
+   cursors here. */
 html.native button,
+html.native .toggle-row,
 html.native .reply-count,
 html.native .mention-link,
-html.native .toggle-row,
-html.native .avatar.zoomable,
-html.native .list-row,
-html.native .member-main { cursor: default; }
+html.native .avatar.zoomable { cursor: default; }
