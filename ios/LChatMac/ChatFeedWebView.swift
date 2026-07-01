@@ -31,9 +31,16 @@ struct ChatFeedWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()   // persist localStorage/session per origin
-        // Advertise the native wrapper in the UA so the web app can adopt native
-        // conventions (it tags <html> with `.native` — e.g. drops hand cursors).
+        // Advertise the native wrapper in the UA too (a reusable signal), but the
+        // load-bearing bit is this: tag <html>.native at document-start on EVERY
+        // load/navigation/reload, from the app side. That's what makes the native
+        // styling (dropped hand cursors, non-selectable header, …) survive reloads —
+        // relying on the server page's own UA detection wasn't reliable.
         cfg.applicationNameForUserAgent = "lchatMac"
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: "document.documentElement.classList.add('native')",
+                         injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
