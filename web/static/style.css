@@ -1312,3 +1312,12 @@ html.native .toggle-row,
 html.native .reply-count,
 html.native .mention-link,
 html.native .avatar.zoomable { cursor: default !important; }
+
+/* The header is a window-drag region in the native wrapper, so its title text isn't
+   selectable — don't show the text I-beam or a selection affordance on it. */
+html.native .side-head,
+html.native .thread-head {
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
