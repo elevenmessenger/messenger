@@ -701,6 +701,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   min-height: 40px;
   border-radius: 20px;
   font-family: inherit;
+  background: var(--bubble-them);
   overflow: hidden;
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
