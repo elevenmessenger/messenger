@@ -188,15 +188,18 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     }
 
     private func applyInsets() {
-        // After padding changes, keep the feed pinned to the bottom if it was
-        // there (e.g. the keyboard rising shouldn't strand the newest message).
+        // Keep the feed pinned to the bottom through padding changes (keyboard
+        // rise, composer growth). Judge "was at bottom" BEFORE the padding
+        // mutates — measured after, the gap equals the padding just added and
+        // the check always fails, stranding the newest message under the bars.
         let js = """
         (function(){
+          var f = document.getElementById('feed');
+          var atBottom = f && (f.scrollHeight - f.scrollTop - f.clientHeight < 200);
           var r = document.documentElement.style;
           r.setProperty('--native-top-inset','\(Int(topInset))px');
           r.setProperty('--native-bottom-inset','\(Int(bottomInset))px');
-          var f = document.getElementById('feed');
-          if (f && f.scrollHeight - f.scrollTop - f.clientHeight < 200) f.scrollTop = f.scrollHeight;
+          if (atBottom) requestAnimationFrame(function(){ f.scrollTop = f.scrollHeight; });
         })()
         """
         webView?.evaluateJavaScript(js)
