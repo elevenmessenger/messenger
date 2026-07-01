@@ -14,4 +14,7 @@ COPY web/static/crypto.js ./web/static/crypto.js
 
 WORKDIR /app/agent
 EXPOSE 8080
-CMD ["node", "agent.mjs"]
+# Absolute path: the platform may launch the container with cwd=/app, not this
+# WORKDIR. Module resolution (node_modules, ../web/static/crypto.js) is relative
+# to the file, not cwd, so it works regardless.
+CMD ["node", "/app/agent/agent.mjs"]
