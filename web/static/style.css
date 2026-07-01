@@ -1197,30 +1197,36 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* Keep the app's standard focus ring (global input:focus); just lift the fill. */
 .chat-search input:focus { background: var(--panel); }
 
-/* Server switcher: a horizontal rail of joined-server chips + a trailing ＋. */
+/* Server switcher, mode "rail": a Slack-style vertical column of round server
+   icons + a trailing ＋, left of the chat list. The sidebar is a row of
+   [rail | sidebar-main] so this slots in without touching the rest. */
+.sidebar { flex-direction: row; }
+.sidebar-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .server-rail {
-  flex: none; display: flex; align-items: center; gap: 6px;
-  padding: 6px 12px; overflow-x: auto; scrollbar-width: none;
-  border-bottom: 1px solid var(--border);
+  flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  width: 56px; padding: 10px 0; overflow-y: auto; scrollbar-width: none;
+  border-right: 1px solid var(--border);
 }
 .server-rail::-webkit-scrollbar { display: none; }
-.server-chip {
-  flex: none; max-width: 140px; font: inherit; font-size: 12px; font-weight: 600;
-  padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border);
+/* Mode "unified": no rail — servers appear as tags on the merged chat list. */
+.tt.ux-unified .server-rail { display: none; }
+.server-icon {
+  flex: none; width: 38px; height: 38px; display: grid; place-items: center;
+  font: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.02em;
+  border-radius: 999px; border: 1px solid var(--border);
   background: var(--bubble-them); color: var(--muted); cursor: pointer;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  overflow: hidden;
 }
-.server-chip:hover { color: var(--ink); }
-.server-chip.active { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.server-icon:hover { color: var(--ink); }
+.server-icon.active { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 /* Its stored token was rejected (server reset / device removed) — still tappable,
    which leads to the "doesn't recognise you" card and its remove action. */
-.server-chip.dead { opacity: 0.45; border-style: dashed; text-decoration: line-through; }
-.server-add {
-  flex: none; width: 26px; height: 26px; line-height: 1; font-size: 16px;
-  display: grid; place-items: center; border-radius: 999px;
-  border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer;
-}
-.server-add:hover { color: var(--ink); background: var(--bubble-them); }
+.server-icon.dead { opacity: 0.45; border-style: dashed; }
+.server-add { font-size: 18px; font-weight: 400; background: transparent; }
+.server-add:hover { background: var(--bubble-them); }
+/* "on <server>" tag under a chat's name in the unified list. */
+.thread-row-server { display: block; font-size: 11px; color: var(--muted); }
+.thread-row.remote .avatar { opacity: 0.8; }
 .sheet-err { color: light-dark(#c0392b, #ff8a7a); font-size: 13px; margin: 6px 0 0; }
 .thread-list { flex: 1; overflow-y: auto; min-height: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .thread-empty-note { color: var(--muted); padding: 16px; font-size: 14px; }

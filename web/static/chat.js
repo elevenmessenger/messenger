@@ -304,6 +304,18 @@ let session = embed ? { token: embed.token, name: embed.name } : null; // active
 const deadOrigins = new Set(); // servers that rejected their stored token (probed at boot)
 if (!embed) activate(pickActiveOrigin());
 
+// How multiple servers are presented — a local preference, like the theme.
+//   "rail":    a Slack-style vertical column of server icons; the list shows
+//              only the active server's chats.
+//   "unified": no rail; every server's chats merge into one flat list, each
+//              tagged "on <server>". Opening a remote chat switches servers.
+const SERVER_UX_KEY = "lchat_server_ux";
+let serverUX = localStorage.getItem(SERVER_UX_KEY) === "unified" ? "unified" : "rail";
+// Chat lists of the NON-active servers (origin -> [{id, name, last_at, kind}]),
+// fetched read-only for the unified list. The active server keeps the full
+// rich pipeline (keys, previews, live socket).
+const remoteThreads = {};
+
 // App state.
 let roster = []; // [{user_id, label, public_key}]
 let myUserId = "";
@@ -346,7 +358,13 @@ async function boot() {
     await Promise.all([setupInstanceKey(), loadThreads()]);
     const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
-    setTimeout(probeDeadServers, 1500); // after the initial load has the network to itself
+    setTimeout(() => {
+      // After the initial load has the network to itself: check the other
+      // servers' tokens, pick up display names, and (for the unified list)
+      // pull their chat lists.
+      probeDeadServers().then(loadRemoteThreads);
+      refreshServerNames();
+    }, 1500);
     // Push + heartbeat are per-origin (VAPID keys, the SW, and the active-tab
     // beacon all live at this page's origin). Only wire them when our own server
     // is the active one; cross-server push is out of scope for now.
@@ -839,6 +857,7 @@ function renderApp() {
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
   renderServers();
+  applyServerUX();
 
   // Filter the chat list as you type (name match only; never sent anywhere).
   const filter = document.getElementById("chat-filter");
@@ -865,6 +884,8 @@ function renderApp() {
       fn();
     });
   wireItem("menu-theme", showThemePicker);
+  wireItem("menu-add-server", addServer);
+  wireItem("menu-server-ux", toggleServerUX);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
@@ -1086,28 +1107,30 @@ async function openThreadById(id) {
   if (threads.some((t) => t.id === id)) openThread(id);
 }
 
-// The server switcher: one chip per joined server, plus a trailing ＋ to add
-// another by invite link. Clicking a chip switches the whole app to that server
-// (its own roster, threads, and socket). Only the client knows this list.
+// The server switcher (mode "rail"): a vertical column of server icons, plus a
+// trailing ＋ to add another by invite link. Clicking an icon switches the whole
+// app to that server (its own roster, threads, and socket). Only the client
+// knows this list. In mode "unified" the rail is hidden (CSS) — the servers
+// show up as tags on the merged chat list instead.
 function renderServers() {
   const rail = document.getElementById("server-rail");
   if (!rail) return;
   rail.innerHTML = "";
   const here = activeOrigin();
   for (const s of servers) {
-    const chip = document.createElement("button");
-    chip.className = "server-chip" + (s.origin === here ? " active" : "");
-    chip.textContent = serverLabel(s);
-    chip.title = s.origin;
+    const icon = document.createElement("button");
+    icon.className = "server-icon" + (s.origin === here ? " active" : "");
+    icon.textContent = serverInitials(s);
+    icon.title = serverLabel(s);
     if (deadOrigins.has(s.origin)) {
-      chip.classList.add("dead");
-      chip.title += " — no longer recognises this device (tap to review)";
+      icon.classList.add("dead");
+      icon.title += " — no longer recognises this device (tap to review)";
     }
-    chip.onclick = () => switchServer(s.origin);
-    rail.appendChild(chip);
+    icon.onclick = () => switchServer(s.origin);
+    rail.appendChild(icon);
   }
   const add = document.createElement("button");
-  add.className = "server-add";
+  add.className = "server-icon server-add";
   add.setAttribute("aria-label", "Add a chat by invite link");
   add.title = "Add a chat";
   add.textContent = "＋";
@@ -1115,14 +1138,48 @@ function renderServers() {
   rail.appendChild(add);
 }
 
-// A short, recognizable label for a server chip: its host (with port when not
-// the default, so local instances stay distinct) minus a leading "www." — the
-// registry holds credentials, not the instance's group name.
+// A recognizable label for a server: its group name (cached from
+// /api/instance-info), falling back to the host until we've fetched one —
+// the registry itself only holds credentials.
 function serverLabel(s) {
+  if (s.serverName) return s.serverName;
   try {
     return new URL(s.origin).host.replace(/^www\./, "");
   } catch {
     return s.origin;
+  }
+}
+
+// Rail-icon monogram: first + last word initials ("Book Club" → "BC",
+// "Dev Server 2" → "D2" — the last word is what distinguishes numbered names).
+function serverInitials(s) {
+  const words = serverLabel(s).split(/[\s._-]+/).filter(Boolean);
+  if (!words.length) return "?";
+  const a = words[0][0].toUpperCase();
+  return words.length === 1 ? a : a + words[words.length - 1][0].toUpperCase();
+}
+
+// Fetch each server's display name and fold it into its record. Names change
+// rarely; this runs once per load (and after joining somewhere new).
+async function refreshServerNames() {
+  let changed = false;
+  await Promise.all(
+    servers.map(async (s) => {
+      try {
+        const r = await fetch(`${s.origin}/api/instance-info?token=${encodeURIComponent(s.token)}`);
+        if (!r.ok) return;
+        const name = ((await r.json()).name || "").trim();
+        if (name && name !== s.serverName) {
+          s.serverName = name;
+          changed = true;
+        }
+      } catch {}
+    })
+  );
+  if (changed) {
+    saveServers();
+    renderServers();
+    if (serverUX === "unified") renderThreadList(); // the "on <server>" tags
   }
 }
 
@@ -1235,10 +1292,15 @@ function renderThreadList() {
   const list = document.getElementById("thread-list");
   if (!list) return;
   list.innerHTML = "";
+  // Unified mode still has rows to show when the active server has no chats
+  // of its own but another one does.
+  const anyRemote =
+    serverUX === "unified" &&
+    servers.some((s) => s.origin !== activeOrigin() && (remoteThreads[s.origin] || []).length);
   // The search box only earns its space once there's a list to filter.
   const search = document.getElementById("chat-search");
-  if (search) search.classList.toggle("hidden", !threads.length);
-  if (!threads.length) {
+  if (search) search.classList.toggle("hidden", !threads.length && !anyRemote);
+  if (!threads.length && !anyRemote) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
     empty.textContent = "No chats yet. Tap the compose button to start one.";
@@ -1251,14 +1313,39 @@ function renderThreadList() {
   const shown = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
     : pinnedFirst(threads.filter((t) => !hidden[t.id]), (t) => pinned[t.id]);
-  if (!shown.length) {
+  // Unified mode: fold in the other servers' chats (read-only entries — names
+  // + times), so it reads as one inbox. Ordering happens at the merge below.
+  let remote = [];
+  if (serverUX === "unified") {
+    for (const s of servers) {
+      if (s.origin === activeOrigin()) continue;
+      for (const e of remoteThreads[s.origin] || []) {
+        if (chatFilter && !e.name.toLowerCase().includes(chatFilter)) continue;
+        remote.push({ ...e, origin: s.origin, server: serverLabel(s) });
+      }
+    }
+  }
+  if (!shown.length && !remote.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
     empty.textContent = "No chats match your search.";
     list.appendChild(empty);
     return;
   }
-  for (const t of shown) {
+  // Interleave local + remote by recency, keeping the active server's pinned
+  // band on top (pins are per-server — remote entries never have one).
+  const activeServer = servers.find((s) => s.origin === activeOrigin());
+  const rows = [
+    ...shown.map((t) => ({ at: t.last_at || 0, pin: pinned[t.id] ? 1 : 0, t })),
+    ...remote.map((e) => ({ at: e.last_at || 0, pin: 0, e })),
+  ];
+  if (serverUX === "unified") rows.sort((a, b) => b.pin - a.pin || b.at - a.at);
+  for (const r of rows) {
+    if (r.e) {
+      list.appendChild(remoteThreadRow(r.e));
+      continue;
+    }
+    const t = r.t;
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
     row.dataset.id = t.id; // lets prebuildVisibleThreads map a visible row to its thread
@@ -1279,6 +1366,12 @@ function renderThreadList() {
     name.className = "thread-row-name";
     name.textContent = threadName[t.id] || "Chat";
     body.appendChild(name);
+    if (serverUX === "unified" && activeServer) {
+      const on = document.createElement("span");
+      on.className = "thread-row-server";
+      on.textContent = `on ${serverLabel(activeServer)}`;
+      body.appendChild(on);
+    }
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
       prev.className = "thread-row-preview";
@@ -1307,6 +1400,35 @@ function renderThreadList() {
     row.onclick = () => openThread(t.id);
     list.appendChild(row);
   }
+}
+
+// A unified-list row for a chat on another server: name + "on <server>" + time.
+// No preview/unread (those need that server's live pipeline); opening it
+// switches the app over.
+function remoteThreadRow(e) {
+  const row = document.createElement("button");
+  row.className = "thread-row remote";
+  row.appendChild(avatarEl(e.name || "?", async () => null)); // initials only — no photo without that server's keys
+  const body = document.createElement("span");
+  body.className = "thread-row-body";
+  const name = document.createElement("span");
+  name.className = "thread-row-name";
+  name.textContent = e.name || "Chat";
+  body.appendChild(name);
+  const on = document.createElement("span");
+  on.className = "thread-row-server";
+  on.textContent = `on ${e.server}`;
+  body.appendChild(on);
+  row.appendChild(body);
+  const meta = document.createElement("span");
+  meta.className = "thread-row-meta";
+  const time = document.createElement("span");
+  time.className = "thread-row-time";
+  time.textContent = relTime(e.last_at);
+  meta.appendChild(time);
+  row.appendChild(meta);
+  row.onclick = () => openRemoteThread(e.origin, e.id);
+  return row;
 }
 
 // A compact "last activity" label: time today, "Yesterday", a weekday this week,
@@ -4808,6 +4930,84 @@ async function switchServer(origin) {
   }
   renderApp();
   connectWS();
+  loadRemoteThreads(); // the server we just left becomes a "remote" one
+  refreshServerNames(); // a just-joined server has no cached name yet
+}
+
+// Pull the chat lists of every non-active server for the unified view: names
+// only (decrypted with that server's own keys), no previews/receipts — the
+// active server keeps the full pipeline. Read-only and best-effort: a server
+// that's down or stale just contributes nothing.
+async function loadRemoteThreads() {
+  await Promise.all(
+    servers.map(async (s) => {
+      if (s.origin === activeOrigin() || deadOrigins.has(s.origin)) {
+        delete remoteThreads[s.origin];
+        return;
+      }
+      try {
+        const [rr, tr] = await Promise.all([
+          fetch(`${s.origin}/api/roster?token=${encodeURIComponent(s.token)}`).then((r) => r.json()),
+          fetch(`${s.origin}/api/threads?token=${encodeURIComponent(s.token)}`).then((r) => r.json()),
+        ]);
+        const roster = rr.roster || [];
+        const me = roster.find((e) => e.public_key === s.userPub);
+        const myId = me ? me.user_id : "";
+        const label = (uid) => (roster.find((e) => e.user_id === uid) || {}).label || "Someone";
+        const out = [];
+        for (const t of tr.threads || []) {
+          if (t.hidden) continue; // closed chats stay out, matching the home list
+          let name;
+          if (t.kind === "self") name = "Notes";
+          else if (t.kind === "dm") name = label((t.members || []).find((id) => id !== myId));
+          else {
+            // group: the explicit name is encrypted under the thread key.
+            name = autoGroupTitle((t.members || []).filter((id) => id !== myId).map(label));
+            if (t.name_blob && t.wrapped) {
+              try {
+                const key = await importKey(await unwrapThreadKey(t.wrapped, s.userPriv));
+                name = (await decrypt(key, t.name_blob)).name || name;
+              } catch {} // wrapped to a previous identity — keep the fallback
+            }
+          }
+          out.push({ id: t.id, name, last_at: t.last_at, kind: t.kind });
+        }
+        remoteThreads[s.origin] = out;
+      } catch {
+        delete remoteThreads[s.origin];
+      }
+    })
+  );
+  if (serverUX === "unified") renderThreadList();
+}
+
+// Open a chat that lives on another server: switch the app there, then open it.
+async function openRemoteThread(origin, id) {
+  await switchServer(origin);
+  await openThread(id);
+}
+
+// Flip between the rail and the unified list. A local preference; the remote
+// lists are already loaded (boot fetches them whenever >1 server), so the
+// switch is instant.
+function toggleServerUX() {
+  serverUX = serverUX === "unified" ? "rail" : "unified";
+  localStorage.setItem(SERVER_UX_KEY, serverUX);
+  applyServerUX();
+  renderThreadList();
+}
+
+// Reflect the current mode in the shell: the layout class + the menu label
+// (which advertises the OTHER mode, i.e. what clicking it does).
+function applyServerUX() {
+  const tt = document.getElementById("tt");
+  if (tt) tt.classList.toggle("ux-unified", serverUX === "unified");
+  const item = document.getElementById("menu-server-ux");
+  if (item) {
+    item.style.display = servers.length > 1 ? "" : "none";
+    item.textContent =
+      serverUX === "unified" ? "Show servers as a rail" : "Combine chats from all servers";
+  }
 }
 
 // Join a chat from a pasted invite link. `origin` is the invite's own origin,
