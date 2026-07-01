@@ -29,7 +29,7 @@ targets:
     info:
       path: LChat/Info.plist
       properties:
-        CFBundleDisplayName: lchat
+        CFBundleDisplayName: Eleven
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
