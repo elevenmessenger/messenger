@@ -975,6 +975,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Wrapped string `json:"wrapped"`
 		Expires int64  `json:"expires"`
+		Agent   bool   `json:"agent"` // mark the invited user as a bot (badge only)
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -998,6 +999,12 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	} else if !s.db.userExists(userID) {
 		httpError(w, http.StatusBadRequest, "unknown user")
 		return
+	}
+	if body.Agent {
+		if err := s.db.setUserAgent(userID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.Expires); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")

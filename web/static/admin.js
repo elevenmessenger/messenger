@@ -37,6 +37,7 @@ async function init() {
   wireGroupName();
   wireTestPush();
   wireCreate();
+  wireCreateAgent();
   renderUsers((await res.json()).users || []);
 }
 
@@ -82,10 +83,25 @@ function wireCreate() {
   };
 }
 
+// Adding an agent is a deliberate, separate action from inviting a person: it
+// mints an invite flagged as an agent, so the joiner is badged as a bot. The
+// sidecar consumes this link to provision the bot's identity.
+function wireCreateAgent() {
+  document.getElementById("agentForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("agentLabel").value.trim();
+    const minted = await mintInvite(name, null, true);
+    if (!minted) return;
+    document.getElementById("agentLabel").value = "";
+    showInviteModal(minted.link, name || "New agent");
+    loadUsers();
+  };
+}
+
 // Mint a single-use invite: generate the secret T client-side, wrap the group
 // key under it, and store only {id, wrapped} server-side. Pass a userId to
 // re-issue for an existing person (add/recover a device). Returns the link.
-async function mintInvite(label, userId) {
+async function mintInvite(label, userId, agent) {
   // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
   // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
@@ -95,6 +111,7 @@ async function mintInvite(label, userId) {
     user_id: userId || "",
     id,
     wrapped: "",
+    agent: !!agent,
   });
   if (!res.ok) {
     toast("Couldn't create invite");

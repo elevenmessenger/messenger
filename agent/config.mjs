@@ -1,0 +1,35 @@
+// Shared config + session storage for the agent sidecar.
+//
+// The session file holds the agent's device token and its ECDH private key — it
+// IS the agent's identity, and (like the ANTHROPIC_API_KEY) it lives only on the
+// agent host, never on the lchat server. Keep it secret; back it up.
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// The instance base URL, e.g. https://test.luan.chat. WS base is derived
+// (https -> wss, http -> ws).
+export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
+export const WS_BASE = BASE.replace(/^http/, "ws");
+
+export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
+export const MODEL = process.env.LCHAT_MODEL || "claude-opus-4-8";
+
+// Session lives next to this module by default so `node agent.mjs` works from
+// any cwd; override with LCHAT_SESSION.
+export const SESSION_PATH =
+  process.env.LCHAT_SESSION || fileURLToPath(new URL("./session.json", import.meta.url));
+
+export function requireBase() {
+  if (!BASE) {
+    console.error("Set LCHAT_BASE to your instance URL, e.g. https://test.luan.chat");
+    process.exit(1);
+  }
+}
+
+export function loadSession() {
+  return existsSync(SESSION_PATH) ? JSON.parse(readFileSync(SESSION_PATH, "utf8")) : null;
+}
+
+export function saveSession(s) {
+  writeFileSync(SESSION_PATH, JSON.stringify(s, null, 2));
+}
