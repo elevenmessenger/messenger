@@ -87,6 +87,30 @@ but one process, one host, one API key.
 - If Miren won't run a routeless worker, add a trivial `200 OK` health endpoint
   (the one thing to verify against the cluster before writing the Dockerfile).
 
+### Deploy (built and proven on `test-bots`)
+
+Files: `Dockerfile.agent` (Node), `.miren/agent.app.toml` (templated per instance),
+`deploy-agent.sh`. Deploy:
+
+```sh
+LCHAT_BASE=https://<host> ANTHROPIC_API_KEY=sk-ant-... LCHAT_INVITE=<T> \
+  ./deploy-agent.sh <instance>      # -> app "<instance>-bot"
+```
+
+The app has a `[services.web]` with a health port (no route → no public hostname),
+a `/data` disk for the session, and self-provisions on first boot from
+`LCHAT_INVITE`. Three gotchas cost real time — worth remembering:
+
+1. **Miren launches the container with cwd `/app`, not the Dockerfile `WORKDIR`.**
+   Use an absolute `CMD` (`node /app/agent/agent.mjs`) or you get `MODULE_NOT_FOUND`.
+2. **Node's async stdout is lost when a container is killed.** Log startup lines
+   with `fs.writeSync(1, …)` or you debug blind. Also bind the health server to
+   `0.0.0.0` explicitly.
+3. **Rapid redeploys of a disk-backed app strand the disk lease** — dead sandboxes
+   hold it, so new ones fail to boot (`disk ... has an active lease`). Don't churn;
+   if you do, `miren app delete <app> -f` then deploy once (recover
+   `ANTHROPIC_API_KEY` from the app env first — it lives only there).
+
 ## Configuration & control
 
 Split config by what it *is*:
