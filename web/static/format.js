@@ -107,6 +107,113 @@ export function richTokens(text) {
   return tokens.filter((t) => t.text !== "" || t.href);
 }
 
+// Block-level structure, parsed BEFORE inline formatting so markers inside a
+// fence stay verbatim. Splits a message into ordered blocks:
+//   { type: "p", text }           → normal text (linkify + inline-format)
+//   { type: "code", text, lang }  → ``` fenced block — render verbatim
+//   { type: "quote", text }       → run of "> " lines, markers stripped
+//                                    (still linkified + inline-formatted)
+// Blank lines butting against a code/quote block are dropped — the blocks
+// carry their own spacing, so the delimiter newlines shouldn't render too.
+// Pure + flat so chat.js builds <pre>/<blockquote> wrappers with no innerHTML.
+const FENCE_RE = /^\s*```(.*)$/;
+const QUOTE_RE = /^\s*> ?(.*)$/;
+
+export function blockTokens(text) {
+  text = text == null ? "" : String(text);
+  const lines = text.split("\n");
+  // Fast path: no block markers anywhere — one plain block, text untouched.
+  if (!lines.some((l) => FENCE_RE.test(l) || QUOTE_RE.test(l))) {
+    return [{ type: "p", text }];
+  }
+  const blocks = [];
+  let plain = [];
+  const flush = (beforeBlock) => {
+    // Trim blank lines that only exist to separate text from a block.
+    if (blocks.length) while (plain.length && plain[0].trim() === "") plain.shift();
+    if (beforeBlock) while (plain.length && plain[plain.length - 1].trim() === "") plain.pop();
+    if (plain.length) blocks.push({ type: "p", text: plain.join("\n") });
+    plain = [];
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const fence = lines[i].match(FENCE_RE);
+    // An opening fence's info string never contains a backtick — that's an
+    // inline-code line (e.g. "```js``` opens a fence"), not a block.
+    if (fence && !fence[1].includes("`")) {
+      flush(true);
+      const body = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== "```") body.push(lines[i++]);
+      i++; // skip the closing fence; an unterminated fence runs to the end
+      blocks.push({ type: "code", text: body.join("\n"), lang: fence[1].trim() });
+      continue;
+    }
+    const quote = lines[i].match(QUOTE_RE);
+    if (quote) {
+      flush(true);
+      const body = [quote[1]];
+      i++;
+      for (let q; i < lines.length && (q = lines[i].match(QUOTE_RE)); i++) body.push(q[1]);
+      blocks.push({ type: "quote", text: body.join("\n") });
+      continue;
+    }
+    plain.push(lines[i++]);
+  }
+  flush(false);
+  if (blocks.length === 0) blocks.push({ type: "p", text: "" });
+  return blocks;
+}
+
+// The first http(s) link in a message, skipping fenced code blocks (a URL
+// pasted as code shouldn't sprout a preview card). Used by chat.js to decide
+// which URL, if any, gets an OpenGraph unfurl.
+export function firstLink(text) {
+  for (const b of blockTokens(text)) {
+    if (b.type === "code") continue;
+    const hit = tokenizeText(b.text).find((t) => t.href);
+    if (hit) return hit.href;
+  }
+  return null;
+}
+
+// Parse a YouTube URL into { id, start } (start in seconds, 0 if none), or null
+// for anything that isn't a YouTube video link. Covers the shapes people paste:
+// watch?v=, youtu.be/, /shorts/, /live/, /embed/, with t= / start= offsets
+// (plain seconds, "90s", or "1h2m3s"). Pure so chat.js's click-to-play embed
+// card stays unit-testable; the 11-char id alphabet is YouTube's own.
+const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+export function youtubeId(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.replace(/^www\.|^m\./, "");
+  let id = "";
+  if (host === "youtu.be") {
+    id = u.pathname.split("/")[1] || "";
+  } else if (host === "youtube.com" || host === "youtube-nocookie.com" || host === "music.youtube.com") {
+    const seg = u.pathname.split("/").filter(Boolean);
+    if (u.pathname === "/watch") id = u.searchParams.get("v") || "";
+    else if (["shorts", "live", "embed", "v"].includes(seg[0])) id = seg[1] || "";
+  } else {
+    return null;
+  }
+  if (!YT_ID.test(id)) return null;
+  // t=90, t=90s, t=1h2m3s, start=90 — normalise to whole seconds.
+  const t = u.searchParams.get("t") || u.searchParams.get("start") || "";
+  let start = 0;
+  if (/^\d+s?$/.test(t)) start = parseInt(t, 10);
+  else {
+    const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(t);
+    if (m && (m[1] || m[2] || m[3])) start = (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
+  }
+  return { id, start };
+}
+
 // Build a short, plain-text preview of a message for a reply quote. Collapses
 // whitespace and truncates long text; when a message has no text (e.g. a photo
 // only), falls back to a label for its first attachment so the quote still says

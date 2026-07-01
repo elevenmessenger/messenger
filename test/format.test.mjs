@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, youtubeId } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -201,6 +201,69 @@ await test("richTokens: plain text passes through unmarked", () => {
   assert.equal(richText("a *b* c `d` e"), "a b c d e");
 });
 
+await test("blockTokens: plain text is one untouched p block", () => {
+  assert.deepEqual(blockTokens("hello\n\nworld"), [{ type: "p", text: "hello\n\nworld" }]);
+  assert.deepEqual(blockTokens(""), [{ type: "p", text: "" }]);
+  assert.deepEqual(blockTokens(null), [{ type: "p", text: "" }]);
+});
+
+await test("blockTokens: fenced code block, markers verbatim inside", () => {
+  const blocks = blockTokens("look:\n```\nif (a > b) { *notBold* }\n```\nnice");
+  assert.deepEqual(blocks, [
+    { type: "p", text: "look:" },
+    { type: "code", text: "if (a > b) { *notBold* }", lang: "" },
+    { type: "p", text: "nice" },
+  ]);
+});
+
+await test("blockTokens: fence captures a language tag", () => {
+  const blocks = blockTokens("```js\nconst x = 1;\n```");
+  assert.deepEqual(blocks, [{ type: "code", text: "const x = 1;", lang: "js" }]);
+});
+
+await test("blockTokens: unterminated fence runs to the end", () => {
+  const blocks = blockTokens("```\nline one\nline two");
+  assert.deepEqual(blocks, [{ type: "code", text: "line one\nline two", lang: "" }]);
+});
+
+await test("blockTokens: inline backticks on one line are not a fence", () => {
+  const blocks = blockTokens("```js``` opens a fence");
+  assert.deepEqual(blocks, [{ type: "p", text: "```js``` opens a fence" }]);
+});
+
+await test("blockTokens: consecutive > lines merge into one quote", () => {
+  const blocks = blockTokens("> two roads diverged\n> in a yellow wood\nso true");
+  assert.deepEqual(blocks, [
+    { type: "quote", text: "two roads diverged\nin a yellow wood" },
+    { type: "p", text: "so true" },
+  ]);
+});
+
+await test("blockTokens: bare > continues a quote as a blank line", () => {
+  const blocks = blockTokens("> first\n>\n> second");
+  assert.deepEqual(blocks, [{ type: "quote", text: "first\n\nsecond" }]);
+});
+
+await test("blockTokens: mid-line > is not a quote", () => {
+  assert.deepEqual(blockTokens("5 > 3 and 2 > 1"), [{ type: "p", text: "5 > 3 and 2 > 1" }]);
+});
+
+await test("blockTokens: blank lines around blocks are dropped", () => {
+  const blocks = blockTokens("intro\n\n> quoted\n\noutro");
+  assert.deepEqual(blocks, [
+    { type: "p", text: "intro" },
+    { type: "quote", text: "quoted" },
+    { type: "p", text: "outro" },
+  ]);
+});
+
+await test("firstLink finds a URL but ignores those inside code fences", () => {
+  assert.equal(firstLink("```\nhttps://example.com/in-code\n```\nsee https://example.com/real"),
+    "https://example.com/real");
+  assert.equal(firstLink("> see https://example.com/quoted"), "https://example.com/quoted");
+  assert.equal(firstLink("```\nhttps://example.com/only-code\n```"), null);
+});
+
 await test("emojify: known shortcodes → emoji, incl. +1 / -1", () => {
   assert.equal(emojify("nice :tada:"), "nice 🎉");
   assert.equal(emojify(":+1: / :-1:"), "👍 / 👎");
@@ -263,6 +326,32 @@ await test("emojiMatches ranks prefix hits and finds :tada:", () => {
 await test("emojiMatches de-dupes aliases to the same glyph", () => {
   const glyphs = emojiMatches("smi").map((m) => m.emoji);
   assert.equal(new Set(glyphs).size, glyphs.length); // no repeated emoji
+});
+
+await test("youtubeId parses the common URL shapes", () => {
+  assert.deepEqual(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://youtu.be/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&pp=xyz"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/shorts/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/live/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/embed/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+});
+
+await test("youtubeId parses start offsets", () => {
+  assert.equal(youtubeId("https://youtu.be/dQw4w9WgXcQ?t=90").start, 90);
+  assert.equal(youtubeId("https://youtu.be/dQw4w9WgXcQ?t=90s").start, 90);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1h2m3s").start, 3723);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=45").start, 45);
+});
+
+await test("youtubeId rejects non-video and lookalike URLs", () => {
+  assert.equal(youtubeId("https://www.youtube.com/@somechannel"), null);
+  assert.equal(youtubeId("https://www.youtube.com/playlist?list=PLx"), null);
+  assert.equal(youtubeId("https://notyoutube.com/watch?v=dQw4w9WgXcQ"), null);
+  assert.equal(youtubeId("https://evil.com/youtube.com/watch?v=dQw4w9WgXcQ"), null);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=too-short"), null);
+  assert.equal(youtubeId("not a url"), null);
+  assert.equal(youtubeId("ftp://youtu.be/dQw4w9WgXcQ"), null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

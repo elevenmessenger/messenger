@@ -29,7 +29,7 @@ import {
   colorScheme,
   composerToken,
 } from "/static/ui.js";
-import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -227,6 +227,10 @@ const ICON_TRASH =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<polyline points="3 6 5 6 21 6"></polyline>' +
   '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
+// Filled play triangle, for the click-to-play YouTube card.
+const ICON_PLAY =
+  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+  '<path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5z"></path></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -334,6 +338,9 @@ async function boot() {
     // Reveal only once the initial feed is loaded + scrolled — so the first paint
     // is the finished layout, not an empty feed that then jumps to the bottom.
     await opened;
+    // With the open thread in place, warm the other visible chats in the background
+    // so the first tap into any of them is instant (no fetch flash).
+    prebuildVisibleThreads();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -462,6 +469,31 @@ function agentTag() {
   t.style.cssText =
     "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;background:var(--accent,#888);color:#fff;vertical-align:middle;";
   return t;
+}
+
+// A picker row's name: the label, plus for agents the BOT tag and the admin's
+// one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
+function pickerName(e) {
+  const nm = document.createElement("span");
+  nm.textContent = e.label;
+  if (e.is_agent) {
+    nm.appendChild(agentTag());
+    if (e.description) {
+      const d = document.createElement("span");
+      d.className = "helper-desc";
+      d.textContent = e.description;
+      nm.appendChild(d);
+    }
+  }
+  return nm;
+}
+
+// Section heading inside a pick-list (People / Helpers).
+function pickerSection(title) {
+  const s = document.createElement("div");
+  s.className = "pick-section";
+  s.textContent = title;
+  return s;
 }
 
 // The instance key is a single AES key shared by all members, used only for
@@ -974,6 +1006,7 @@ function renderThreadList() {
   for (const t of shown) {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
+    row.dataset.id = t.id; // lets prebuildVisibleThreads map a visible row to its thread
 
     // DM/self rows show the person's profile photo; groups use initials (group
     // photos are thread-scoped — phase 2).
@@ -1311,7 +1344,15 @@ async function openThread(id) {
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (myOpen !== openSeq) return; // switched threads while loading — abandon this load
-    for (const m of r.messages || []) await appendMessage(id, m, false);
+    // Build the history off-DOM, then attach it in one shot. Appending live (one
+    // node per awaited decrypt) reflowed #feed on every message and left it pinned
+    // to the top until the whole load finished, then snapped to the bottom — a
+    // cascade of visible layout shift on first open. A detached fragment never
+    // paints mid-build, so the feed appears complete, already at the latest message.
+    const frag = document.createDocumentFragment();
+    for (const m of r.messages || []) await appendMessage(id, m, false, frag, cache);
+    if (myOpen !== openSeq) return; // switched away mid-build — don't attach a stale feed
+    feed.appendChild(frag);
     cache.loaded = true;
   } catch (e) {
     console.error("load messages", e);
@@ -1347,8 +1388,69 @@ function pinFeedToBottom(feed, gen) {
   requestAnimationFrame(tick);
 }
 
-async function appendMessage(threadId, m, scroll = true) {
-  if (threadId !== activeId) return;
+const PREBUILD_MAX = 10; // cap on chats warmed on load (a safety net over "visible")
+
+// Build a thread's feed off-screen into its feedCache entry, so the *first* tap
+// into it is the instant-restore path in openThread — no fetch round-trip, no
+// flash. Idempotent, and isolated from the open thread: it writes only into this
+// thread's own cache entry (the explicit `cache` arg threaded through
+// appendMessage), never the active-thread globals, so it's safe to run in the
+// background while another chat is open.
+async function prebuildThread(id) {
+  if (id === activeId || feedCache[id] || !threadKeys[id]) return;
+  const cache = (feedCache[id] = newFeedCache()); // claim the slot so nothing double-builds
+  try {
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+    ).json();
+    if (feedCache[id] !== cache) return; // opened for real meanwhile — let that build win
+    const frag = document.createDocumentFragment();
+    for (const m of r.messages || []) await appendMessage(id, m, false, frag, cache);
+    if (feedCache[id] !== cache) return; // superseded while decrypting
+    cache.nodes = frag; // parked; openThread re-attaches it instantly
+    cache.scrollTop = null; // null → pin to bottom on first show
+    cache.loaded = true;
+  } catch {
+    if (feedCache[id] === cache) delete feedCache[id]; // failed — let a real open retry cleanly
+  }
+}
+
+// After first paint, warm the chats visible in the list so tapping any of them is
+// instant. Only above-the-fold rows (the flash the user sees is the initial fetch),
+// one at a time at idle so it never competes with the open thread or first paint.
+function prebuildVisibleThreads() {
+  const run = async () => {
+    for (const id of visibleThreadIds()) await prebuildThread(id);
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(() => run());
+  else setTimeout(run, 200);
+}
+
+// Thread ids whose list rows are on-screen (capped). Falls back to the top rows
+// when the list isn't laid out — e.g. mobile currently showing a thread.
+function visibleThreadIds() {
+  const list = document.getElementById("thread-list");
+  if (!list) return [];
+  const rows = [...list.querySelectorAll(".thread-row")];
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  const onScreen = [];
+  for (const row of rows) {
+    const b = row.getBoundingClientRect();
+    if (b.width === 0 && b.height === 0) continue; // not laid out (hidden pane)
+    if (b.bottom > 0 && b.top < vh) onScreen.push(row.dataset.id);
+  }
+  const ids = onScreen.length ? onScreen : rows.map((r) => r.dataset.id);
+  return ids.filter(Boolean).slice(0, PREBUILD_MAX);
+}
+
+// `container` lets the first open build the whole history into a detached fragment
+// (see openThread) so there's no per-message reflow; live appends omit it and
+// target the real #feed. Scroll/query still resolve against #feed either way.
+async function appendMessage(threadId, m, scroll = true, container = null, cache = null) {
+  // A live append (no container) must target the open thread. Off-DOM builds — the
+  // first-open fragment and prebuildThread — pass a container and write into an
+  // explicit cache entry, so they're allowed to run for any thread.
+  if (!container && threadId !== activeId) return;
   const key = threadKeys[threadId];
   if (!key) return;
   let data;
@@ -1357,11 +1459,18 @@ async function appendMessage(threadId, m, scroll = true) {
   } catch {
     return; // can't decrypt — skip
   }
-  if (threadId !== activeId) return; // switched threads mid-decrypt — don't bleed into the new feed
+  if (!container && threadId !== activeId) return; // switched mid-decrypt — don't bleed into the new feed
+  // The state maps this message registers into: an explicit entry for off-DOM
+  // builds, else the active thread's — whose maps ARE the globals (bindThreadState),
+  // so live/catch-up appends behave exactly as before.
+  const st = cache || feedCache[threadId];
+  if (!st) return;
   // Their message just arrived → they're no longer typing. Clear it immediately
-  // rather than waiting out the typing-beat expiry (the guaranteed signal).
-  if (data.name && typingUntil.delete(data.name)) renderTyping();
+  // rather than waiting out the typing-beat expiry (the guaranteed signal). A
+  // background prebuild (cache set) must never touch the open thread's typing.
+  if (!cache && data.name && typingUntil.delete(data.name)) renderTyping();
   const feed = document.getElementById("feed");
+  const target = container || feed; // where the node lands; feed for live appends
   const mine = data.name === session.name;
   const t = threads.find((x) => x.id === threadId);
   const wrap = document.createElement("div");
@@ -1391,7 +1500,17 @@ async function appendMessage(threadId, m, scroll = true) {
       const img = document.createElement("img");
       img.className = "msg-image";
       img.alt = a.name || "photo";
-      if (a.w && a.h) img.style.aspectRatio = `${a.w} / ${a.h}`;
+      // Reserve the image's final box *before* the blob decrypts. aspect-ratio
+      // alone can't do it: an unloaded <img> has no intrinsic width, so with only
+      // a max-width it lays out 0×0 and the bubble collapses until the photo pops
+      // in — the "bubbles run into each other then jump" shift on first open. Give
+      // it a definite width (the same 260×320 cap as .msg-image, scaled to the
+      // real dimensions, never upscaled) so the height is reserved up front.
+      if (a.w && a.h) {
+        img.style.aspectRatio = `${a.w} / ${a.h}`;
+        const scale = Math.min(260 / a.w, 320 / a.h, 1);
+        img.style.width = Math.round(a.w * scale) + "px";
+      }
       loadBlob(a.id, threadId).then((url) => {
         if (url) {
           img.src = url;
@@ -1414,8 +1533,12 @@ async function appendMessage(threadId, m, scroll = true) {
     bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
     renderText(bubble, data.text);
     content.appendChild(bubble);
-    const link = (richTokens(data.text).find((t) => t.href) || {}).href;
-    if (link) addLinkPreview(content, link);
+    const link = firstLink(data.text);
+    // A YouTube link gets a click-to-play video card instead of the OG unfurl —
+    // built purely from the URL, so the server never sees it (unlike unfurl).
+    const yt = link && youtubeId(link);
+    if (yt) content.appendChild(buildYouTubeCard(yt));
+    else if (link) addLinkPreview(content, link);
   }
   // Reply/edit affordances: desktop hover icons (reply on any message; edit on
   // your own in-window ones), touch swipe-right to reply. The press-hold /
@@ -1447,12 +1570,12 @@ async function appendMessage(threadId, m, scroll = true) {
   // Reactions: track which are mine (server's per-message flag), render the chips
   // below the bubble (outside .content), and wire the press-hold / double-tap picker.
   for (const r of m.reactions || []) {
-    if (r.mine) myReactions.add(`${m.id}|${r.emoji}`);
+    if (r.mine) st.myReactions.add(`${m.id}|${r.emoji}`);
   }
-  renderReactions(wrap, m.id, m.reactions || []);
+  renderReactions(wrap, m.id, m.reactions || [], st.myReactions);
   attachReactionGesture(wrap, m.id);
   // Count this reply against its parent, so the parent's tag can show "N Replies".
-  if (data.replyTo && data.replyTo.id) bumpReplyCount(data.replyTo.id);
+  if (data.replyTo && data.replyTo.id) bumpReplyCount(data.replyTo.id, st);
   // A persistent "N Replies" tag below the message, tappable to jump to the first
   // reply. Hidden until a reply arrives.
   const replyCount = document.createElement("div");
@@ -1463,13 +1586,13 @@ async function appendMessage(threadId, m, scroll = true) {
     if (first) scrollToMessage(first.dataset.id);
   };
   wrap.appendChild(replyCount);
-  replyCountEls[m.id] = replyCount;
-  paintReplyCount(m.id); // reflect replies that may already have arrived
+  st.replyCountEls[m.id] = replyCount;
+  paintReplyCount(m.id, st); // reflect replies that may already have arrived
   if (m.edited_at) markEdited(wrap); // persistent "Edited" label below the bubble
-  msgEls[m.id] = wrap;
-  msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
+  st.msgEls[m.id] = wrap;
+  st.msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
   if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
-  feed.appendChild(wrap);
+  target.appendChild(wrap);
   refreshSeparator(wrap); // centered time separator above, if the gap warrants
   refreshSenderName(wrap); // hide a repeated "them" name within a run
   if (scroll) {
@@ -1481,6 +1604,49 @@ async function appendMessage(threadId, m, scroll = true) {
       feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
     }
   }
+}
+
+// A click-to-play YouTube card: thumbnail + play button, swapped for the real
+// player only on tap — so nothing loads from YouTube (beyond the thumbnail
+// image) unless someone chooses to play. The embed uses youtube-nocookie.com
+// (YouTube's reduced-tracking domain) with rel=0 (related videos limited to the
+// same channel). yt is youtubeId()'s validated { id, start } — an 11-char id
+// and integer seconds — so the URL is safe by construction.
+function buildYouTubeCard(yt) {
+  const card = document.createElement("div");
+  card.className = "yt-card";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "yt-poster";
+  btn.setAttribute("aria-label", "Play video");
+  const img = document.createElement("img");
+  img.className = "yt-thumb";
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`;
+  // A dead/private video serves a grey 120px placeholder; drop to a plain card.
+  img.onload = () => {
+    if (img.naturalWidth <= 120) card.classList.add("yt-bare");
+  };
+  img.onerror = () => card.classList.add("yt-bare");
+  const play = document.createElement("span");
+  play.className = "yt-play";
+  play.innerHTML = ICON_PLAY; // static in-code SVG (safe)
+  btn.appendChild(img);
+  btn.appendChild(play);
+  btn.onclick = () => {
+    const frame = document.createElement("iframe");
+    frame.className = "yt-frame";
+    frame.src =
+      `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` +
+      (yt.start ? `&start=${yt.start}` : "");
+    frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
+    frame.allowFullscreen = true;
+    frame.title = "YouTube video";
+    btn.replaceWith(frame);
+  };
+  card.appendChild(btn);
+  return card;
 }
 
 // Fetch an OpenGraph preview for a URL and append a card below the bubble. The
@@ -1545,22 +1711,27 @@ function markEdited(wrap) {
 }
 
 // Bump (and repaint) the reply tally for a parent message as replies to it arrive.
-function bumpReplyCount(parentId) {
-  replyCounts[parentId] = (replyCounts[parentId] || 0) + 1;
-  paintReplyCount(parentId);
+// `st` targets a specific thread's cache entry (prebuild / first-open); omitted, it
+// falls back to the active thread's globals.
+function bumpReplyCount(parentId, st) {
+  const counts = st ? st.replyCounts : replyCounts;
+  counts[parentId] = (counts[parentId] || 0) + 1;
+  paintReplyCount(parentId, st);
 }
 
-function paintReplyCount(parentId) {
-  const el = replyCountEls[parentId];
+function paintReplyCount(parentId, st) {
+  const el = (st ? st.replyCountEls : replyCountEls)[parentId];
   if (!el) return; // parent older than the loaded window — nothing to mark
-  const n = replyCounts[parentId] || 0;
+  const n = (st ? st.replyCounts : replyCounts)[parentId] || 0;
   el.textContent = n === 1 ? "1 Reply" : n + " Replies";
   el.hidden = n === 0;
 }
 
 // Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
-// highlighted; tapping a chip toggles that reaction.
-function renderReactions(wrap, msgId, reactions) {
+// highlighted; tapping a chip toggles that reaction. `mineSet` targets a specific
+// thread's reaction set (prebuild / first-open); omitted, it uses the active one.
+function renderReactions(wrap, msgId, reactions, mineSet) {
+  const mine = mineSet || myReactions;
   const old = wrap.querySelector(".reactions");
   if (old) old.remove();
   if (!reactions || !reactions.length) return;
@@ -1569,7 +1740,7 @@ function renderReactions(wrap, msgId, reactions) {
   for (const r of reactions) {
     if (!r.count) continue;
     const chip = document.createElement("button");
-    chip.className = "reaction-chip" + (myReactions.has(`${msgId}|${r.emoji}`) ? " mine" : "");
+    chip.className = "reaction-chip" + (mine.has(`${msgId}|${r.emoji}`) ? " mine" : "");
     chip.textContent = `${r.emoji} ${r.count}`;
     chip.onclick = (e) => {
       e.stopPropagation();
@@ -3034,6 +3205,9 @@ function showMembers() {
     main.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
+    // Transparency: a bot in the room stays visibly a bot, not just in the picker.
+    const entry = roster.find((x) => x.user_id === uid);
+    if (entry && entry.is_agent) lbl.appendChild(agentTag());
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {
@@ -3118,7 +3292,8 @@ function addPeople() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
   const here = new Set(t.members || []);
-  const candidates = roster.filter((e) => !here.has(e.user_id));
+  // Joined connections only (keyless = pending invitee, no pubkey to wrap to).
+  const candidates = roster.filter((e) => !here.has(e.user_id) && e.public_key);
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -3145,7 +3320,8 @@ function addPeople() {
   const renderList = () => {
     const q = filter.value.trim().toLowerCase();
     list.innerHTML = "";
-    for (const e of candidates.filter((x) => x.label.toLowerCase().includes(q))) {
+    const matches = candidates.filter((x) => x.label.toLowerCase().includes(q));
+    const addRow = (e) => {
       const row = document.createElement("label");
       row.className = "list-row";
       const cb = document.createElement("input");
@@ -3155,12 +3331,18 @@ function addPeople() {
         cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
         add.disabled = selected.size === 0;
       };
-      const nm = document.createElement("span");
-      nm.textContent = e.label;
       row.appendChild(cb);
-      row.appendChild(nm);
+      row.appendChild(pickerName(e));
       list.appendChild(row);
-    }
+    };
+    // Same People/Helpers split as the new-chat picker: adding a bot to a group
+    // is a distinct, visible act — never something buried among the people.
+    const people = matches.filter((e) => !e.is_agent);
+    const helpers = matches.filter((e) => e.is_agent);
+    if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+    for (const e of people) addRow(e);
+    if (helpers.length) list.appendChild(pickerSection("Helpers"));
+    for (const e of helpers) addRow(e);
   };
   filter.addEventListener("input", renderList);
   renderList();
@@ -3381,7 +3563,7 @@ function showNewChat() {
         list.appendChild(p);
         return;
       }
-      for (const e of matches) {
+      const addRow = (e) => {
         if (mode === "group") {
           const row = document.createElement("label");
           row.className = "list-row";
@@ -3392,17 +3574,13 @@ function showNewChat() {
             cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
             create.disabled = selected.size === 0;
           };
-          const nm = document.createElement("span");
-          nm.textContent = e.label;
-          if (e.is_agent) nm.appendChild(agentTag());
           row.appendChild(cb);
-          row.appendChild(nm);
+          row.appendChild(pickerName(e));
           list.appendChild(row);
         } else {
           const b = document.createElement("button");
           b.className = "list-row";
-          b.textContent = e.label;
-          if (e.is_agent) b.appendChild(agentTag());
+          b.appendChild(pickerName(e));
           b.onclick = () => {
             const dm = existingDM(e.user_id);
             if (dm) {
@@ -3414,7 +3592,15 @@ function showNewChat() {
           };
           list.appendChild(b);
         }
-      }
+      };
+      // People first, then bots under their own "Helpers" heading — distinct from
+      // People on purpose ("not a person"), with the admin's blurb as consent hint.
+      const people = matches.filter((e) => !e.is_agent);
+      const helpers = matches.filter((e) => e.is_agent);
+      if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+      for (const e of people) addRow(e);
+      if (helpers.length) list.appendChild(pickerSection("Helpers"));
+      for (const e of helpers) addRow(e);
     };
     filter.addEventListener("input", renderList);
     renderList();
@@ -4291,7 +4477,7 @@ function openMentionMenu(entry, anchor) {
   setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
 }
 
-function renderText(el, text) {
+function renderInline(el, text) {
   for (const t of richTokens(text)) {
     if (t.href) {
       const a = document.createElement("a");
@@ -4306,6 +4492,26 @@ function renderText(el, text) {
       el.appendChild(w);
     } else {
       appendTextWithMentions(el, t.text);
+    }
+  }
+}
+
+// Block structure first (``` fences, > quotes), then inline formatting inside
+// everything except code, which renders verbatim. Still no innerHTML anywhere.
+function renderText(el, text) {
+  for (const b of blockTokens(text)) {
+    if (b.type === "code") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = b.text;
+      pre.appendChild(code);
+      el.appendChild(pre);
+    } else if (b.type === "quote") {
+      const q = document.createElement("blockquote");
+      renderInline(q, b.text);
+      el.appendChild(q);
+    } else {
+      renderInline(el, b.text);
     }
   }
 }
