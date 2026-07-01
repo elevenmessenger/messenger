@@ -89,6 +89,11 @@ Frontend module layout:
   always shows.
 - Match the surrounding code's style and comment density. Comment the **why**,
   not the what.
+- **User-visible changes add a changelog entry**: a short, user-facing note in
+  `changelog/<date>-<slug>.md` (one file per change — parallel PRs never
+  conflict). Entries are embedded in the binary and served at `/api/changelog`;
+  the deploy announcer bot posts new ones to its groups after a deploy, so write
+  them for members, not developers.
 
 ## Build & test
 

@@ -40,6 +40,27 @@ LCHAT_BASE=https://test.luan.chat npm start
 Then, in the app, add the agent to a group or start a DM with it. It replies to
 every message in a DM, and only when @mentioned by name in a group.
 
+## Deploy announcer ("Deploys")
+
+The sidecar can host a second, **write-only** identity that announces deploys.
+Release notes live in the repo (`changelog/<date>-<slug>.md`, one short
+user-facing file per change), ship **inside the server binary**, and are served
+at the token-gated `/api/changelog`. The announcer polls it and posts entries it
+hasn't seen to every group/DM it's been added to — so a deploy announces itself
+with no operator machine, GitHub, or extra service involved.
+
+```sh
+# First boot only: mint a separate agent invite for "Deploys" in the admin
+# console and pass its #fragment; identity persists on the disk after that.
+LCHAT_ANNOUNCER_INVITE=<fragment> ... npm start
+```
+
+It never reads or decrypts messages (it unwraps thread keys only to encrypt its
+own posts) and makes no Claude API calls. On its very first run it baselines to
+the current changelog without posting, so it announces what ships after it, not
+history. Members opt in from ➕ → Helpers. `node announcer.mjs` runs one
+poll-and-post tick standalone.
+
 ## Notes & limits
 
 - **The Claude API sees plaintext.** The lchat server does not — but the reply is

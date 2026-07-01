@@ -80,6 +80,37 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 	}
 }
 
+// The embedded changelog: token-gated, entries in filename (date) order, and
+// non-empty — the deploy announcer depends on this endpoint's shape.
+func TestChangelogEndpoint(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	r, _ := http.Get(ts.URL + "/api/changelog?token=nope")
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", r.StatusCode)
+	}
+
+	uid, _ := srv.db.createUser("Paul")
+	srv.db.createKeyInvite("inv-cl", uid, "", 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-cl", "Paul", "")
+	rr, _ := http.Get(ts.URL + "/api/changelog?token=" + tok)
+	var out struct {
+		Entries []ChangelogEntry `json:"entries"`
+	}
+	json.NewDecoder(rr.Body).Decode(&out)
+	if len(out.Entries) == 0 {
+		t.Fatal("expected at least one embedded changelog entry")
+	}
+	for i, e := range out.Entries {
+		if e.ID == "" || e.Text == "" {
+			t.Fatalf("entry %d should have id and text: %+v", i, e)
+		}
+		if i > 0 && out.Entries[i-1].ID > e.ID {
+			t.Fatalf("entries should be in filename order: %q before %q", out.Entries[i-1].ID, e.ID)
+		}
+	}
+}
+
 // End to end over HTTP: the admin's "Add an agent" carries the catalog metadata,
 // and once the sidecar joins, a stranger member sees the helper in /api/roster.
 func TestHelpersCatalogHTTP(t *testing.T) {

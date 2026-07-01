@@ -25,7 +25,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, vapidPub: pub, vapidPriv: priv}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	return ts, s
