@@ -11,11 +11,12 @@ struct Sidebar: View {
     @State private var names: [String: String] = [:]
 
     var body: some View {
-        ScrollView {
+        let inits = railInitials()
+        return ScrollView {
             VStack(spacing: 10) {
                 ForEach(app.chats) { chat in
                     ServerIcon(
-                        initial: initial(chat),
+                        initial: inits[chat.id] ?? "?",
                         hue: hue(for: chat.id),
                         selected: app.selection == chat.id,
                         tooltip: serverName(chat)
@@ -57,8 +58,29 @@ struct Sidebar: View {
         names[chat.id] ?? chat.origin?.host ?? "Chat"
     }
 
-    private func initial(_ chat: SavedChat) -> String {
-        serverName(chat).first.map { String($0).uppercased() } ?? "?"
+    // Rail initials: one letter per instance, bumped to two when another instance
+    // shares the same first letter — so "Family" and "Friends" read as "FA" / "FR"
+    // rather than two identical "F"s. Punctuation/spaces are ignored when picking
+    // letters ("Bob, Alice" → "BO").
+    private func railInitials() -> [String: String] {
+        func letters(_ chat: SavedChat) -> [Character] {
+            serverName(chat).uppercased().unicodeScalars
+                .filter { CharacterSet.alphanumerics.contains($0) }
+                .map(Character.init)
+        }
+        var firstLetterCount: [Character: Int] = [:]
+        for chat in app.chats {
+            if let f = letters(chat).first { firstLetterCount[f, default: 0] += 1 }
+        }
+        var out: [String: String] = [:]
+        for chat in app.chats {
+            let ls = letters(chat)
+            guard let f = ls.first else { out[chat.id] = "?"; continue }
+            out[chat.id] = (firstLetterCount[f] ?? 0) > 1 && ls.count >= 2
+                ? String(ls[0]) + String(ls[1])
+                : String(f)
+        }
+        return out
     }
 
     // A stable hue per instance so icons are distinguishable across launches
@@ -96,6 +118,8 @@ private struct ServerIcon: View {
         Button(action: action) {
             Text(initial)
                 .font(.title3.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .foregroundStyle(.white)
                 .frame(width: 46, height: 46)
                 .background(
