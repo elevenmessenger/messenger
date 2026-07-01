@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -185,6 +186,46 @@ func TestPushSubscriptions(t *testing.T) {
 	db.deleteSubscriptionsForToken(inv.Token)
 	if subs, _ := db.listSubscriptions(); len(subs) != 0 {
 		t.Fatalf("after token delete: %d", len(subs))
+	}
+}
+
+// A message must never push to any of the sender's own devices — not just the
+// one it was sent from. Each device carries its own token now, so excluding by
+// the exact sending token alone let the sender's *other* devices buzz for their
+// own message (the reported regression).
+func TestSelectRecipientsExcludesAllSenderDevices(t *testing.T) {
+	db := newTestDB(t)
+	s := &Server{db: db}
+
+	mkDevice := func(id, user string) string {
+		if err := db.createKeyInvite(id, user, "w", 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", id, err)
+		}
+		tok, ok, err := db.claimKeyInvite(id, "dev")
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", id, ok, err)
+		}
+		return tok
+	}
+	aliceLaptop := mkDevice("a1", "alice")
+	alicePhone := mkDevice("a2", "alice")
+	bobPhone := mkDevice("b1", "bob")
+
+	for i, tok := range []string{aliceLaptop, alicePhone, bobPhone} {
+		db.addSubscription(PushSub{Endpoint: fmt.Sprintf("https://e/%d", i), Token: tok, P256dh: "p", Auth: "a"})
+	}
+	subs, _ := db.listSubscriptions()
+
+	// Alice sends from her laptop → only Bob is notified; neither Alice device is.
+	got := s.selectRecipients(subs, aliceLaptop, true, nil)
+	if len(got) != 1 || got[0].Token != bobPhone {
+		t.Fatalf("expected only Bob's phone, got %d: %+v", len(got), got)
+	}
+
+	// And an active recipient is skipped too (they're already reading).
+	s.markActive(bobPhone)
+	if got := s.selectRecipients(subs, aliceLaptop, true, nil); len(got) != 0 {
+		t.Fatalf("active recipient should be skipped, got %d: %+v", len(got), got)
 	}
 }
 
