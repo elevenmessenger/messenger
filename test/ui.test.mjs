@@ -9,6 +9,7 @@ import {
   normalizeTheme,
   normalizeAppearance,
   colorScheme,
+  composerToken,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
 } from "../web/static/ui.js";
@@ -100,6 +101,34 @@ await test("colorScheme: system maps to 'light dark' so light-dark() follows the
   assert.equal(colorScheme("dark"), "dark");
   assert.equal(colorScheme("system"), "light dark");
   assert.equal(colorScheme("anything-else"), "light dark");
+});
+
+await test("composerToken: detects an emoji shortcode in progress", () => {
+  const t = composerToken("hey :tad", 8);
+  assert.equal(t?.kind, "emoji");
+  assert.equal(t.query, "tad");
+  assert.equal(t.start, 4); // index of the ":"
+});
+
+await test("composerToken: detects a mention (and @-only opens it)", () => {
+  assert.equal(composerToken("hi @so", 6)?.kind, "mention");
+  assert.equal(composerToken("hi @so", 6)?.query, "so");
+  assert.equal(composerToken("@", 1)?.kind, "mention"); // bare "@" browses everyone
+  assert.equal(composerToken("@", 1)?.query, "");
+});
+
+await test("composerToken: ignores non-boundary and closed tokens", () => {
+  assert.equal(composerToken("10:30", 5), null); // time, not an emoji
+  assert.equal(composerToken("email@host", 10), null); // email, not a mention
+  assert.equal(composerToken("see https://x", 13), null); // URL scheme colon
+  assert.equal(composerToken(":tada:", 6), null); // completed shortcode
+  assert.equal(composerToken("hi :", 4), null); // a bare ":" is punctuation
+});
+
+await test("composerToken: only the token before the caret counts", () => {
+  const t = composerToken(":tada: and :par", 15);
+  assert.equal(t?.kind, "emoji");
+  assert.equal(t.query, "par");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
