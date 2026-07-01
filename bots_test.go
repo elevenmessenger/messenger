@@ -220,3 +220,49 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 		t.Fatalf("unvetted agent must not see strangers: %v", got)
 	}
 }
+
+// Admin bot-config editing: GET returns the full config (zero-value before any
+// row exists), POST updates it in place, and both refuse non-agents.
+func TestAdminEditBotConfig(t *testing.T) {
+	ts, srv := newTestServer(t)
+	person, _ := srv.db.createUser("Paul")
+	bot, _ := srv.db.createUser("Sunny")
+	srv.db.setUserAgent(bot)
+
+	if r := adminPost(t, ts.URL+"/api/admin/bots/"+person+"/config", `{"model":""}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("person: want 400, got %d", r.StatusCode)
+	}
+
+	get := func() FullBotConfig {
+		req, _ := http.NewRequest("GET", ts.URL+"/api/admin/bots/"+bot+"/config", nil)
+		req.Header.Set("Authorization", "Bearer admintok")
+		resp, _ := http.DefaultClient.Do(req)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get config: %d", resp.StatusCode)
+		}
+		var c FullBotConfig
+		json.NewDecoder(resp.Body).Decode(&c)
+		return c
+	}
+
+	// Pre-console bot: no config row yet — GET still succeeds with zero values.
+	if c := get(); c.Model != "" || c.Available {
+		t.Fatalf("expected zero-value config, got %+v", c)
+	}
+
+	if r := adminPost(t, ts.URL+"/api/admin/bots/"+bot+"/config",
+		`{"model":"claude-opus-4-8","system_prompt":"be brief","docs":"house rules","description":"A test bot","available_to_members":true}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("update: want 200, got %d", r.StatusCode)
+	}
+	c := get()
+	if c.Model != "claude-opus-4-8" || c.SystemPrompt != "be brief" || c.Docs != "house rules" ||
+		c.Description != "A test bot" || !c.Available {
+		t.Fatalf("config after update: %+v", c)
+	}
+
+	// The sidecar-facing view picks up the same row.
+	bc, ok, _ := srv.db.botConfig(bot)
+	if !ok || bc.SystemPrompt != "be brief" {
+		t.Fatalf("sidecar view: ok=%v %+v", ok, bc)
+	}
+}

@@ -168,6 +168,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
 	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
+	mux.HandleFunc("GET /api/admin/bots/{id}/config", s.getAdminBotConfig)
+	mux.HandleFunc("POST /api/admin/bots/{id}/config", s.setAdminBotConfig)
 	// A member can mint a fresh invite for their own account (add a device).
 	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
 	// A member can invite a new person straight into a DM (gated by an admin setting).
@@ -1242,6 +1244,55 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// getAdminBotConfig returns a bot's full console-managed config (persona,
+// model, docs + Helpers-catalog metadata) so the admin can edit it after
+// creation. 400s for a non-agent — people don't have bot config.
+func (s *Server) getAdminBotConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if !s.db.isAgent(id) {
+		httpError(w, http.StatusBadRequest, "not a bot")
+		return
+	}
+	c, _, err := s.db.fullBotConfig(id) // ok=false → zero-value config, still editable
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+// setAdminBotConfig updates a bot's config in place. The sidecar re-pulls its
+// config on every reconnect (~a minute), so edits take effect without a
+// redeploy; catalog changes (description/availability) show in rosters
+// immediately.
+func (s *Server) setAdminBotConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if !s.db.isAgent(id) {
+		httpError(w, http.StatusBadRequest, "not a bot")
+		return
+	}
+	var body FullBotConfig
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if len(body.Description) > 300 {
+		httpError(w, http.StatusBadRequest, "description too long")
+		return
+	}
+	if err := s.db.setBotConfig(id, body.Model, body.SystemPrompt, body.Docs, strings.TrimSpace(body.Description), body.Available); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // renameUser changes a user's roster label (admin roster management — e.g.
