@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, youtubeId } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -326,6 +326,32 @@ await test("emojiMatches ranks prefix hits and finds :tada:", () => {
 await test("emojiMatches de-dupes aliases to the same glyph", () => {
   const glyphs = emojiMatches("smi").map((m) => m.emoji);
   assert.equal(new Set(glyphs).size, glyphs.length); // no repeated emoji
+});
+
+await test("youtubeId parses the common URL shapes", () => {
+  assert.deepEqual(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://youtu.be/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://m.youtube.com/watch?v=dQw4w9WgXcQ&pp=xyz"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/shorts/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/live/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+  assert.deepEqual(youtubeId("https://www.youtube.com/embed/dQw4w9WgXcQ"), { id: "dQw4w9WgXcQ", start: 0 });
+});
+
+await test("youtubeId parses start offsets", () => {
+  assert.equal(youtubeId("https://youtu.be/dQw4w9WgXcQ?t=90").start, 90);
+  assert.equal(youtubeId("https://youtu.be/dQw4w9WgXcQ?t=90s").start, 90);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1h2m3s").start, 3723);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=45").start, 45);
+});
+
+await test("youtubeId rejects non-video and lookalike URLs", () => {
+  assert.equal(youtubeId("https://www.youtube.com/@somechannel"), null);
+  assert.equal(youtubeId("https://www.youtube.com/playlist?list=PLx"), null);
+  assert.equal(youtubeId("https://notyoutube.com/watch?v=dQw4w9WgXcQ"), null);
+  assert.equal(youtubeId("https://evil.com/youtube.com/watch?v=dQw4w9WgXcQ"), null);
+  assert.equal(youtubeId("https://www.youtube.com/watch?v=too-short"), null);
+  assert.equal(youtubeId("not a url"), null);
+  assert.equal(youtubeId("ftp://youtu.be/dQw4w9WgXcQ"), null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
