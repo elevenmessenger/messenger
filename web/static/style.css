@@ -339,6 +339,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .bubble { background: var(--bubble-me); color: var(--bubble-me-ink); border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
 .msg .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* a message of just a few emoji: large and bubble-less, no background or padding (see fillContent) */
+.msg .bubble.jumbo-emoji,
+.msg.me .bubble.jumbo-emoji { background: none; color: inherit; padding: 2px 0; font-size: 44px; line-height: 1.15; }
 
 /* centered time separator that opens a burst (replaces per-message timestamps) */
 .time-sep {
