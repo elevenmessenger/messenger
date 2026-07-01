@@ -138,6 +138,31 @@ html, body {
    collapses to content height, and the composer floats with blank space below it. */
 #app { height: 100%; }
 
+/* Full-screen loading cover (see index.html) — matches the pre-painted theme bg,
+   fades out once the app's first real paint is ready. */
+.app-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  transition: opacity 0.25s ease;
+}
+.app-loading.hidden { opacity: 0; pointer-events: none; }
+.spinner {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; opacity: 0.5; }
+}
+
 button {
   font: inherit;
   cursor: pointer;
