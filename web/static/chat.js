@@ -326,6 +326,17 @@ function rosterLabel(userId) {
   return e ? e.label : "Someone";
 }
 
+// A small "BOT" tag to mark an agent in the roster picker, so it's clear before
+// you add it that it isn't a person. Self-contained styling (no CSS dependency).
+function agentTag() {
+  const t = document.createElement("span");
+  t.textContent = "BOT";
+  t.title = "This is an agent (bot), not a person";
+  t.style.cssText =
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;background:var(--accent,#888);color:#fff;vertical-align:middle;";
+  return t;
+}
+
 // The instance key is a single AES key shared by all members, used only for
 // all-members content (profile photos). It's wrapped to each member's user
 // pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
@@ -2805,6 +2816,7 @@ function showNewChat() {
           };
           const nm = document.createElement("span");
           nm.textContent = e.label;
+          if (e.is_agent) nm.appendChild(agentTag());
           row.appendChild(cb);
           row.appendChild(nm);
           list.appendChild(row);
@@ -2812,6 +2824,7 @@ function showNewChat() {
           const b = document.createElement("button");
           b.className = "list-row";
           b.textContent = e.label;
+          if (e.is_agent) b.appendChild(agentTag());
           b.onclick = () => {
             const dm = existingDM(e.user_id);
             if (dm) {

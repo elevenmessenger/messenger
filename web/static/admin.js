@@ -74,9 +74,11 @@ function wireCreate() {
   document.getElementById("createForm").onsubmit = async (e) => {
     e.preventDefault();
     const label = document.getElementById("label").value.trim();
-    const minted = await mintInvite(label, null);
+    const agent = document.getElementById("isAgent").checked;
+    const minted = await mintInvite(label, null, agent);
     if (!minted) return;
     document.getElementById("label").value = "";
+    document.getElementById("isAgent").checked = false;
     showInviteModal(minted.link, label || "New invite");
     loadUsers();
   };
@@ -85,7 +87,7 @@ function wireCreate() {
 // Mint a single-use invite: generate the secret T client-side, wrap the group
 // key under it, and store only {id, wrapped} server-side. Pass a userId to
 // re-issue for an existing person (add/recover a device). Returns the link.
-async function mintInvite(label, userId) {
+async function mintInvite(label, userId, agent) {
   // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
   // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
@@ -95,6 +97,7 @@ async function mintInvite(label, userId) {
     user_id: userId || "",
     id,
     wrapped: "",
+    agent: !!agent,
   });
   if (!res.ok) {
     toast("Couldn't create invite");
