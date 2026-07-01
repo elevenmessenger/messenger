@@ -60,6 +60,7 @@ targets:
       - path: LChat/Keychain.swift
     settings:
       base:
+        PRODUCT_NAME: Eleven
         PRODUCT_BUNDLE_IDENTIFIER: com.lchat.mac
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac.entitlements
