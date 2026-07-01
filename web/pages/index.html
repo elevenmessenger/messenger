@@ -6,6 +6,12 @@
      UI only; the server enforces it regardless. "1" = on, "0" = off. -->
 <meta name="user-invites" content="__USER_INVITES__" />
 <title>__GROUP_NAME__</title>
+<!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
+     document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
+<script>
+  if (navigator.userAgent.includes("lchatMac"))
+    document.documentElement.classList.add("native");
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />

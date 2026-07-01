@@ -6,3 +6,7 @@
 *.db-shm
 .DS_Store
 README.md
+# The Go server embeds only web/ — the native clients (and their large derived
+# build output) are never part of the server build context.
+/ios
+.claude
