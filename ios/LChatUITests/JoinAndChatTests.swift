@@ -22,18 +22,18 @@ final class JoinAndChatTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        // Fresh install → empty state → "Add workspace"
-        let add = app.buttons["Add workspace"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 10), "no Add workspace button")
+        // Fresh install → empty state → "Add a chat"
+        let add = app.buttons["Add a chat"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "no Add a chat button")
         shoot(app, "01-empty-state")
         add.tap()
 
-        // Paste the invite link, continue into the one-shot join webview.
+        // Paste the invite link — a valid link starts the join on its own (no
+        // button), matching the Mac app.
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "no invite link field")
         field.tap()
         field.typeText(invite)
-        app.buttons["Continue"].firstMatch.tap()
 
         // The web join form: screen name is prefilled from the invite label.
         let join = webElement(app, "Join the chat")

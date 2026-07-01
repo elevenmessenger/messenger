@@ -51,7 +51,9 @@ async function start() {
     }
     if (payload.threadKey) {
       // User invite: it drops the joiner into a DM with the person who invited them.
-      const existing = loadSession();
+      // In the native embed the shell owns identities (Keychain) — never adopt a
+      // stray webview session; always run the fresh-person flow and hand back.
+      const existing = window.__lchatEmbed ? null : loadSession();
       if (existing && existing.token && existing.userPub && existing.userPriv) {
         // Already a member on this device → join that DM as your existing self.
         showStatus("Opening your chat…");
@@ -101,9 +103,11 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
       body: JSON.stringify({ token: claim.token, public_key: pub }),
     });
   } catch {}
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
-  // Land straight in the DM this invite created (the app opens it on boot).
-  if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
+  if (!window.__lchatEmbed) {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
+    // Land straight in the DM this invite created (the app opens it on boot).
+    if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
+  }
   if (window.__lchatEmbed) {
     // Native add-instance flow: hand the resolved identity back to the shell, which
     // moves the private key into the Keychain. Don't navigate — the shell tears the

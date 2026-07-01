@@ -84,8 +84,8 @@ struct RootView: View {
                 ThreadListView(store: store, threadID: $nav.threadID)
                     .navigationSplitViewColumnWidth(min: 280, ideal: 340)
             } else {
-                ContentUnavailableView("No workspace", systemImage: "bubble.left.and.bubble.right",
-                                       description: Text("Pick a workspace on the left, or add one."))
+                ContentUnavailableView("No chat", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text("Pick a chat on the left, or add one."))
             }
         } detail: {
             if let store = nav.store {

@@ -14,11 +14,11 @@ struct InstanceSidebar: View {
             }
             .onDelete { offsets in offsets.map { app.instances[$0] }.forEach(app.remove) }
         }
-        .navigationTitle("Workspaces")
+        .navigationTitle("Chats")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showAdd = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("Add workspace")
+                    .accessibilityLabel("Add a chat")
             }
         }
         .overlay { if app.instances.isEmpty { empty } }
@@ -42,10 +42,10 @@ struct InstanceSidebar: View {
         VStack(spacing: 14) {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("No workspaces yet").font(.headline)
+            Text("No chats yet").font(.headline)
             Text("Add one with an invite link you were sent.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { showAdd = true } label: { Text("Add workspace").frame(maxWidth: 220) }
+            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
                 .buttonStyle(.borderedProminent).controlSize(.large)
         }
         .padding()

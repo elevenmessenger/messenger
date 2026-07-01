@@ -10,6 +10,9 @@ import WebKit
 //
 // Keeping join in the web layer means the keypair + invite crypto lives in one place
 // (crypto.js); native only persists the result.
+// Language + behaviour match the Mac app's AddChatView: it's "Add a chat" (never
+// "workspace"), and the link is added as soon as the pasted text is valid — no
+// button to press.
 struct AddInstanceView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
@@ -19,8 +22,8 @@ struct AddInstanceView: View {
     @State private var origin = ""
     @State private var error: String?
 
-    // Called after the new workspace is added, so the caller can select it (and show
-    // its chats straight away).
+    // Called after the new chat is added, so the caller can select it (and show
+    // its threads straight away).
     var onAdded: (SavedInstance) -> Void = { _ in }
 
     var body: some View {
@@ -35,7 +38,7 @@ struct AddInstanceView: View {
                     pasteForm
                 }
             }
-            .navigationTitle("Add workspace")
+            .navigationTitle("Add a chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
@@ -46,36 +49,48 @@ struct AddInstanceView: View {
     private var pasteForm: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("Paste the invite link you were sent. It carries a secret that sets up your keys on this device — the secret is never sent to the server.")
-                    .font(.callout).foregroundStyle(.secondary)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Invite link").font(.subheadline.weight(.semibold))
-                    TextField("https://…/join/…", text: $link, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                VStack(alignment: .leading, spacing: 10) {
+                    step(1, "Ask for an invite link, or in an existing chat open the **⋮** menu and choose **Add a device**.")
+                    step(2, "Paste the link here — it's added as soon as it's valid.")
                 }
+
+                TextField("https://…/join/…", text: $link, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .onChange(of: link) { _, new in
+                        if parseJoinLink(new) != nil { start() }
+                    }
 
                 if let error {
                     Text(error).font(.callout).foregroundStyle(.red)
+                } else if !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // Only nag once they've typed something that isn't (yet) a link.
+                    Label("That doesn't look like an invite link yet.", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-
-                Button(action: start) { Text("Continue").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
             }
             .padding()
         }
     }
 
+    private func step(_ n: Int, _ markdown: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(n).")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.tertiary)
+            Text((try? AttributedString(markdown: markdown)) ?? AttributedString(markdown))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+    }
+
     private func start() {
         error = nil
-        guard let parsed = parseJoinLink(link) else {
-            error = "That doesn't look like a valid invite link."
-            return
-        }
+        guard let parsed = parseJoinLink(link) else { return }
         origin = parsed.origin
         joinURL = parsed.joinURL
     }
@@ -132,7 +147,12 @@ struct JoinWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        // One-shot webview: never inherit (or leave behind) web sessions. With the
+        // shared default store, a previous join's localStorage session makes join.js
+        // take its "already a member on this device" shortcut and silently consume
+        // the invite as that old identity — the native shell owns identities, not
+        // the webview.
+        cfg.websiteDataStore = .nonPersistent()
         let flag = WKUserScript(source: "window.__lchatEmbed = true;",
                                 injectionTime: .atDocumentStart, forMainFrameOnly: true)
         cfg.userContentController.addUserScript(flag)
