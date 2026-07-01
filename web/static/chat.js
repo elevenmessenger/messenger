@@ -29,7 +29,7 @@ import {
   colorScheme,
   composerToken,
 } from "/static/ui.js";
-import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -1311,7 +1311,7 @@ async function appendMessage(threadId, m, scroll = true) {
     bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
     renderText(bubble, data.text);
     content.appendChild(bubble);
-    const link = (richTokens(data.text).find((t) => t.href) || {}).href;
+    const link = firstLink(data.text);
     if (link) addLinkPreview(content, link);
   }
   // Reply/edit affordances: desktop hover icons (reply on any message; edit on
@@ -4179,7 +4179,7 @@ function openMentionMenu(entry, anchor) {
   setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
 }
 
-function renderText(el, text) {
+function renderInline(el, text) {
   for (const t of richTokens(text)) {
     if (t.href) {
       const a = document.createElement("a");
@@ -4194,6 +4194,26 @@ function renderText(el, text) {
       el.appendChild(w);
     } else {
       appendTextWithMentions(el, t.text);
+    }
+  }
+}
+
+// Block structure first (``` fences, > quotes), then inline formatting inside
+// everything except code, which renders verbatim. Still no innerHTML anywhere.
+function renderText(el, text) {
+  for (const b of blockTokens(text)) {
+    if (b.type === "code") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = b.text;
+      pre.appendChild(code);
+      el.appendChild(pre);
+    } else if (b.type === "quote") {
+      const q = document.createElement("blockquote");
+      renderInline(q, b.text);
+      el.appendChild(q);
+    } else {
+      renderInline(el, b.text);
     }
   }
 }

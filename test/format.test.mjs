@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -199,6 +199,69 @@ await test("richTokens: underscores mid-word do NOT italicize", () => {
 await test("richTokens: plain text passes through unmarked", () => {
   assert.deepEqual(richTokens("just text"), [{ text: "just text" }]);
   assert.equal(richText("a *b* c `d` e"), "a b c d e");
+});
+
+await test("blockTokens: plain text is one untouched p block", () => {
+  assert.deepEqual(blockTokens("hello\n\nworld"), [{ type: "p", text: "hello\n\nworld" }]);
+  assert.deepEqual(blockTokens(""), [{ type: "p", text: "" }]);
+  assert.deepEqual(blockTokens(null), [{ type: "p", text: "" }]);
+});
+
+await test("blockTokens: fenced code block, markers verbatim inside", () => {
+  const blocks = blockTokens("look:\n```\nif (a > b) { *notBold* }\n```\nnice");
+  assert.deepEqual(blocks, [
+    { type: "p", text: "look:" },
+    { type: "code", text: "if (a > b) { *notBold* }", lang: "" },
+    { type: "p", text: "nice" },
+  ]);
+});
+
+await test("blockTokens: fence captures a language tag", () => {
+  const blocks = blockTokens("```js\nconst x = 1;\n```");
+  assert.deepEqual(blocks, [{ type: "code", text: "const x = 1;", lang: "js" }]);
+});
+
+await test("blockTokens: unterminated fence runs to the end", () => {
+  const blocks = blockTokens("```\nline one\nline two");
+  assert.deepEqual(blocks, [{ type: "code", text: "line one\nline two", lang: "" }]);
+});
+
+await test("blockTokens: inline backticks on one line are not a fence", () => {
+  const blocks = blockTokens("```js``` opens a fence");
+  assert.deepEqual(blocks, [{ type: "p", text: "```js``` opens a fence" }]);
+});
+
+await test("blockTokens: consecutive > lines merge into one quote", () => {
+  const blocks = blockTokens("> two roads diverged\n> in a yellow wood\nso true");
+  assert.deepEqual(blocks, [
+    { type: "quote", text: "two roads diverged\nin a yellow wood" },
+    { type: "p", text: "so true" },
+  ]);
+});
+
+await test("blockTokens: bare > continues a quote as a blank line", () => {
+  const blocks = blockTokens("> first\n>\n> second");
+  assert.deepEqual(blocks, [{ type: "quote", text: "first\n\nsecond" }]);
+});
+
+await test("blockTokens: mid-line > is not a quote", () => {
+  assert.deepEqual(blockTokens("5 > 3 and 2 > 1"), [{ type: "p", text: "5 > 3 and 2 > 1" }]);
+});
+
+await test("blockTokens: blank lines around blocks are dropped", () => {
+  const blocks = blockTokens("intro\n\n> quoted\n\noutro");
+  assert.deepEqual(blocks, [
+    { type: "p", text: "intro" },
+    { type: "quote", text: "quoted" },
+    { type: "p", text: "outro" },
+  ]);
+});
+
+await test("firstLink finds a URL but ignores those inside code fences", () => {
+  assert.equal(firstLink("```\nhttps://example.com/in-code\n```\nsee https://example.com/real"),
+    "https://example.com/real");
+  assert.equal(firstLink("> see https://example.com/quoted"), "https://example.com/quoted");
+  assert.equal(firstLink("```\nhttps://example.com/only-code\n```"), null);
 });
 
 await test("emojify: known shortcodes → emoji, incl. +1 / -1", () => {

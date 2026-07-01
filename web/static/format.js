@@ -107,6 +107,76 @@ export function richTokens(text) {
   return tokens.filter((t) => t.text !== "" || t.href);
 }
 
+// Block-level structure, parsed BEFORE inline formatting so markers inside a
+// fence stay verbatim. Splits a message into ordered blocks:
+//   { type: "p", text }           → normal text (linkify + inline-format)
+//   { type: "code", text, lang }  → ``` fenced block — render verbatim
+//   { type: "quote", text }       → run of "> " lines, markers stripped
+//                                    (still linkified + inline-formatted)
+// Blank lines butting against a code/quote block are dropped — the blocks
+// carry their own spacing, so the delimiter newlines shouldn't render too.
+// Pure + flat so chat.js builds <pre>/<blockquote> wrappers with no innerHTML.
+const FENCE_RE = /^\s*```(.*)$/;
+const QUOTE_RE = /^\s*> ?(.*)$/;
+
+export function blockTokens(text) {
+  text = text == null ? "" : String(text);
+  const lines = text.split("\n");
+  // Fast path: no block markers anywhere — one plain block, text untouched.
+  if (!lines.some((l) => FENCE_RE.test(l) || QUOTE_RE.test(l))) {
+    return [{ type: "p", text }];
+  }
+  const blocks = [];
+  let plain = [];
+  const flush = (beforeBlock) => {
+    // Trim blank lines that only exist to separate text from a block.
+    if (blocks.length) while (plain.length && plain[0].trim() === "") plain.shift();
+    if (beforeBlock) while (plain.length && plain[plain.length - 1].trim() === "") plain.pop();
+    if (plain.length) blocks.push({ type: "p", text: plain.join("\n") });
+    plain = [];
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const fence = lines[i].match(FENCE_RE);
+    // An opening fence's info string never contains a backtick — that's an
+    // inline-code line (e.g. "```js``` opens a fence"), not a block.
+    if (fence && !fence[1].includes("`")) {
+      flush(true);
+      const body = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== "```") body.push(lines[i++]);
+      i++; // skip the closing fence; an unterminated fence runs to the end
+      blocks.push({ type: "code", text: body.join("\n"), lang: fence[1].trim() });
+      continue;
+    }
+    const quote = lines[i].match(QUOTE_RE);
+    if (quote) {
+      flush(true);
+      const body = [quote[1]];
+      i++;
+      for (let q; i < lines.length && (q = lines[i].match(QUOTE_RE)); i++) body.push(q[1]);
+      blocks.push({ type: "quote", text: body.join("\n") });
+      continue;
+    }
+    plain.push(lines[i++]);
+  }
+  flush(false);
+  if (blocks.length === 0) blocks.push({ type: "p", text: "" });
+  return blocks;
+}
+
+// The first http(s) link in a message, skipping fenced code blocks (a URL
+// pasted as code shouldn't sprout a preview card). Used by chat.js to decide
+// which URL, if any, gets an OpenGraph unfurl.
+export function firstLink(text) {
+  for (const b of blockTokens(text)) {
+    if (b.type === "code") continue;
+    const hit = tokenizeText(b.text).find((t) => t.href);
+    if (hit) return hit.href;
+  }
+  return null;
+}
+
 // Build a short, plain-text preview of a message for a reply quote. Collapses
 // whitespace and truncates long text; when a message has no text (e.g. a photo
 // only), falls back to a label for its first attachment so the quote still says
