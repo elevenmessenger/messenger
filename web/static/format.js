@@ -177,6 +177,43 @@ export function firstLink(text) {
   return null;
 }
 
+// Parse a YouTube URL into { id, start } (start in seconds, 0 if none), or null
+// for anything that isn't a YouTube video link. Covers the shapes people paste:
+// watch?v=, youtu.be/, /shorts/, /live/, /embed/, with t= / start= offsets
+// (plain seconds, "90s", or "1h2m3s"). Pure so chat.js's click-to-play embed
+// card stays unit-testable; the 11-char id alphabet is YouTube's own.
+const YT_ID = /^[A-Za-z0-9_-]{11}$/;
+export function youtubeId(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.replace(/^www\.|^m\./, "");
+  let id = "";
+  if (host === "youtu.be") {
+    id = u.pathname.split("/")[1] || "";
+  } else if (host === "youtube.com" || host === "youtube-nocookie.com" || host === "music.youtube.com") {
+    const seg = u.pathname.split("/").filter(Boolean);
+    if (u.pathname === "/watch") id = u.searchParams.get("v") || "";
+    else if (["shorts", "live", "embed", "v"].includes(seg[0])) id = seg[1] || "";
+  } else {
+    return null;
+  }
+  if (!YT_ID.test(id)) return null;
+  // t=90, t=90s, t=1h2m3s, start=90 — normalise to whole seconds.
+  const t = u.searchParams.get("t") || u.searchParams.get("start") || "";
+  let start = 0;
+  if (/^\d+s?$/.test(t)) start = parseInt(t, 10);
+  else {
+    const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(t);
+    if (m && (m[1] || m[2] || m[3])) start = (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
+  }
+  return { id, start };
+}
+
 // Build a short, plain-text preview of a message for a reply quote. Collapses
 // whitespace and truncates long text; when a message has no text (e.g. a photo
 // only), falls back to a label for its first attachment so the quote still says

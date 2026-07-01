@@ -517,6 +517,45 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .file-chip .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-chip .file-sub { font-size: 12px; opacity: 0.7; }
 
+/* click-to-play YouTube card (see buildYouTubeCard) — 16:9, bubble-styled */
+.yt-card {
+  width: min(420px, 100%);
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border);
+}
+.yt-card.yt-bare { display: none; } /* dead/private video → no card, just the link */
+.yt-poster {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  background: #000;
+}
+.yt-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.yt-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+.yt-play svg {
+  width: 56px;
+  height: 56px;
+  padding: 10px 8px 10px 12px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.yt-poster:hover .yt-play svg { background: rgba(0, 0, 0, 0.75); transform: scale(1.06); }
+.yt-frame { width: 100%; height: 100%; border: 0; display: block; }
+
 /* link (OpenGraph) preview card */
 .link-preview {
   display: flex;

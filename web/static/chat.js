@@ -29,7 +29,7 @@ import {
   colorScheme,
   composerToken,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -227,6 +227,10 @@ const ICON_TRASH =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<polyline points="3 6 5 6 21 6"></polyline>' +
   '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>';
+// Filled play triangle, for the click-to-play YouTube card.
+const ICON_PLAY =
+  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+  '<path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5z"></path></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -1427,7 +1431,11 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
     renderText(bubble, data.text);
     content.appendChild(bubble);
     const link = firstLink(data.text);
-    if (link) addLinkPreview(content, link);
+    // A YouTube link gets a click-to-play video card instead of the OG unfurl —
+    // built purely from the URL, so the server never sees it (unlike unfurl).
+    const yt = link && youtubeId(link);
+    if (yt) content.appendChild(buildYouTubeCard(yt));
+    else if (link) addLinkPreview(content, link);
   }
   // Reply/edit affordances: desktop hover icons (reply on any message; edit on
   // your own in-window ones), touch swipe-right to reply. The press-hold /
@@ -1493,6 +1501,49 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
       feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
     }
   }
+}
+
+// A click-to-play YouTube card: thumbnail + play button, swapped for the real
+// player only on tap — so nothing loads from YouTube (beyond the thumbnail
+// image) unless someone chooses to play. The embed uses youtube-nocookie.com
+// (YouTube's reduced-tracking domain) with rel=0 (related videos limited to the
+// same channel). yt is youtubeId()'s validated { id, start } — an 11-char id
+// and integer seconds — so the URL is safe by construction.
+function buildYouTubeCard(yt) {
+  const card = document.createElement("div");
+  card.className = "yt-card";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "yt-poster";
+  btn.setAttribute("aria-label", "Play video");
+  const img = document.createElement("img");
+  img.className = "yt-thumb";
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`;
+  // A dead/private video serves a grey 120px placeholder; drop to a plain card.
+  img.onload = () => {
+    if (img.naturalWidth <= 120) card.classList.add("yt-bare");
+  };
+  img.onerror = () => card.classList.add("yt-bare");
+  const play = document.createElement("span");
+  play.className = "yt-play";
+  play.innerHTML = ICON_PLAY; // static in-code SVG (safe)
+  btn.appendChild(img);
+  btn.appendChild(play);
+  btn.onclick = () => {
+    const frame = document.createElement("iframe");
+    frame.className = "yt-frame";
+    frame.src =
+      `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` +
+      (yt.start ? `&start=${yt.start}` : "");
+    frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
+    frame.allowFullscreen = true;
+    frame.title = "YouTube video";
+    btn.replaceWith(frame);
+  };
+  card.appendChild(btn);
+  return card;
 }
 
 // Fetch an OpenGraph preview for a URL and append a card below the bubble. The
