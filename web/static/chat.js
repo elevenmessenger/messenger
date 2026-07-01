@@ -3838,7 +3838,12 @@ function showNewChat() {
         btn.onclick = () => render("invite");
         card.appendChild(btn);
       } else {
-        p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
+        // Be precise here: you connect to people by exchanging invites, and the
+        // admin console's invites only bring people onto the server — they don't
+        // connect anyone. With member invites off, waiting is the only option.
+        p.textContent =
+          "You can only chat with people you're connected to, and connections are made by invite. " +
+          "Ask the admin to enable member invites so people can invite each other into chats.";
         card.appendChild(p);
       }
       return;

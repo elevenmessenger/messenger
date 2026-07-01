@@ -73,6 +73,8 @@ async function start() {
 
   // New person: pick a screen name (pre-filled if the inviter suggested one), then
   // generate a fresh keypair.
+  const existing = loadSession();
+  if (existing && existing.token && !confirmReplace(existing)) return location.replace("/");
   showForm(fragName || info.label, async (name) => {
     showStatus("Setting up…");
     const kp = await generateUserKeypair();
@@ -145,12 +147,33 @@ async function adoptExisting(id, threadKeyB64, existing) {
   }
 }
 
+// Who is already signed in here? The app keeps sessions in a multi-server
+// registry keyed by origin (the legacy single-session key is only a hand-off
+// slot that the app consumes on boot), so check the registry first.
 function loadSession() {
+  try {
+    const list = JSON.parse(localStorage.getItem("lchat_servers") || "[]");
+    if (Array.isArray(list)) {
+      const rec = list.find((s) => s && s.origin === location.origin && s.token);
+      if (rec) return rec;
+    }
+  } catch {}
   try {
     return JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
   } catch {
     return null;
   }
+}
+
+// One identity per server per browser: a fresh join overwrites this origin's
+// record, and the replaced identity's private key has no server-side copy —
+// never do that silently.
+function confirmReplace(existing) {
+  return confirm(
+    `This browser is already signed in here as “${existing.name || "someone"}”. ` +
+      `Joining as a new person will replace that identity on this device — its chats ` +
+      `will become unreadable here unless it's signed in on another device or backed up. Continue?`
+  );
 }
 
 // ---- views --------------------------------------------------------------
