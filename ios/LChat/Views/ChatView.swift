@@ -106,6 +106,7 @@ struct ChatView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
+            .accessibilityLabel("Send")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

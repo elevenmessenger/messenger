@@ -43,3 +43,24 @@ targets:
         # test against a `go run .` instance during development.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  # End-to-end UI tests (Simulator only). They need a live server and an invite
+  # link, passed as TEST_RUNNER_INVITE_LINK on the xcodebuild invocation; without
+  # it the test skips itself. See LChatUITests/JoinAndChatTests.swift.
+  LChatUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LChatUITests
+    dependencies:
+      - target: LChat
+schemes:
+  LChat:
+    build:
+      targets:
+        LChat: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - LChatUITests
