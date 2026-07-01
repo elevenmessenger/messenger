@@ -1,130 +1,174 @@
 import SwiftUI
+import WebKit
 
-// Add a chat: paste an invite link + pick a screen name. The link carries the
-// secret key in its #fragment; we validate it on-device and never send it
-// anywhere. Presented as a sheet from the chat list.
-struct AddChatView: View {
+// Add a workspace: paste a new-format invite link (`https://…/join/<slug>#<T>`), then
+// let the web join flow do the keypair work. The join runs in a one-shot WKWebView
+// (join.js): it derives the invite secret, generates the user keypair (or unwraps a
+// shipped one for an add-device link), registers the public key and claims a device
+// token — then hands {token, name, userPub, userPriv} back to us via the bridge. We
+// store the private key in the Keychain (SavedInstance) and never send it anywhere.
+//
+// Keeping join in the web layer means the keypair + invite crypto lives in one place
+// (crypto.js); native only persists the result.
+struct AddInstanceView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss
+
     @State private var link = ""
-    @State private var name = ""
+    @State private var joinURL: URL?
+    @State private var origin = ""
     @State private var error: String?
-    @State private var busy = false
+
+    // Called after the new workspace is added, so the caller can select it (and show
+    // its chats straight away).
+    var onAdded: (SavedInstance) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("Paste the invite link you were sent. It contains a secret key that stays on this device.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Invite link").font(.subheadline.weight(.semibold))
-                        TextField("https://…/join/…", text: $link, axis: .vertical)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .onChange(of: link) { _, _ in prefillName() }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Your screen name").font(.subheadline.weight(.semibold))
-                        TextField("e.g. Sam", text: $name)
-                            .textFieldStyle(.roundedBorder)
-                            .autocorrectionDisabled()
-                    }
-
-                    if let error {
-                        Text(error).font(.callout).foregroundStyle(.red)
-                    }
-
-                    Button(action: add) {
-                        if busy { ProgressView() } else { Text("Add chat").frame(maxWidth: .infinity) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(busy)
+            Group {
+                if let joinURL {
+                    JoinWebView(url: joinURL, onJoined: complete, onError: { msg in
+                        error = msg
+                        self.joinURL = nil
+                    })
+                } else {
+                    pasteForm
                 }
-                .padding()
             }
-            .navigationTitle("Add chat")
+            .navigationTitle("Add workspace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") { dismiss() }
+                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
+            }
+        }
+    }
+
+    private var pasteForm: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Paste the invite link you were sent. It carries a secret that sets up your keys on this device — the secret is never sent to the server.")
+                    .font(.callout).foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Invite link").font(.subheadline.weight(.semibold))
+                    TextField("https://…/join/…", text: $link, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
                 }
+
+                if let error {
+                    Text(error).font(.callout).foregroundStyle(.red)
+                }
+
+                Button(action: start) { Text("Continue").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
             }
+            .padding()
         }
     }
 
-    // Fill the name field from the invite's label, once, if it's still empty.
-    private func prefillName() {
-        guard name.isEmpty, let p = LChatAPI.parseInvite(link) else { return }
-        Task {
-            if let info = try? await LChatAPI.inviteInfo(baseURL: p.baseURL, token: p.token),
-               let label = info.label, !label.isEmpty, name.isEmpty {
-                name = label
-            }
-        }
-    }
-
-    private func add() {
+    private func start() {
         error = nil
-        let trimmedLink = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        let screenName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
-        guard !screenName.isEmpty else {
-            error = "Please enter a screen name."
-            return
-        }
-
-        // Legacy `#k=` link: the key rides in the URL, so validate and claim natively.
-        if let p = LChatAPI.parseInvite(trimmedLink) {
-            guard (try? GroupKey(base64url: p.keyB64)) != nil else {
-                error = "This link's secret key is malformed."
-                return
-            }
-            busy = true
-            Task {
-                defer { busy = false }
-                guard let info = try? await LChatAPI.inviteInfo(baseURL: p.baseURL, token: p.token) else {
-                    error = "Couldn't reach the server. Try again."
-                    return
-                }
-                guard info.ok else {
-                    error = (info.revoked == true) ? "This invite was turned off." : "This invite link is invalid."
-                    return
-                }
-                await LChatAPI.claim(baseURL: p.baseURL, token: p.token)
-                app.add(url: trimmedLink, name: screenName)
-                dismiss()
-            }
-            return
-        }
-
-        // New-format (server-blind) link: the key isn't in the URL — it's fetched
-        // and unwrapped by the web join flow inside the WKWebView. We can't validate
-        // or claim it natively, so save the link (carrying the name so the web join
-        // is promptless) and open it; the webview does the rest.
-        guard let joinURL = newInviteURL(trimmedLink, name: screenName) else {
+        guard let parsed = parseJoinLink(link) else {
             error = "That doesn't look like a valid invite link."
             return
         }
-        app.add(url: joinURL, name: screenName)
-        dismiss()
+        origin = parsed.origin
+        joinURL = parsed.joinURL
     }
 
-    // Validate a new-format `/join/<slug>#<T>` link and append `~<name>` so join.js
-    // signs in without re-prompting. Returns nil if it isn't a usable join link.
-    private func newInviteURL(_ link: String, name: String) -> String? {
-        guard let c = URLComponents(string: link),
-              let scheme = c.scheme, scheme == "http" || scheme == "https",
-              c.host != nil, c.path.contains("/join/"),
-              let frag = c.fragment, !frag.isEmpty, !frag.contains("k=")
-        else { return nil }
-        if frag.contains("~") { return link } // already carries a name
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? name
-        return "\(link)~\(encoded)"
+    private func complete(_ joined: JoinedIdentity) {
+        let inst = SavedInstance(
+            origin: origin,
+            deviceToken: joined.token,
+            screenName: joined.name,
+            userPub: joined.userPub,
+            userPriv: joined.userPriv
+        )
+        app.add(inst)
+        onAdded(inst)
+        dismiss()
+    }
+}
+
+// The fields the web join flow hands back.
+struct JoinedIdentity {
+    let token: String
+    let name: String
+    let userPub: String
+    let userPriv: String
+}
+
+// Validate a new-format `/join/<slug>#<T>` link and reduce it to (origin, joinURL).
+// Legacy `#k=` links are rejected — this client targets only the keypair model.
+func parseJoinLink(_ raw: String) -> (origin: String, joinURL: URL)? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let c = URLComponents(string: trimmed),
+          let scheme = c.scheme, let host = c.host,
+          scheme == "http" || scheme == "https",
+          c.path.contains("/join/"),
+          let frag = c.fragment, !frag.isEmpty, !frag.contains("k="),
+          let joinURL = URL(string: trimmed)
+    else { return nil }
+    var o = URLComponents()
+    o.scheme = scheme
+    o.host = host
+    o.port = c.port
+    guard let origin = o.url else { return nil }
+    return (origin.absoluteString, joinURL)
+}
+
+// Hosts join.js with window.__lchatEmbed set, so it posts the resolved identity back
+// on the "lchat" handler instead of navigating to "/".
+struct JoinWebView: UIViewRepresentable {
+    let url: URL
+    let onJoined: (JoinedIdentity) -> Void
+    let onError: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onJoined: onJoined, onError: onError) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let flag = WKUserScript(source: "window.__lchatEmbed = true;",
+                                injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        cfg.userContentController.addUserScript(flag)
+        cfg.userContentController.add(context.coordinator, name: "lchat")
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.navigationDelegate = context.coordinator
+        #if DEBUG
+        if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
+        #endif
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        let onJoined: (JoinedIdentity) -> Void
+        let onError: (String) -> Void
+        private var done = false
+
+        init(onJoined: @escaping (JoinedIdentity) -> Void, onError: @escaping (String) -> Void) {
+            self.onJoined = onJoined
+            self.onError = onError
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard !done, message.name == "lchat",
+                  let body = message.body as? [String: Any],
+                  let j = body["joined"] as? [String: Any],
+                  let token = j["token"] as? String,
+                  let name = j["name"] as? String,
+                  let pub = j["userPub"] as? String,
+                  let priv = j["userPriv"] as? String
+            else { return }
+            done = true
+            onJoined(JoinedIdentity(token: token, name: name, userPub: pub, userPriv: priv))
+        }
     }
 }

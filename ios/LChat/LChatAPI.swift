@@ -1,109 +1,94 @@
 import Foundation
 
-// Thin REST client for the lchat HTTP API. Every data endpoint is token-gated;
-// the token rides in the query string exactly as the web client sends it. The
-// server only ever sees ciphertext and opaque blob ids.
+// Thin REST client for the lchat HTTP API. Every data endpoint is token-gated; the
+// device token rides in the query string (GET) or JSON body (POST), exactly as the
+// web client sends it. The server only ever sees ciphertext, opaque blob ids, and
+// wrapped key blobs it cannot open.
 struct LChatAPI {
     let baseURL: URL
     let token: String
     private let session = URLSession(configuration: .default)
 
-    // MARK: Invite link parsing (mirrors chat.js `parse`)
+    // MARK: Identity / roster
 
-    struct ParsedInvite {
-        let baseURL: URL
-        let token: String
-        let keyB64: String
+    /// Registers (idempotently) this device's user public key in the roster.
+    func ensurePubkey(_ publicKey: String) async {
+        await postJSON("/api/pubkey", ["token": token, "public_key": publicKey])
     }
 
-    /// Parses `https://host/join/<token>#k=<key>` into its parts.
-    static func parseInvite(_ raw: String) -> ParsedInvite? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var comps = URLComponents(string: trimmed),
-              let scheme = comps.scheme, let host = comps.host,
-              scheme == "http" || scheme == "https"
-        else { return nil }
-
-        let token = comps.path.split(separator: "/").last.map(String.init)
-        // The key lives in the fragment as `k=…` (URLComponents leaves it raw).
-        var keyB64: String?
-        if let frag = comps.fragment {
-            for pair in frag.split(separator: "&") {
-                let kv = pair.split(separator: "=", maxSplits: 1)
-                if kv.first == "k", kv.count == 2 { keyB64 = String(kv[1]) }
-            }
-        }
-        guard let token, !token.isEmpty, let keyB64, !keyB64.isEmpty else { return nil }
-
-        // Reduce to a clean origin URL (scheme://host[:port]).
-        comps.path = ""
-        comps.query = nil
-        comps.fragment = nil
-        guard let base = comps.url else { return nil }
-        return ParsedInvite(baseURL: base, token: token, keyB64: keyB64)
+    func roster() async -> [RosterEntry] {
+        struct Resp: Codable { let roster: [RosterEntry]? }
+        return (try? await getJSON("/api/roster", Resp.self))?.roster ?? []
     }
 
-    // MARK: Endpoints
+    // MARK: Threads / keys
 
-    static func inviteInfo(baseURL: URL, token: String) async throws -> InviteInfo {
-        let url = baseURL.appending(path: "/api/invite/\(token.urlPathEscaped)")
-        let (data, _) = try await URLSession.shared.data(from: url)
-        return try JSONDecoder().decode(InviteInfo.self, from: data)
+    func threads() async -> [ServerThread] {
+        struct Resp: Codable { let threads: [ServerThread]? }
+        return (try? await getJSON("/api/threads", Resp.self))?.threads ?? []
     }
 
-    static func claim(baseURL: URL, token: String) async {
-        let url = baseURL.appending(path: "/api/invite/\(token.urlPathEscaped)/claim")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        _ = try? await URLSession.shared.data(for: req)
+    /// The caller's wrapped instance key (for member avatars), or nil if not granted.
+    func instanceKeyWrapped() async -> String? {
+        struct Resp: Codable { let wrapped: String? }
+        let wrapped = (try? await getJSON("/api/instance-key", Resp.self))?.wrapped
+        return (wrapped?.isEmpty ?? true) ? nil : wrapped
     }
 
-    func groupName() async -> String {
-        let url = baseURL.appending(path: "/api/group")
-        guard let (data, _) = try? await session.data(from: url),
-              let obj = try? JSONDecoder().decode([String: String].self, from: data),
-              let name = obj["name"]
-        else { return "lchat" }
-        return name
-    }
-
-    func messages(after: Int64) async throws -> [ServerMessage] {
-        var comps = URLComponents(url: baseURL.appending(path: "/api/messages"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [
+    /// Messages in a thread after a cursor id — used to count unread (the feed
+    /// itself is rendered by the webview).
+    func messages(thread: String, after: Int64) async -> [ServerMessage] {
+        struct Resp: Codable { let messages: [ServerMessage]? }
+        let items = [
             URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "thread", value: thread),
             URLQueryItem(name: "after", value: String(after)),
         ]
-        let (data, _) = try await session.data(from: comps.url!)
-        struct Resp: Codable { let messages: [ServerMessage]? }
-        return try JSONDecoder().decode(Resp.self, from: data).messages ?? []
+        return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
-    /// Uploads encrypted bytes, returns the new blob id.
-    func upload(_ data: Data) async throws -> String {
-        var comps = URLComponents(url: baseURL.appending(path: "/api/upload"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "token", value: token)]
-        var req = URLRequest(url: comps.url!)
+    /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
+    /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
+    func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
+        struct Resp: Codable { let thread_id: String? }
+        let body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
+        guard let url = URL(string: "/api/threads", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (respData, _) = try await session.upload(for: req, from: data)
-        struct Resp: Codable { let id: String }
-        return try JSONDecoder().decode(Resp.self, from: respData).id
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (respData, _) = try? await session.data(for: req),
+              let r = try? JSONDecoder().decode(Resp.self, from: respData) else { return nil }
+        return r.thread_id
     }
 
-    /// Downloads encrypted attachment bytes by id.
-    func blob(id: String) async throws -> Data {
-        var comps = URLComponents(url: baseURL.appending(path: "/api/blob/\(id.urlPathEscaped)"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+    /// The instance's display name (public; substituted into pages too).
+    func groupName() async -> String {
+        struct Resp: Codable { let name: String? }
+        return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
+    }
+
+    // MARK: Plumbing
+
+    private func getJSON<T: Decodable>(
+        _ path: String, _ type: T.Type, query: [URLQueryItem]? = nil, authed: Bool = true
+    ) async throws -> T {
+        var comps = URLComponents(url: baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
+        comps.queryItems = query ?? (authed ? [URLQueryItem(name: "token", value: token)] : nil)
         let (data, _) = try await session.data(from: comps.url!)
-        return data
+        return try JSONDecoder().decode(T.self, from: data)
     }
-}
 
-private extension String {
-    var urlPathEscaped: String {
-        addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? self
+    @discardableResult
+    private func postJSON(_ path: String, _ body: [String: Any]) async -> Bool {
+        guard let url = URL(string: path, relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        let resp = try? await session.data(for: req)
+        return resp != nil
     }
 }

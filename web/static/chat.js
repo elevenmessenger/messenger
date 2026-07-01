@@ -257,7 +257,29 @@ let typingBeat = null;
 let typingIdle = null;
 
 const app = document.getElementById("app");
-const session = loadSession();
+// The native shell (iOS/macOS) injects window.__lchatEmbed at documentStart with
+// everything needed to render ONE thread: {token, name, myUserId, threadId,
+// threadKey, instanceKey?}. In embed mode we render just that thread's feed — the
+// app draws its own sidebar, title bar and composer. The user *private* key is
+// never handed to the webview: native unwraps the thread key and passes only it,
+// so a single thread's page can't reach any other thread's content.
+const embed = window.__lchatEmbed || null;
+const session = embed ? { token: embed.token, name: embed.name } : loadSession();
+
+// Post a message back to the native shell's "lchat" handler (no-op in a browser).
+function nativePost(msg) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat) {
+      window.webkit.messageHandlers.lchat.postMessage(msg);
+    }
+  } catch {}
+}
+// Surface a problem to the user. In the webview an alert() would freeze the page
+// (a modal dialog blocks the native message channel), so route errors to the shell.
+function notifyError(msg) {
+  if (embed) nativePost({ error: msg });
+  else alert(msg);
+}
 
 // App state.
 let roster = []; // [{user_id, label, public_key}]
@@ -284,6 +306,7 @@ let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a bri
 route();
 
 function route() {
+  if (embed) return bootEmbed();
   if (!session) return showNoInvite();
   if (needsHomeScreen() && localStorage.getItem("lchat_a2hs") !== "done") {
     return showA2HS(boot);
@@ -330,6 +353,80 @@ function hideLoading() {
   setTimeout(() => el.remove(), 250); // after the CSS fade
 }
 
+// Embed bootstrap: render a single thread's feed for the native shell. Skips the
+// normal roster/instance/thread *unwrap* path (the webview has no user private key)
+// — native already unwrapped this thread's key and handed it over. Everything past
+// that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
+async function bootEmbed() {
+  document.body.classList.add("native-embed");
+  try {
+    myUserId = embed.myUserId || "";
+    await loadRoster(); // token-only; gives sender labels + profile photos
+    if (embed.instanceKey) {
+      try {
+        instanceKeyB64 = embed.instanceKey;
+        instanceKey = await importKey(embed.instanceKey);
+      } catch {}
+    }
+    const tid = embed.threadId;
+    threadKeyB64[tid] = embed.threadKey;
+    threadKeys[tid] = await importKey(embed.threadKey);
+    // Fetch thread objects for kind/members/name_blob, but only the active thread
+    // has a key — the others can't be unwrapped here without the private key.
+    try {
+      const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+      threads = r.threads || [];
+    } catch {
+      threads = [];
+    }
+    if (!threads.find((t) => t.id === tid)) threads.push({ id: tid, kind: "dm", members: [] });
+    threadName[tid] = await displayName(threads.find((t) => t.id === tid));
+    renderApp();
+    await openThread(tid);
+    connectWS();
+    installNativeBridge();
+    startHeartbeat();
+  } catch (e) {
+    console.error(e);
+    nativePost({ error: "Couldn't open this chat." });
+  } finally {
+    hideLoading();
+  }
+}
+
+// The bridge the native composer drives: forward typed text and staged photos into
+// the one crypto/WebSocket path (chat.js). Mirrors the hooks ChatView's WebBridge
+// calls; staged-attachment state + errors are posted back on the "lchat" handler.
+function installNativeBridge() {
+  window.lchatNative = {
+    // Returns whether the text was accepted (socket open + something to send), so
+    // the native field knows whether to clear itself.
+    sendText(text) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      const t = (text || "").trim();
+      if (!t && !pending.length) return false;
+      sendMessage(t);
+      return true;
+    },
+    // Stage a photo picked by the native + button (base64, standard alphabet). The
+    // web composer only handles images; anything else is rejected with an error.
+    stageAttachment(att) {
+      try {
+        if (!att || !att.type || !att.type.startsWith("image/")) {
+          nativePost({ error: "Only photos can be attached." });
+          return;
+        }
+        const bin = atob(att.b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        addAttachment(new File([bytes], att.name || "photo.jpg", { type: att.type }));
+      } catch {
+        nativePost({ error: "Couldn't attach that photo." });
+      }
+    },
+  };
+}
+
 // ---- data ---------------------------------------------------------------
 
 function ensurePubkey() {
@@ -343,8 +440,12 @@ function ensurePubkey() {
 async function loadRoster() {
   const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
   roster = r.roster || [];
-  const me = roster.find((e) => e.public_key === session.userPub);
-  myUserId = me ? me.user_id : "";
+  // In embed mode the shell tells us our user id up front (it can't be matched by
+  // public key — the webview never holds one). Otherwise find ourselves by pubkey.
+  if (!myUserId) {
+    const me = roster.find((e) => e.public_key === session.userPub);
+    myUserId = me ? me.user_id : "";
+  }
 }
 
 function rosterLabel(userId) {
@@ -803,6 +904,8 @@ function renderApp() {
   });
 
   renderThreadList();
+  // Embed mode opens its one thread explicitly (bootEmbed); don't auto-pick here.
+  if (embed) return Promise.resolve();
   // Choose the thread to land in, in priority order: a tapped-notification
   // deep-link (#thread=), the one we were last in (so a refresh reloads where you
   // were), else — desktop only — the first visible chat. Returns the open promise
@@ -2167,7 +2270,10 @@ async function addAttachment(file) {
     pending = pending.filter((p) => p !== entry);
     renderPreview();
     updateSendVisibility();
-    alert(isImage ? "Couldn't add that photo. Try a smaller one." : `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`);
+    const msg = isImage ? "Couldn't add that photo. Try a smaller one." : `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`;
+    // alert() is invisible inside the native shell's webview — post it instead.
+    if (embed) nativePost({ error: msg });
+    else alert(msg);
   }
 }
 
@@ -2181,6 +2287,8 @@ async function uploadBytes(bytes) {
 }
 
 function renderPreview() {
+  // Tell the native shell an attachment is (un)staged, so its send button enables.
+  if (embed) nativePost({ staged: pending.length > 0 });
   const preview = document.getElementById("composer-preview");
   preview.textContent = "";
   if (!pending.length) {
@@ -2236,6 +2344,7 @@ function removeAttachment(uid) {
 
 function clearPending() {
   pending = [];
+  if (embed) nativePost({ staged: false });
   const preview = document.getElementById("composer-preview");
   if (preview) {
     preview.textContent = "";
@@ -2600,7 +2709,10 @@ function connectWS() {
       await loadThreads();
     }
     if (!threadKeys[tid]) {
-      // A thread we don't know yet (someone just added us / started a DM).
+      // A thread we don't know yet (someone just added us / started a DM). In embed
+      // mode the native sidebar owns the other threads and we have no private key to
+      // unwrap them, so ignore anything but the active thread.
+      if (embed) return;
       await loadThreads();
       renderThreadList();
       return;

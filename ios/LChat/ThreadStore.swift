@@ -1,0 +1,167 @@
+import Foundation
+import SwiftUI
+
+// The per-instance sidebar model. Fetches the thread list, unwraps each thread's
+// key *natively* (ECIES, via the user private key in the Keychain), and decrypts
+// just enough — group names + last-message previews — to render the sidebar. The
+// message feed itself is rendered by the webview, handed only the active thread's
+// already-unwrapped key (ThreadStore never gives the webview the private key).
+@MainActor
+final class ThreadStore: ObservableObject {
+    @Published var threads: [Thread] = []
+    @Published var instanceName: String = ""
+    @Published var loading = false
+    @Published var loadError: String?
+
+    @Published var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
+
+    let instance: SavedInstance
+    private(set) var myUserId: String
+    private var instanceKeyB64: String?      // for member avatars (optional)
+    private var rosterLabels: [String: String] = [:]
+
+    private var api: LChatAPI? {
+        guard let base = instance.baseURL else { return nil }
+        return LChatAPI(baseURL: base, token: instance.deviceToken)
+    }
+
+    init(instance: SavedInstance) {
+        self.instance = instance
+        self.myUserId = instance.myUserId
+    }
+
+    /// The unwrapped instance key (base64url), handed to the webview so it can show
+    /// member profile photos. nil until loaded / if we haven't been granted it.
+    func instanceKey() -> String? { instanceKeyB64 }
+
+    func refresh() async {
+        guard let api else { loadError = "This instance's address is invalid."; return }
+        loading = true
+        defer { loading = false }
+
+        await api.ensurePubkey(instance.userPub)
+
+        let people = await api.roster()
+        roster = people
+        rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) }, uniquingKeysWith: { a, _ in a })
+        if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
+            myUserId = me.user_id
+        }
+
+        if let wrapped = await api.instanceKeyWrapped(),
+           let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv) {
+            instanceKeyB64 = raw.base64urlEncodedString()
+        }
+
+        instanceName = await api.groupName()
+
+        var rows: [Thread] = []
+        for t in await api.threads() {
+            // No usable key → can't decrypt anything about this thread; skip it.
+            guard let wrapped = t.wrapped, !wrapped.isEmpty,
+                  let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv)
+            else { continue }
+            let key = try? GroupKey(rawKey: raw)
+            var preview = ""
+            if let lb = t.last_blob, !lb.isEmpty, let key,
+               let p = try? key.decryptJSON(MessagePayload.self, blob: lb) {
+                preview = previewText(kind: t.kind, payload: p)
+            }
+            let lastAt = t.last_at ?? 0
+            rows.append(Thread(
+                id: t.id,
+                kind: t.kind,
+                title: threadTitle(t, key: key),
+                preview: preview,
+                lastAt: lastAt,
+                unread: lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
+                members: t.members ?? [],
+                threadKeyB64: raw.base64urlEncodedString()
+            ))
+        }
+        rows.sort { $0.lastAt > $1.lastAt }
+        threads = rows
+    }
+
+    // Start a chat with the given other members (empty = a "Notes" self thread, one =
+    // DM, more = group). Generates a fresh thread key, wraps it to every member
+    // (including us) via ECIES, encrypts the group name, and creates the thread; the
+    // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
+    func createChat(memberIDs others: [String], groupName: String?) async -> String? {
+        guard let api, !myUserId.isEmpty else {
+            loadError = "Couldn't determine your identity yet — try again in a moment."
+            return nil
+        }
+        var ids = Set(others)
+        ids.insert(myUserId)
+
+        // Public keys for everyone in the thread (ourselves from the instance keypair).
+        var pubs = [myUserId: instance.userPub]
+        for e in roster where ids.contains(e.user_id) { pubs[e.user_id] = e.public_key }
+        guard ids.allSatisfy({ pubs[$0] != nil }) else {
+            loadError = "Couldn't find a key for everyone selected."
+            return nil
+        }
+
+        let raw = ECIES.randomAESKey()
+        let kind = others.isEmpty ? "self" : (others.count == 1 ? "dm" : "group")
+        var nameBlob = ""
+        if kind == "group", let n = groupName?.trimmingCharacters(in: .whitespaces), !n.isEmpty,
+           let key = try? GroupKey(rawKey: raw) {
+            nameBlob = (try? key.encryptJSON(["name": n])) ?? ""
+        }
+
+        var members: [[String: String]] = []
+        for id in ids {
+            guard let pub = pubs[id], let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: pub) else {
+                loadError = "Couldn't wrap the chat key."
+                return nil
+            }
+            members.append(["user_id": id, "wrapped": wrapped])
+        }
+
+        guard let tid = await api.createThread(kind: kind, nameBlob: nameBlob, members: members) else {
+            loadError = "Couldn't start the chat. Try again."
+            return nil
+        }
+        await refresh()
+        return tid
+    }
+
+    /// Clear a thread's unread state once it's opened.
+    func markRead(_ thread: Thread) {
+        ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
+        if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
+    }
+
+    private func threadTitle(_ t: ServerThread, key: GroupKey?) -> String {
+        switch t.kind {
+        case "self":
+            return "Notes"
+        case "dm":
+            let other = (t.members ?? []).first { $0 != myUserId } ?? ""
+            return rosterLabels[other] ?? "Someone"
+        default:
+            if let nb = t.name_blob, !nb.isEmpty, let key,
+               let p = try? key.decryptJSON(GroupNamePayload.self, blob: nb),
+               let n = p.name, !n.isEmpty {
+                return n
+            }
+            return "Group"
+        }
+    }
+}
+
+// Per-thread read state (last-seen message time). Just timestamps — no secrets —
+// so UserDefaults is fine (the keys + private material stay in the Keychain).
+enum ReadState {
+    private static func key(_ instance: String, _ thread: String) -> String {
+        "lchat.seen|\(instance)|\(thread)"
+    }
+    static func lastSeen(instance: String, thread: String) -> Int64 {
+        Int64(UserDefaults.standard.integer(forKey: key(instance, thread)))
+    }
+    static func setLastSeen(instance: String, thread: String, at: Int64) {
+        UserDefaults.standard.set(Int(at), forKey: key(instance, thread))
+    }
+}
