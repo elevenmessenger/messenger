@@ -25,7 +25,7 @@ console, its `#fragment` passed once as the matching `*_INVITE` env var.
 | `LCHAT_INVITE` | **One-time.** The `#fragment` of a `/join/…` link minted in the admin console (tick "This is an agent"). Spent after provisioning. |
 
 Optional: `LCHAT_AGENT_NAME` (default `Claude`), `LCHAT_MODEL` (default
-`claude-opus-4-8`; try `claude-sonnet-5` for lower cost), `LCHAT_SYSTEM` (system
+`claude-sonnet-5`; try `claude-opus-4-8` when a bot needs deeper reasoning), `LCHAT_SYSTEM` (system
 prompt), `LCHAT_SESSION` (session-file path).
 
 ## Run

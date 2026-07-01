@@ -2884,6 +2884,10 @@ function connectWS() {
       // mode the native sidebar owns the other threads and we have no private key to
       // unwrap them, so ignore anything but the active thread.
       if (embed) return;
+      // The sender may be someone we haven't seen either (a new joiner's first DM,
+      // a bot like Eleven welcoming us) — without a roster refresh they render as
+      // "Someone" until the next full reload.
+      await loadRoster();
       await loadThreads();
       renderThreadList();
       return;
