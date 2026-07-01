@@ -115,6 +115,7 @@ func (s *Server) handler() http.Handler {
 	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
+	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
@@ -1031,6 +1032,28 @@ func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {
 // createKeyInvite stores a client-wrapped group key (the admin's browser did the
 // wrapping; the server never sees the secret or plaintext key). Creates a user
 // when no user_id is given (re-issue passes an existing user_id).
+// getBotConfig returns the caller's own agent config. The sidecar fetches this
+// with its device token to pick up console-managed model/prompt/docs; it's scoped
+// to the caller's user, so a bot only ever reads its own config.
+func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, BotConfig{})
+		return
+	}
+	c, _, err := s.db.botConfig(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
 func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -1042,6 +1065,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		Wrapped string `json:"wrapped"`
 		Expires int64  `json:"expires"`
 		Agent   bool   `json:"agent"` // mark the invited user as a bot (badge only)
+		// Agent config (only when Agent) — the sidecar applies these.
+		Model        string `json:"model"`
+		SystemPrompt string `json:"system_prompt"`
+		Docs         string `json:"docs"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1068,6 +1095,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Agent {
 		if err := s.db.setUserAgent(userID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
