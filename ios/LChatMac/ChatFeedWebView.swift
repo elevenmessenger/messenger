@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import AppKit
+import UniformTypeIdentifiers
 
 // Hosts one chat instance's web client (chat.js) in a WKWebView — the "feed as a
 // webview" half. All rendering, the composer, the WebSocket and (crucially) every
@@ -15,11 +16,13 @@ import AppKit
 // re-claimed) when switching between servers.
 //
 // Window dragging: a WKWebView swallows mouse events, so the OS can't drag the
-// window from the web header (unlike a native app). Instead we inject a script that
-// detects a drag starting on the header — but not on a button/link/input, which the
-// page knows — and forwards the movement to `moveWindow`, which repositions the
-// NSWindow. That's the WhatsApp-style "grab the header to move" without a native
-// header.
+// window from the web header. Instead we inject a script that detects a drag on the
+// header (not on a button) and forwards the movement to `moveWindow`.
+//
+// File drag-and-drop: macOS WKWebView doesn't reliably deliver Finder file-drops to
+// the page's DOM, so DropWebView intercepts them natively and feeds the bytes into
+// chat.js's own file input (`window.__lchatAddFiles`) — the same path a picked file
+// takes, so processing/encryption/upload all stay in the web layer.
 struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
 
@@ -30,9 +33,13 @@ struct ChatFeedWebView: NSViewRepresentable {
         cfg.websiteDataStore = .default()   // persist localStorage/session per origin
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.addUserScript(
-            WKUserScript(source: Self.dragScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
-        let web = WKWebView(frame: .zero, configuration: cfg)
+        let web = DropWebView(frame: .zero, configuration: cfg)
+        web.registerForDraggedTypes([.fileURL])
+        web.onDropFiles = { [weak coordinator = context.coordinator] urls in
+            coordinator?.handleDroppedFiles(urls)
+        }
         context.coordinator.webView = web
         web.uiDelegate = context.coordinator
         web.navigationDelegate = context.coordinator
@@ -48,13 +55,15 @@ struct ChatFeedWebView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {}
 
-    // Runs on every page load. Starts a window-drag when the user presses in the
-    // header (`.thread-head`/`.side-head`) on a non-interactive element, and streams
-    // the pointer delta to native until mouse-up.
-    private static let dragScript = """
+    // Runs on every page load. (1) Window drag: start a native window-drag when the
+    // user presses in the header on a non-interactive element and stream the pointer
+    // delta to native. (2) __lchatAddFiles: rebuild dropped files and hand them to
+    // chat.js's file input so they go through the normal attachment path.
+    private static let injectedScript = """
     (function () {
-      if (window.__lchatDragInstalled) return;
-      window.__lchatDragInstalled = true;
+      if (window.__lchatInstalled) return;
+      window.__lchatInstalled = true;
+
       var INTERACTIVE = 'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], svg';
       function inHeader(el) { return el && el.closest && el.closest('.thread-head, .side-head'); }
       function interactive(el) { return el && el.closest && el.closest(INTERACTIVE); }
@@ -70,6 +79,19 @@ struct ChatFeedWebView: NSViewRepresentable {
         document.addEventListener('mousemove', move, true);
         document.addEventListener('mouseup', up, true);
       }, true);
+
+      window.__lchatAddFiles = function (items) {
+        var input = document.getElementById('file-input');
+        if (!input || !items || !items.length) return;
+        var dt = new DataTransfer();
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i], bin = atob(it.b64), bytes = new Uint8Array(bin.length);
+          for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+          dt.items.add(new File([bytes], it.name, { type: it.type }));
+        }
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
     })();
     """
 
@@ -80,8 +102,23 @@ struct ChatFeedWebView: NSViewRepresentable {
 
         init(chat: SavedChat) { self.chat = chat }
 
+        // Read dropped files (non-sandboxed, so plain reads work) and hand them to
+        // chat.js's file input. Base64 crosses the JS bridge safely.
+        func handleDroppedFiles(_ urls: [URL]) {
+            guard let web = webView else { return }
+            var items: [[String: String]] = []
+            for url in urls {
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                items.append(["b64": data.base64EncodedString(), "name": url.lastPathComponent, "type": type])
+            }
+            guard !items.isEmpty,
+                  let json = try? JSONSerialization.data(withJSONObject: items),
+                  let arg = String(data: json, encoding: .utf8) else { return }
+            web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
+        }
+
         // Move the window by the pointer delta the injected header-drag reports.
-        // Web y grows downward; AppKit's grows upward, so dy is subtracted.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "lchatDrag",
                   let body = message.body as? [String: Any],
@@ -91,7 +128,7 @@ struct ChatFeedWebView: NSViewRepresentable {
             guard dx != 0 || dy != 0 else { return }
             var origin = window.frame.origin
             origin.x += dx
-            origin.y -= dy
+            origin.y -= dy   // web y grows downward; AppKit's grows upward
             window.setFrameOrigin(origin)
         }
 
@@ -109,9 +146,8 @@ struct ChatFeedWebView: NSViewRepresentable {
             }
         }
 
-        // Unlike iOS, macOS WKWebView does NOT present a file picker for
-        // <input type="file"> on its own — the app must implement this hook, or the
-        // web composer's "+" attach button silently does nothing.
+        // macOS WKWebView needs this hook or the composer's "+" file picker does
+        // nothing (unlike iOS).
         func webView(_ webView: WKWebView,
                      runOpenPanelWith parameters: WKOpenPanelParameters,
                      initiatedByFrame frame: WKFrameInfo,
@@ -124,5 +160,27 @@ struct ChatFeedWebView: NSViewRepresentable {
                 completionHandler(response == .OK ? panel.urls : nil)
             }
         }
+    }
+}
+
+// A WKWebView that accepts Finder file-drops itself (macOS WKWebView otherwise
+// won't surface them to the page). Non-file drags aren't registered, so the
+// webview's own behaviour is unaffected for those.
+final class DropWebView: WKWebView {
+    var onDropFiles: (([URL]) -> Void)?
+    private let fileOpts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: fileOpts) as? [URL],
+              !urls.isEmpty else { return false }
+        onDropFiles?(urls)
+        return true
+    }
+
+    private func fileDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: fileOpts) ? .copy : NSDragOperation()
     }
 }
