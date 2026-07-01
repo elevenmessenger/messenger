@@ -35,10 +35,29 @@ async function init() {
   document.getElementById("copyMaster").onclick = () =>
     copy(`${location.origin}/admin#token=${adminToken}`, "Admin link copied");
   wireGroupName();
+  wireUserInvites();
   wireTestPush();
   wireCreate();
   wireCreateAgent();
   renderUsers((await res.json()).users || []);
+}
+
+// ---- who can invite -----------------------------------------------------
+
+async function wireUserInvites() {
+  const box = document.getElementById("userInvites");
+  try {
+    const { user_invites } = await (await api("GET", "/api/admin/settings")).json();
+    box.checked = !!user_invites;
+  } catch {}
+  box.onchange = async () => {
+    const res = await api("POST", "/api/admin/settings", { user_invites: box.checked });
+    if (!res.ok) {
+      box.checked = !box.checked; // revert on failure
+      return toast("Couldn't save that");
+    }
+    toast(box.checked ? "Members can now invite people" : "Only you can invite now");
+  };
 }
 
 // ---- group name ---------------------------------------------------------
@@ -138,8 +157,14 @@ async function loadUsers() {
 function renderUsers(users) {
   const box = document.getElementById("people");
   box.innerHTML = "";
+  // Bootstrap mode: the admin's bare invite exists only to create the FIRST member.
+  // Once anyone has joined, adding more happens in-app (members invite each other,
+  // which connects the newcomer via a DM) — so hide the bare invite and point there.
+  const anyJoined = users.some((u) => u.devices > 0);
+  document.getElementById("bootstrapInvite").classList.toggle("hidden", anyJoined);
+  document.getElementById("inviteGuidance").classList.toggle("hidden", !anyJoined);
   if (!users.length) {
-    box.innerHTML = `<p class="sub">No one yet. Invite someone above.</p>`;
+    box.innerHTML = `<p class="sub">No one yet. Invite the first person above.</p>`;
     return;
   }
   for (const u of users) {
@@ -167,17 +192,41 @@ function renderUsers(users) {
     meta.appendChild(status);
     row.appendChild(meta);
 
-    // Both actions mint a fresh single-use link for this same person; the wording
-    // reflects intent (add a device vs. re-send an invite that hasn't landed yet).
-    // Any earlier link still works — the server can't revoke what it can't unlock.
-    const reissue = document.createElement("button");
-    reissue.className = "secondary";
-    reissue.textContent = joined ? "New device link" : "Resend link";
-    reissue.onclick = async () => {
-      const minted = await mintInvite(u.label, u.id);
-      if (minted) showInviteModal(minted.link, u.label || (joined ? "New device" : "Invite"));
+    if (joined) {
+      // The admin CAN'T mint a working add-device link for someone already joined —
+      // only their existing device holds the private key needed to read their threads.
+      // A fresh admin link would make the new device generate a different keypair and
+      // orphan every thread wrapped to the old one. So point them at the in-app flow.
+      const note = document.createElement("div");
+      note.className = "device-note";
+      note.textContent = "To add a device, use “Add a device” in the app on a device they're already on.";
+      row.appendChild(note);
+    } else if (!u.pending_dm) {
+      // A bare (admin) pending invitee: a fresh single-use link is safe — they
+      // generate their keypair on join. (Invitees waiting on a member's in-app DM
+      // invite have pending_dm=true; that link is re-sent from inside the chat by the
+      // inviter, since a bare admin link would drop them into a keyless, dead DM.)
+      const reissue = document.createElement("button");
+      reissue.className = "secondary";
+      reissue.textContent = "Resend link";
+      reissue.onclick = async () => {
+        const minted = await mintInvite(u.label, u.id);
+        if (minted) showInviteModal(minted.link, u.label || "Invite");
+      };
+      row.appendChild(reissue);
+    }
+
+    // Remove a person from the instance (roster management).
+    const remove = document.createElement("button");
+    remove.className = "linkish danger";
+    remove.textContent = "Remove";
+    remove.onclick = async () => {
+      if (!confirm(`Remove ${u.label || "this person"} from the chat? This can't be undone.`)) return;
+      const res = await api("POST", `/api/admin/users/${encodeURIComponent(u.id)}/remove`);
+      toast(res.ok ? "Removed" : "Couldn't remove");
+      if (res.ok) loadUsers();
     };
-    row.appendChild(reissue);
+    row.appendChild(remove);
 
     box.appendChild(row);
   }

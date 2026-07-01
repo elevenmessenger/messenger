@@ -201,7 +201,7 @@ func TestSelectRecipientsExcludesAllSenderDevices(t *testing.T) {
 		if err := db.createKeyInvite(id, user, "w", 0); err != nil {
 			t.Fatalf("createKeyInvite %s: %v", id, err)
 		}
-		tok, ok, err := db.claimKeyInvite(id, "dev")
+		tok, ok, err := db.claimKeyInvite(id, "dev", "")
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", id, ok, err)
 		}
@@ -328,7 +328,7 @@ func TestUserStatus(t *testing.T) {
 	}
 
 	// Claim it: now joined on one device, no longer pending.
-	if _, ok, err := db.claimKeyInvite("inv1", "phone"); err != nil || !ok {
+	if _, ok, err := db.claimKeyInvite("inv1", "phone", ""); err != nil || !ok {
 		t.Fatalf("claim inv1: ok=%v err=%v", ok, err)
 	}
 	users, _ = db.listUsers()
@@ -340,7 +340,7 @@ func TestUserStatus(t *testing.T) {
 	if err := db.createKeyInvite("inv2", uid, "wrapped", 0); err != nil {
 		t.Fatalf("createKeyInvite inv2: %v", err)
 	}
-	if _, ok, err := db.claimKeyInvite("inv2", "laptop"); err != nil || !ok {
+	if _, ok, err := db.claimKeyInvite("inv2", "laptop", ""); err != nil || !ok {
 		t.Fatalf("claim inv2: ok=%v err=%v", ok, err)
 	}
 	users, _ = db.listUsers()
