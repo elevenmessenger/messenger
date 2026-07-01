@@ -2,15 +2,34 @@
 // connect the WebSocket, decrypt incoming messages with the thread key, ask
 // Claude for a reply, encrypt it, and post it back. The lchat server only ever
 // sees ciphertext; plaintext exists only here and at the Claude API.
+import http from "node:http";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
 import { BASE, WS_BASE, AGENT_NAME, MODEL, requireBase, loadSession } from "./config.mjs";
+import { provision } from "./provision.mjs";
 
 requireBase();
-const session = loadSession();
+
+// Health endpoint first, so the container reports healthy even while it
+// provisions/connects (Miren routes to $PORT — see .miren/agent.app.toml).
+const PORT = Number(process.env.PORT) || 8080;
+http
+  .createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("ok\n");
+  })
+  .listen(PORT, () => console.log(`health on :${PORT}`));
+
+// On a fresh host (empty disk) with an invite in env, self-provision on boot.
+let session = loadSession();
+if (!session && process.env.LCHAT_INVITE) {
+  console.log("No session; provisioning from LCHAT_INVITE…");
+  session = await provision(process.env.LCHAT_INVITE);
+  console.log(`Provisioned "${session.name}".`);
+}
 if (!session) {
-  console.error("No session — run `npm run provision` first.");
+  console.error("No session — set LCHAT_INVITE (or run `npm run provision`).");
   process.exit(1);
 }
 

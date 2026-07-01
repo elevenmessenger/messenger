@@ -1,0 +1,17 @@
+# The bot sidecar (a separate Miren app from the lchat server). Node runtime;
+# imports web/static/crypto.js verbatim, so both live under /app with their
+# relative layout preserved (agent.mjs -> ../web/static/crypto.js).
+FROM node:22-alpine
+WORKDIR /app
+
+# Install deps first for layer caching.
+COPY agent/package.json agent/package-lock.json ./agent/
+RUN cd agent && npm ci --omit=dev
+
+# App source + the shared crypto module (kept at ../web/static/crypto.js).
+COPY agent/ ./agent/
+COPY web/static/crypto.js ./web/static/crypto.js
+
+WORKDIR /app/agent
+EXPOSE 8080
+CMD ["node", "agent.mjs"]
