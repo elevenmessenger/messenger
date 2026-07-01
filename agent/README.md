@@ -40,6 +40,21 @@ LCHAT_BASE=https://test.luan.chat npm start
 Then, in the app, add the agent to a group or start a DM with it. It replies to
 every message in a DM, and only when @mentioned by name in a group.
 
+## Deploy announcer (`announce.mjs`)
+
+A second, write-only use of the same identity machinery: a "Deploys" bot whose
+session lives on the **operator machine** (not a sidecar), used to post deploy
+notes into any group that added it. It never reads or decrypts messages and
+makes no Claude API calls — it unwraps thread keys only to encrypt what it posts.
+
+```sh
+./provision-announcer.sh <app> <host>     # once per instance (session → ~/.lchat/announcers)
+./announce-deploy.sh "What just shipped"  # after a deploy: posts to all instances with an announcer
+```
+
+Members opt in by adding the bot from ➕ → Helpers (or DM it for personal
+notes). No sidecar required, so this works on instances that don't run one.
+
 ## Notes & limits
 
 - **The Claude API sees plaintext.** The lchat server does not — but the reply is
