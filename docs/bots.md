@@ -58,8 +58,9 @@ A headless Node sidecar that behaves like a member's browser:
   to everything; group → only on @mention.** Reconnects with backoff; picks up
   new threads on first unknown `thread_id`.
 - Server side (on branch `agent-sidecar`): additive `users.is_agent` column,
-  `createKeyInvite` accepts `agent:true`, roster returns `is_agent`, an admin
-  "This is an agent (bot)" checkbox, and a `BOT` tag in the new-chat picker.
+  `createKeyInvite` accepts `agent:true`, roster returns `is_agent`, a dedicated
+  admin **"Add an agent"** section (distinct from inviting a person), and a `BOT`
+  tag in the new-chat picker.
 
 Limits today: reactive only (no scheduler, can't self-initiate — so it **cannot
 remind you**, and may falsely promise to); short-term memory only (re-reads the

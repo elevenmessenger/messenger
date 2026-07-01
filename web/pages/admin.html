@@ -55,7 +55,15 @@
       <form id="createForm" class="inline-form" autocomplete="off">
         <input id="label" placeholder="Their name (e.g. Sophie)" maxlength="60" />
         <button type="submit">Create invite</button>
-        <label class="check"><input type="checkbox" id="isAgent" /> This is an agent (bot)</label>
+      </form>
+    </section>
+
+    <section>
+      <h2>Add an agent</h2>
+      <p class="sub" style="margin:0 0 8px">Adds an AI bot as a member. This mints a one-time link the agent sidecar uses to set up the bot's identity; it then appears in chats as a member with a BOT badge. The sidecar for this instance must be running.</p>
+      <form id="agentForm" class="inline-form" autocomplete="off">
+        <input id="agentLabel" placeholder="Bot name (e.g. Claude)" maxlength="60" />
+        <button type="submit">Add agent</button>
       </form>
     </section>
 

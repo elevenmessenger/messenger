@@ -37,6 +37,7 @@ async function init() {
   wireGroupName();
   wireTestPush();
   wireCreate();
+  wireCreateAgent();
   renderUsers((await res.json()).users || []);
 }
 
@@ -74,12 +75,25 @@ function wireCreate() {
   document.getElementById("createForm").onsubmit = async (e) => {
     e.preventDefault();
     const label = document.getElementById("label").value.trim();
-    const agent = document.getElementById("isAgent").checked;
-    const minted = await mintInvite(label, null, agent);
+    const minted = await mintInvite(label, null);
     if (!minted) return;
     document.getElementById("label").value = "";
-    document.getElementById("isAgent").checked = false;
     showInviteModal(minted.link, label || "New invite");
+    loadUsers();
+  };
+}
+
+// Adding an agent is a deliberate, separate action from inviting a person: it
+// mints an invite flagged as an agent, so the joiner is badged as a bot. The
+// sidecar consumes this link to provision the bot's identity.
+function wireCreateAgent() {
+  document.getElementById("agentForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const name = document.getElementById("agentLabel").value.trim();
+    const minted = await mintInvite(name, null, true);
+    if (!minted) return;
+    document.getElementById("agentLabel").value = "";
+    showInviteModal(minted.link, name || "New agent");
     loadUsers();
   };
 }
