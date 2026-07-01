@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-// Keychain-backed JSON storage. The saved chats live here (not UserDefaults)
-// because their invite URLs carry the group key — the "key is load-bearing" rule
+// Keychain-backed JSON storage. The saved instances live here (not UserDefaults)
+// because each carries its user *private* key — the "key is load-bearing" rule
 // from CLAUDE.md.
 //
 // Every query sets kSecUseDataProtectionKeychain so Mac Catalyst uses the same
@@ -30,8 +30,12 @@ enum Keychain {
         return value
     }
 
-    static func save<T: Encodable>(_ value: T, account: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
+    /// Returns whether the item actually landed in the keychain — ad-hoc dev
+    /// builds can lack the entitlement the data-protection keychain requires,
+    /// in which case SecItemAdd fails and callers need a fallback.
+    @discardableResult
+    static func save<T: Encodable>(_ value: T, account: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(value) else { return false }
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -42,7 +46,7 @@ enum Keychain {
         var add = base
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     static func clear(account: String) {
@@ -55,16 +59,36 @@ enum Keychain {
     }
 }
 
-// The persisted list of chats.
-enum ChatsStore {
-    private static let account = "chats"
-    static func load() -> [SavedChat] { Keychain.load([SavedChat].self, account: account) ?? [] }
-    static func save(_ chats: [SavedChat]) { Keychain.save(chats, account: account) }
-}
+// The persisted list of instances (each with its keypair). Keychain-backed because
+// it holds the user private keys — but ad-hoc/dev builds can't always mint the
+// data-protection entitlement, so a failed keychain save falls back to a JSON file
+// in Application Support (the Mac scaffold hit the same wall and made the same
+// trade-off). A ship build with real signing takes the keychain path only.
+enum InstancesStore {
+    private static let account = "instances"
 
-// Legacy single-session slot, kept only to migrate old installs into the list.
-enum SessionStore {
-    private static let account = "session"
-    static func load() -> Session? { Keychain.load(Session.self, account: account) }
-    static func clear() { Keychain.clear(account: account) }
+    static func load() -> [SavedInstance] {
+        Keychain.load([SavedInstance].self, account: account) ?? fileLoad() ?? []
+    }
+
+    static func save(_ instances: [SavedInstance]) {
+        if Keychain.save(instances, account: account) {
+            try? FileManager.default.removeItem(at: fileURL) // don't leave a stale copy behind
+        } else if let data = try? JSONEncoder().encode(instances) {
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    private static var fileURL: URL {
+        (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+            .appendingPathComponent("lchat/instances.json")
+    }
+
+    private static func fileLoad() -> [SavedInstance]? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode([SavedInstance].self, from: data)
+    }
 }

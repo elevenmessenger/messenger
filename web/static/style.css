@@ -582,8 +582,23 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
-/* composer attachment preview */
-.composer-preview { padding: 10px 16px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+/* composer attachment preview — floats over the feed instead of taking its own
+   band. .composer-float is a zero-height in-flow anchor at the top of the
+   composer stack; the chip row is absolutely anchored to its bottom, so it
+   paints upward over the messages and rises with any banners (reply/edit)
+   that grow the stack. Wrapped rows grow upward too (bottom-anchored). */
+.composer-float { position: relative; height: 0; z-index: 5; }
+.composer-preview {
+  position: absolute;
+  bottom: 8px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none; /* the empty row lets feed clicks/scroll through */
+}
+.composer-preview > * { pointer-events: auto; }
 .composer-preview.hidden { display: none; }
 .preview-spinner {
   width: 16px; height: 16px; border-radius: 50%;
@@ -595,7 +610,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: var(--bubble-them);
+  /* Panel bg + border + shadow so the chip reads as a floating card over
+     whatever messages happen to be underneath it. */
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px var(--shadow);
   border-radius: 12px;
   padding: 6px 34px 6px 8px;
   max-width: 100%;
@@ -1321,3 +1340,21 @@ html.native .thread-head {
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* Native shell (iOS/macOS) embeds ONE thread's feed — the app draws its own
+   sidebar, title bar, and composer. Hide the web sidebar / thread header / composer
+   and let the feed fill the view (overriding the mobile one-pane-at-a-time rules).
+   Gated on body.native-embed, which only chat.js sets when window.__lchatEmbed is
+   injected; browsers are unaffected. */
+.native-embed .sidebar { display: none !important; }
+.native-embed .thread-pane { display: flex !important; }
+.native-embed .thread-head,
+.native-embed .composer,
+.native-embed .composer-reply,
+.native-embed .composer-edit {
+  display: none;
+}
+/* Keep the attachment preview visible: it's how a staged photo shows up just above
+   the native composer (drag-drop or the native + button stage into it). The composer
+   below is hidden, so add the bottom padding it would have provided. */
+.native-embed .composer-preview { padding-bottom: 10px; }
