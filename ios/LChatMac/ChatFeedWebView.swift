@@ -31,6 +31,9 @@ struct ChatFeedWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()   // persist localStorage/session per origin
+        // Advertise the native wrapper in the UA so the web app can adopt native
+        // conventions (it tags <html> with `.native` — e.g. drops hand cursors).
+        cfg.applicationNameForUserAgent = "lchatMac"
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
@@ -43,6 +46,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         context.coordinator.webView = web
         web.uiDelegate = context.coordinator
         web.navigationDelegate = context.coordinator
+        web.allowsBackForwardNavigationGestures = false   // no two-finger swipe nav
         web.setValue(false, forKey: "drawsBackground")   // let the page's own bg show
         #if DEBUG
         if #available(macOS 13.3, *) { web.isInspectable = true }
@@ -63,6 +67,12 @@ struct ChatFeedWebView: NSViewRepresentable {
     (function () {
       if (window.__lchatInstalled) return;
       window.__lchatInstalled = true;
+
+      // Kill the macOS webview rubber-band: a two-finger swipe past the edge would
+      // otherwise bounce/scroll the whole viewport (there's no native API for it).
+      var _oss = document.createElement('style');
+      _oss.textContent = 'html,body{overscroll-behavior:none!important;}';
+      (document.head || document.documentElement).appendChild(_oss);
 
       var INTERACTIVE = 'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], svg';
       function inHeader(el) { return el && el.closest && el.closest('.thread-head, .side-head'); }
