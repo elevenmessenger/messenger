@@ -582,8 +582,23 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
-/* composer attachment preview */
-.composer-preview { padding: 10px 16px 0; display: flex; flex-wrap: wrap; gap: 8px; }
+/* composer attachment preview — floats over the feed instead of taking its own
+   band. .composer-float is a zero-height in-flow anchor at the top of the
+   composer stack; the chip row is absolutely anchored to its bottom, so it
+   paints upward over the messages and rises with any banners (reply/edit)
+   that grow the stack. Wrapped rows grow upward too (bottom-anchored). */
+.composer-float { position: relative; height: 0; z-index: 5; }
+.composer-preview {
+  position: absolute;
+  bottom: 8px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none; /* the empty row lets feed clicks/scroll through */
+}
+.composer-preview > * { pointer-events: auto; }
 .composer-preview.hidden { display: none; }
 .preview-spinner {
   width: 16px; height: 16px; border-radius: 50%;
@@ -595,7 +610,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: var(--bubble-them);
+  /* Panel bg + border + shadow so the chip reads as a floating card over
+     whatever messages happen to be underneath it. */
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px var(--shadow);
   border-radius: 12px;
   padding: 6px 34px 6px 8px;
   max-width: 100%;
