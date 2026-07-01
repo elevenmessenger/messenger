@@ -8,7 +8,6 @@ import SwiftUI
 // via RailTooltipKey, which RootView draws as an instant flyout to the right.
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
-    @State private var names: [String: String] = [:]
 
     var body: some View {
         let inits = railInitials()
@@ -19,7 +18,7 @@ struct Sidebar: View {
                         initial: inits[chat.id] ?? "?",
                         hue: hue(for: chat.id),
                         selected: app.selection == chat.id,
-                        tooltip: serverName(chat)
+                        tooltip: app.serverName(chat)
                     ) { app.selection = chat.id }
                     .contextMenu {
                         Button("Remove", role: .destructive) { app.remove(chat) }
@@ -51,34 +50,30 @@ struct Sidebar: View {
         .railTooltip("Add a chat")
     }
 
-    // The instance's name for the icon + tooltip: the fetched group name if we have
-    // it, else the host straight from the invite URL (works even for new-format
-    // links that carry no key in the URL, where `session` is nil).
-    private func serverName(_ chat: SavedChat) -> String {
-        names[chat.id] ?? chat.origin?.host ?? "Chat"
-    }
-
     // Rail initials: one letter per instance, bumped to two when another instance
-    // shares the same first letter — so "Family" and "Friends" read as "FA" / "FR"
-    // rather than two identical "F"s. Punctuation/spaces are ignored when picking
-    // letters ("Bob, Alice" → "BO").
+    // shares the same first letter — using the first letters of the first two WORDS,
+    // so "lchat.run.garden" → "LR" and "lchat testing" → "LT", while single-word
+    // "lchat" stays "L". Words split on any non-alphanumeric (spaces, dots, …).
     private func railInitials() -> [String: String] {
-        func letters(_ chat: SavedChat) -> [Character] {
-            serverName(chat).uppercased().unicodeScalars
-                .filter { CharacterSet.alphanumerics.contains($0) }
-                .map(Character.init)
+        func words(_ chat: SavedChat) -> [Substring] {
+            app.serverName(chat).split { !($0.isLetter || $0.isNumber) }
         }
-        var firstLetterCount: [Character: Int] = [:]
+        func head(_ w: Substring?) -> String? {
+            w?.first.map { String($0).uppercased() }
+        }
+        var firstCount: [String: Int] = [:]
         for chat in app.chats {
-            if let f = letters(chat).first { firstLetterCount[f, default: 0] += 1 }
+            if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 }
         }
         var out: [String: String] = [:]
         for chat in app.chats {
-            let ls = letters(chat)
-            guard let f = ls.first else { out[chat.id] = "?"; continue }
-            out[chat.id] = (firstLetterCount[f] ?? 0) > 1 && ls.count >= 2
-                ? String(ls[0]) + String(ls[1])
-                : String(f)
+            let ws = words(chat)
+            guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
+            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
+                out[chat.id] = first + second
+            } else {
+                out[chat.id] = first
+            }
         }
         return out
     }
@@ -99,7 +94,7 @@ struct Sidebar: View {
         for chat in app.chats {
             guard let base = chat.origin else { continue }
             let name = await LChatAPI(baseURL: base, token: chat.session?.token ?? "").groupName()
-            names[chat.id] = name
+            if !name.isEmpty { app.names[chat.id] = name }
         }
     }
 }

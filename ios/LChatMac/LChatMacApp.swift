@@ -30,11 +30,12 @@ struct LChatMacApp: App {
             }
             // ⌘1…⌘9 jump straight to a server, like browser/Slack tabs.
             CommandMenu("Servers") {
+                Button("Quick Switch…") { app.showPalette = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                Divider()
                 ForEach(Array(app.chats.prefix(9).enumerated()), id: \.element.id) { index, chat in
-                    Button(chat.origin?.host ?? "Server \(index + 1)") {
-                        app.selection = chat.id
-                    }
-                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                    Button(app.serverName(chat)) { app.selection = chat.id }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
             }
         }
@@ -47,6 +48,9 @@ final class MacAppState: ObservableObject {
     @Published var chats: [SavedChat]
     @Published var selection: SavedChat.ID?
     @Published var showAdd = false
+    @Published var showPalette = false
+    // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
+    @Published var names: [String: String] = [:]
 
     init() {
         chats = MacChatsStore.load()
@@ -54,6 +58,12 @@ final class MacAppState: ObservableObject {
     }
 
     var selected: SavedChat? { chats.first { $0.id == selection } }
+
+    // The instance's display name: fetched group name, else the host from the invite
+    // URL (works for new-format links where `session` is nil).
+    func serverName(_ chat: SavedChat) -> String {
+        names[chat.id] ?? chat.origin?.host ?? "Chat"
+    }
 
     // The screen name is entered in the web join flow (and editable later in the
     // profile), so adding a chat only needs its link.

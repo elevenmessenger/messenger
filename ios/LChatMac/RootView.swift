@@ -34,6 +34,8 @@ struct RootView: View {
             .allowsHitTesting(false)
         }
         .sheet(isPresented: $app.showAdd) { AddChatView() }
+        // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
+        .overlay { if app.showPalette { CommandPalette() } }
     }
 
     // Every opened instance stays alive in the ZStack; only the selected one is
@@ -112,5 +114,97 @@ struct LeftArrow: Shape {
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
         p.closeSubpath()
         return p
+    }
+}
+
+// ⌘K command palette (Tier 1): fuzzy-jump between servers, plus New Chat. Servers
+// are native state, so this needs no webview bridge — chats/threads live in the web
+// layer and are a later tier. Drawn as an overlay (like the rail tooltip) so it sits
+// above the WKWebView feed; type to filter, ↑/↓ to move, ↩ to open, esc to dismiss.
+struct CommandPalette: View {
+    @EnvironmentObject var app: MacAppState
+    @State private var query = ""
+    @State private var index = 0
+    @FocusState private var focused: Bool
+
+    // Case-insensitive substring match on the friendly name or the host.
+    private var matches: [SavedChat] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return app.chats }
+        return app.chats.filter {
+            app.serverName($0).lowercased().contains(q) || ($0.origin?.host ?? "").lowercased().contains(q)
+        }
+    }
+    private var rowCount: Int { matches.count + 1 } // servers + "New Chat…"
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.18).ignoresSafeArea()
+                .onTapGesture { close() }
+            VStack(spacing: 0) {
+                TextField("Jump to a server…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .padding(14)
+                    .focused($focused)
+                    .onSubmit(activate)
+                Divider()
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { i, chat in
+                            row(title: app.serverName(chat), sub: chat.origin?.host, highlighted: i == index) {
+                                app.selection = chat.id; close()
+                            }
+                        }
+                        row(title: "New Chat…", sub: nil, highlighted: index == matches.count) {
+                            close(); app.showAdd = true
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 288)
+            }
+            .frame(width: 460)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator.opacity(0.6)))
+            .shadow(color: .black.opacity(0.3), radius: 24, y: 10)
+            .padding(.top, 92)
+        }
+        .onAppear { index = 0; DispatchQueue.main.async { focused = true } }
+        .onChange(of: query) { _, _ in index = 0 }
+        .onKeyPress(.downArrow) { index = min(index + 1, rowCount - 1); return .handled }
+        .onKeyPress(.upArrow) { index = max(index - 1, 0); return .handled }
+        .onExitCommand { close() }
+    }
+
+    private func activate() {
+        if index < matches.count {
+            app.selection = matches[index].id
+            close()
+        } else {
+            close()
+            app.showAdd = true
+        }
+    }
+
+    private func close() { app.showPalette = false; query = "" }
+
+    @ViewBuilder
+    private func row(title: String, sub: String?, highlighted: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title)
+                Spacer(minLength: 8)
+                if let sub, sub != title {
+                    Text(sub).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.accentColor.opacity(0.22) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
