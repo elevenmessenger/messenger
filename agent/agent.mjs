@@ -149,6 +149,7 @@ async function sendTyping(threadId, key) {
 // ---- WebSocket with reconnect + a small outbound queue -------------------
 let ws;
 let backoff = 1000;
+let ping; // keepalive timer (the server closes idle sockets ~60s; it ignores "ping")
 const queue = [];
 
 function send(obj) {
@@ -163,12 +164,19 @@ function connect() {
   ws.on("open", async () => {
     backoff = 1000;
     log(`connected to ${BASE}`);
+    clearInterval(ping);
+    ping = setInterval(() => {
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+      } catch {}
+    }, 30000);
     await loadThreads();
     for (const d of queue.splice(0)) ws.send(d);
   });
   ws.on("message", (data) => onFrame(data).catch((e) => log(`frame: ${e.message}`)));
   ws.on("error", (e) => log(`WS error: ${e.message}`));
   ws.on("close", () => {
+    clearInterval(ping);
     log(`disconnected; reconnecting in ${backoff}ms`);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 30000);
