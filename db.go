@@ -202,6 +202,9 @@ CREATE TABLE IF NOT EXISTS hidden_threads (
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
+		// Bot flag: a user driven by an agent (see agent/), not a person. Only
+		// used to badge them in the UI — it grants no privilege.
+		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -670,6 +673,7 @@ type RosterEntry struct {
 	Label     string `json:"label"`
 	PublicKey string `json:"public_key"`
 	Avatar    string `json:"avatar,omitempty"`
+	IsAgent   bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -799,6 +803,13 @@ func (db *DB) removeUser(id string) error {
 	return tx.Commit()
 }
 
+// setUserAgent flags a user as an agent (bot) so the UI can badge it. Purely
+// cosmetic — it confers no extra permission.
+func (db *DB) setUserAgent(userID string) error {
+	_, err := db.sql.Exec("UPDATE users SET is_agent = 1 WHERE id = ?", userID)
+	return err
+}
+
 func (db *DB) setAvatar(userID, blobID string) error {
 	var b any
 	if blobID != "" {
@@ -813,7 +824,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, label, public_key, COALESCE(avatar_blob, '') FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
+		"SELECT id, label, public_key, COALESCE(avatar_blob, ''), COALESCE(is_agent, 0) FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
 	)
 	if err != nil {
 		return nil, err
@@ -829,7 +840,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // client omits keyless entries from the "start a new chat" picker.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, '')
+		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0)
 		FROM users u
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -849,9 +860,11 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	out := []RosterEntry{}
 	for rows.Next() {
 		var e RosterEntry
-		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar); err != nil {
+		var isAgent int
+		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar, &isAgent); err != nil {
 			return nil, err
 		}
+		e.IsAgent = isAgent != 0
 		out = append(out, e)
 	}
 	return out, rows.Err()
