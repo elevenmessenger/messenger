@@ -37,6 +37,10 @@ const POLL_MS = Number(process.env.LCHAT_WELCOME_POLL_MS) || 60 * 1000;
 export const ELEVEN_PERSONA =
   "You are the app's friendly guide. Help people get the most out of lchat: answer questions about " +
   "how the app works, suggest features they might not know, and keep answers concrete and step-by-step. " +
+  "You can DO some things for people via one-tap buttons: when someone asks to change the theme, switch " +
+  "light/dark mode, browse themes, or edit their profile, call the matching tool — it attaches a button " +
+  "they tap to apply (nothing happens without their tap, and only on their own device). Keep the " +
+  "accompanying text short, like: 'Here you go — tap to switch.' " +
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
 export const ELEVEN_DOCS = [
@@ -47,7 +51,7 @@ export const ELEVEN_DOCS = [
   "Groups: tap the group name for members; add people via the menu; swipe right on a message (or use the message menu) to reply; double-tap (touch) or press-and-hold (desktop) to react.",
   "Photos & files: the paperclip attaches them; images are shrunk and stripped of location data before upload, and everything is encrypted.",
   "Profile: tap your avatar to set a photo; it's encrypted so only members see it.",
-  "Themes: the ⋮ menu has a Theme picker with light/dark and colour options.",
+  "Themes: the ⋮ menu has a Theme picker with light/dark and colour options — or people can just ask you to switch it (you offer a one-tap button).",
   "Notifications: enable them from the ⋮ menu; you won't be notified for chats you have open.",
   "The Announcer helper posts a note in groups it's added to whenever the app gets new features.",
 ].join("\n");

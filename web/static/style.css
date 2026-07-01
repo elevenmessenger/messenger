@@ -646,6 +646,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .preview-remove svg { width: 13px; height: 13px; }
 
+/* Action chips: one-tap buttons a helper attaches under its bubble */
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.action-chip {
+  background: var(--panel); color: var(--link); border: 1px solid var(--border);
+  border-radius: 14px; padding: 7px 14px; font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.action-chip:hover:not(:disabled) { background: var(--bubble-them); }
+.action-chip:disabled { color: var(--muted); cursor: default; }
+
 /* Text selection works everywhere now: desktop reacts with a stationary hold
    (drag-select cancels it) and touch reacts with a double-tap, so long-press is
    free for native selection/copy on mobile. */
