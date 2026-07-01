@@ -2,6 +2,7 @@
 // connect the WebSocket, decrypt incoming messages with the thread key, ask
 // Claude for a reply, encrypt it, and post it back. The lchat server only ever
 // sees ciphertext; plaintext exists only here and at the Claude API.
+import fs from "node:fs";
 import http from "node:http";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
@@ -9,27 +10,50 @@ import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/cryp
 import { BASE, WS_BASE, AGENT_NAME, MODEL, requireBase, loadSession } from "./config.mjs";
 import { provision } from "./provision.mjs";
 
+// Synchronous logging: async stdout to a pipe is buffered and lost if the
+// container is killed (e.g. a failed health check), so write key lines with
+// fs.writeSync so they always reach the logs.
+const log = (m) => {
+  try {
+    fs.writeSync(1, `${m}\n`);
+  } catch {}
+};
+process.on("uncaughtException", (e) => {
+  log(`uncaughtException: ${e?.stack || e}`);
+  process.exit(1);
+});
+process.on("unhandledRejection", (e) => {
+  log(`unhandledRejection: ${e?.stack || e}`);
+  process.exit(1);
+});
+log(`boot: ${AGENT_NAME} starting, base=${BASE}`);
+
 requireBase();
 
-// Health endpoint first, so the container reports healthy even while it
-// provisions/connects (Miren routes to $PORT — see .miren/agent.app.toml).
+// Health endpoint first (bind 0.0.0.0 explicitly for the platform health
+// check), so the container is healthy while it provisions/connects.
 const PORT = Number(process.env.PORT) || 8080;
 http
   .createServer((_req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("ok\n");
   })
-  .listen(PORT, () => console.log(`health on :${PORT}`));
+  .listen(PORT, "0.0.0.0", () => log(`health listening on :${PORT}`));
 
 // On a fresh host (empty disk) with an invite in env, self-provision on boot.
 let session = loadSession();
 if (!session && process.env.LCHAT_INVITE) {
-  console.log("No session; provisioning from LCHAT_INVITE…");
-  session = await provision(process.env.LCHAT_INVITE);
-  console.log(`Provisioned "${session.name}".`);
+  log("no session; provisioning from LCHAT_INVITE…");
+  try {
+    session = await provision(process.env.LCHAT_INVITE);
+    log(`provisioned "${session.name}"`);
+  } catch (e) {
+    log(`provision failed: ${e?.message || e}`);
+    process.exit(1);
+  }
 }
 if (!session) {
-  console.error("No session — set LCHAT_INVITE (or run `npm run provision`).");
+  log("no session — set LCHAT_INVITE (or run provision)");
   process.exit(1);
 }
 
@@ -138,14 +162,14 @@ function connect() {
   ws = new WebSocket(`${WS_BASE}/ws?token=${encodeURIComponent(session.token)}`);
   ws.on("open", async () => {
     backoff = 1000;
-    console.log(`${AGENT_NAME} connected to ${BASE}`);
+    log(`connected to ${BASE}`);
     await loadThreads();
     for (const d of queue.splice(0)) ws.send(d);
   });
-  ws.on("message", (data) => onFrame(data).catch((e) => console.error("frame:", e.message)));
-  ws.on("error", (e) => console.error("WS error:", e.message));
+  ws.on("message", (data) => onFrame(data).catch((e) => log(`frame: ${e.message}`)));
+  ws.on("error", (e) => log(`WS error: ${e.message}`));
   ws.on("close", () => {
-    console.error(`Disconnected; reconnecting in ${backoff}ms`);
+    log(`disconnected; reconnecting in ${backoff}ms`);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 30000);
   });
