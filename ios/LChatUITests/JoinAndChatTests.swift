@@ -67,6 +67,27 @@ final class JoinAndChatTests: XCTestCase {
         shoot(app, "05-reply-received")
     }
 
+    // Screens-only pass over an already-joined install: open the first chat,
+    // raise the keyboard, screenshot each state. For eyeballing layout work
+    // (floating bars, insets) without burning an invite.
+    func testOpenExistingChatScreens() throws {
+        guard ProcessInfo.processInfo.environment["OPEN_ONLY"] == "1" else {
+            throw XCTSkip("Set TEST_RUNNER_OPEN_ONLY=1 (with a joined install) for the screens pass.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let row = app.staticTexts["Paula"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "no Paula chat on this install")
+        row.tap()
+        let composer = app.textViews.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "no composer")
+        sleep(2) // let the feed render + settle
+        shoot(app, "10-chat-floating")
+        composer.tap()
+        sleep(2) // keyboard animation
+        shoot(app, "11-chat-keyboard")
+    }
+
     // Web content exposes elements inconsistently (button vs link vs static text
     // depending on markup) — match any descendant by label.
     private func webElement(_ app: XCUIApplication, _ label: String) -> XCUIElement {

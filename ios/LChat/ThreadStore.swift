@@ -147,7 +147,23 @@ final class ThreadStore: ObservableObject {
                let n = p.name, !n.isEmpty {
                 return n
             }
-            return "Group"
+            // Unnamed group: title from the other members' names — mirrors
+            // autoGroupTitle in web/static/format.js exactly.
+            let names = (t.members ?? []).filter { $0 != myUserId }
+                .compactMap { rosterLabels[$0] }.filter { !$0.isEmpty }
+            return Self.autoGroupTitle(names)
+        }
+    }
+
+    // "A" / "A & B" / "A, B & C" / "A, B & N more" — keep in lockstep with
+    // format.js's autoGroupTitle so a chat is called the same thing everywhere.
+    static func autoGroupTitle(_ names: [String]) -> String {
+        switch names.count {
+        case 0: return "Group"
+        case 1: return names[0]
+        case 2: return "\(names[0]) & \(names[1])"
+        case 3: return "\(names[0]), \(names[1]) & \(names[2])"
+        default: return "\(names[0]), \(names[1]) & \(names.count - 2) more"
         }
     }
 }

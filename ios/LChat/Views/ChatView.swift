@@ -38,17 +38,37 @@ struct ChatView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
             if let url = instance.baseURL {
+                // Full-bleed: the feed scrolls under the (glass) nav bar and the
+                // floating composer. The page gets the real insets as CSS vars via
+                // the geometry probe below, so messages clear the bars + keyboard.
                 ChatFeedWebView(instance: instance, thread: thread, myUserId: myUserId,
                                 instanceKeyB64: instanceKeyB64, origin: url, bridge: bridge)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                composer
+                    .ignoresSafeArea()
+                // The probe spans the safe region (between the glass bars, above the
+                // keyboard); the bars' heights are the gaps between its global frame
+                // and the screen edges. A full-bleed GeometryReader can't do this —
+                // once it ignores the safe area, it reports zero insets.
+                GeometryReader { geo in
+                    let frame = geo.frame(in: .global)
+                    Color.clear
+                        .onChange(of: frame, initial: true) { _, f in
+                            let screenH = UIScreen.main.bounds.height
+                            bridge.setInsets(top: max(0, f.minY), bottom: max(0, screenH - f.maxY))
+                        }
+                }
+                .allowsHitTesting(false)
             } else {
                 ContentUnavailableView("Can't open this chat", systemImage: "exclamationmark.triangle",
                                        description: Text("This chat's address is invalid."))
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if instance.baseURL != nil { composer }
+        }
+        .background(EdgeOnlyBackGesture())
+        .modifier(GlassNavigationBar())
         .navigationTitle(isMac ? "" : thread.title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if isMac { composerFocused = true } }
@@ -75,6 +95,9 @@ struct ChatView: View {
 
     // MARK: Composer (native input, web send)
 
+    // Floats over the feed (installed via safeAreaInset): a glass plus-button and
+    // input capsule on iOS 26, thin material before that — no opaque bar, the
+    // messages show through underneath (the Signal/Messages look).
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             Menu {
@@ -82,35 +105,37 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .medium))
-                    .frame(width: 32, height: 32)
-                    .background(Color(.secondarySystemFill), in: Circle())
+                    .frame(width: 36, height: 36)
+                    .floatingGlass(in: Circle())
             }
             .buttonStyle(.plain)
 
-            ComposerField(
-                text: $text,
-                focused: $composerFocused,
-                placeholder: "Message",
-                sendOnReturn: isMac,
-                onSend: { if canSend { send() } }
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color(.separator).opacity(0.5), lineWidth: 0.5))
+            HStack(alignment: .bottom, spacing: 6) {
+                ComposerField(
+                    text: $text,
+                    focused: $composerFocused,
+                    placeholder: "Message",
+                    sendOnReturn: isMac,
+                    onSend: { if canSend { send() } }
+                )
+                .padding(.leading, 14)
+                .padding(.vertical, 8)
 
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+                .padding(.trailing, 4)
+                .padding(.bottom, 4)
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
+            .floatingGlass(in: RoundedRectangle(cornerRadius: 22))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(.bar)
         .photosPicker(isPresented: $showPhotos, selection: $pickerItem, matching: .images)
         .onChange(of: pickerItem) { _, item in stagePhoto(item) }
     }
@@ -145,8 +170,41 @@ struct ChatView: View {
 
 // Holds a reference to the live WKWebView so the native composer can drive the web
 // client's send() path, and receives staged-attachment state + errors back.
-final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler {
+final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     weak var webView: WKWebView?
+
+    // The native shell's floating bars + keyboard, as CSS pixel insets. The page
+    // pads the feed with these (--native-top/bottom-inset in style.css) so
+    // messages scroll under the glass but rest clear of it. Kept and re-applied
+    // on every page load (the vars live on <html>, which navigation resets).
+    private var topInset: CGFloat = 0
+    private var bottomInset: CGFloat = 0
+
+    func setInsets(top: CGFloat, bottom: CGFloat) {
+        guard top != topInset || bottom != bottomInset else { return }
+        topInset = top
+        bottomInset = bottom
+        applyInsets()
+    }
+
+    private func applyInsets() {
+        // After padding changes, keep the feed pinned to the bottom if it was
+        // there (e.g. the keyboard rising shouldn't strand the newest message).
+        let js = """
+        (function(){
+          var r = document.documentElement.style;
+          r.setProperty('--native-top-inset','\(Int(topInset))px');
+          r.setProperty('--native-bottom-inset','\(Int(bottomInset))px');
+          var f = document.getElementById('feed');
+          if (f && f.scrollHeight - f.scrollTop - f.clientHeight < 200) f.scrollTop = f.scrollHeight;
+        })()
+        """
+        webView?.evaluateJavaScript(js)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyInsets()
+    }
 
     // Whether the web composer currently has a photo staged. Drives the native send
     // button so an image-only message can be sent. Kept in sync by the "lchat" handler.
@@ -229,6 +287,10 @@ struct ChatFeedWebView: UIViewRepresentable {
         cfg.userContentController.add(bridge, name: "lchat")
         let web = WKWebView(frame: .zero, configuration: cfg)
         bridge.webView = web
+        web.navigationDelegate = bridge
+        // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
+        // add its own on top when the webview runs full-bleed.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         #if DEBUG
         if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
         #endif
@@ -255,5 +317,33 @@ struct ChatFeedWebView: UIViewRepresentable {
         // chat.js both detects embed mode and reads the seed from one global.
         let js = "window.__lchatEmbed = \(json);"
         return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+}
+
+// Liquid Glass on iOS 26, thin material below — one modifier so every floating
+// element falls back the same way.
+extension View {
+    @ViewBuilder func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
+        }
+    }
+}
+
+// The nav bar over a full-bleed feed: iOS 26 draws its own Liquid Glass; older
+// systems need the material made explicit or the bar renders clear over the
+// webview.
+struct GlassNavigationBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+        } else {
+            content
+                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+        }
     }
 }
