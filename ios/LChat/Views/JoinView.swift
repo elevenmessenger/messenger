@@ -21,6 +21,7 @@ struct AddInstanceView: View {
     @State private var joinURL: URL?
     @State private var origin = ""
     @State private var error: String?
+    @State private var pending: Task<Void, Never>?
 
     // Called after the new chat is added, so the caller can select it (and show
     // its threads straight away).
@@ -60,7 +61,15 @@ struct AddInstanceView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .onChange(of: link) { _, new in
-                        if parseJoinLink(new) != nil { start() }
+                        // Auto-start once the text is a valid link — but debounced:
+                        // a fragment is "valid" from its first character, so starting
+                        // on the spot mid-typing would fire with a truncated secret.
+                        pending?.cancel()
+                        guard parseJoinLink(new) != nil else { return }
+                        pending = Task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            if !Task.isCancelled { start() }
+                        }
                     }
 
                 if let error {
