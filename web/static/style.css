@@ -169,7 +169,7 @@ input, textarea {
 input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: transparent; }
 /* the message box doesn't get the bright focus ring (chat-app convention) — the
    coloured caret is the cue. Keep the fill lift consistent with .chat-search. */
-.composer textarea:focus { outline: none; border-color: var(--border); background: var(--panel); }
+.composer textarea:focus { outline: none; border-color: var(--border) }
 
 /* ---- centered card layout (join / fallback) ---- */
 .center {
@@ -701,7 +701,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   min-height: 40px;
   border-radius: 20px;
   font-family: inherit;
-  background: var(--bubble-them);
   overflow: hidden;
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
