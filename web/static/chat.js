@@ -29,7 +29,7 @@ import {
   colorScheme,
   composerToken,
 } from "/static/ui.js";
-import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle } from "/static/format.js";
+import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -1225,7 +1225,12 @@ async function appendMessage(threadId, m, scroll = true) {
   }
   if (data.text) {
     const bubble = document.createElement("div");
-    bubble.className = "bubble";
+    // A message that's nothing but a few emoji renders large and bubble-less
+    // (à la Messages). Anything alongside it — an attachment — makes it a
+    // normal captioned message, so it keeps its bubble.
+    const hasAttachments = Array.isArray(data.attachments) && data.attachments.length > 0;
+    const jumbo = !hasAttachments && emojiOnlyCount(data.text) > 0;
+    bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
     renderText(bubble, data.text);
     content.appendChild(bubble);
     const link = (richTokens(data.text).find((t) => t.href) || {}).href;
