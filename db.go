@@ -30,6 +30,22 @@ func (db *DB) setGroupName(name string) error {
 	return db.setConfig("group_name", name)
 }
 
+// usersCanInvite reports whether ordinary members (not just the admin) may invite
+// new people. Off by default — the safest posture — and loosened only as an
+// explicit admin opt-in.
+func (db *DB) usersCanInvite() bool {
+	v, ok, _ := db.getConfig("user_invites_enabled")
+	return ok && v == "1"
+}
+
+func (db *DB) setUsersCanInvite(on bool) error {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	return db.setConfig("user_invites_enabled", v)
+}
+
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque
 // ciphertext blobs produced by the browser.
@@ -161,6 +177,16 @@ CREATE TABLE IF NOT EXISTS hidden_threads (
   user_id   TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
+);
+-- Console-managed config for an agent (bot), keyed by its user id: the model,
+-- system prompt (personality), and reference docs the sidecar applies. This is
+-- operator config, not message content; the sidecar pulls it with its own token.
+CREATE TABLE IF NOT EXISTS bot_configs (
+  user_id       TEXT PRIMARY KEY,
+  model         TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  docs          TEXT NOT NULL DEFAULT '',
+  updated_at    INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -180,6 +206,12 @@ CREATE TABLE IF NOT EXISTS hidden_threads (
 		"ALTER TABLE users ADD COLUMN avatar_blob TEXT",
 		// Group photo: an encrypted blob id (encrypted with the thread key).
 		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
+		// User invites: the pending DM thread an invite bootstraps the joiner into
+		// (null for admin auth-only / add-device invites). See createUserInvite.
+		"ALTER TABLE key_invites ADD COLUMN thread_id TEXT",
+		// Which user a push subscription belongs to, so removing a user can drop their
+		// subscriptions (sign-out clears them by token; removal has only the user id).
+		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
 		// Bot flag: a user driven by an agent (see agent/), not a person. Only
 		// used to badge them in the UI — it grants no privilege.
 		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
@@ -400,6 +432,10 @@ type User struct {
 	JoinedAt *int64 `json:"joined_at,omitempty"`
 	// Pending is true while an unused, unexpired invite link is still out there.
 	Pending bool `json:"pending"`
+	// PendingDM is true when that pending invite drops them into a DM (a member's
+	// in-app invite), vs a bare admin invite. The admin doesn't re-send DM invites —
+	// the inviting member does, in-app.
+	PendingDM bool `json:"pending_dm"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -418,7 +454,9 @@ func (db *DB) listUsers() ([]User, error) {
 		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?))
+		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
+		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
+		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL)
 		FROM users u ORDER BY u.created_at DESC`, now)
 	if err != nil {
 		return nil, err
@@ -428,8 +466,8 @@ func (db *DB) listUsers() ([]User, error) {
 	for rows.Next() {
 		var u User
 		var joinedAt sql.NullInt64
-		var pending int
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &u.Devices, &joinedAt, &pending); err != nil {
+		var pending, pendingDM int
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &u.Devices, &joinedAt, &pending, &pendingDM); err != nil {
 			return nil, err
 		}
 		if joinedAt.Valid {
@@ -437,9 +475,17 @@ func (db *DB) listUsers() ([]User, error) {
 			u.JoinedAt = &j
 		}
 		u.Pending = pending > 0
+		u.PendingDM = pendingDM > 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// userLabel returns a user's display label (or "" if unknown).
+func (db *DB) userLabel(id string) string {
+	var l string
+	db.sql.QueryRow("SELECT label FROM users WHERE id = ?", id).Scan(&l)
+	return l
 }
 
 func (db *DB) userExists(id string) bool {
@@ -449,37 +495,102 @@ func (db *DB) userExists(id string) bool {
 
 // createKeyInvite stores a client-wrapped key under a client-derived id.
 func (db *DB) createKeyInvite(id, userID, wrapped string, expiresAt int64) error {
-	var exp any
+	return db.createKeyInviteWithThread(id, userID, wrapped, "", expiresAt)
+}
+
+// createKeyInviteWithThread is createKeyInvite that also links the invite to a
+// pending DM thread — used to re-send a user invite (a fresh link for the same
+// pending invitee), so a lost link can be replaced without spawning a new chat.
+func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID string, expiresAt int64) error {
+	var exp, tid any
 	if expiresAt > 0 {
 		exp = expiresAt
 	}
+	if threadID != "" {
+		tid = threadID
+	}
 	_, err := db.sql.Exec(
-		"INSERT INTO key_invites(id, user_id, wrapped, created_at, expires_at) VALUES(?, ?, ?, ?, ?)",
-		id, userID, wrapped, time.Now().Unix(), exp,
+		"INSERT INTO key_invites(id, user_id, wrapped, thread_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, userID, wrapped, tid, time.Now().Unix(), exp,
 	)
 	return err
 }
 
+// createUserInvite sets up an invite that drops the joiner straight into a DM with
+// the inviter. In one transaction it creates a placeholder user for the invitee
+// (label = the inviter's suggested name, no public key until they join), a `dm`
+// thread with the inviter (keyed) and the placeholder (keyless), records the DM
+// pair, and stores the key-invite whose wrapped payload carries the thread key
+// encrypted to the invite secret. inviterWrapped is the thread key wrapped to the
+// inviter's own public key; bootstrapWrapped is it encrypted to the invite secret
+// (so the joiner can recover it). The server sees only blobs it can't open.
+// Returns the new thread id and the placeholder user id.
+func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inviterWrapped string, expiresAt int64) (string, string, error) {
+	inviteeID, err := randToken()
+	if err != nil {
+		return "", "", err
+	}
+	threadID, err := randToken()
+	if err != nil {
+		return "", "", err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", "", err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	lo, hi := inviterID, inviteeID
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	var exp any
+	if expiresAt > 0 {
+		exp = expiresAt
+	}
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{"INSERT INTO users(id, label, created_at) VALUES(?, ?, ?)", []any{inviteeID, label, now}},
+		{"INSERT INTO threads(id, kind, name_blob, created_at) VALUES(?, 'dm', NULL, ?)", []any{threadID, now}},
+		{"INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", []any{threadID, inviterID, now}},
+		{"INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", []any{threadID, inviteeID, now}},
+		{"INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", []any{threadID, inviterID, inviterWrapped}},
+		{"INSERT INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", []any{lo, hi, threadID}},
+		{"INSERT INTO key_invites(id, user_id, wrapped, thread_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", []any{inviteID, inviteeID, bootstrapWrapped, threadID, now, exp}},
+	}
+	for _, s := range stmts {
+		if _, err := tx.Exec(s.q, s.args...); err != nil {
+			return "", "", err
+		}
+	}
+	return threadID, inviteeID, tx.Commit()
+}
+
 type KeyInvite struct {
-	ID      string
-	UserID  string
-	Wrapped string
-	Used    bool
-	Expired bool
+	ID       string
+	UserID   string
+	Wrapped  string
+	ThreadID string // the pending DM this invite drops the joiner into ("" if none)
+	Used     bool
+	Expired  bool
 }
 
 func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 	var ki KeyInvite
 	var used, exp sql.NullInt64
+	var threadID sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT id, user_id, wrapped, used_at, expires_at FROM key_invites WHERE id = ?", id,
-	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &used, &exp)
+		"SELECT id, user_id, wrapped, thread_id, used_at, expires_at FROM key_invites WHERE id = ?", id,
+	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &used, &exp)
 	if err == sql.ErrNoRows {
 		return KeyInvite{}, false, nil
 	}
 	if err != nil {
 		return KeyInvite{}, false, err
 	}
+	ki.ThreadID = threadID.String
 	ki.Used = used.Valid
 	ki.Expired = exp.Valid && time.Now().Unix() > exp.Int64
 	return ki, true, nil
@@ -488,10 +599,23 @@ func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 // claimKeyInvite marks an unused, unexpired invite as used (single-use) and mints
 // a device token for its user. Returns the plaintext token (shown once). ok=false
 // (no error) if the invite is unknown, used, expired, or lost a claim race.
-func (db *DB) claimKeyInvite(id, deviceLabel string) (string, bool, error) {
+//
+// For a user invite (one that bootstraps a pending DM), wrappedSelf is the thread
+// key wrapped to the joiner's own public key — we store it as their thread_keys
+// row so they can decrypt the DM immediately. The joiner IS the invite's user
+// (the placeholder created at invite time now becomes a real, joined person).
+func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf string) (string, bool, error) {
 	ki, found, err := db.getKeyInvite(id)
 	if err != nil || !found || ki.Used || ki.Expired {
 		return "", false, err
+	}
+	// A user invite (one that bootstraps a pending DM) is for a not-yet-joined
+	// placeholder. Refuse once that user has joined (has a device token): otherwise a
+	// second, still-unused invite for them — e.g. a re-send whose earlier link was
+	// already used — could mint a token AS them and overwrite the DM key wrapped to
+	// their real keypair, taking over the account and bricking their chat.
+	if ki.ThreadID != "" && db.deviceCount(ki.UserID) > 0 {
+		return "", false, nil
 	}
 	res, err := db.sql.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), id)
 	if err != nil {
@@ -511,7 +635,28 @@ func (db *DB) claimKeyInvite(id, deviceLabel string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
+	if ki.ThreadID != "" && wrappedSelf != "" {
+		// They're already a member of the pending DM (added at invite time); this
+		// records the key wrapped to the fresh keypair they just generated.
+		if err := db.addThreadMember(ki.ThreadID, ki.UserID, wrappedSelf); err != nil {
+			return "", false, err
+		}
+	}
 	return tok, true, nil
+}
+
+// deviceCount returns how many devices (tokens) a user currently has signed in — so
+// the client can warn before signing out the LAST one (which loses their keys).
+func (db *DB) deviceCount(userID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", userID).Scan(&n)
+	return n
+}
+
+// deleteDeviceToken revokes a single device token (signing out on that device).
+func (db *DB) deleteDeviceToken(token string) error {
+	_, err := db.sql.Exec("DELETE FROM device_tokens WHERE token_hash = ?", hashToken(token))
+	return err
 }
 
 func (db *DB) deviceTokenValid(token string) bool {
@@ -546,11 +691,160 @@ func (db *DB) setUserPublicKey(userID, pub string) error {
 	return err
 }
 
+// userPublicKey returns a user's registered ECDH public key ("" if not set yet).
+func (db *DB) userPublicKey(id string) string {
+	var pk sql.NullString
+	db.sql.QueryRow("SELECT public_key FROM users WHERE id = ?", id).Scan(&pk)
+	return pk.String
+}
+
+// removeUser deletes a user and all their traces (admin roster management): device
+// tokens, thread membership + wrapped keys, DM-pair records, pending invites, their
+// instance-key copy, reactions, and their own messages — then cleans up any thread
+// left with no members. Threads they merely shared (a DM/group with others) survive;
+// the other members keep them.
+func (db *DB) removeUser(id string) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// The threads the user is in — used to scope the orphan sweep and to find any
+	// pending DMs they set up. (Collect fully before issuing more statements: one
+	// SQLite connection can't interleave an open cursor with writes.)
+	rows, err := tx.Query("SELECT thread_id FROM thread_members WHERE user_id = ?", id)
+	if err != nil {
+		return err
+	}
+	var threadIDs []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return err
+		}
+		threadIDs = append(threadIDs, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	teardown := func(tid string) error {
+		for _, q := range []string{
+			"DELETE FROM key_invites WHERE thread_id = ?",
+			"DELETE FROM thread_keys WHERE thread_id = ?",
+			"DELETE FROM thread_members WHERE thread_id = ?",
+			"DELETE FROM dm_pairs WHERE thread_id = ?",
+			"DELETE FROM messages WHERE thread_id = ?",
+			"DELETE FROM threads WHERE id = ?",
+		} {
+			if _, err := tx.Exec(q, tid); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// Pending DMs this user set up whose invitee never joined: tear the whole thing
+	// down and delete the keyless placeholder, so the invitee's still-live link can't
+	// drop them into a dead, unreadable one-person chat.
+	for _, tid := range threadIDs {
+		var invitee string
+		err := tx.QueryRow("SELECT user_id FROM key_invites WHERE thread_id = ? LIMIT 1", tid).Scan(&invitee)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var joined int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM device_tokens WHERE user_id = ?", invitee).Scan(&joined); err != nil {
+			return err
+		}
+		if joined > 0 {
+			continue // the invitee has joined; leave their real chat alone
+		}
+		if err := teardown(tid); err != nil {
+			return err
+		}
+		if invitee != id {
+			if _, err := tx.Exec("DELETE FROM users WHERE id = ? AND (public_key IS NULL OR public_key = '')", invitee); err != nil {
+				return err
+			}
+		}
+	}
+
+	// The user's own rows.
+	for _, s := range []struct {
+		q   string
+		arg []any
+	}{
+		{"DELETE FROM thread_keys WHERE user_id = ?", []any{id}},
+		{"DELETE FROM thread_members WHERE user_id = ?", []any{id}},
+		{"DELETE FROM device_tokens WHERE user_id = ?", []any{id}},
+		{"DELETE FROM key_invites WHERE user_id = ?", []any{id}},
+		{"DELETE FROM instance_keys WHERE user_id = ?", []any{id}},
+		{"DELETE FROM dm_pairs WHERE user_a = ? OR user_b = ?", []any{id, id}},
+		{"DELETE FROM reactions WHERE token = ?", []any{id}},
+		{"DELETE FROM messages WHERE author_hash = ?", []any{id}},
+		{"DELETE FROM push_subscriptions WHERE user_id = ?", []any{id}},
+		{"DELETE FROM users WHERE id = ?", []any{id}},
+	} {
+		if _, err := tx.Exec(s.q, s.arg...); err != nil {
+			return err
+		}
+	}
+
+	// Sweep only the user's former threads that now have no members left (e.g. their
+	// "Notes" thread, or a DM whose other member was already gone).
+	for _, tid := range threadIDs {
+		var n int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM thread_members WHERE thread_id = ?", tid).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if err := teardown(tid); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
 // setUserAgent flags a user as an agent (bot) so the UI can badge it. Purely
 // cosmetic — it confers no extra permission.
 func (db *DB) setUserAgent(userID string) error {
 	_, err := db.sql.Exec("UPDATE users SET is_agent = 1 WHERE id = ?", userID)
 	return err
+}
+
+// BotConfig is an agent's console-managed settings (see bot_configs).
+type BotConfig struct {
+	Model        string `json:"model"`
+	SystemPrompt string `json:"system_prompt"`
+	Docs         string `json:"docs"`
+}
+
+func (db *DB) setBotConfig(userID, model, systemPrompt, docs string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, updated_at) VALUES(?, ?, ?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET model = excluded.model, system_prompt = excluded.system_prompt, docs = excluded.docs, updated_at = excluded.updated_at`,
+		userID, model, systemPrompt, docs, time.Now().Unix(),
+	)
+	return err
+}
+
+// botConfig returns an agent's config (ok=false if none has been set).
+func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
+	var c BotConfig
+	err := db.sql.QueryRow("SELECT model, system_prompt, docs FROM bot_configs WHERE user_id = ?", userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs)
+	if err == sql.ErrNoRows {
+		return c, false, nil
+	}
+	return c, err == nil, err
 }
 
 func (db *DB) setAvatar(userID, blobID string) error {
@@ -562,8 +856,9 @@ func (db *DB) setAvatar(userID, blobID string) error {
 	return err
 }
 
-// roster lists everyone who has joined (registered a public key). Open roster:
-// any member may read it to start a thread with anyone.
+// roster lists everyone who has joined (registered a public key) — the full
+// directory. Members no longer see this; they get connections() (self + people
+// they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
 		"SELECT id, label, public_key, COALESCE(avatar_blob, ''), COALESCE(is_agent, 0) FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
@@ -571,6 +866,33 @@ func (db *DB) roster() ([]RosterEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanRoster(rows)
+}
+
+// connections is the roster a member actually sees: themselves plus everyone they
+// already share a thread with (a DM or a group). It intentionally does NOT expose
+// the whole instance — you can only start a new chat with someone you're already
+// connected to, or by inviting someone new. Keyless people (a pending invitee who
+// hasn't joined yet) are included so a pending DM can still show their name; the
+// client omits keyless entries from the "start a new chat" picker.
+func (db *DB) connections(userID string) ([]RosterEntry, error) {
+	rows, err := db.sql.Query(`
+		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0)
+		FROM users u
+		WHERE u.id = ?
+		   OR u.id IN (
+		     SELECT m2.user_id FROM thread_members m1
+		     JOIN thread_members m2 ON m2.thread_id = m1.thread_id
+		     WHERE m1.user_id = ? AND m2.user_id <> ?
+		   )
+		ORDER BY u.label`, userID, userID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return scanRoster(rows)
+}
+
+func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	defer rows.Close()
 	out := []RosterEntry{}
 	for rows.Next() {
@@ -865,13 +1187,18 @@ func (db *DB) memberUserIDs(threadID string) ([]string, error) {
 	return out, rows.Err()
 }
 
+// canonPair orders a user pair so there's exactly one dm_pairs row per pair.
+func canonPair(a, b string) (string, string) {
+	if a > b {
+		return b, a
+	}
+	return a, b
+}
+
 // dmThreadFor returns the existing DM thread between two users, if any (so DMs
 // are deduped — exactly one per pair).
 func (db *DB) dmThreadFor(a, b string) (string, bool, error) {
-	lo, hi := a, b
-	if lo > hi {
-		lo, hi = hi, lo
-	}
+	lo, hi := canonPair(a, b)
 	var id string
 	err := db.sql.QueryRow("SELECT thread_id FROM dm_pairs WHERE user_a = ? AND user_b = ?", lo, hi).Scan(&id)
 	if err == sql.ErrNoRows {
@@ -884,12 +1211,154 @@ func (db *DB) dmThreadFor(a, b string) (string, bool, error) {
 }
 
 func (db *DB) recordDMPair(a, b, threadID string) error {
-	lo, hi := a, b
-	if lo > hi {
-		lo, hi = hi, lo
-	}
+	lo, hi := canonPair(a, b)
 	_, err := db.sql.Exec("INSERT INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", lo, hi, threadID)
 	return err
+}
+
+// otherThreadMember returns the other member of a 2-person thread — the member
+// whose id isn't notUserID. Used to find the inviter of a pending DM.
+func (db *DB) otherThreadMember(threadID, notUserID string) (string, bool) {
+	var uid string
+	err := db.sql.QueryRow(
+		"SELECT user_id FROM thread_members WHERE thread_id = ? AND user_id <> ? LIMIT 1", threadID, notUserID,
+	).Scan(&uid)
+	return uid, err == nil
+}
+
+// adoptUserInvite handles the case where the person opening a user invite is
+// ALREADY a member on this device: rather than the placeholder becoming them, we
+// wire their existing account into the DM. If they already share a DM with the
+// inviter we reuse it (and drop the pending one); otherwise we swap the placeholder
+// out of the pending thread for the real user. The placeholder — keyless, with no
+// messages of its own — is deleted either way. wrappedSelf is the thread key
+// wrapped to the existing user's public key. Returns the thread to open. ok=false
+// (no error) if the invite is unusable or lost the single-use race.
+func (db *DB) adoptUserInvite(inviteID, existingUserID, wrappedSelf string) (string, bool, error) {
+	ki, found, err := db.getKeyInvite(inviteID)
+	if err != nil || !found || ki.Used || ki.Expired || ki.ThreadID == "" {
+		return "", false, err
+	}
+	placeholder := ki.UserID
+	inviter, ok := db.otherThreadMember(ki.ThreadID, placeholder)
+	if !ok || inviter == existingUserID {
+		return "", false, nil // malformed, or you can't adopt your own invite
+	}
+	existing, haveDM, err := db.dmThreadFor(inviter, existingUserID)
+	if err != nil {
+		return "", false, err
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	// Single-use guard: claim the invite; bail if someone beat us to it.
+	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), inviteID)
+	if err != nil {
+		return "", false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", false, nil
+	}
+	oldLo, oldHi := canonPair(inviter, placeholder)
+	target := ki.ThreadID
+	if haveDM && existing != ki.ThreadID {
+		// Already have a DM together — discard the pending thread entirely.
+		target = existing
+		for _, q := range []string{
+			"DELETE FROM thread_keys WHERE thread_id = ?",
+			"DELETE FROM thread_members WHERE thread_id = ?",
+			"DELETE FROM threads WHERE id = ?",
+		} {
+			if _, err := tx.Exec(q, ki.ThreadID); err != nil {
+				return "", false, err
+			}
+		}
+		if _, err := tx.Exec("DELETE FROM dm_pairs WHERE user_a = ? AND user_b = ?", oldLo, oldHi); err != nil {
+			return "", false, err
+		}
+	} else {
+		// Swap the placeholder out of the pending thread for the real user.
+		now := time.Now().Unix()
+		if _, err := tx.Exec("DELETE FROM thread_members WHERE thread_id = ? AND user_id = ?", ki.ThreadID, placeholder); err != nil {
+			return "", false, err
+		}
+		if _, err := tx.Exec("DELETE FROM thread_keys WHERE thread_id = ? AND user_id = ?", ki.ThreadID, placeholder); err != nil {
+			return "", false, err
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", ki.ThreadID, existingUserID, now); err != nil {
+			return "", false, err
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", ki.ThreadID, existingUserID, wrappedSelf); err != nil {
+			return "", false, err
+		}
+		// Re-key the dm_pair from (inviter, placeholder) to (inviter, existing).
+		newLo, newHi := canonPair(inviter, existingUserID)
+		if _, err := tx.Exec("DELETE FROM dm_pairs WHERE user_a = ? AND user_b = ?", oldLo, oldHi); err != nil {
+			return "", false, err
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", newLo, newHi, ki.ThreadID); err != nil {
+			return "", false, err
+		}
+	}
+	// The placeholder never joined (no key, no messages) — remove it.
+	if _, err := tx.Exec("DELETE FROM users WHERE id = ?", placeholder); err != nil {
+		return "", false, err
+	}
+	return target, true, tx.Commit()
+}
+
+// cancelUserInvite tears down an unclaimed pending DM: the thread, its keys and
+// members, the placeholder user, the DM pair, and the invite itself. Only the
+// inviter (a real, keyed member) may cancel, and only while the placeholder hasn't
+// joined (still keyless). ok=false (no error) if it doesn't qualify.
+func (db *DB) cancelUserInvite(threadID, inviterID string) (bool, error) {
+	// The invite for this pending thread, plus the placeholder it belongs to.
+	var inviteID, placeholder string
+	err := db.sql.QueryRow(
+		"SELECT id, user_id FROM key_invites WHERE thread_id = ? AND used_at IS NULL", threadID,
+	).Scan(&inviteID, &placeholder)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Guard: caller must be the (keyed) inviter, and the placeholder must not have
+	// joined (a joined member has a public key — cancelling then would delete a real
+	// person and their DM).
+	if !db.threadMember(threadID, inviterID) {
+		return false, nil
+	}
+	var pub sql.NullString
+	if err := db.sql.QueryRow("SELECT public_key FROM users WHERE id = ?", placeholder).Scan(&pub); err != nil {
+		return false, err
+	}
+	if pub.Valid && pub.String != "" {
+		return false, nil // they joined — not a pending invite anymore
+	}
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	for _, s := range []struct {
+		q   string
+		arg string
+	}{
+		{"DELETE FROM key_invites WHERE thread_id = ?", threadID},
+		{"DELETE FROM thread_keys WHERE thread_id = ?", threadID},
+		{"DELETE FROM thread_members WHERE thread_id = ?", threadID},
+		{"DELETE FROM dm_pairs WHERE thread_id = ?", threadID},
+		{"DELETE FROM threads WHERE id = ?", threadID},
+		{"DELETE FROM users WHERE id = ?", placeholder},
+	} {
+		if _, err := tx.Exec(s.q, s.arg); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // ---- messages -----------------------------------------------------------

@@ -214,6 +214,23 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .card h1 { margin: 0 0 6px; font-size: 24px; font-family: var(--font-display); }
 .card p { margin: 0 0 18px; color: var(--muted); }
+
+/* Transient join states ("Setting up…", "Signing you in…") — a spinner + message
+   centered in the card, instead of a small line stuck top-left. */
+.card.status {
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.card.status .status-msg { margin: 0; font-size: 16px; color: var(--ink); }
+.status-spinner {
+  width: 30px; height: 30px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite; margin-bottom: 14px; /* @keyframes spin defined above */
+}
 .card .row { display: flex; gap: 10px; margin-top: 14px; }
 
 
@@ -322,6 +339,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .bubble { background: var(--bubble-me); color: var(--bubble-me-ink); border-bottom-right-radius: 6px; }
 .msg.them .bubble { border-bottom-left-radius: 6px; }
 .msg .bubble a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* a message of just a few emoji: large and bubble-less, no background or padding (see fillContent) */
+.msg .bubble.jumbo-emoji,
+.msg.me .bubble.jumbo-emoji { background: none; color: inherit; padding: 2px 0; font-size: 44px; line-height: 1.15; }
 
 /* centered time separator that opens a burst (replaces per-message timestamps) */
 .time-sep {
@@ -405,7 +425,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   justify-content: center;
   padding: 20px;
 }
-.lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+.lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  touch-action: none; /* we own the drag: flick-to-dismiss, no browser pan/zoom */
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform;
+}
 
 /* open animation: the backdrop fades, the image rises into place */
 .lightbox { animation: fade-in 0.18s ease; }
@@ -584,6 +612,66 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .picker-action svg { width: 22px; height: 22px; }
 .picker-action:hover { background: var(--bubble-them); }
 
+/* mobile long-press message menu (WhatsApp-style): a dim backdrop, the emoji
+   reactions floating above the message, and a labelled action menu below it
+   (see openMessageSheet in chat.js). */
+.msg-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.38);
+  animation: fade-in 0.15s ease;
+}
+/* the lifted copy of the pressed message, above the dim (see openMessageSheet) */
+.msg-sheet-clone {
+  position: fixed;
+  margin: 0 !important;
+  pointer-events: none;
+}
+.msg-sheet-reactions,
+.msg-sheet-menu {
+  position: absolute;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 40px var(--shadow);
+}
+.msg-sheet-reactions {
+  display: flex;
+  gap: 2px;
+  padding: 5px 7px;
+  border-radius: 999px;
+}
+.sheet-emoji {
+  background: transparent;
+  font-size: 26px;
+  line-height: 1;
+  padding: 6px 8px;
+  border-radius: 50%;
+}
+.sheet-emoji:active { background: var(--bubble-them); }
+.msg-sheet-menu {
+  min-width: 200px;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.msg-sheet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 13px 16px;
+  background: transparent;
+  font-size: 16px;
+  text-align: left;
+  color: var(--ink);
+}
+.msg-sheet-item:active { background: var(--bubble-them); }
+.msg-sheet-item.danger { color: var(--danger); }
+.msg-sheet-icon { display: inline-flex; color: var(--muted); flex: none; }
+.msg-sheet-item.danger .msg-sheet-icon { color: var(--danger); }
+.msg-sheet-icon svg { width: 20px; height: 20px; }
+
 /* a reply: a tappable quote of the parent sits above the bubble (à la Messages),
    and the parent gets a "N Replies" tag below it. */
 .reply-quote {
@@ -756,6 +844,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    Scoped to coarse pointers so desktop stays at the bare inset (≈0). */
 @media (pointer: coarse) {
   .composer { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  /* While typing, the keyboard covers the home-indicator inset, so drop it entirely
+     (the composer sits directly on the keyboard) — .editing is toggled on focus. */
+  .composer.editing { padding-bottom: 0; }
+  /* Long-press opens the message menu, so suppress the native selection/callout that
+     would otherwise fight it (Copy lives in the menu instead). */
+  .feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   /* A phone is held further from the eye than a laptop screen sits — bump the
      core reading + typing text up a notch so messages are comfortable. Desktop
      (fine pointer) keeps its sizes. Composer stays ≥16px so iOS doesn't
@@ -801,6 +895,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .send-btn[hidden] { display: none; }
 .send-btn:disabled { opacity: 0.45; cursor: default; }
+/* Enlarge the send button's tap target — mostly to the right, into the composer's
+   padding — so a near-miss on touch triggers Send instead of falling through to the
+   field/feed and dismissing the keyboard. */
+.send-btn::after {
+  content: "";
+  position: absolute;
+  top: -10px;
+  right: -20px;
+  bottom: -10px;
+  left: -6px;
+}
 /* left-side attach (＋) button */
 .attach-btn {
   flex: none;
@@ -890,6 +995,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .invite .meta { flex: 1; min-width: 0; }
 .invite .meta .label { font-weight: 600; }
 .invite .meta .status { font-size: 12px; color: var(--muted); }
+.invite .device-note { flex: none; max-width: 220px; font-size: 12px; color: var(--muted); text-align: right; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .key-box {
   background: var(--bubble-them);
@@ -922,6 +1028,42 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .steps li { margin-bottom: 6px; }
 .steps strong { color: var(--ink); }
+
+/* admin: a labelled checkbox row (e.g. "let members invite people") */
+.toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+.toggle-row input { width: 18px; height: 18px; }
+
+/* pending DM: waiting for an invited person to join (web/static/chat.js). While
+   waiting there's no one to talk to, so the feed + composer are hidden and a single
+   centered card fills the pane. It clears once the invitee joins and chats. */
+.thread-view.waiting .feed,
+.thread-view.waiting .composer,
+.thread-view.waiting .composer-reply,
+.thread-view.waiting .composer-edit,
+.thread-view.waiting .composer-preview,
+.thread-view.waiting .typing { display: none !important; }
+.pending-banner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+}
+.pending-card {
+  width: 100%;
+  max-width: 480px;
+  text-align: center;
+  padding: 22px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bubble-them);
+}
+.pending-card p { margin: 0 0 14px; font-size: 15px; color: var(--muted); }
+.pending-card .key-box { margin: 0 0 14px; text-align: left; }
+.pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
+.linkish.danger { color: var(--danger); }
 
 /* ---- multi-thread layout (docs/threads-and-dms.md) ---- */
 .tt { display: flex; height: 100%; width: 100%; background: var(--panel); }
@@ -997,6 +1139,25 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-row-time { font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
 .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; }
 .unread-dot.on { background: var(--accent); }
+/* Mobile list treatment (à la Messages/WhatsApp): rows run edge-to-edge, the active
+   state is a full-width fill (no rounded bubble), and a hairline divider separates
+   rows starting just after the avatar (not under it). */
+@media (pointer: coarse) {
+  .thread-list { padding: 0; gap: 0; }
+  .thread-row { border-radius: 0; padding: 11px 16px; position: relative; }
+  .thread-row::after {
+    content: "";
+    position: absolute;
+    left: calc(16px + 52px + 12px); /* row padding-left + avatar width + gap */
+    right: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--border);
+  }
+  /* No divider under the last row, nor under the active row (its fill owns the edge). */
+  .thread-row:last-child::after,
+  .thread-row.active::after { display: none; }
+}
 .thread-pane { flex: 1; display: flex; min-height: 0; min-width: 0; position: relative; }
 .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); gap: 6px; text-align: center; padding: 24px; }
 .empty-art { font-size: 42px; }

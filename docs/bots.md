@@ -57,17 +57,22 @@ A headless Node sidecar that behaves like a member's browser:
   (`claude-opus-4-8`, adaptive thinking), post an encrypted reply. **DM → replies
   to everything; group → only on @mention.** Reconnects with backoff; picks up
   new threads on first unknown `thread_id`.
-- Server side (on branch `agent-sidecar`): additive `users.is_agent` column,
-  `createKeyInvite` accepts `agent:true`, roster returns `is_agent`, a dedicated
-  admin **"Add an agent"** section (distinct from inviting a person), and a `BOT`
-  tag in the new-chat picker.
+- Server + web: additive `users.is_agent` column, roster `BOT` tag, and a
+  dedicated admin **"Add an agent"** section (distinct from inviting a person)
+  that captures **model + system prompt + reference docs** and stores them in a
+  `bot_configs` table. The sidecar pulls its own config from `/api/bot-config`
+  and applies it — a **non-overridable safety/app-awareness preamble** is always
+  prepended, then the console-set persona, then the docs.
+- Still design, not built: **editing** an existing bot's config from the console;
+  wrapping the config to the sidecar's key so the server can't read prompts/docs;
+  and the **read-scope / availability** fields (mention-only vs. watcher, Helpers
+  catalog visibility) — the form captures persona/model/docs only so far.
 
 Limits today: reactive only (no scheduler, can't self-initiate — so it **cannot
 remind you**, and may falsely promise to); short-term memory only (re-reads the
-last ~30 messages of the thread per reply — nothing persisted); no tools. Also
-interim vs. the target below: config is per-bot **env vars** (target:
-console-managed), and in a group it reads recent history to compose a reply
-(target: **mention-scoped**).
+last ~30 messages of the thread per reply — nothing persisted); no tools. One
+behaviour is still interim vs. the target below: in a group it reads recent
+history to compose a reply (target: **mention-scoped**).
 
 ## One sidecar per instance, all bots in it
 

@@ -115,6 +115,9 @@ func (s *Server) handler() http.Handler {
 	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
+	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
+	mux.HandleFunc("GET /api/me", s.getMe)
+	mux.HandleFunc("POST /api/device/signout", s.signout)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
@@ -126,6 +129,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
 	mux.HandleFunc("POST /api/threads/{id}/leave", s.postThreadLeave)
+	mux.HandleFunc("POST /api/threads/{id}/cancel-invite", s.cancelInvite)
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 
@@ -146,10 +150,14 @@ func (s *Server) handler() http.Handler {
 	// open; claiming mints a device token. See docs/invite-redesign.md.
 	mux.HandleFunc("GET /api/key-invite/{id}", s.getKeyInvite)
 	mux.HandleFunc("POST /api/key-invite/{id}/claim", s.claimKeyInvite)
+	mux.HandleFunc("POST /api/key-invite/{id}/adopt", s.adoptKeyInvite)
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
+	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
 	// A member can mint a fresh invite for their own account (add a device).
 	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
+	// A member can invite a new person straight into a DM (gated by an admin setting).
+	mux.HandleFunc("POST /api/invites", s.postUserInvite)
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
@@ -162,6 +170,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/invites", s.createInvite)
 	mux.HandleFunc("GET /api/admin/invites", s.listInvites)
 	mux.HandleFunc("POST /api/admin/invites/{token}/revoke", s.revokeInvite)
+	mux.HandleFunc("GET /api/admin/settings", s.getSettings)
+	mux.HandleFunc("POST /api/admin/settings", s.setSettings)
 
 	// Web Push (VAPID self-generated; pushed payload is ciphertext, decrypted in the SW)
 	mux.HandleFunc("GET /api/push/vapid", s.getVAPID)
@@ -202,6 +212,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// build version (so the page knows which frontend it loaded — see /api/version).
 		page := strings.ReplaceAll(string(s.pages[name]), "__GROUP_NAME__", html.EscapeString(s.db.getGroupName()))
 		page = strings.ReplaceAll(page, "__APP_VERSION__", s.version)
+		// Whether ordinary members may invite people (gates the invite UI; the server
+		// enforces it regardless). Injected so the client needs no extra round trip.
+		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
 		w.Write([]byte(page))
 	}
 }
@@ -377,6 +390,14 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad public key")
 		return
 	}
+	// A user's public key is set once, on first join. Refuse to overwrite it with a
+	// DIFFERENT key — that would orphan every thread wrapped to the old key (e.g. an
+	// admin "device link" that made a new device generate its own keypair). Adding a
+	// device ships the SAME keypair, so re-registering the identical key is fine.
+	if cur := s.db.userPublicKey(uid); cur != "" && cur != body.PublicKey {
+		httpError(w, http.StatusConflict, "public key already registered")
+		return
+	}
 	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -384,19 +405,65 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// getRoster returns the open directory of joined members (label + public key) so
-// any member can start a thread with anyone.
+// getRoster returns the caller's connections — themselves plus everyone they
+// already share a thread with (a DM or a group). It is deliberately NOT the whole
+// instance: you reach new people by inviting them, not by browsing a directory of
+// everyone on the server. (A legacy token with no user gets an empty roster.)
 func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
-	if !s.tokenOK(r.URL.Query().Get("token")) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	entries, err := s.db.roster()
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"roster": []RosterEntry{}})
+		return
+	}
+	entries, err := s.db.connections(uid)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
+}
+
+// getMe reports facts about the caller's own account — currently just how many
+// devices they have signed in, so the client can warn before signing out the last
+// one (which loses their keys, and the chats encrypted to them, for good).
+func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"device_count": 0})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user_id": uid, "device_count": s.db.deviceCount(uid)})
+}
+
+// signout revokes the caller's own device token (sign out on this device) and drops
+// its push subscriptions. Other devices keep working; the key survives on them.
+func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Token-gate like every data endpoint; an unknown token has nothing to revoke, so
+	// treat it as already signed out (idempotent) rather than acting on it.
+	if !s.tokenOK(body.Token) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	_ = s.db.deleteDeviceToken(body.Token)
+	_ = s.db.deleteSubscriptionsForToken(body.Token)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // getThreads returns the caller's threads, each with their wrapped key + members.
@@ -965,6 +1032,28 @@ func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {
 // createKeyInvite stores a client-wrapped group key (the admin's browser did the
 // wrapping; the server never sees the secret or plaintext key). Creates a user
 // when no user_id is given (re-issue passes an existing user_id).
+// getBotConfig returns the caller's own agent config. The sidecar fetches this
+// with its device token to pick up console-managed model/prompt/docs; it's scoped
+// to the caller's user, so a bot only ever reads its own config.
+func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.tokenOK(token) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(token)
+	if !ok {
+		writeJSON(w, http.StatusOK, BotConfig{})
+		return
+	}
+	c, _, err := s.db.botConfig(uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
 func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -976,6 +1065,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		Wrapped string `json:"wrapped"`
 		Expires int64  `json:"expires"`
 		Agent   bool   `json:"agent"` // mark the invited user as a bot (badge only)
+		// Agent config (only when Agent) — the sidecar applies these.
+		Model        string `json:"model"`
+		SystemPrompt string `json:"system_prompt"`
+		Docs         string `json:"docs"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1005,6 +1098,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
+		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.Expires); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
@@ -1025,18 +1122,35 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"ok": ok}
 	if ok {
 		resp["wrapped"] = ki.Wrapped
+		// A user invite drops the joiner into a pending DM. The client uses this to
+		// (a) re-wrap the DM key to itself and (b) know an existing member can adopt.
+		resp["dm"] = ki.ThreadID != ""
+		// The name the inviter suggested, to pre-fill the joiner's screen name (they
+		// can still change it). Not secret — the id is only computable from the secret.
+		resp["label"] = s.db.userLabel(ki.UserID)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // claimKeyInvite marks the invite used (single-use) and mints a device token for
-// ongoing auth. The secret never reaches the server — only this claim does.
+// ongoing auth. The secret never reaches the server — only this claim does. For a
+// user invite, `wrapped` is the pending DM's key wrapped to the joiner's own new
+// public key; we store it so they can read the DM straight away, and return the
+// thread id so the client opens it first.
 func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Label string `json:"label"`
+		Label   string `json:"label"`
+		Wrapped string `json:"wrapped"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
-	tok, ok, err := s.db.claimKeyInvite(r.PathValue("id"), strings.TrimSpace(body.Label))
+	if len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	id := r.PathValue("id")
+	// Grab the pending DM (if any) before the claim consumes the invite.
+	ki, _, _ := s.db.getKeyInvite(id)
+	tok, ok, err := s.db.claimKeyInvite(id, strings.TrimSpace(body.Label), body.Wrapped)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1045,7 +1159,11 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": tok})
+	resp := map[string]any{"ok": true, "token": tok}
+	if ki.ThreadID != "" {
+		resp["thread_id"] = ki.ThreadID
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -1058,6 +1176,18 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// removeUser deletes a person from the instance (admin roster management).
+func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.db.removeUser(r.PathValue("id")); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // createDeviceInvite lets a member mint a fresh invite for their OWN account (to
@@ -1095,6 +1225,153 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, 0); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postUserInvite lets an ordinary member invite a brand-new person straight into a
+// DM — gated by the "users can invite" admin setting (off by default). The browser
+// generates the DM key and hands us only wrapped blobs: `wrapped` is the key
+// encrypted to the invite secret (so the joiner recovers it), `self_wrapped` is it
+// wrapped to the inviter's own public key. With no thread_id we create the pending
+// invitee + DM + invite in one go; with a thread_id we re-issue a fresh link for an
+// existing pending invitee (a lost/expired link, same chat). The server stays blind.
+func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token       string `json:"token"`
+		Label       string `json:"label"`
+		ID          string `json:"id"`
+		Wrapped     string `json:"wrapped"`
+		SelfWrapped string `json:"self_wrapped"`
+		ThreadID    string `json:"thread_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if !s.db.usersCanInvite() {
+		httpError(w, http.StatusForbidden, "inviting is turned off")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+
+	// Re-send: a fresh link for an existing pending invitee (same DM). Only the
+	// inviter (a member of that pending DM) may, and only while it's still pending.
+	if body.ThreadID != "" {
+		if !s.db.threadMember(body.ThreadID, uid) || s.db.threadKind(body.ThreadID) != "dm" {
+			httpError(w, http.StatusForbidden, "not your pending chat")
+			return
+		}
+		invitee, found := s.db.otherThreadMember(body.ThreadID, uid)
+		if !found {
+			httpError(w, http.StatusBadRequest, "no invitee")
+			return
+		}
+		// Only re-send while they're still a keyless placeholder. Once they've joined
+		// (registered a public key), a fresh claimable invite for them would be an
+		// account-takeover vector — and there's nothing to re-send anyway.
+		if s.db.userPublicKey(invitee) != "" {
+			httpError(w, http.StatusBadRequest, "they've already joined")
+			return
+		}
+		if err := s.db.createKeyInviteWithThread(body.ID, invitee, body.Wrapped, body.ThreadID, 0); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": body.ThreadID, "user_id": invitee})
+		return
+	}
+
+	label := strings.TrimSpace(body.Label)
+	if label == "" || len(label) > 60 || body.SelfWrapped == "" || len(body.SelfWrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, label, body.Wrapped, body.SelfWrapped, 0)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID, "user_id": inviteeID})
+}
+
+// adoptKeyInvite handles a user invite opened by someone who is ALREADY a member on
+// this device: their existing account joins the pending DM (deduped if they already
+// share one), instead of the placeholder becoming a new user. `wrapped` is the DM
+// key wrapped to their existing public key. Auth is their own device token.
+func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token   string `json:"token"`
+		Wrapped string `json:"wrapped"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	if body.Wrapped == "" || len(body.Wrapped) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	threadID, ok, err := s.db.adoptUserInvite(r.PathValue("id"), uid, body.Wrapped)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusForbidden, "invite unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "thread_id": threadID})
+}
+
+// cancelInvite tears down a pending DM whose invitee never joined (thread, keys,
+// members, placeholder, invite). Only the inviter may, and only while it's pending.
+func (s *Server) cancelInvite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	done, err := s.db.cancelUserInvite(r.PathValue("id"), uid)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !done {
+		httpError(w, http.StatusBadRequest, "not a pending invite")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1184,11 +1461,13 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "missing subscription")
 		return
 	}
+	uid, _ := s.db.deviceTokenUser(body.Token) // "" for a legacy (non-device) token
 	if err := s.db.addSubscription(PushSub{
 		Endpoint: body.Subscription.Endpoint,
 		Token:    body.Token,
 		P256dh:   body.Subscription.Keys.P256dh,
 		Auth:     body.Subscription.Keys.Auth,
+		UserID:   uid,
 	}); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1273,6 +1552,38 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 }
 
+// ---- instance settings (admin) ------------------------------------------
+
+// getSettings returns the instance settings the admin console manages.
+func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user_invites": s.db.usersCanInvite()})
+}
+
+// setSettings toggles instance settings. Fields are pointers so an omitted field
+// is left unchanged (a partial update).
+func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		UserInvites *bool `json:"user_invites"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if body.UserInvites != nil {
+		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_invites": s.db.usersCanInvite()})
+}
+
 // ---- helpers ------------------------------------------------------------
 
 // noCache makes browsers revalidate static assets, so deploys take effect without
@@ -1292,6 +1603,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func httpError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 func envOr(key, fallback string) string {
