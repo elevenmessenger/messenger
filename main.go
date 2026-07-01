@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -27,10 +28,20 @@ const maxUploadBytes = 26 << 20
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
 
+// The changelog ships inside the binary: one short, user-facing entry per file,
+// named <date>-<slug>.md so filename order is announcement order. The deploy
+// announcer bot (agent/announcer.mjs) polls /api/changelog and posts entries it
+// hasn't seen — "what just shipped" needs no external service, no repo
+// credential, and no operator machine: it travels with the deploy itself.
+//
+//go:embed changelog/*.md
+var changelogFS embed.FS
+
 type Server struct {
 	db        *DB
 	hub       *Hub
 	pages     map[string][]byte
+	changelog []ChangelogEntry
 	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
 	vapidPub  string
 	vapidPriv string
@@ -76,7 +87,7 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, version: frontendVersion()}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion()}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -154,6 +165,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
+	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
 	// A member can mint a fresh invite for their own account (add a device).
 	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
 	// A member can invite a new person straight into a DM (gated by an admin setting).
@@ -164,6 +176,7 @@ func (s *Server) handler() http.Handler {
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
+	mux.HandleFunc("GET /api/changelog", s.getChangelog)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
 	// Admin API (requires admin token)
@@ -243,6 +256,43 @@ func frontendVersion() string {
 // getVersion returns the current frontend build hash.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": s.version})
+}
+
+// ChangelogEntry is one embedded release note (see the changelogFS comment).
+// The text is operator-authored notes about the app itself — never user
+// content — so, like roster labels, it lives in clear.
+type ChangelogEntry struct {
+	ID   string `json:"id"`   // filename without .md, e.g. 2026-07-01-helpers
+	Text string `json:"text"` // the note, posted verbatim by the announcer
+}
+
+// loadChangelog reads the embedded entries once at startup, in filename order
+// (date-prefixed names, so oldest first).
+func loadChangelog() []ChangelogEntry {
+	out := []ChangelogEntry{}
+	files, _ := changelogFS.ReadDir("changelog")
+	for _, f := range files { // ReadDir returns names sorted
+		b, err := changelogFS.ReadFile("changelog/" + f.Name())
+		if err != nil {
+			continue
+		}
+		text := strings.TrimSpace(string(b))
+		if text == "" {
+			continue
+		}
+		out = append(out, ChangelogEntry{ID: strings.TrimSuffix(f.Name(), ".md"), Text: text})
+	}
+	return out
+}
+
+// getChangelog returns the embedded release notes. Token-gated like every data
+// endpoint; the announcer bot reads it with its own device token.
+func (s *Server) getChangelog(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": s.changelog})
 }
 
 // ---- chat API -----------------------------------------------------------
@@ -420,7 +470,17 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"roster": []RosterEntry{}})
 		return
 	}
-	entries, err := s.db.connections(uid)
+	// Admin-vetted bots (agents in the Helpers catalog) see the full joined
+	// roster, not just their connections: Eleven can't welcome a member it
+	// can't see. This widens only what a *vetted bot* sees — people still get
+	// connections-only, and an unvetted agent is treated like anyone else.
+	var entries []RosterEntry
+	var err error
+	if s.db.isVettedAgent(uid) {
+		entries, err = s.db.roster()
+	} else {
+		entries, err = s.db.connections(uid)
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1180,6 +1240,36 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// renameUser changes a user's roster label (admin roster management — e.g.
+// renaming a bot after its default changes). Display only: keys and history
+// are untouched, and messages keep the name they were sent under (it's inside
+// the encrypted payload, which the server can't rewrite anyway).
+func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Label string `json:"label"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	label := strings.TrimSpace(body.Label)
+	if label == "" || len(label) > 60 {
+		httpError(w, http.StatusBadRequest, "bad label")
+		return
+	}
+	if err := s.db.setUserLabel(r.PathValue("id"), label); err == sql.ErrNoRows {
+		httpError(w, http.StatusBadRequest, "unknown user")
+		return
+	} else if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // removeUser deletes a person from the instance (admin roster management).

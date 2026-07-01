@@ -80,6 +80,37 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 	}
 }
 
+// The embedded changelog: token-gated, entries in filename (date) order, and
+// non-empty — the deploy announcer depends on this endpoint's shape.
+func TestChangelogEndpoint(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	r, _ := http.Get(ts.URL + "/api/changelog?token=nope")
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", r.StatusCode)
+	}
+
+	uid, _ := srv.db.createUser("Paul")
+	srv.db.createKeyInvite("inv-cl", uid, "", 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-cl", "Paul", "")
+	rr, _ := http.Get(ts.URL + "/api/changelog?token=" + tok)
+	var out struct {
+		Entries []ChangelogEntry `json:"entries"`
+	}
+	json.NewDecoder(rr.Body).Decode(&out)
+	if len(out.Entries) == 0 {
+		t.Fatal("expected at least one embedded changelog entry")
+	}
+	for i, e := range out.Entries {
+		if e.ID == "" || e.Text == "" {
+			t.Fatalf("entry %d should have id and text: %+v", i, e)
+		}
+		if i > 0 && out.Entries[i-1].ID > e.ID {
+			t.Fatalf("entries should be in filename order: %q before %q", out.Entries[i-1].ID, e.ID)
+		}
+	}
+}
+
 // End to end over HTTP: the admin's "Add an agent" carries the catalog metadata,
 // and once the sidecar joins, a stranger member sees the helper in /api/roster.
 func TestHelpersCatalogHTTP(t *testing.T) {
@@ -136,5 +167,56 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 	}
 	if !helper.IsAgent || helper.Description != "A friendly helper" || helper.PublicKey != "pub-sunny" {
 		t.Fatalf("helper entry should carry badge, blurb and key: %+v", helper)
+	}
+}
+
+// Vetted bots (agent + available_to_members) read the FULL joined roster — a
+// welcome bot must see members it shares no thread with. People and unvetted
+// agents stay connections-only.
+func TestVettedAgentSeesFullRoster(t *testing.T) {
+	ts, srv := newTestServer(t)
+	join := func(label, inv string) (string, string) {
+		uid, _ := srv.db.createUser(label)
+		srv.db.createKeyInvite(inv, uid, "", 0)
+		tok, _, _ := srv.db.claimKeyInvite(inv, label, "")
+		srv.db.setUserPublicKey(uid, "pub-"+label)
+		return uid, tok
+	}
+	_, paulTok := join("Paul", "inv-p")
+	botID, botTok := join("Eleven", "inv-b")
+	srv.db.setUserAgent(botID)
+	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", true); err != nil {
+		t.Fatalf("setBotConfig: %v", err)
+	}
+
+	labels := func(tok string) map[string]bool {
+		rr, _ := http.Get(ts.URL + "/api/roster?token=" + tok)
+		var out struct {
+			Roster []RosterEntry `json:"roster"`
+		}
+		json.NewDecoder(rr.Body).Decode(&out)
+		got := map[string]bool{}
+		for _, e := range out.Roster {
+			got[e.Label] = true
+		}
+		return got
+	}
+
+	// The vetted bot sees Paul despite sharing no thread with him.
+	if got := labels(botTok); !got["Paul"] || !got["Eleven"] {
+		t.Fatalf("vetted bot should see the full roster: %v", got)
+	}
+	// Paul sees the bot only through the catalog (it's available), and himself —
+	// the widening is one-way.
+	if got := labels(paulTok); !got["Eleven"] || !got["Paul"] {
+		t.Fatalf("member roster should be self + catalog bots: %v", got)
+	}
+
+	// Unvetted: flip availability off — the bot drops back to connections-only.
+	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", false); err != nil {
+		t.Fatalf("setBotConfig off: %v", err)
+	}
+	if got := labels(botTok); got["Paul"] {
+		t.Fatalf("unvetted agent must not see strangers: %v", got)
 	}
 }

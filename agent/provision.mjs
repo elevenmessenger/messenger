@@ -6,16 +6,18 @@
 // derive the invite id from it, generate our own keypair, claim a device token,
 // and register the public key in the roster.
 //
-// Exposed as provision(T) so the runtime (agent.mjs) can self-provision on first
-// boot in a container; also runnable directly: `node provision.mjs`.
+// Exposed as provision(T, {name, path}) so the runtime (agent.mjs) can
+// self-provision each bot identity on first boot in a container; also runnable
+// directly: `node provision.mjs` (provisions the primary bot).
+import { writeFileSync } from "node:fs";
 import { deriveInvite, generateUserKeypair } from "../web/static/crypto.js";
-import { BASE, AGENT_NAME, SESSION_PATH, requireBase, loadSession, saveSession } from "./config.mjs";
+import { BASE, AGENT_NAME, SESSION_PATH, requireBase, loadSession } from "./config.mjs";
 
 // provision claims the invite secret T, generates a keypair, registers the
 // pubkey, and persists + returns the session. Throws on any failure.
-export async function provision(T) {
-  const post = (path, body) =>
-    fetch(`${BASE}${path}`, {
+export async function provision(T, { name = AGENT_NAME, path = SESSION_PATH } = {}) {
+  const post = (p, body) =>
+    fetch(`${BASE}${p}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
@@ -27,12 +29,12 @@ export async function provision(T) {
   if (info.wrapped) throw new Error("that's an add-device link; use a fresh-person invite");
 
   const kp = await generateUserKeypair();
-  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { label: AGENT_NAME });
+  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { label: name });
   if (!claim.ok || !claim.token) throw new Error("couldn't claim the invite (it may have just been used)");
   await post("/api/pubkey", { token: claim.token, public_key: kp.publicKey });
 
-  const session = { token: claim.token, name: AGENT_NAME, userPub: kp.publicKey, userPriv: kp.privateKey };
-  saveSession(session);
+  const session = { token: claim.token, name, userPub: kp.publicKey, userPriv: kp.privateKey };
+  writeFileSync(path, JSON.stringify(session, null, 2));
   return session;
 }
 

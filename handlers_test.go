@@ -25,7 +25,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, vapidPub: pub, vapidPriv: priv}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	return ts, s
@@ -57,6 +57,31 @@ func TestAdminAuthGating(t *testing.T) {
 	resp, _ = http.DefaultClient.Do(req)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong auth: want 401, got %d", resp.StatusCode)
+	}
+}
+
+// Renaming a user (e.g. a bot after its default name changes) is admin-gated,
+// validates the label, and shows up in the roster; keys are untouched.
+func TestRenameUser(t *testing.T) {
+	ts, srv := newTestServer(t)
+	uid, _ := srv.db.createUser("Claude")
+	srv.db.setUserPublicKey(uid, "pub-bot")
+
+	if r, _ := http.Post(ts.URL+"/api/admin/users/"+uid+"/label", "application/json", strings.NewReader(`{"label":"Eleven"}`)); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no auth: want 401, got %d", r.StatusCode)
+	}
+	if r := adminPost(t, ts.URL+"/api/admin/users/"+uid+"/label", `{"label":""}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty label: want 400, got %d", r.StatusCode)
+	}
+	if r := adminPost(t, ts.URL+"/api/admin/users/nosuch/label", `{"label":"Eleven"}`); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown user: want 400, got %d", r.StatusCode)
+	}
+	if r := adminPost(t, ts.URL+"/api/admin/users/"+uid+"/label", `{"label":"Eleven"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("rename: want 200, got %d", r.StatusCode)
+	}
+	entries, _ := srv.db.roster()
+	if len(entries) != 1 || entries[0].Label != "Eleven" || entries[0].PublicKey != "pub-bot" {
+		t.Fatalf("roster after rename: %+v", entries)
 	}
 }
 

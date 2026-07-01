@@ -26,8 +26,21 @@ size_gb = 1
 key = "LCHAT_SESSION"
 value = "/data/session.json"
 
+# The deploy announcer's identity + announced-state live on the same disk (its
+# state file is derived: /data/announcer-session.json.state.json).
+[[env]]
+key = "LCHAT_ANNOUNCER_SESSION"
+value = "/data/announcer-session.json"
+
+# Eleven (the app guide): identity + welcomed-members state, same pattern.
+[[env]]
+key = "LCHAT_ELEVEN_SESSION"
+value = "/data/eleven-session.json"
+
 # Set at deploy time via `-e` (see deploy-agent.sh), NOT declared here:
-#   LCHAT_BASE          the instance to connect to, e.g. https://test-bots.luan.chat
-#   ANTHROPIC_API_KEY   billing credential — lives only in this app's env
-#   LCHAT_INVITE        one-time invite #fragment; used only on first boot
-#   PORT                container port for the health check (defaults to 8080)
+#   LCHAT_BASE              the instance to connect to, e.g. https://test-bots.luan.chat
+#   ANTHROPIC_API_KEY       billing credential — lives only in this app's env
+#   LCHAT_INVITE            one-time invite #fragment; used only on first boot
+#   LCHAT_ANNOUNCER_INVITE  same, for the "Announcer" identity
+#   LCHAT_ELEVEN_INVITE     same, for the "Eleven" identity
+#   PORT                    container port for the health check (defaults to 8080)
