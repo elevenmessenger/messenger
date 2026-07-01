@@ -2428,6 +2428,11 @@ function showMembers() {
     if (!me)
       row.onclick = async () => {
         backdrop.remove();
+        const dm = existingDM(uid);
+        if (dm) {
+          openThread(dm.id); // already have a DM — reopen it, don't start a second
+          return;
+        }
         try {
           const id = await createThread([uid], { group: false });
           await loadThreads();
@@ -2559,6 +2564,13 @@ async function leaveGroup() {
 
 // ---- new chat (roster picker) -------------------------------------------
 
+// The existing DM thread with a person, if any. There's exactly one DM per pair
+// (the server enforces it too), so starting a chat with someone you already DM
+// should just reopen it — never spawn a second.
+function existingDM(userId) {
+  return threads.find((t) => t.kind === "dm" && (t.members || []).includes(userId));
+}
+
 function showNewChat() {
   const others = roster.filter((e) => e.user_id !== myUserId);
   const backdrop = modal();
@@ -2658,7 +2670,15 @@ function showNewChat() {
           const b = document.createElement("button");
           b.className = "list-row";
           b.textContent = e.label;
-          b.onclick = () => go(createThread([e.user_id], { group: false }), b);
+          b.onclick = () => {
+            const dm = existingDM(e.user_id);
+            if (dm) {
+              backdrop.remove();
+              openThread(dm.id); // already chatting — just reopen it
+              return;
+            }
+            go(createThread([e.user_id], { group: false }), b);
+          };
           list.appendChild(b);
         }
       }
@@ -2706,8 +2726,13 @@ async function createThread(otherIds, opts = {}) {
     })
   ).json();
   if (!r.thread_id) throw new Error("no thread id");
-  threadKeys[r.thread_id] = key;
-  threadKeyB64[r.thread_id] = b64;
+  // The server dedupes DMs: if one already exists it returns it with existing:true.
+  // Keep that thread's real key — don't overwrite it with the throwaway key we
+  // generated for the would-be new thread (which no member could decrypt).
+  if (!r.existing) {
+    threadKeys[r.thread_id] = key;
+    threadKeyB64[r.thread_id] = b64;
+  }
   return r.thread_id;
 }
 
