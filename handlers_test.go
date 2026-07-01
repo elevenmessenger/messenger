@@ -482,6 +482,68 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 	}
 }
 
+// Starting a DM you already have must reopen the same thread, not spawn a
+// second. The client relies on the server returning the existing thread with
+// existing:true on a repeat POST (see createThread / existingDM in chat.js).
+func TestPostThreadDedupesDM(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	tokA, uidA := mkUser("Alice")
+	_, uidB := mkUser("Bob")
+
+	body := `{"token":"` + tokA + `","kind":"dm","members":[` +
+		`{"user_id":"` + uidA + `","wrapped":"wa"},` +
+		`{"user_id":"` + uidB + `","wrapped":"wb"}]}`
+
+	post := func() (string, bool) {
+		resp, err := http.Post(ts.URL+"/api/threads", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		var out struct {
+			ThreadID string `json:"thread_id"`
+			Existing bool   `json:"existing"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return out.ThreadID, out.Existing
+	}
+
+	id1, existing1 := post()
+	if id1 == "" || existing1 {
+		t.Fatalf("first create: id=%q existing=%v (want a fresh id, existing=false)", id1, existing1)
+	}
+	id2, existing2 := post()
+	if id2 != id1 || !existing2 {
+		t.Fatalf("repeat create should dedupe: id=%q existing=%v (want %q, true)", id2, existing2, id1)
+	}
+	if got, ok, _ := srv.db.dmThreadFor(uidA, uidB); !ok || got != id1 {
+		t.Fatalf("dmThreadFor: got %q ok=%v want %q", got, ok, id1)
+	}
+}
+
 // joinedMember sets up a real "joined" member — a user with a device token and a
 // registered public key — plus a thread they belong to, for exercising the
 // thread-scoped APIs. Returns the device token, the user id, and the thread id.
