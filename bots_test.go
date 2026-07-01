@@ -1,0 +1,140 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+// The Helpers catalog (docs/bots.md): agents the admin marked available appear in
+// EVERY member's connections — the one exemption from the connections-only roster,
+// so a new bot is discoverable before anyone shares a thread with it.
+func TestHelpersCatalogInConnections(t *testing.T) {
+	db := newTestDB(t)
+	mk := func(name string) string {
+		id, err := db.createUser(name)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", name, err)
+		}
+		if err := db.setUserPublicKey(id, "pub-"+name); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", name, err)
+		}
+		return id
+	}
+	paul := mk("Paul")
+	bot := mk("Sunny")
+	if err := db.setUserAgent(bot); err != nil {
+		t.Fatalf("setUserAgent: %v", err)
+	}
+	if err := db.setBotConfig(bot, "", "", "", "Answers questions and summarises chats", true); err != nil {
+		t.Fatalf("setBotConfig: %v", err)
+	}
+
+	find := func(conns []RosterEntry, id string) *RosterEntry {
+		for i := range conns {
+			if conns[i].UserID == id {
+				return &conns[i]
+			}
+		}
+		return nil
+	}
+
+	// Paul shares no thread with the bot, yet it's in his roster — with the badge
+	// and the admin's blurb.
+	conns, err := db.connections(paul)
+	if err != nil {
+		t.Fatalf("connections: %v", err)
+	}
+	e := find(conns, bot)
+	if e == nil {
+		t.Fatalf("an available bot should appear in every member's connections: %+v", conns)
+	}
+	if !e.IsAgent || e.Description != "Answers questions and summarises chats" {
+		t.Fatalf("catalog entry should carry is_agent + description: %+v", e)
+	}
+
+	// Admin flips availability off → the bot drops back out (still no shared thread).
+	if err := db.setBotConfig(bot, "", "", "", "Answers questions and summarises chats", false); err != nil {
+		t.Fatalf("setBotConfig off: %v", err)
+	}
+	conns, _ = db.connections(paul)
+	if find(conns, bot) != nil {
+		t.Fatal("an unavailable bot must NOT be visible without a shared thread")
+	}
+
+	// A keyless bot (invite minted, sidecar hasn't claimed it) never shows, even
+	// when available — there's no public key to wrap a thread key to.
+	ghost, err := db.createUser("Ghost")
+	if err != nil {
+		t.Fatalf("createUser ghost: %v", err)
+	}
+	if err := db.setUserAgent(ghost); err != nil {
+		t.Fatalf("setUserAgent ghost: %v", err)
+	}
+	if err := db.setBotConfig(ghost, "", "", "", "not joined yet", true); err != nil {
+		t.Fatalf("setBotConfig ghost: %v", err)
+	}
+	conns, _ = db.connections(paul)
+	if find(conns, ghost) != nil {
+		t.Fatal("a keyless (unclaimed) bot must not appear in the catalog")
+	}
+}
+
+// End to end over HTTP: the admin's "Add an agent" carries the catalog metadata,
+// and once the sidecar joins, a stranger member sees the helper in /api/roster.
+func TestHelpersCatalogHTTP(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	// A member with no connection to the bot.
+	paul, _ := srv.db.createUser("Paul")
+	srv.db.createKeyInvite("inv-paul", paul, "", 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "")
+	srv.db.setUserPublicKey(paul, "pub-paul")
+
+	// Admin mints an agent invite with a description, shown to members.
+	r := adminPost(t, ts.URL+"/api/admin/key-invites",
+		`{"label":"Sunny","id":"inv-bot","wrapped":"","agent":true,
+		  "model":"","system_prompt":"","docs":"",
+		  "description":"A friendly helper","available_to_members":true}`)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("create agent invite: got %d", r.StatusCode)
+	}
+
+	// Not joined yet → not in anyone's roster.
+	fetchRoster := func() []RosterEntry {
+		rr, _ := http.Get(ts.URL + "/api/roster?token=" + tok)
+		var out struct {
+			Roster []RosterEntry `json:"roster"`
+		}
+		json.NewDecoder(rr.Body).Decode(&out)
+		return out.Roster
+	}
+	for _, e := range fetchRoster() {
+		if e.Label == "Sunny" {
+			t.Fatal("unclaimed bot should not be in the roster yet")
+		}
+	}
+
+	// The sidecar claims the invite and registers its key (as agent/provision.mjs
+	// does) → the helper appears for the unconnected member, badge + blurb intact.
+	botTok, ok, err := srv.db.claimKeyInvite("inv-bot", "Sunny", "")
+	if err != nil || !ok {
+		t.Fatalf("bot claim: ok=%v err=%v", ok, err)
+	}
+	botID, _ := srv.db.deviceTokenUser(botTok)
+	srv.db.setUserPublicKey(botID, "pub-sunny")
+
+	var helper *RosterEntry
+	roster := fetchRoster()
+	for i := range roster {
+		if roster[i].UserID == botID {
+			helper = &roster[i]
+		}
+	}
+	if helper == nil {
+		t.Fatalf("joined available bot should be in a stranger's roster: %+v", roster)
+	}
+	if !helper.IsAgent || helper.Description != "A friendly helper" || helper.PublicKey != "pub-sunny" {
+		t.Fatalf("helper entry should carry badge, blurb and key: %+v", helper)
+	}
+}

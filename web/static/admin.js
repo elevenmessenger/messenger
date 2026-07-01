@@ -113,13 +113,17 @@ function wireCreateAgent() {
       model: document.getElementById("agentModel").value,
       system_prompt: document.getElementById("agentPrompt").value.trim(),
       docs: document.getElementById("agentDocs").value.trim(),
+      description: document.getElementById("agentDescription").value.trim(),
+      available_to_members: document.getElementById("agentAvailable").checked,
     };
     const minted = await mintInvite(name, null, true, config);
     if (!minted) return;
     document.getElementById("agentLabel").value = "";
+    document.getElementById("agentDescription").value = "";
     document.getElementById("agentModel").value = "";
     document.getElementById("agentPrompt").value = "";
     document.getElementById("agentDocs").value = "";
+    document.getElementById("agentAvailable").checked = true;
     showInviteModal(minted.link, name || "New agent");
     loadUsers();
   };

@@ -286,16 +286,15 @@ groups**: the prominent affordance is "Add a helper" in the group create /
 add-member flow (where the value is); "DM a helper" is the secondary sandbox
 lane. Show only bots the admin marked available (see governance).
 
-Server shape: a catalog query `is_agent = 1 AND available_to_members = 1` with a
-`description`. **Open decision:** bot name/description are admin-authored catalog
-metadata — store consistent with how the instance stores roster labels (in clear
-today), or encrypt to members via the instance key if labels are to be kept from
-the server.
-
-**Integration note:** the `is_agent` badge is on `agent-sidecar` (off `main`);
-the connections model is on `worktree-user-invites-and-connections`. When they
-converge, move the `is_agent` SELECT/scan onto `connections()` / `scanRoster`,
-and add the catalog surface — it's new, not a tweak to the roster.
+**Built (helpers-catalog):** `bot_configs` gained `description` +
+`available_to_members` (set from the admin's "Add an agent" form, availability
+default-on there, off in the schema). `connections()` unions in agents matching
+`is_agent = 1 AND available_to_members = 1` that have registered a public key —
+that one exemption *is* the catalog; the client just renders roster entries with
+`is_agent` under a "Helpers" heading (new-chat and add-to-group pickers), with
+the description as the row's second line. The open decision on name/description
+storage was resolved toward **in clear**, consistent with roster labels today —
+revisit both together if labels ever move under the instance key.
 
 ## Governance
 

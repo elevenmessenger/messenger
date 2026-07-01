@@ -366,6 +366,31 @@ function agentTag() {
   return t;
 }
 
+// A picker row's name: the label, plus for agents the BOT tag and the admin's
+// one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
+function pickerName(e) {
+  const nm = document.createElement("span");
+  nm.textContent = e.label;
+  if (e.is_agent) {
+    nm.appendChild(agentTag());
+    if (e.description) {
+      const d = document.createElement("span");
+      d.className = "helper-desc";
+      d.textContent = e.description;
+      nm.appendChild(d);
+    }
+  }
+  return nm;
+}
+
+// Section heading inside a pick-list (People / Helpers).
+function pickerSection(title) {
+  const s = document.createElement("div");
+  s.className = "pick-section";
+  s.textContent = title;
+  return s;
+}
+
 // The instance key is a single AES key shared by all members, used only for
 // all-members content (profile photos). It's wrapped to each member's user
 // pubkey (server-blind, reusing the thread-key wrap). On boot: adopt our copy if
@@ -3017,6 +3042,9 @@ function showMembers() {
     main.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
+    // Transparency: a bot in the room stays visibly a bot, not just in the picker.
+    const entry = roster.find((x) => x.user_id === uid);
+    if (entry && entry.is_agent) lbl.appendChild(agentTag());
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {
@@ -3101,7 +3129,8 @@ function addPeople() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
   const here = new Set(t.members || []);
-  const candidates = roster.filter((e) => !here.has(e.user_id));
+  // Joined connections only (keyless = pending invitee, no pubkey to wrap to).
+  const candidates = roster.filter((e) => !here.has(e.user_id) && e.public_key);
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -3128,7 +3157,8 @@ function addPeople() {
   const renderList = () => {
     const q = filter.value.trim().toLowerCase();
     list.innerHTML = "";
-    for (const e of candidates.filter((x) => x.label.toLowerCase().includes(q))) {
+    const matches = candidates.filter((x) => x.label.toLowerCase().includes(q));
+    const addRow = (e) => {
       const row = document.createElement("label");
       row.className = "list-row";
       const cb = document.createElement("input");
@@ -3138,12 +3168,18 @@ function addPeople() {
         cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
         add.disabled = selected.size === 0;
       };
-      const nm = document.createElement("span");
-      nm.textContent = e.label;
       row.appendChild(cb);
-      row.appendChild(nm);
+      row.appendChild(pickerName(e));
       list.appendChild(row);
-    }
+    };
+    // Same People/Helpers split as the new-chat picker: adding a bot to a group
+    // is a distinct, visible act — never something buried among the people.
+    const people = matches.filter((e) => !e.is_agent);
+    const helpers = matches.filter((e) => e.is_agent);
+    if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+    for (const e of people) addRow(e);
+    if (helpers.length) list.appendChild(pickerSection("Helpers"));
+    for (const e of helpers) addRow(e);
   };
   filter.addEventListener("input", renderList);
   renderList();
@@ -3364,7 +3400,7 @@ function showNewChat() {
         list.appendChild(p);
         return;
       }
-      for (const e of matches) {
+      const addRow = (e) => {
         if (mode === "group") {
           const row = document.createElement("label");
           row.className = "list-row";
@@ -3375,17 +3411,13 @@ function showNewChat() {
             cb.checked ? selected.add(e.user_id) : selected.delete(e.user_id);
             create.disabled = selected.size === 0;
           };
-          const nm = document.createElement("span");
-          nm.textContent = e.label;
-          if (e.is_agent) nm.appendChild(agentTag());
           row.appendChild(cb);
-          row.appendChild(nm);
+          row.appendChild(pickerName(e));
           list.appendChild(row);
         } else {
           const b = document.createElement("button");
           b.className = "list-row";
-          b.textContent = e.label;
-          if (e.is_agent) b.appendChild(agentTag());
+          b.appendChild(pickerName(e));
           b.onclick = () => {
             const dm = existingDM(e.user_id);
             if (dm) {
@@ -3397,7 +3429,15 @@ function showNewChat() {
           };
           list.appendChild(b);
         }
-      }
+      };
+      // People first, then bots under their own "Helpers" heading — distinct from
+      // People on purpose ("not a person"), with the admin's blurb as consent hint.
+      const people = matches.filter((e) => !e.is_agent);
+      const helpers = matches.filter((e) => e.is_agent);
+      if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+      for (const e of people) addRow(e);
+      if (helpers.length) list.appendChild(pickerSection("Helpers"));
+      for (const e of helpers) addRow(e);
     };
     filter.addEventListener("input", renderList);
     renderList();
