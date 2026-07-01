@@ -301,6 +301,7 @@ function notifyError(msg) {
 let servers = embed ? [] : loadServers();
 let base = ""; // active server's API origin ("" = this page's own origin)
 let session = embed ? { token: embed.token, name: embed.name } : null; // active server's credentials
+const deadOrigins = new Set(); // servers that rejected their stored token (probed at boot)
 if (!embed) activate(pickActiveOrigin());
 
 // App state.
@@ -345,6 +346,7 @@ async function boot() {
     await Promise.all([setupInstanceKey(), loadThreads()]);
     const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
+    setTimeout(probeDeadServers, 1500); // after the initial load has the network to itself
     // Push + heartbeat are per-origin (VAPID keys, the SW, and the active-tab
     // beacon all live at this page's origin). Only wire them when our own server
     // is the active one; cross-server push is out of scope for now.
@@ -1097,6 +1099,10 @@ function renderServers() {
     chip.className = "server-chip" + (s.origin === here ? " active" : "");
     chip.textContent = serverLabel(s);
     chip.title = s.origin;
+    if (deadOrigins.has(s.origin)) {
+      chip.classList.add("dead");
+      chip.title += " — no longer recognises this device (tap to review)";
+    }
     chip.onclick = () => switchServer(s.origin);
     rail.appendChild(chip);
   }
@@ -4660,6 +4666,34 @@ function activate(origin) {
 // Origin of the active server (this page's origin when base is "").
 function activeOrigin() {
   return base || location.origin;
+}
+
+// Quietly check the OTHER joined servers' stored tokens (the active one is
+// exercised by every call it makes). A 401/403 is definitive — that identity is
+// gone server-side (reset or removed) — so grey the chip and point at it once;
+// tapping it runs the normal switch → "doesn't recognise you" → remove flow.
+// An unreachable server is NOT dead (it may just be offline), and nothing is
+// removed automatically: each record holds that identity's only private key.
+async function probeDeadServers() {
+  const found = [];
+  await Promise.all(
+    servers.map(async (s) => {
+      if (s.origin === activeOrigin() || deadOrigins.has(s.origin)) return;
+      try {
+        const r = await fetch(`${s.origin}/api/me?token=${encodeURIComponent(s.token)}`);
+        if (r.status === 401 || r.status === 403) found.push(s.origin);
+      } catch {}
+    })
+  );
+  if (!found.length) return;
+  for (const o of found) deadOrigins.add(o);
+  renderServers(); // repaint the rail with the dead chips greyed out
+  const hosts = found.map((o) => new URL(o).host).join(", ");
+  toast(
+    found.length === 1
+      ? `The chat at ${hosts} no longer recognises this device — tap its greyed-out chip to review.`
+      : `${found.length} chats (${hosts}) no longer recognise this device — tap a greyed-out chip to review.`
+  );
 }
 
 let sessionInvalidShown = false; // stops the WS retry loop once we know the token is dead

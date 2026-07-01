@@ -1212,6 +1212,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .server-chip:hover { color: var(--ink); }
 .server-chip.active { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+/* Its stored token was rejected (server reset / device removed) — still tappable,
+   which leads to the "doesn't recognise you" card and its remove action. */
+.server-chip.dead { opacity: 0.45; border-style: dashed; text-decoration: line-through; }
 .server-add {
   flex: none; width: 26px; height: 26px; line-height: 1; font-size: 16px;
   display: grid; place-items: center; border-radius: 999px;
