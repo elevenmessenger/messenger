@@ -46,7 +46,9 @@ import {
   idbSet,
 } from "/static/push.js";
 
-const SESSION_KEY = "lchat_session";
+const SESSION_KEY = "lchat_session"; // legacy single-session key (migrated into SERVERS_KEY)
+const SERVERS_KEY = "lchat_servers"; // registry of joined servers — this client only
+const ACTIVE_SERVER_KEY = "lchat_active_server"; // origin of the server currently shown
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
 const MAX_UPLOAD = 25 * 1024 * 1024; // matches maxUploadBytes (main.go)
@@ -275,12 +277,6 @@ const app = document.getElementById("app");
 // never handed to the webview: native unwraps the thread key and passes only it,
 // so a single thread's page can't reach any other thread's content.
 const embed = window.__lchatEmbed || null;
-const session = embed ? { token: embed.token, name: embed.name } : loadSession();
-// The API origin every data call and the WebSocket are addressed to. Empty means
-// this page's own origin (a relative URL) — today it is always empty, so nothing
-// changes; the in-progress multi-server client points it at another joined
-// instance to read chats hosted there.
-let base = "";
 
 // Post a message back to the native shell's "lchat" handler (no-op in a browser).
 function nativePost(msg) {
@@ -297,6 +293,16 @@ function notifyError(msg) {
   else alert(msg);
 }
 
+// Servers this client has joined — possibly spread across origins. The list
+// lives only in this browser; no server knows about the others. One server is
+// "active" at a time (loaded, with a live socket); switching rebinds base +
+// session and reloads its roster/threads/keys. In embed mode the native shell
+// owns identity and scopes us to one thread — the registry is bypassed.
+let servers = embed ? [] : loadServers();
+let base = ""; // active server's API origin ("" = this page's own origin)
+let session = embed ? { token: embed.token, name: embed.name } : null; // active server's credentials
+if (!embed) activate(pickActiveOrigin());
+
 // App state.
 let roster = []; // [{user_id, label, public_key}]
 let myUserId = "";
@@ -312,6 +318,7 @@ const inviteLinks = {};
 const unread = {}; // thread id -> bool
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
+const undecryptable = {}; // thread id -> bool: its key won't unwrap with our current identity
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
@@ -338,9 +345,14 @@ async function boot() {
     await Promise.all([setupInstanceKey(), loadThreads()]);
     const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
-    registerSW(session); // best-effort; subscribes if notifications already on
-    startHeartbeat();
-    setTimeout(maybeNudgeBackup, 2500); // once, nudge single-device users to back up
+    // Push + heartbeat are per-origin (VAPID keys, the SW, and the active-tab
+    // beacon all live at this page's origin). Only wire them when our own server
+    // is the active one; cross-server push is out of scope for now.
+    if (!base) {
+      registerSW(session); // best-effort; subscribes if notifications already on
+      startHeartbeat();
+      setTimeout(maybeNudgeBackup, 2500); // once, nudge single-device users to back up
+    }
     // Tapping a notification while a tab is already open posts us the thread to
     // open (the SW can't navigate a live SPA) — jump straight to it.
     if (navigator.serviceWorker) {
@@ -655,19 +667,30 @@ async function loadThreads() {
   const r = await (await fetch(`${base}/api/threads?token=${encodeURIComponent(session.token)}`)).json();
   threads = r.threads || [];
   for (const t of threads) {
+    // Server-synced list state, set before the undecryptable `continue`s below
+    // so flagged threads still sort/hide correctly.
+    hidden[t.id] = !!t.hidden; // closed chats are dropped from the list
+    pinned[t.id] = !!t.pinned; // pinned chats float to the top
     if (!threadKeys[t.id] && t.wrapped) {
+      // A key that won't unwrap was wrapped to a different identity (e.g. a chat
+      // created before you re-joined on this device). It's unrecoverable by
+      // design — flag it, name it plainly, and don't retry/re-log every resync.
+      if (undecryptable[t.id]) {
+        threadName[t.id] = "🔒 Can’t decrypt";
+        continue;
+      }
       try {
         const b64 = await unwrapThreadKey(t.wrapped, session.userPriv);
         threadKeys[t.id] = await importKey(b64);
         threadKeyB64[t.id] = b64;
-      } catch (e) {
-        console.error("unwrap thread", t.id, e);
+      } catch {
+        undecryptable[t.id] = true;
+        threadName[t.id] = "🔒 Can’t decrypt";
+        console.warn(`thread ${t.id}: key won't unwrap with the current identity (created by a previous login on this device)`);
         continue;
       }
     }
     threadName[t.id] = await displayName(t);
-    hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
-    pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
     if (t.last_blob && threadKeys[t.id]) {
       try {
         threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
@@ -678,8 +701,11 @@ async function loadThreads() {
 }
 
 // Hand the service worker the per-thread keys (+ name/kind) it needs to decrypt
-// push payloads. Stored in IndexedDB (the SW can't read localStorage).
+// push payloads. Stored in IndexedDB (the SW can't read localStorage). Only the
+// home server pushes (VAPID is per-origin), so don't overwrite its keys with a
+// remote server's threads while one is active.
 function syncThreadKeysToSW() {
+  if (base) return;
   const map = {};
   for (const t of threads) {
     if (threadKeyB64[t.id]) {
@@ -798,6 +824,7 @@ function renderApp() {
 
   document.getElementById("new-chat").onclick = showNewChat;
   document.getElementById("back-btn").onclick = showList;
+  renderServers();
 
   // Filter the chat list as you type (name match only; never sent anywhere).
   const filter = document.getElementById("chat-filter");
@@ -831,7 +858,9 @@ function renderApp() {
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
   const notif = document.getElementById("menu-notif");
   const refreshNotif = async () => {
-    if (!pushAvailable()) {
+    // Push is per-origin (VAPID + SW live at this page's origin), so it only
+    // applies to our own server — hide the toggle while a remote one is active.
+    if (base || !pushAvailable()) {
       notif.style.display = "none";
       return;
     }
@@ -1041,6 +1070,147 @@ async function openThreadById(id) {
     renderThreadList();
   }
   if (threads.some((t) => t.id === id)) openThread(id);
+}
+
+// The server switcher: one chip per joined server, plus a trailing ＋ to add
+// another by invite link. Clicking a chip switches the whole app to that server
+// (its own roster, threads, and socket). Only the client knows this list.
+function renderServers() {
+  const rail = document.getElementById("server-rail");
+  if (!rail) return;
+  rail.innerHTML = "";
+  const here = activeOrigin();
+  for (const s of servers) {
+    const chip = document.createElement("button");
+    chip.className = "server-chip" + (s.origin === here ? " active" : "");
+    chip.textContent = serverLabel(s);
+    chip.title = s.origin;
+    chip.onclick = () => switchServer(s.origin);
+    rail.appendChild(chip);
+  }
+  const add = document.createElement("button");
+  add.className = "server-add";
+  add.setAttribute("aria-label", "Add a chat by invite link");
+  add.title = "Add a chat";
+  add.textContent = "＋";
+  add.onclick = addServer;
+  rail.appendChild(add);
+}
+
+// A short, recognizable label for a server chip: its host (with port when not
+// the default, so local instances stay distinct) minus a leading "www." — the
+// registry holds credentials, not the instance's group name.
+function serverLabel(s) {
+  try {
+    return new URL(s.origin).host.replace(/^www\./, "");
+  } catch {
+    return s.origin;
+  }
+}
+
+// Paste an invite link to add a chat — on this server or a different one. Mirrors
+// the first-run paste-to-join, but joins in place (no reload) and appends to the
+// server registry. Same server we already have → just switch to it.
+function addServer() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  let busy = false;
+
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Add a chat";
+  head.appendChild(h);
+
+  const sub = document.createElement("p");
+  sub.className = "sub";
+  sub.textContent = "Paste an invite link. It can point to this server or another one.";
+
+  const link = document.createElement("input");
+  link.type = "url";
+  link.className = "sheet-input";
+  link.placeholder = "https://…/join/…";
+  link.autocomplete = "off";
+
+  const nameLabel = document.createElement("label");
+  nameLabel.className = "field-label hidden";
+  nameLabel.textContent = "Screen name";
+  const name = document.createElement("input");
+  name.className = "sheet-input hidden";
+  name.maxLength = 32;
+
+  const err = document.createElement("p");
+  err.className = "sheet-err hidden";
+  const showErr = (m) => {
+    err.textContent = m;
+    err.classList.remove("hidden");
+  };
+
+  const reveal = () => {
+    if (name.classList.contains("hidden")) {
+      nameLabel.classList.remove("hidden");
+      name.classList.remove("hidden");
+      name.focus();
+    }
+  };
+
+  const submit = async () => {
+    if (busy) return;
+    err.classList.add("hidden");
+    const p = parseLink(link.value);
+    if (!p) return showErr("That doesn't look like a valid invite link.");
+    // Device-add links carry the name; prefill and reveal so it's editable.
+    if (name.classList.contains("hidden")) {
+      if (!name.value.trim()) name.value = p.name || p.slug || "";
+      return reveal();
+    }
+    const nm = (name.value || p.name).trim();
+    if (!nm) return showErr("Please enter a screen name.");
+    busy = true;
+    addBtn.disabled = true;
+    try {
+      await joinServer(p.origin, p.T, nm);
+      backdrop.remove();
+    } catch {
+      busy = false;
+      addBtn.disabled = false;
+      showErr("This invite has been used or is no longer valid.");
+    }
+  };
+
+  link.addEventListener("input", () => {
+    const p = parseLink(link.value);
+    if (p) reveal();
+  });
+  for (const el of [link, name]) {
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+  }
+
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  cancel.onclick = () => backdrop.remove();
+  const addBtn = document.createElement("button");
+  addBtn.textContent = "Add";
+  addBtn.onclick = submit;
+  foot.appendChild(cancel);
+  foot.appendChild(addBtn);
+
+  card.appendChild(head);
+  card.appendChild(sub);
+  card.appendChild(link);
+  card.appendChild(nameLabel);
+  card.appendChild(name);
+  card.appendChild(err);
+  card.appendChild(foot);
+  link.focus();
 }
 
 function renderThreadList() {
@@ -1413,6 +1583,17 @@ async function openThread(id) {
   const cache = (feedCache[id] = newFeedCache());
   bindThreadState(cache);
   feed.innerHTML = "";
+  // Undecryptable thread (key wrapped to a previous identity): its messages won't
+  // decrypt and its composer can't encrypt. Explain instead of failing silently.
+  if (undecryptable[id]) {
+    const note = document.createElement("div");
+    note.className = "thread-empty-note";
+    note.textContent =
+      "This chat was created by a previous login on this device, so its key can’t be unwrapped with your current identity. Start a new chat to message here.";
+    feed.appendChild(note);
+    cache.loaded = true;
+    return;
+  }
   try {
     const r = await (
       await fetch(`${base}/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -2366,6 +2547,9 @@ function sendMessage(raw) {
   // return false so the composer keeps what's typed rather than clearing it. The
   // send button is greyed meanwhile, but Enter can still land here.
   if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  // No usable key for this thread (its key was wrapped to a different identity —
+  // see loadThreads). Encrypting would throw; bail and keep what's typed.
+  if (!threadKeys[activeId]) return false;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -2830,8 +3014,7 @@ async function resyncActive() {
 
 function connectWS() {
   // Connect to the active server's origin (base), which may be a different host
-  // than this page — http(s)→ws(s). With base empty this is this page's origin,
-  // exactly as before.
+  // than this page — http(s)→ws(s). Cross-origin sockets are accepted server-side.
   const wsBase = (base || location.origin).replace(/^http/, "ws");
   ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(session.token)}`);
   ws.onopen = () => {
@@ -3930,7 +4113,7 @@ function updatePendingBanner(t) {
 // /join/<slug>#<secret> — the slug is cosmetic; the secret is the whole key.
 function inviteLink(name, T) {
   const slug = (name || "join").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "join";
-  return `${location.origin}/join/${encodeURIComponent(slug)}#${T}`;
+  return `${activeOrigin()}/join/${encodeURIComponent(slug)}#${T}`;
 }
 
 function selectAllText(el) {
@@ -3968,7 +4151,8 @@ async function addDevice() {
     });
     if (!res.ok) throw new Error("server");
     const slug = (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
-    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
+    // The device is claimed on the active server, so the link must point there.
+    link = `${activeOrigin()}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
   } catch {
     return alert("Couldn't create a device link. Try again.");
   }
@@ -4135,7 +4319,7 @@ function editProfile() {
     const next = input.value.trim();
     if (next && next !== session.name) {
       session.name = next.slice(0, 32);
-      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      persistActive();
       const me = document.getElementById("me-avatar");
       if (me) paintAvatar(me, session.name, meAvatar);
     }
@@ -4224,8 +4408,9 @@ async function maybeNudgeBackup() {
   } catch {}
 }
 
-// Revoke this device's token server-side (so it stops counting / receiving push) and
-// clear the local session.
+// Revoke this device's token server-side (so it stops counting / receiving push),
+// then drop this server from the local registry. A reload picks the next server,
+// or the paste-to-join screen if this was the last one.
 function doSignout() {
   fetch(`${base}/api/device/signout`, {
     method: "POST",
@@ -4234,7 +4419,10 @@ function doSignout() {
   })
     .catch(() => {})
     .finally(() => {
-      localStorage.removeItem(SESSION_KEY);
+      const origin = activeOrigin();
+      servers = servers.filter((s) => s.origin !== origin);
+      saveServers();
+      if (localStorage.getItem(ACTIVE_SERVER_KEY) === origin) localStorage.removeItem(ACTIVE_SERVER_KEY);
       location.reload();
     });
 }
@@ -4244,9 +4432,13 @@ function doSignout() {
 // Claim an invite secret: get a device token, set up the user keypair (generate
 // for a new person; unwrap the shipped one for an added device), register the
 // public key, and store the session.
-async function claimInvite(T, name) {
+// The `origin` is the invite's own origin (from parseLink) — it may differ from
+// the page we're on, so every call here is absolute and cross-origin-capable
+// (the server allows it; see withCORS in main.go). Returns a server record for
+// the registry; it does not persist anything itself.
+async function claimInvite(origin, T, name) {
   const { id, wrapKey } = await deriveInvite(T);
-  const info = await (await fetch(`${base}/api/key-invite/${encodeURIComponent(id)}`)).json();
+  const info = await (await fetch(`${origin}/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
   let pub, priv, wrappedSelf = "";
   if (info.wrapped) {
@@ -4271,21 +4463,21 @@ async function claimInvite(T, name) {
     priv = kp.privateKey;
   }
   const claim = await (
-    await fetch(`${base}/api/key-invite/${encodeURIComponent(id)}/claim`, {
+    await fetch(`${origin}/api/key-invite/${encodeURIComponent(id)}/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");
-  await fetch(`${base}/api/pubkey`, {
+  await fetch(`${origin}/api/pubkey`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: claim.token, public_key: pub }),
   });
-  localStorage.setItem(SESSION_KEY, JSON.stringify({ token: claim.token, name, userPub: pub, userPriv: priv }));
-  // Land straight in the DM this invite created (boot opens it).
+  // Land straight in the DM this invite created (boot opens it after the switch).
   if (claim.thread_id) localStorage.setItem("lchat_open_thread", claim.thread_id);
+  return { origin, token: claim.token, name, userPub: pub, userPriv: priv };
 }
 
 function parseLink(text) {
@@ -4302,7 +4494,7 @@ function parseLink(text) {
       } catch {}
     }
     const slug = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
-    return { T, name, slug };
+    return { origin: u.origin, T, name, slug };
   } catch {
     return null;
   }
@@ -4328,19 +4520,28 @@ function showNoInvite() {
     }
   };
 
+  // First-ever join: claim, record the server, and reload so the full boot()
+  // brings the app up (push, heartbeat, SW). The invite may point anywhere.
+  const firstJoin = async (p, name) => {
+    if (joining) return;
+    joining = true;
+    try {
+      const rec = await claimInvite(p.origin, p.T, name);
+      addServerRecord(rec);
+      localStorage.setItem(ACTIVE_SERVER_KEY, rec.origin);
+      location.reload();
+    } catch {
+      joining = false;
+      showErr("This link has been used or is no longer valid.");
+    }
+  };
+
   const onLink = async () => {
     const p = parseLink(linkInput.value);
     if (!p) return;
     if (p.name && !joining) {
       // Device-add link carries your name — join straight away.
-      joining = true;
-      try {
-        await claimInvite(p.T, p.name);
-        location.reload();
-      } catch {
-        joining = false;
-        showErr("This link has been used or is no longer valid.");
-      }
+      await firstJoin(p, p.name);
       return;
     }
     if (!nameInput.value.trim()) nameInput.value = p.slug || "";
@@ -4357,15 +4558,7 @@ function showNoInvite() {
     if (nameInput.classList.contains("hidden")) return reveal();
     const name = (p.name || nameInput.value).trim();
     if (!name) return showErr("Please enter a screen name.");
-    if (joining) return;
-    joining = true;
-    try {
-      await claimInvite(p.T, name);
-      location.reload();
-    } catch {
-      joining = false;
-      showErr("This invite has been used or is no longer valid.");
-    }
+    await firstJoin(p, name);
   };
 }
 
@@ -4380,14 +4573,130 @@ function showA2HS(done) {
   };
 }
 
-// ---- helpers ------------------------------------------------------------
+// ---- server registry ----------------------------------------------------
+// The servers this client has joined, each a full session ({origin, token,
+// name, userPub, userPriv}). Only the client knows this list. One is active at
+// a time; switching rebinds `base`/`session` and reloads its data.
 
-function loadSession() {
+function validServer(s) {
+  return s && s.origin && s.token && s.name && s.userPub && s.userPriv;
+}
+
+function loadServers() {
+  let list = [];
   try {
-    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (s && s.token && s.name && s.userPub && s.userPriv) return s;
+    const raw = JSON.parse(localStorage.getItem(SERVERS_KEY) || "[]");
+    if (Array.isArray(raw)) list = raw.filter(validServer);
   } catch {}
-  return null;
+  // One-time migration: fold a pre-multi-server single session into the registry,
+  // keyed to this page's origin (the only server it could have belonged to).
+  try {
+    const legacy = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+    if (legacy && legacy.token && !list.some((s) => s.origin === location.origin)) {
+      list.unshift({ origin: location.origin, ...legacy });
+    }
+  } catch {}
+  localStorage.removeItem(SESSION_KEY);
+  localStorage.setItem(SERVERS_KEY, JSON.stringify(list));
+  return list;
+}
+
+function saveServers() {
+  localStorage.setItem(SERVERS_KEY, JSON.stringify(servers));
+}
+
+// Add/replace a server record (dedup by origin) and persist.
+function addServerRecord(rec) {
+  servers = servers.filter((s) => s.origin !== rec.origin);
+  servers.push(rec);
+  saveServers();
+}
+
+// Which server to show on load: last-active if still present, else this page's
+// own server, else the first joined, else none (first-run → paste-to-join).
+function pickActiveOrigin() {
+  const saved = localStorage.getItem(ACTIVE_SERVER_KEY);
+  if (saved && servers.some((s) => s.origin === saved)) return saved;
+  if (servers.some((s) => s.origin === location.origin)) return location.origin;
+  return servers[0] ? servers[0].origin : null;
+}
+
+// Point `base` + `session` at one server. base is "" for our own origin so home
+// traffic stays relative (same-origin socket, no CORS round-trip).
+function activate(origin) {
+  const rec = servers.find((s) => s.origin === origin) || null;
+  session = rec ? { token: rec.token, name: rec.name, userPub: rec.userPub, userPriv: rec.userPriv } : null;
+  base = rec && rec.origin !== location.origin ? rec.origin : "";
+  if (rec) localStorage.setItem(ACTIVE_SERVER_KEY, rec.origin);
+}
+
+// Origin of the active server (this page's origin when base is "").
+function activeOrigin() {
+  return base || location.origin;
+}
+
+// Fold the active session's mutable fields (e.g. renamed) back into its record.
+function persistActive() {
+  const rec = servers.find((s) => s.origin === activeOrigin());
+  if (rec && session) Object.assign(rec, session);
+  saveServers();
+}
+
+// Switch the whole app to another joined server: drop the live socket, clear
+// per-server caches, rebind credentials, and reload roster/threads/keys.
+async function switchServer(origin) {
+  if (origin === activeOrigin() && session) return;
+  if (ws) {
+    // Detach handlers first: onclose auto-reconnects, which would race a second
+    // socket against the one we open below for the new server.
+    ws.onclose = null;
+    ws.onerror = null;
+    try { ws.close(); } catch {}
+    ws = null;
+  }
+  everConnected = false;
+  activate(origin);
+  roster = [];
+  myUserId = "";
+  threads = [];
+  for (const m of [threadKeys, threadKeyB64, threadName, threadPreview, unread, hidden, undecryptable, inviteLinks, feedCache]) {
+    for (const k of Object.keys(m)) delete m[k];
+  }
+  // Decrypted-content caches are per-server too (blob/user ids only mean
+  // anything on the server that minted them).
+  for (const m of [blobURLs, avatarURLs]) {
+    for (const k of Object.keys(m)) {
+      try { URL.revokeObjectURL(m[k]); } catch {}
+      delete m[k];
+    }
+  }
+  activeId = null;
+  instanceKey = null;
+  instanceKeyB64 = null;
+  chatFilter = "";
+  try {
+    await ensurePubkey();
+    await loadRoster();
+    await Promise.all([setupInstanceKey(), loadThreads()]);
+  } catch (e) {
+    console.error("switch server", e);
+  }
+  renderApp();
+  connectWS();
+}
+
+// Join a chat from a pasted invite link. `origin` is the invite's own origin,
+// which may differ from the page we're on. If we already have that server, just
+// switch to it rather than mint a second identity there.
+async function joinServer(origin, T, name) {
+  const existing = servers.find((s) => s.origin === origin);
+  if (existing) {
+    await switchServer(existing.origin);
+    return;
+  }
+  const rec = await claimInvite(origin, T, name);
+  addServerRecord(rec);
+  await switchServer(rec.origin);
 }
 
 function tpl(id) {

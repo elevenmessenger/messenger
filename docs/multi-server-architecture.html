@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>lchat · multi-server architecture</title>
+<style>
+  :root {
+    --bg: #f6f1e8;
+    --panel: #fffdf8;
+    --ink: #2b2420;
+    --muted: #7a6f63;
+    --line: #e4dccd;
+    --amber: #cc7a33;
+    --amber-soft: #f6e6d2;
+    --teal: #1f8a86;
+    --teal-soft: #d9efed;
+    --plum: #8a5bbf;
+    --danger: #c0563b;
+    --code: #4a3f36;
+    --shadow: 0 1px 2px rgba(43,36,32,.06), 0 8px 30px rgba(43,36,32,.06);
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 500px at 80% -10%, #fbe9d3 0%, rgba(251,233,211,0) 60%),
+      radial-gradient(900px 500px at -10% 10%, #dff0ee 0%, rgba(223,240,238,0) 55%),
+      var(--bg);
+    color: var(--ink);
+    font: 16px/1.65 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    padding: 0 20px 80px;
+  }
+  .wrap { max-width: 940px; margin: 0 auto; }
+  header.hero { padding: 64px 0 28px; border-bottom: 1px solid var(--line); }
+  .kicker {
+    font: 600 12px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing: .18em; text-transform: uppercase; color: var(--amber);
+    display: inline-block; margin-bottom: 14px;
+  }
+  h1 { font-size: 44px; line-height: 1.08; margin: 0 0 12px; letter-spacing: -.01em; }
+  h1 em { font-style: italic; color: var(--amber); }
+  .lede { font-size: 19px; color: var(--muted); max-width: 62ch; margin: 0; }
+  h2 {
+    font-size: 27px; margin: 56px 0 6px; letter-spacing: -.01em;
+    display: flex; align-items: baseline; gap: 12px;
+  }
+  h2 .n {
+    font: 600 13px/1 ui-monospace, Menlo, monospace; color: var(--amber);
+    border: 1px solid var(--amber); border-radius: 999px; padding: 5px 9px;
+    position: relative; top: -3px;
+  }
+  h3 { font-size: 18px; margin: 30px 0 4px; }
+  p { margin: 12px 0; }
+  .sub { color: var(--muted); margin-top: 2px; }
+  code, .mono {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: .88em; color: var(--code);
+    background: #efe7d8; border: 1px solid var(--line); border-radius: 5px;
+    padding: 1px 5px;
+  }
+  a { color: var(--teal); }
+  figure {
+    margin: 26px 0; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 16px; padding: 22px 22px 10px; box-shadow: var(--shadow);
+  }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption {
+    font-size: 13.5px; color: var(--muted); padding: 12px 4px 8px;
+    border-top: 1px dashed var(--line); margin-top: 12px;
+  }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 6px 2px 0; font-size: 13px; color: var(--muted); }
+  .legend b { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 22px 0; }
+  @media (max-width: 720px) { .cards { grid-template-columns: 1fr; } h1 { font-size: 34px; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 16px 18px; box-shadow: var(--shadow);
+  }
+  .card h4 { margin: 0 0 6px; font-size: 15px; }
+  .card p { margin: 4px 0; font-size: 14.5px; color: var(--muted); }
+  .callout {
+    border-left: 4px solid var(--teal); background: var(--teal-soft);
+    border-radius: 0 12px 12px 0; padding: 14px 18px; margin: 22px 0; font-size: 15px;
+  }
+  .callout.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+  .callout.danger { border-left-color: var(--danger); background: #f7e2db; }
+  .callout b { color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 14.5px; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
+  th, td { text-align: left; padding: 13px 16px; vertical-align: top; border-bottom: 1px solid var(--line); }
+  thead th { background: #efe7d8; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  tbody tr:last-child td { border-bottom: none; }
+  td.old { color: var(--muted); }
+  td.new { color: var(--ink); }
+  .tag { font: 600 11px/1 ui-monospace, Menlo, monospace; padding: 3px 7px; border-radius: 6px; }
+  .tag.old { background: #ece4d5; color: #8a7d6c; }
+  .tag.new { background: var(--teal-soft); color: var(--teal); }
+  footer { margin-top: 60px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .flow-steps { counter-reset: s; list-style: none; padding: 0; margin: 18px 0; }
+  .flow-steps li { position: relative; padding: 6px 0 14px 44px; }
+  .flow-steps li::before {
+    counter-increment: s; content: counter(s);
+    position: absolute; left: 0; top: 4px; width: 28px; height: 28px;
+    display: grid; place-items: center; border-radius: 999px;
+    background: var(--amber); color: #fff; font: 600 13px/1 ui-monospace, Menlo, monospace;
+  }
+  .flow-steps li:not(:last-child)::after {
+    content: ""; position: absolute; left: 13px; top: 32px; bottom: 2px; width: 2px; background: var(--line);
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <span class="kicker">lchat · architecture note</span>
+    <h1>One client, <em>many servers</em>.</h1>
+    <p class="lede">
+      A single browser can now join chats hosted on <strong>different lchat instances</strong>
+      — different servers, different origins — and see them together in one sidebar.
+      Only the client ever knows the full list. The servers stay fully isolated and
+      end-to-end encrypted, exactly as before.
+    </p>
+  </header>
+
+  <!-- ============================ THE IDEA ============================ -->
+  <h2><span class="n">01</span> The idea</h2>
+  <p>
+    Every lchat instance is a self-contained server: its own database, admin token,
+    member roster, and per-thread encryption keys, reachable at its own origin
+    (<code>alice.chat</code>, <code>team.chat</code>, …). Previously, the app you loaded
+    from one origin could only talk to <em>that</em> origin. The multi-server feature keeps
+    the instances isolated but lets the <strong>client</strong> hold a private list of the
+    servers you've joined and present them as one unified sidebar.
+  </p>
+
+  <figure>
+    <svg viewBox="0 0 900 400" role="img" aria-label="One browser acting as a hub connected to three isolated server instances">
+      <defs>
+        <marker id="ah" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L8,3 L0,6 Z" fill="#7a6f63"/>
+        </marker>
+        <marker id="ahT" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L8,3 L0,6 Z" fill="#1f8a86"/>
+        </marker>
+      </defs>
+
+      <!-- Browser hub -->
+      <rect x="40" y="120" width="250" height="180" rx="16" fill="#fffdf8" stroke="#cc7a33" stroke-width="2"/>
+      <text x="60" y="150" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#cc7a33" font-weight="700">YOUR BROWSER · the hub</text>
+      <rect x="60" y="164" width="210" height="118" rx="10" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="72" y="186" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#7a6f63">localStorage["lchat_servers"]</text>
+      <rect x="72" y="196" width="186" height="24" rx="6" fill="#d9efed" stroke="#1f8a86" stroke-width="1"/>
+      <text x="82" y="212" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#1a6b68">● team.chat &nbsp;· keys · token</text>
+      <rect x="72" y="224" width="186" height="24" rx="6" fill="#f6e6d2" stroke="#cc7a33" stroke-width="1"/>
+      <text x="82" y="240" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#a65e22">○ alice.chat · keys · token</text>
+      <rect x="72" y="252" width="186" height="24" rx="6" fill="#ece4d5" stroke="#e4dccd"/>
+      <text x="82" y="268" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#8a7d6c">○ family.chat · keys · token</text>
+
+      <!-- active badge -->
+      <text x="60" y="300" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#7a6f63">● = active (live socket) &nbsp; ○ = joined</text>
+
+      <!-- Servers -->
+      <!-- team.chat (active/teal) -->
+      <g>
+        <path d="M640 70 h180 v70 a90 12 0 0 1-180 0 Z" fill="#d9efed" stroke="#1f8a86" stroke-width="2"/>
+        <ellipse cx="730" cy="70" rx="90" ry="12" fill="#eafaf8" stroke="#1f8a86" stroke-width="2"/>
+        <text x="730" y="112" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="13" fill="#1a6b68" font-weight="700">team.chat</text>
+        <text x="730" y="130" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#1f8a86">DB · roster · keys</text>
+      </g>
+      <!-- alice.chat -->
+      <g>
+        <path d="M640 190 h180 v60 a90 11 0 0 1-180 0 Z" fill="#f6e6d2" stroke="#cc7a33" stroke-width="2"/>
+        <ellipse cx="730" cy="190" rx="90" ry="11" fill="#fdf1e1" stroke="#cc7a33" stroke-width="2"/>
+        <text x="730" y="228" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="13" fill="#a65e22" font-weight="700">alice.chat</text>
+      </g>
+      <!-- family.chat -->
+      <g>
+        <path d="M640 300 h180 v60 a90 11 0 0 1-180 0 Z" fill="#efe7d8" stroke="#c9bfae" stroke-width="2"/>
+        <ellipse cx="730" cy="300" rx="90" ry="11" fill="#f7f1e6" stroke="#c9bfae" stroke-width="2"/>
+        <text x="730" y="338" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" font-size="13" fill="#8a7d6c" font-weight="700">family.chat</text>
+      </g>
+
+      <!-- connections -->
+      <path d="M290 205 C 460 150, 500 110, 636 100" fill="none" stroke="#1f8a86" stroke-width="2.5" marker-end="url(#ahT)"/>
+      <text x="430" y="128" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#1f8a86">live fetch + WebSocket</text>
+      <path d="M290 232 C 470 232, 500 220, 636 218" fill="none" stroke="#7a6f63" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#ah)"/>
+      <path d="M290 258 C 470 300, 520 325, 636 325" fill="none" stroke="#7a6f63" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#ah)"/>
+      <text x="450" y="315" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#9c9081">joined · loaded on switch</text>
+    </svg>
+    <div class="legend">
+      <b><span class="dot" style="background:#1f8a86"></span> Active server — one at a time (loaded, live WebSocket)</b>
+      <b><span class="dot" style="background:#cc7a33"></span> Joined server — credentials held, loaded when you switch to it</b>
+    </div>
+    <figcaption>
+      The browser is the only place the full server list exists. Each entry carries that
+      server's own session — its device token and the user keypair for that instance.
+      Switching servers rebinds the app to a different origin.
+    </figcaption>
+  </figure>
+
+  <!-- ============================ SERVER ============================ -->
+  <h2><span class="n">02</span> On the server</h2>
+  <p>
+    The server barely changed. Each instance still stores nothing but opaque ciphertext and
+    key material it can't open. The only addition is permission for a page on <em>another</em>
+    origin to call its API and open its socket — about ten lines.
+  </p>
+
+  <figure>
+    <svg viewBox="0 0 900 300" role="img" aria-label="A cross-origin request from one origin to another, allowed by CORS and gated by a bearer token">
+      <defs>
+        <marker id="ah2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L8,3 L0,6 Z" fill="#8a5bbf"/>
+        </marker>
+      </defs>
+      <!-- page origin -->
+      <rect x="30" y="90" width="230" height="120" rx="14" fill="#fffdf8" stroke="#e4dccd" stroke-width="1.5"/>
+      <text x="50" y="118" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#2b2420" font-weight="700">page loaded from</text>
+      <text x="50" y="138" font-family="ui-monospace,Menlo,monospace" font-size="14" fill="#cc7a33" font-weight="700">team.chat</text>
+      <text x="50" y="168" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#7a6f63">fetch(</text>
+      <text x="50" y="184" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#1f8a86">&nbsp;"https://alice.chat/api/…</text>
+      <text x="50" y="200" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#7a6f63">&nbsp;?token=•••" )</text>
+
+      <!-- request arrow -->
+      <path d="M262 150 H 610" fill="none" stroke="#8a5bbf" stroke-width="2.5" marker-end="url(#ah2)"/>
+      <rect x="330" y="118" width="210" height="26" rx="6" fill="#efe7f7" stroke="#8a5bbf"/>
+      <text x="338" y="135" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#6f43a3">Origin: team.chat · token in URL</text>
+
+      <!-- target server -->
+      <rect x="620" y="60" width="250" height="180" rx="14" fill="#fffdf8" stroke="#1f8a86" stroke-width="2"/>
+      <text x="640" y="88" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#1f8a86" font-weight="700">alice.chat · server</text>
+      <rect x="640" y="100" width="210" height="30" rx="7" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="650" y="119" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#2b2420">1 · withCORS → Allow-Origin: *</text>
+      <rect x="640" y="136" width="210" height="30" rx="7" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="650" y="155" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#2b2420">2 · tokenOK(token)?  →  gate</text>
+      <rect x="640" y="172" width="210" height="30" rx="7" fill="#d9efed" stroke="#1f8a86"/>
+      <text x="650" y="191" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#1a6b68">3 · return ciphertext only</text>
+      <text x="640" y="224" font-family="ui-monospace,Menlo,monospace" font-size="10" fill="#7a6f63">plaintext, keys, names — never seen</text>
+    </svg>
+    <figcaption>
+      Same shape for the WebSocket: <code>Accept</code> now allows any origin, and the token
+      in the query string is the real gate. Same-origin calls (your own server) skip CORS entirely.
+    </figcaption>
+  </figure>
+
+  <div class="callout">
+    <b>Why <code>Access-Control-Allow-Origin: *</code> is safe here.</b> The classic CORS
+    disaster needs an <em>ambient credential</em> — a cookie the browser attaches automatically —
+    so any site can ride your logged-in session. lchat has none: every endpoint authenticates
+    with a <b>bearer token carried in the URL or body</b>. A site that doesn't hold the token gets
+    nothing, and <code>*</code> is incompatible with cookies anyway. CORS only governs whether
+    browser JS may <em>read</em> a cross-origin response — it grants no new reach to the server, and
+    the server still only ever holds ciphertext. End-to-end encryption is untouched.
+  </div>
+
+  <!-- ============================ BROWSER ============================ -->
+  <h2><span class="n">03</span> In the browser</h2>
+  <p>
+    All the new machinery lives client-side. The app keeps a <strong>server registry</strong> and
+    an <strong>active server</strong>, and threads every network call through a single
+    <code>base</code> prefix.
+  </p>
+
+  <div class="cards">
+    <div class="card">
+      <h4>The registry</h4>
+      <p><code>lchat_servers</code> — an array of <span class="mono">{origin, token, name, userPub, userPriv}</span>, one full session per instance. <code>lchat_active</code> remembers which you're viewing.</p>
+    </div>
+    <div class="card">
+      <h4>The <code>base</code> prefix</h4>
+      <p>Every <code>/api/*</code> call and the WebSocket become <span class="mono">${base}/api/…</span>. For your own server <code>base</code> is <code>""</code>, so home traffic stays same-origin — zero overhead.</p>
+    </div>
+    <div class="card">
+      <h4>One live server</h4>
+      <p><code>switchServer()</code> drops the socket, clears per-server caches, rebinds credentials, reloads that server's roster / threads / keys, and reconnects.</p>
+    </div>
+    <div class="card">
+      <h4>The keys stay here</h4>
+      <p>Each server's user keypair lives only in this browser's registry. Wrapping and unwrapping thread keys happens client-side, per server, exactly as before.</p>
+    </div>
+  </div>
+
+  <figure>
+    <svg viewBox="0 0 900 250" role="img" aria-label="How the base prefix routes calls to the active server">
+      <rect x="30" y="40" width="300" height="170" rx="14" fill="#fffdf8" stroke="#e4dccd" stroke-width="1.5"/>
+      <text x="50" y="68" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#2b2420" font-weight="700">chat.js — one code path</text>
+      <rect x="50" y="82" width="260" height="30" rx="7" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="60" y="101" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#4a3f36">fetch(`${base}/api/roster…`)</text>
+      <rect x="50" y="118" width="260" height="30" rx="7" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="60" y="137" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#4a3f36">new WebSocket(`${wsBase}/ws…`)</text>
+      <rect x="50" y="154" width="260" height="30" rx="7" fill="#f6f1e8" stroke="#e4dccd"/>
+      <text x="60" y="173" font-family="ui-monospace,Menlo,monospace" font-size="11" fill="#4a3f36">unwrapThreadKey(…, userPriv)</text>
+
+      <!-- base = "" -->
+      <path d="M332 100 H 560" fill="none" stroke="#cc7a33" stroke-width="2.4" marker-end="url(#ah2)"/>
+      <rect x="380" y="72" width="150" height="24" rx="6" fill="#f6e6d2" stroke="#cc7a33"/>
+      <text x="390" y="89" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#a65e22">base = ""  (same origin)</text>
+      <rect x="600" y="72" width="270" height="56" rx="12" fill="#fdf1e1" stroke="#cc7a33" stroke-width="2"/>
+      <text x="620" y="96" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#a65e22" font-weight="700">your own server</text>
+      <text x="620" y="114" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#cc7a33">relative URL · no CORS · push works</text>
+
+      <!-- base = origin B -->
+      <path d="M332 168 H 560" fill="none" stroke="#1f8a86" stroke-width="2.4" marker-end="url(#ahT)"/>
+      <rect x="360" y="176" width="190" height="24" rx="6" fill="#d9efed" stroke="#1f8a86"/>
+      <text x="370" y="193" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#1a6b68">base = "https://team.chat"</text>
+      <rect x="600" y="150" width="270" height="56" rx="12" fill="#eafaf8" stroke="#1f8a86" stroke-width="2"/>
+      <text x="620" y="174" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#1a6b68" font-weight="700">another instance</text>
+      <text x="620" y="192" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#1f8a86">absolute URL · via CORS</text>
+
+      <defs>
+        <marker id="ahT2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L8,3 L0,6 Z" fill="#1f8a86"/>
+        </marker>
+      </defs>
+    </svg>
+    <figcaption>
+      The same code serves every server. Flipping <code>base</code> is the entire difference between
+      talking to your home instance and talking to a remote one.
+    </figcaption>
+  </figure>
+
+  <!-- ============================ JOIN FLOW ============================ -->
+  <h2><span class="n">04</span> The “＋” — joining across servers</h2>
+  <p>
+    A <strong>＋</strong> in the sidebar takes any invite link. The link's own origin tells the client
+    which server it belongs to — which may not be the one you're looking at.
+  </p>
+
+  <ol class="flow-steps">
+    <li><b>Paste the invite link.</b> <code>parseLink()</code> extracts the origin, the one-time secret from the <code>#fragment</code> (never sent to any server), and a suggested name.</li>
+    <li><b>Claim it — cross-origin if needed.</b> <code>claimInvite(origin, …)</code> runs the whole handshake against that link's origin: fetch the key-invite, generate a keypair in-browser, claim a device token, register the public key. CORS lets this reach a different instance.</li>
+    <li><b>Add to the registry.</b> The new <span class="mono">{origin, token, name, keys}</span> record is appended to <code>lchat_servers</code> — only your browser learns about it.</li>
+    <li><b>Switch to it.</b> <code>switchServer()</code> makes it active: its roster, threads, and socket load, and it appears as a chip in the sidebar.</li>
+  </ol>
+
+  <div class="callout warn">
+    <b>Already on that server?</b> If the invite points to an origin you've already joined, the client
+    just switches to it instead of minting a second identity — one identity per server, per browser.
+  </div>
+
+  <!-- ============================ SECURITY / LIMITS ============================ -->
+  <h2><span class="n">05</span> What's preserved, what's deferred</h2>
+  <div class="cards">
+    <div class="card">
+      <h4>✓ End-to-end encryption</h4>
+      <p>Unchanged. Servers relay ciphertext and per-member wrapped keys; all crypto is client-side. Verified: a message sent on one identity decrypts only with the recipient's own private key.</p>
+    </div>
+    <div class="card">
+      <h4>✓ Instance isolation</h4>
+      <p>Each server keeps its own DB, roster, admin token, and keys. Nothing is shared between instances — the client just holds several sessions at once.</p>
+    </div>
+    <div class="card">
+      <h4>△ Push is home-origin only</h4>
+      <p>Web-push VAPID keys and the service worker are per-origin, so notifications only fire for your own server. Cross-server push is deferred.</p>
+    </div>
+    <div class="card">
+      <h4>△ Wider client blast radius</h4>
+      <p>The hub origin's storage now holds keys for every joined server, so an XSS there reaches more. Inherent to any unified client; held back by the app's strict no-<code>innerHTML</code> rule.</p>
+    </div>
+  </div>
+
+  <div class="callout danger">
+    <b>Stale-session hardening.</b> When a token no longer matches its server (e.g. a database was
+    reset), the roster comes back empty and a thread whose key was wrapped to a previous identity
+    can't be opened. The client now <b>flags undecryptable threads</b> (“🔒 Can't decrypt”), explains
+    them on open, and refuses to send into them instead of throwing — so a churned dev environment
+    degrades legibly rather than silently.
+  </div>
+
+  <!-- ============================ OLD VS NEW ============================ -->
+  <h2><span class="n">06</span> Old model → new model</h2>
+  <table>
+    <thead>
+      <tr><th style="width:22%">Aspect</th><th style="width:39%"><span class="tag old">BEFORE</span> single-server</th><th style="width:39%"><span class="tag new">NOW</span> multi-server</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>Session</b></td>
+        <td class="old"><span class="mono">lchat_session</span> — one session, tied to the page's origin.</td>
+        <td class="new"><span class="mono">lchat_servers</span> — a list of sessions, one per joined instance, plus an active pointer.</td>
+      </tr>
+      <tr>
+        <td><b>Reach</b></td>
+        <td class="old">The app talks only to the origin it was served from. Relative URLs everywhere.</td>
+        <td class="new">Talks to any joined origin via a <code>base</code> prefix; home origin stays relative.</td>
+      </tr>
+      <tr>
+        <td><b>Sidebar</b></td>
+        <td class="old">The threads of one instance.</td>
+        <td class="new">A server switcher + the active server's threads. The <b>＋</b> joins more.</td>
+      </tr>
+      <tr>
+        <td><b>Joining</b></td>
+        <td class="old">Open an invite link → it works only if it's this same server.</td>
+        <td class="new">Paste any invite → the client claims it against the link's own origin.</td>
+      </tr>
+      <tr>
+        <td><b>Server</b></td>
+        <td class="old">Same-origin only; WebSocket origin-checked; no CORS.</td>
+        <td class="new"><code>withCORS</code> on <code>/api/*</code> + any-origin WebSocket. ~10 lines, E2EE-safe.</td>
+      </tr>
+      <tr>
+        <td><b>Who knows the servers</b></td>
+        <td class="old">n/a — one origin, one app.</td>
+        <td class="new">Only your browser. No server has a directory of the others.</td>
+      </tr>
+      <tr>
+        <td><b>Encryption</b></td>
+        <td class="old">Client-side, per instance.</td>
+        <td class="new">Identical — client-side, per instance. No change to the crypto.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <footer>
+    lchat multi-server architecture · client-held server registry + base-prefixed transport + minimal, bearer-token-safe CORS.
+    Diagrams are schematic. End-to-end encryption and per-instance isolation are unchanged from the single-server model.
+  </footer>
+
+</div>
+</body>
+</html>
