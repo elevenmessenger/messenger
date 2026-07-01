@@ -12,92 +12,124 @@ struct LChatApp: App {
     }
 }
 
-// Owns the persisted list of chats and which one (if any) is open.
+// Owns the persisted list of instances (workspaces). Each instance carries its own
+// keypair; the list lives in the Keychain (InstancesStore).
 final class AppState: ObservableObject {
-    @Published var chats: [SavedChat]
-    @Published var current: SavedChat?   // nil = showing the chat list
+    @Published var instances: [SavedInstance]
 
-    init() {
-        var saved = ChatsStore.load()
-        // Migrate an old single-session install into the list, once.
-        if saved.isEmpty, let old = SessionStore.load() {
-            let url = "\(old.origin)/join/\(old.token)#k=\(old.keyB64)"
-            saved = [SavedChat(url: url, name: old.name)]
-            ChatsStore.save(saved)
-            SessionStore.clear()
-        }
-        chats = saved
-    }
+    init() { instances = InstancesStore.load() }
 
-    func open(_ chat: SavedChat) { current = chat }
-
-    /// Back to the list. The chat's lastSeenId (so far) clears its unread badge.
-    func close(lastSeenId: Int64) {
-        if let cur = current, let i = chats.firstIndex(where: { $0.id == cur.id }) {
-            chats[i].lastSeenId = max(chats[i].lastSeenId, lastSeenId)
-            ChatsStore.save(chats)
-        }
-        current = nil
-    }
-
-    /// Add a chat (or update the screen name if it's already saved) and open it.
-    func add(url: String, name: String) {
-        let chat = SavedChat(url: url, name: name)
-        if let i = chats.firstIndex(where: { $0.token != nil && $0.token == chat.token }) {
-            chats[i].name = name
-            ChatsStore.save(chats)
-            current = chats[i]
+    /// Add a new instance, or replace one with the same id (re-join).
+    func add(_ inst: SavedInstance) {
+        if let i = instances.firstIndex(where: { $0.id == inst.id }) {
+            instances[i] = inst
         } else {
-            chats.append(chat)
-            ChatsStore.save(chats)
-            current = chat
+            instances.append(inst)
         }
+        InstancesStore.save(instances)
     }
 
-    func remove(_ chat: SavedChat) {
-        chats.removeAll { $0.id == chat.id }
-        ChatsStore.save(chats)
+    func remove(_ inst: SavedInstance) {
+        instances.removeAll { $0.id == inst.id }
+        InstancesStore.save(instances)
     }
 
-    /// Persist the session resolved by the webview's join flow (new-format,
-    /// server-blind invites), so later opens skip the join screen and the title can
-    /// fetch the group name. The webview already holds the live session in its
-    /// localStorage; this just mirrors it natively.
-    func resolveSession(token: String, key: String, name: String, for chat: SavedChat) {
-        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
-        chats[i].claimedToken = token
-        chats[i].claimedKey = key
-        if !name.isEmpty { chats[i].name = name }
-        ChatsStore.save(chats)
-        // Refresh the open chat so the view picks up the now-resolved session
-        // (without recreating the WKWebView — it's already showing the feed).
-        if current?.id == chat.id { current = chats[i] }
-    }
-
-    func setName(_ name: String, for chat: SavedChat) {
-        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
-        chats[i].name = name
-        ChatsStore.save(chats)
-    }
-
-    func markSeen(_ id: Int64, in chat: SavedChat) {
-        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
-        if id > chats[i].lastSeenId {
-            chats[i].lastSeenId = id
-            ChatsStore.save(chats)
+    /// Persist resolved fields discovered after first load (our user id, group name).
+    func note(id: String, myUserId: String? = nil, groupName: String? = nil) {
+        guard let i = instances.firstIndex(where: { $0.id == id }) else { return }
+        var changed = false
+        if let uid = myUserId, !uid.isEmpty, instances[i].myUserId != uid {
+            instances[i].myUserId = uid; changed = true
         }
+        if let name = groupName, !name.isEmpty, instances[i].groupName != name {
+            instances[i].groupName = name; changed = true
+        }
+        if changed { InstancesStore.save(instances) }
     }
 }
 
+// Holds the live navigation: which instance (server) is open and its ThreadStore.
+// One ThreadStore at a time, swapped when the server changes, so the chat list and
+// the feed observe the same store.
+@MainActor
+final class NavModel: ObservableObject {
+    @Published var instanceID: String?
+    @Published var store: ThreadStore?
+
+    func selectInstance(_ inst: SavedInstance?) {
+        guard inst?.id != instanceID else { return }
+        instanceID = inst?.id
+        store = inst.map { ThreadStore(instance: $0) }
+    }
+}
+
+// The shell, structured like the Mac app translated to a phone: the main index is
+// the active server's chat list; the top-left server button slides in an overlay
+// (the Mac rail as a drawer) to switch servers or add one; tapping a chat pushes
+// its feed.
 struct RootView: View {
     @EnvironmentObject var app: AppState
+    @StateObject private var nav = NavModel()
+    @State private var path: [String] = [] // pushed thread ids
+    @State private var showServers = false
+    @State private var showAdd = false
 
     var body: some View {
-        if let current = app.current {
-            ChatView(chat: current)
-                .id(current.id)   // rebuild the store when switching chats
-        } else {
-            ChatListView()
+        NavigationStack(path: $path) {
+            Group {
+                if let store = nav.store {
+                    ThreadListView(store: store, path: $path, showServers: $showServers)
+                } else {
+                    noServers
+                }
+            }
         }
+        .overlay { drawer }
+        .sheet(isPresented: $showAdd) {
+            AddInstanceView(onAdded: select)
+        }
+        .onAppear {
+            if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
+        }
+    }
+
+    private func select(_ inst: SavedInstance) {
+        path = [] // pushed chats belong to the previous server
+        nav.selectInstance(inst)
+        withAnimation(.easeOut(duration: 0.2)) { showServers = false }
+    }
+
+    @ViewBuilder private var drawer: some View {
+        ZStack(alignment: .leading) {
+            if showServers {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showServers = false } }
+                    .transition(.opacity)
+                ServerDrawer(
+                    activeID: nav.instanceID,
+                    onSelect: select,
+                    onAdd: {
+                        showServers = false
+                        showAdd = true
+                    }
+                )
+                .transition(.move(edge: .leading))
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: showServers)
+    }
+
+    private var noServers: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 44)).foregroundStyle(.secondary)
+            Text("No chats yet").font(.headline)
+            Text("Add one with an invite link you were sent.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+        }
+        .padding()
     }
 }

@@ -1,0 +1,76 @@
+import SwiftUI
+
+// The server switcher: the Mac app's rail, as a slide-in drawer. Every saved
+// server, the active one ticked, plus the same "Add a chat" flow as the Mac.
+// Presented by RootView as a leading overlay; tapping the dimmed area dismisses.
+struct ServerDrawer: View {
+    @EnvironmentObject var app: AppState
+    let activeID: String?
+    var onSelect: (SavedInstance) -> Void
+    var onAdd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Servers")
+                .font(.title2.weight(.semibold))
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 10)
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(app.instances) { inst in
+                        row(inst)
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+
+            Divider()
+
+            Button(action: onAdd) {
+                Label("Add a chat", systemImage: "plus")
+                    .font(.body.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: 300)
+        .frame(maxHeight: .infinity)
+        // The panel paints to the screen edge, but the content (the Add row) stays
+        // inside the safe area so it clears the home indicator.
+        .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    private func row(_ inst: SavedInstance) -> some View {
+        Button { onSelect(inst) } label: {
+            HStack(spacing: 12) {
+                Avatar(name: inst.displayName, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(inst.displayName).font(.headline).lineLimit(1)
+                    Text("as \(inst.screenName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if inst.id == activeID {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(inst.id == activeID ? Color(.secondarySystemFill) : .clear,
+                    in: RoundedRectangle(cornerRadius: 10))
+        .contextMenu {
+            Button(role: .destructive) { app.remove(inst) } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+    }
+}
