@@ -73,13 +73,18 @@ const SYSTEM =
     `Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.`;
 
 const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
+const cursors = new Map(); // threadId -> last message id we've processed
 
 const api = (path) =>
   fetch(`${BASE}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(session.token)}`).then((r) =>
     r.json()
   );
 
-// Fetch our threads and cache the (unwrapped) key for any we don't hold yet.
+const maxId = (messages) => messages.reduce((m, x) => Math.max(m, x.id || 0), 0);
+
+// Fetch our threads and cache the (unwrapped) key for any we don't hold yet. A
+// newly-seen thread's cursor starts at its latest message, so we never reply to
+// history — only to messages that arrive after we become aware of it.
 async function loadThreads() {
   const { threads = [] } = await api("/api/threads");
   for (const t of threads) {
@@ -87,8 +92,10 @@ async function loadThreads() {
     try {
       const raw = await unwrapThreadKey(t.wrapped, session.userPriv);
       keys.set(t.id, { key: await importKey(raw), kind: t.kind });
+      const { messages = [] } = await api(`/api/messages?thread=${encodeURIComponent(t.id)}&limit=1`);
+      cursors.set(t.id, maxId(messages));
     } catch (e) {
-      console.error(`Couldn't unwrap key for thread ${t.id}:`, e.message);
+      log(`load thread ${t.id}: ${e.message}`);
     }
   }
 }
@@ -177,6 +184,7 @@ function connect() {
       } catch {}
     }, 30000);
     await loadThreads();
+    await catchUp();
     for (const d of queue.splice(0)) ws.send(d);
   });
   ws.on("message", (data) => onFrame(data).catch((e) => log(`frame: ${e.message}`)));
@@ -189,6 +197,22 @@ function connect() {
   });
 }
 
+// Decrypt one message, advance the thread cursor, and reply if it's for us.
+async function processMsg(threadId, id, blob) {
+  const entry = keys.get(threadId);
+  if (!entry) return;
+  cursors.set(threadId, Math.max(cursors.get(threadId) || 0, id || 0));
+  let p;
+  try {
+    p = await decrypt(entry.key, blob);
+  } catch {
+    return;
+  }
+  if (p.name === session.name) return; // our own message, echoed back
+  if (!wantsReply(entry.kind, p.text)) return;
+  await reply(threadId, entry);
+}
+
 async function onFrame(data) {
   let f;
   try {
@@ -198,21 +222,26 @@ async function onFrame(data) {
   }
   if (f.type !== "msg" || !f.thread_id) return; // ignore reactions/edits/typing/etc.
   if (!keys.has(f.thread_id)) await loadThreads(); // a thread we were just added to
-  const entry = keys.get(f.thread_id);
-  if (!entry) return;
-  let p;
-  try {
-    p = await decrypt(entry.key, f.blob);
-  } catch {
-    return;
-  }
-  if (p.name === session.name) return; // our own message, echoed back
-  if (!wantsReply(entry.kind, p.text)) return;
-  await reply(f.thread_id, entry);
+  await processMsg(f.thread_id, f.id, f.blob);
 }
 
-// Note: on (re)start the agent only reacts to live messages — it does not
-// backfill history, so it won't reply to mentions it missed while offline (and
-// won't spam an old backlog). Add a per-thread cursor if catch-up is needed.
+// On (re)connect, catch up on anything that arrived while disconnected, so a
+// message sent during a reconnect blip still gets a reply. Cursors start at each
+// thread's latest on first sight, so the initial connect backfills nothing.
+async function catchUp() {
+  for (const threadId of keys.keys()) {
+    const after = cursors.get(threadId) || 0;
+    try {
+      const { messages = [] } = await api(`/api/messages?thread=${encodeURIComponent(threadId)}&after=${after}`);
+      for (const m of messages) await processMsg(threadId, m.id, m.blob);
+    } catch (e) {
+      log(`catchUp ${threadId}: ${e.message}`);
+    }
+  }
+}
+
+// On first start the agent only reacts to messages that arrive after boot
+// (cursors start at each thread's latest, so no backlog is answered). On a
+// reconnect it catches up on anything missed during the gap (see catchUp).
 await loadThreads();
 connect();
