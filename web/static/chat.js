@@ -28,7 +28,7 @@ import {
   normalizeAppearance,
   colorScheme,
 } from "/static/ui.js";
-import { richTokens, typingSummary, replySnippet, formatBytes } from "/static/format.js";
+import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle } from "/static/format.js";
 import { emojify } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -263,6 +263,7 @@ let chatFilter = ""; // lowercased substring filtering the thread list (search b
 let activeId = null;
 let ws = null;
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
+let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
@@ -548,15 +549,18 @@ async function displayName(t) {
     const other = (t.members || []).find((id) => id !== myUserId);
     return rosterLabel(other);
   }
-  // group: the name is encrypted in name_blob under the thread key.
+  // group: an explicit name is encrypted in name_blob under the thread key;
+  // with no name (or if it won't decrypt), fall back to the member names —
+  // "Paul, Ciara & Luan", collapsing to "Paul, Ciara & 24 more" past three.
+  const fallback = autoGroupTitle((t.members || []).filter((id) => id !== myUserId).map(rosterLabel));
   if (t.name_blob && threadKeys[t.id]) {
     try {
-      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "Group";
+      return (await decrypt(threadKeys[t.id], t.name_blob)).name || fallback;
     } catch {
-      return "Group";
+      return fallback;
     }
   }
-  return "Group";
+  return fallback;
 }
 
 // ---- shell --------------------------------------------------------------
@@ -1644,7 +1648,10 @@ function cancelReply() {
 // uploading, so the caller keeps the typed text rather than wiping it.
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return true;
+  // Can't send right now (no open thread, or the socket is down / reconnecting) —
+  // return false so the composer keeps what's typed rather than clearing it. The
+  // send button is greyed meanwhile, but Enter can still land here.
+  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -1882,7 +1889,9 @@ function updateSendVisibility() {
   const sendBtn = document.getElementById("send-btn");
   if (!text || !sendBtn) return;
   sendBtn.hidden = text.value.trim() === "" && pending.length === 0;
-  sendBtn.disabled = pending.some((p) => p.loading);
+  // Disabled while an attachment is still uploading, or while the socket is down
+  // (a send would be silently dropped) — greyed via .send-btn:disabled in CSS.
+  sendBtn.disabled = pending.some((p) => p.loading) || !wsConnected;
 }
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
@@ -2026,6 +2035,8 @@ function connectWS() {
       reconnectStatusTimer = null;
     }
     showConnStatus("");
+    wsConnected = true;
+    updateSendVisibility(); // re-enable the send button now the socket's back
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
     // The server ignores unknown frame types (see hub.go).
@@ -2158,6 +2169,8 @@ function connectWS() {
     renderThreadList();
   };
   ws.onclose = () => {
+    wsConnected = false;
+    updateSendVisibility(); // grey out send — a message now would be dropped
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
@@ -2717,7 +2730,9 @@ async function createThread(otherIds, opts = {}) {
     members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
   }
   const body = { token: session.token, kind: group ? "group" : "dm", members };
-  if (group) body.name_blob = await encrypt(key, { name: opts.name || "Group" });
+  // Only store a name when one was actually given — a nameless group falls back
+  // to its member names for display (see displayName), rather than "Group".
+  if (group && opts.name) body.name_blob = await encrypt(key, { name: opts.name });
   const r = await (
     await fetch("/api/threads", {
       method: "POST",

@@ -155,6 +155,25 @@ export function typingSummary(names) {
   return "Several people are typing…";
 }
 
+// Auto-title for a group with no explicit name: the member names (pass the
+// OTHER members — the viewer excludes themselves), joined naturally and
+// collapsed past three into "A, B & N more" so the header never grows unbounded:
+//   []                    → "Group"   (fallback: just you / unknown)
+//   [A]                   → "A"
+//   [A, B]                → "A & B"
+//   [A, B, C]             → "A, B & C"
+//   [A, B, C, D, …]       → "A, B & N more"   (N = names.length - 2)
+// Pure so the header/list rendering in chat.js stays testable.
+export function autoGroupTitle(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  const n = list.length;
+  if (n === 0) return "Group";
+  if (n === 1) return list[0];
+  if (n === 2) return `${list[0]} & ${list[1]}`;
+  if (n === 3) return `${list[0]}, ${list[1]} & ${list[2]}`;
+  return `${list[0]}, ${list[1]} & ${n - 2} more`;
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";

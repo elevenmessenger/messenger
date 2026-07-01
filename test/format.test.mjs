@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary } from "../web/static/format.js";
+import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
 import { emojify } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -235,6 +235,22 @@ await test("typingSummary collapses three or more typers", () => {
 
 await test("typingSummary ignores empty names", () => {
   assert.equal(typingSummary(["Sophie", ""]), "Sophie is typing…");
+});
+
+await test("autoGroupTitle lists members and collapses past three", () => {
+  assert.equal(autoGroupTitle([]), "Group");
+  assert.equal(autoGroupTitle(["Paul"]), "Paul");
+  assert.equal(autoGroupTitle(["Paul", "Ciara"]), "Paul & Ciara");
+  assert.equal(autoGroupTitle(["Paul", "Ciara", "Luan"]), "Paul, Ciara & Luan");
+  assert.equal(autoGroupTitle(["Paul", "Ciara", "Luan", "Mabel"]), "Paul, Ciara & 2 more");
+  // The worked example: two shown + the rest counted.
+  const many = ["Paul", "Ciara", ...Array.from({ length: 24 }, (_, i) => "P" + i)];
+  assert.equal(autoGroupTitle(many), "Paul, Ciara & 24 more");
+});
+
+await test("autoGroupTitle ignores empty names", () => {
+  assert.equal(autoGroupTitle(["Paul", "", "Ciara"]), "Paul & Ciara");
+  assert.equal(autoGroupTitle(null), "Group");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
