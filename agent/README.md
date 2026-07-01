@@ -1,14 +1,20 @@
 # lchat agent sidecar
 
-A headless lchat member that relays a thread to Claude and posts replies. It
-behaves exactly like a member's browser: it holds its own keypair, is added to
-threads by a human, decrypts messages with the thread key, calls the Claude API,
-and posts an encrypted reply. **The lchat server only ever sees ciphertext** —
-the agent's private key and your `ANTHROPIC_API_KEY` live only on this host.
+One headless process that hosts an instance's **default agents**, each a normal
+E2EE member with its own keypair and identity file. **The lchat server only
+ever sees ciphertext** — private keys and your `ANTHROPIC_API_KEY` live only on
+this host. It shares `web/static/crypto.js` verbatim (imported directly), so
+its wire format is guaranteed to match the app.
 
-It runs as a separate process, not part of the Go binary, and shares
-`web/static/crypto.js` verbatim (imported directly), so its wire format is
-guaranteed to match the app.
+| agent | what it does |
+|---|---|
+| **Claude** | The plain assistant: replies to every DM, and on @mention in groups. (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
+| **Eleven** | The app guide: same chat loop with a shipped-in persona + app reference (updated with every deploy), and it **DMs each new member a welcome** when they join. (`eleven.mjs`, `LCHAT_ELEVEN_*`.) |
+| **Announcer** | Write-only deploy notes: polls the embedded changelog (`/api/changelog`) and posts what's new to groups it's added to. Never reads messages, never calls the Claude API. (`announcer.mjs`, `LCHAT_ANNOUNCER_*`.) |
+
+Each identity is optional — it runs if its session file exists or its invite is
+set. Every identity is minted the same way: an agent invite from the admin
+console, its `#fragment` passed once as the matching `*_INVITE` env var.
 
 ## What you provide
 
@@ -40,26 +46,26 @@ LCHAT_BASE=https://test.luan.chat npm start
 Then, in the app, add the agent to a group or start a DM with it. It replies to
 every message in a DM, and only when @mentioned by name in a group.
 
-## Deploy announcer ("Deploys")
+## Eleven & the Announcer
 
-The sidecar can host a second, **write-only** identity that announces deploys.
-Release notes live in the repo (`changelog/<date>-<slug>.md`, one short
-user-facing file per change), ship **inside the server binary**, and are served
-at the token-gated `/api/changelog`. The announcer polls it and posts entries it
-hasn't seen to every group/DM it's been added to — so a deploy announces itself
-with no operator machine, GitHub, or extra service involved.
+**Eleven** needs to see members it shares no thread with (to welcome them), so
+vetted bots — agents the admin marked *available to members* — read the full
+joined roster; people stay connections-only. On its first run it baselines
+silently (existing members are never welcomed retroactively). Its app knowledge
+ships in `eleven.mjs`, so it improves with each deploy; console config can
+still override the persona per instance.
 
-```sh
-# First boot only: mint a separate agent invite for "Deploys" in the admin
-# console and pass its #fragment; identity persists on the disk after that.
-LCHAT_ANNOUNCER_INVITE=<fragment> ... npm start
-```
+**The Announcer** closes the loop on deploys: release notes live in the repo
+(`changelog/<date>-<slug>.md`, one short user-facing file per change), ship
+**inside the server binary**, and are served at the token-gated
+`/api/changelog`. The announcer polls it and posts entries it hasn't seen to
+every group/DM it's been added to — a deploy announces itself, with no operator
+machine, GitHub, or extra service involved. Like Eleven's welcomes, it
+baselines silently on first run. It never reads or decrypts messages (it
+unwraps thread keys only to encrypt its own posts).
 
-It never reads or decrypts messages (it unwraps thread keys only to encrypt its
-own posts) and makes no Claude API calls. On its very first run it baselines to
-the current changelog without posting, so it announces what ships after it, not
-history. Members opt in from ➕ → Helpers. `node announcer.mjs` runs one
-poll-and-post tick standalone.
+`node eleven.mjs` and `node announcer.mjs` each run one standalone tick
+(welcome pass / changelog check) — handy for tests and cron-style setups.
 
 ## Notes & limits
 

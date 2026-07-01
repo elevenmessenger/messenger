@@ -31,8 +31,9 @@ ENVARGS=(-e "LCHAT_BASE=$LCHAT_BASE" -e "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY")
 [ -n "${LCHAT_INVITE:-}" ]     && ENVARGS+=(-e "LCHAT_INVITE=$LCHAT_INVITE")
 [ -n "${LCHAT_AGENT_NAME:-}" ] && ENVARGS+=(-e "LCHAT_AGENT_NAME=$LCHAT_AGENT_NAME")
 [ -n "${LCHAT_MODEL:-}" ]      && ENVARGS+=(-e "LCHAT_MODEL=$LCHAT_MODEL")
-# Deploy announcer (announcer.mjs): invite for its first boot, like LCHAT_INVITE.
+# First-boot invites for the other default identities, like LCHAT_INVITE.
 [ -n "${LCHAT_ANNOUNCER_INVITE:-}" ] && ENVARGS+=(-e "LCHAT_ANNOUNCER_INVITE=$LCHAT_ANNOUNCER_INVITE")
+[ -n "${LCHAT_ELEVEN_INVITE:-}" ]    && ENVARGS+=(-e "LCHAT_ELEVEN_INVITE=$LCHAT_ELEVEN_INVITE")
 
 echo "Deploying sidecar '$APP' (cluster $CLUSTER) -> $LCHAT_BASE"
 miren deploy -d "$TMP" -C "$CLUSTER" -f "${ENVARGS[@]}"

@@ -169,3 +169,54 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 		t.Fatalf("helper entry should carry badge, blurb and key: %+v", helper)
 	}
 }
+
+// Vetted bots (agent + available_to_members) read the FULL joined roster — a
+// welcome bot must see members it shares no thread with. People and unvetted
+// agents stay connections-only.
+func TestVettedAgentSeesFullRoster(t *testing.T) {
+	ts, srv := newTestServer(t)
+	join := func(label, inv string) (string, string) {
+		uid, _ := srv.db.createUser(label)
+		srv.db.createKeyInvite(inv, uid, "", 0)
+		tok, _, _ := srv.db.claimKeyInvite(inv, label, "")
+		srv.db.setUserPublicKey(uid, "pub-"+label)
+		return uid, tok
+	}
+	_, paulTok := join("Paul", "inv-p")
+	botID, botTok := join("Eleven", "inv-b")
+	srv.db.setUserAgent(botID)
+	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", true); err != nil {
+		t.Fatalf("setBotConfig: %v", err)
+	}
+
+	labels := func(tok string) map[string]bool {
+		rr, _ := http.Get(ts.URL + "/api/roster?token=" + tok)
+		var out struct {
+			Roster []RosterEntry `json:"roster"`
+		}
+		json.NewDecoder(rr.Body).Decode(&out)
+		got := map[string]bool{}
+		for _, e := range out.Roster {
+			got[e.Label] = true
+		}
+		return got
+	}
+
+	// The vetted bot sees Paul despite sharing no thread with him.
+	if got := labels(botTok); !got["Paul"] || !got["Eleven"] {
+		t.Fatalf("vetted bot should see the full roster: %v", got)
+	}
+	// Paul sees the bot only through the catalog (it's available), and himself —
+	// the widening is one-way.
+	if got := labels(paulTok); !got["Eleven"] || !got["Paul"] {
+		t.Fatalf("member roster should be self + catalog bots: %v", got)
+	}
+
+	// Unvetted: flip availability off — the bot drops back to connections-only.
+	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", false); err != nil {
+		t.Fatalf("setBotConfig off: %v", err)
+	}
+	if got := labels(botTok); got["Paul"] {
+		t.Fatalf("unvetted agent must not see strangers: %v", got)
+	}
+}

@@ -1,0 +1,239 @@
+// The per-bot chat runtime, extracted from agent.mjs so one sidecar process can
+// host several identities (Claude, Eleven, …) — each bot gets its own session,
+// WebSocket, thread keys, cursors, and console config, all closed over here.
+// Behaviour is unchanged from the single-bot runtime: decrypt incoming messages
+// with the thread key, ask the Claude API for a reply, encrypt it, post it back.
+// The lchat server only ever sees ciphertext.
+import fs from "node:fs";
+import Anthropic from "@anthropic-ai/sdk";
+import WebSocket from "ws";
+import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
+import { BASE, WS_BASE, MODEL } from "./config.mjs";
+
+const log = (m) => {
+  try {
+    fs.writeSync(1, `${m}\n`);
+  } catch {}
+};
+
+let claude; // one API client shared by all bots in the process
+const api = () => (claude ??= new Anthropic()); // reads ANTHROPIC_API_KEY from env
+
+// A non-overridable safety + app-awareness preamble is always applied, then the
+// bot's persona (console config > builtin > env > default), then reference docs.
+const SAFETY = (name) =>
+  `You are ${name}, an AI assistant and a member of lchat — a small, private, ` +
+  `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
+  `and that privacy is the whole point of the app. You are one participant among the people here. ` +
+  `You may be in a one-to-one DM or in a group; in a group you're brought in when someone mentions you by name. ` +
+  `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +
+  `so never promise to do those things; if asked, say you can't yet. ` +
+  `This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. ` +
+  `Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.`;
+const DEFAULT_PERSONA = "Keep replies short, warm, and easy to read.";
+
+// runBot starts one bot identity: { name, session, builtinPersona?, builtinDocs? }.
+// builtin* are code-shipped defaults (e.g. Eleven's app guide) that console
+// config can still override per instance.
+export function runBot({ name, session, builtinPersona = "", builtinDocs = "" }) {
+  let persona = builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
+  let model = MODEL;
+  let docs = builtinDocs;
+
+  const tag = (m) => log(`[${name}] ${m}`);
+
+  function systemPrompt() {
+    let s = `${SAFETY(name)}\n\n${persona}`;
+    if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
+    return s;
+  }
+
+  const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
+  const cursors = new Map(); // threadId -> last message id we've processed
+
+  const get = (path) =>
+    fetch(`${BASE}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(session.token)}`).then((r) =>
+      r.json()
+    );
+
+  const maxId = (messages) => messages.reduce((m, x) => Math.max(m, x.id || 0), 0);
+
+  // Fetch our threads and cache the (unwrapped) key for any we don't hold yet. A
+  // newly-seen thread's cursor starts at its latest message, so we never reply to
+  // history — only to messages that arrive after we become aware of it.
+  async function loadThreads() {
+    const { threads = [] } = await get("/api/threads");
+    for (const t of threads) {
+      if (!t.wrapped || keys.has(t.id)) continue;
+      try {
+        const raw = await unwrapThreadKey(t.wrapped, session.userPriv);
+        keys.set(t.id, { key: await importKey(raw), kind: t.kind });
+        const { messages = [] } = await get(`/api/messages?thread=${encodeURIComponent(t.id)}&limit=1`);
+        cursors.set(t.id, maxId(messages));
+      } catch (e) {
+        tag(`load thread ${t.id}: ${e.message}`);
+      }
+    }
+  }
+
+  // Pull console-managed config (persona / model / reference docs) for this bot
+  // and apply it over the builtins/env. Re-fetched on reconnect so admin edits
+  // take effect.
+  async function loadConfig() {
+    try {
+      const c = await get("/api/bot-config");
+      if (c && typeof c === "object") {
+        persona = c.system_prompt || builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
+        model = c.model || MODEL;
+        docs = c.docs || builtinDocs;
+      }
+    } catch (e) {
+      tag(`loadConfig: ${e.message}`);
+    }
+  }
+
+  // DMs to the bot: always answer. Groups: only when @mentioned by name.
+  function wantsReply(kind, text) {
+    if (kind === "dm") return true;
+    return new RegExp(`(^|[^a-z0-9])@?${name}\\b`, "i").test(text || "");
+  }
+
+  // Build the Claude message list from recent thread history (already includes
+  // the triggering message, since the server stores before it broadcasts).
+  async function buildContext(threadId, key) {
+    const { messages = [] } = await get(`/api/messages?thread=${encodeURIComponent(threadId)}&limit=30`);
+    const out = [];
+    for (const m of messages) {
+      let p;
+      try {
+        p = await decrypt(key, m.blob);
+      } catch {
+        continue; // e.g. a message from before we held the key
+      }
+      if (!p.text) continue;
+      // Self-identity is the configured name, not the session file's record — so
+      // renaming a bot is an env/default change + roster relabel, no re-provision.
+      const mine = p.name === name;
+      out.push({ role: mine ? "assistant" : "user", content: mine ? p.text : `${p.name}: ${p.text}` });
+    }
+    // The API requires the first turn to be `user`.
+    while (out.length && out[0].role === "assistant") out.shift();
+    return out;
+  }
+
+  async function reply(threadId, entry) {
+    sendTyping(threadId, entry.key); // best-effort "…is typing" hint
+    const context = await buildContext(threadId, entry.key);
+    let text;
+    try {
+      const r = await api().messages.create({
+        model,
+        max_tokens: 1024,
+        system: systemPrompt(),
+        thinking: { type: "adaptive" },
+        messages: context.length ? context : [{ role: "user", content: "Say hello." }],
+      });
+      text = r.content
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("")
+        .trim();
+    } catch (e) {
+      console.error(`[${name}] Claude error:`, e.message);
+      return;
+    }
+    if (!text) return;
+    send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, { name, text, ts: Date.now() }) });
+  }
+
+  async function sendTyping(threadId, key) {
+    try {
+      // Same shape chat.js emits (see hub.go's "typing" relay).
+      send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name, expiry: 15 }) });
+    } catch {}
+  }
+
+  // ---- WebSocket with reconnect + a small outbound queue -----------------
+  let ws;
+  let backoff = 1000;
+  let ping; // keepalive timer (the server closes idle sockets ~60s; it ignores "ping")
+  const queue = [];
+
+  function send(obj) {
+    const data = JSON.stringify(obj);
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
+    else queue.push(data);
+  }
+
+  function connect() {
+    // `ws` sends no Origin header, so it passes the server's same-origin check.
+    ws = new WebSocket(`${WS_BASE}/ws?token=${encodeURIComponent(session.token)}`);
+    ws.on("open", async () => {
+      backoff = 1000;
+      tag(`connected to ${BASE}`);
+      clearInterval(ping);
+      ping = setInterval(() => {
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+        } catch {}
+      }, 30000);
+      await loadConfig();
+      await loadThreads();
+      await catchUp();
+      for (const d of queue.splice(0)) ws.send(d);
+    });
+    ws.on("message", (data) => onFrame(data).catch((e) => tag(`frame: ${e.message}`)));
+    ws.on("error", (e) => tag(`WS error: ${e.message}`));
+    ws.on("close", () => {
+      clearInterval(ping);
+      tag(`disconnected; reconnecting in ${backoff}ms`);
+      setTimeout(connect, backoff);
+      backoff = Math.min(backoff * 2, 30000);
+    });
+  }
+
+  // Decrypt one message, advance the thread cursor, and reply if it's for us.
+  async function processMsg(threadId, id, blob) {
+    const entry = keys.get(threadId);
+    if (!entry) return;
+    cursors.set(threadId, Math.max(cursors.get(threadId) || 0, id || 0));
+    let p;
+    try {
+      p = await decrypt(entry.key, blob);
+    } catch {
+      return;
+    }
+    if (p.name === name) return; // our own message, echoed back
+    if (!wantsReply(entry.kind, p.text)) return;
+    await reply(threadId, entry);
+  }
+
+  async function onFrame(data) {
+    let f;
+    try {
+      f = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (f.type !== "msg" || !f.thread_id) return; // ignore reactions/edits/typing/etc.
+    if (!keys.has(f.thread_id)) await loadThreads(); // a thread we were just added to
+    await processMsg(f.thread_id, f.id, f.blob);
+  }
+
+  // On (re)connect, catch up on anything that arrived while disconnected, so a
+  // message sent during a reconnect blip still gets a reply. Cursors start at
+  // each thread's latest on first sight, so the initial connect backfills nothing.
+  async function catchUp() {
+    for (const threadId of keys.keys()) {
+      const after = cursors.get(threadId) || 0;
+      try {
+        const { messages = [] } = await get(`/api/messages?thread=${encodeURIComponent(threadId)}&after=${after}`);
+        for (const m of messages) await processMsg(threadId, m.id, m.blob);
+      } catch (e) {
+        tag(`catchUp ${threadId}: ${e.message}`);
+      }
+    }
+  }
+
+  connect();
+}

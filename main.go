@@ -470,7 +470,17 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"roster": []RosterEntry{}})
 		return
 	}
-	entries, err := s.db.connections(uid)
+	// Admin-vetted bots (agents in the Helpers catalog) see the full joined
+	// roster, not just their connections: Eleven can't welcome a member it
+	// can't see. This widens only what a *vetted bot* sees — people still get
+	// connections-only, and an unvetted agent is treated like anyone else.
+	var entries []RosterEntry
+	var err error
+	if s.db.isVettedAgent(uid) {
+		entries, err = s.db.roster()
+	} else {
+		entries, err = s.db.connections(uid)
+	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return

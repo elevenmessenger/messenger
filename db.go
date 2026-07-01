@@ -835,11 +835,25 @@ func (db *DB) setUserLabel(userID, label string) error {
 	return nil
 }
 
-// setUserAgent flags a user as an agent (bot) so the UI can badge it. Purely
-// cosmetic — it confers no extra permission.
+// setUserAgent flags a user as an agent (bot) so the UI can badge it. On its
+// own it confers no privilege; combined with available_to_members it makes the
+// bot a vetted helper (catalog-visible, full-roster reads — see isVettedAgent).
 func (db *DB) setUserAgent(userID string) error {
 	_, err := db.sql.Exec("UPDATE users SET is_agent = 1 WHERE id = ?", userID)
 	return err
+}
+
+// isVettedAgent reports whether a user is an agent the admin marked available
+// to members. Vetted bots are instance-wide infrastructure: they appear in
+// everyone's Helpers catalog and read the full joined roster (so e.g. Eleven
+// can welcome a brand-new member it shares no thread with).
+func (db *DB) isVettedAgent(userID string) bool {
+	var n int
+	db.sql.QueryRow(`
+		SELECT COUNT(*) FROM users u JOIN bot_configs b ON b.user_id = u.id
+		WHERE u.id = ? AND COALESCE(u.is_agent, 0) = 1 AND COALESCE(b.available_to_members, 0) = 1`,
+		userID).Scan(&n)
+	return n > 0
 }
 
 // BotConfig is an agent's console-managed settings (see bot_configs).

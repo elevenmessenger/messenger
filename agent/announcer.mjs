@@ -30,7 +30,7 @@ const log = (m) => {
   } catch {}
 };
 
-export const ANNOUNCER_NAME = process.env.LCHAT_ANNOUNCER_NAME || "Deploys";
+export const ANNOUNCER_NAME = process.env.LCHAT_ANNOUNCER_NAME || "Announcer";
 const SESSION_PATH =
   process.env.LCHAT_ANNOUNCER_SESSION || fileURLToPath(new URL("./announcer-session.json", import.meta.url));
 const STATE_PATH = `${SESSION_PATH}.state.json`;
@@ -92,7 +92,7 @@ export async function announceTick() {
   for (const t of targets) {
     try {
       const key = await importKey(await unwrapThreadKey(t.wrapped, session.userPriv));
-      const blob = await encrypt(key, { name: session.name, text, ts: Date.now() });
+      const blob = await encrypt(key, { name: ANNOUNCER_NAME, text, ts: Date.now() });
       const r = await fetch(`${BASE}/api/messages?token=${encodeURIComponent(session.token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
