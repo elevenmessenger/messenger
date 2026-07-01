@@ -111,17 +111,33 @@ type wsOut struct {
 // Enforced server-side against the message's created_at (see editMessage).
 const editWindow = 15 * time.Minute
 
-// activeWindow: a token counts as "active" (open + focused on some device) if it
-// signalled within this window. New messages skip push to active tokens, so a
-// chat you're reading on one device doesn't also notify your others.
+// activeWindow: a device counts as "active" (open + focused) if it signalled within
+// this window. New messages skip push to a person active on ANY of their devices, so
+// a chat you're reading on one device doesn't also notify your others.
 const activeWindow = 45 * time.Second
 
 func (s *Server) markActive(token string) {
-	s.active.Store(token, time.Now().Unix())
+	now := time.Now().Unix()
+	s.active.Store(token, now)
+	// Roll the signal up to the owner so suppression is per-person, not per-device.
+	if uid, ok := s.db.deviceTokenUser(token); ok && uid != "" {
+		s.activeUsers.Store(uid, now)
+	}
 }
 
 func (s *Server) isActive(token string) bool {
 	if v, ok := s.active.Load(token); ok {
+		return time.Since(time.Unix(v.(int64), 0)) < activeWindow
+	}
+	return false
+}
+
+// isUserActive reports whether the user is reading on any of their devices right now.
+func (s *Server) isUserActive(uid string) bool {
+	if uid == "" {
+		return false
+	}
+	if v, ok := s.activeUsers.Load(uid); ok {
 		return time.Since(time.Unix(v.(int64), 0)) < activeWindow
 	}
 	return false

@@ -69,11 +69,11 @@ func TestMessages(t *testing.T) {
 	}
 	db.insertMessage("t1", "blob2", "author-a")
 
-	all, err := db.messagesAfter("t1",0, 100)
+	all, err := db.messagesAfter("t1", 0, 100)
 	if err != nil || len(all) != 2 {
 		t.Fatalf("messagesAfter(0): %v len=%d", err, len(all))
 	}
-	after, _ := db.messagesAfter("t1",m1.ID, 100)
+	after, _ := db.messagesAfter("t1", m1.ID, 100)
 	if len(after) != 1 || after[0].Blob != "blob2" {
 		t.Fatalf("messagesAfter(id): %+v", after)
 	}
@@ -110,19 +110,19 @@ func TestMessagesPagination(t *testing.T) {
 	}
 
 	// after==0 returns the most recent `limit`, ascending.
-	last2, _ := db.messagesAfter("t1",0, 2)
+	last2, _ := db.messagesAfter("t1", 0, 2)
 	if len(last2) != 2 || last2[0].ID != ids[3] || last2[1].ID != ids[4] {
 		t.Fatalf("messagesAfter(0,2): %+v", last2)
 	}
 
 	// before returns the `limit` messages just older than the cursor, ascending.
-	before, _ := db.messagesBefore("t1",ids[3], 2)
+	before, _ := db.messagesBefore("t1", ids[3], 2)
 	if len(before) != 2 || before[0].ID != ids[1] || before[1].ID != ids[2] {
 		t.Fatalf("messagesBefore(ids[3],2): %+v", before)
 	}
 
 	// Fewer than `limit` near the start signals no more older messages.
-	head, _ := db.messagesBefore("t1",ids[1], 5)
+	head, _ := db.messagesBefore("t1", ids[1], 5)
 	if len(head) != 1 || head[0].ID != ids[0] {
 		t.Fatalf("messagesBefore(ids[1],5): %+v", head)
 	}
@@ -145,7 +145,7 @@ func TestEditMessage(t *testing.T) {
 	if err != nil || !ok || edited.Blob != "fixed" || edited.EditedAt == 0 {
 		t.Fatalf("edit by author should succeed: ok=%v err=%v m=%+v", ok, err, edited)
 	}
-	got, _ := db.messagesAfter("t1",0, 100)
+	got, _ := db.messagesAfter("t1", 0, 100)
 	if len(got) != 1 || got[0].Blob != "fixed" || got[0].EditedAt == 0 {
 		t.Fatalf("edit not persisted: %+v", got)
 	}
@@ -210,22 +210,30 @@ func TestSelectRecipientsExcludesAllSenderDevices(t *testing.T) {
 	aliceLaptop := mkDevice("a1", "alice")
 	alicePhone := mkDevice("a2", "alice")
 	bobPhone := mkDevice("b1", "bob")
+	bobLaptop := mkDevice("b2", "bob")
 
-	for i, tok := range []string{aliceLaptop, alicePhone, bobPhone} {
+	for i, tok := range []string{aliceLaptop, alicePhone, bobPhone, bobLaptop} {
 		db.addSubscription(PushSub{Endpoint: fmt.Sprintf("https://e/%d", i), Token: tok, P256dh: "p", Auth: "a"})
 	}
 	subs, _ := db.listSubscriptions()
 
-	// Alice sends from her laptop → only Bob is notified; neither Alice device is.
+	// Alice sends from her laptop → both of Bob's devices are notified; neither of
+	// Alice's own devices is (per-user sender exclusion).
 	got := s.selectRecipients(subs, aliceLaptop, true, nil)
-	if len(got) != 1 || got[0].Token != bobPhone {
-		t.Fatalf("expected only Bob's phone, got %d: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("expected Bob's two devices, got %d: %+v", len(got), got)
+	}
+	for _, g := range got {
+		if g.Token == aliceLaptop || g.Token == alicePhone {
+			t.Fatalf("a sender device was included: %+v", got)
+		}
 	}
 
-	// And an active recipient is skipped too (they're already reading).
-	s.markActive(bobPhone)
+	// Bob starts reading on his laptop → NONE of Bob's devices get pushed, not just
+	// the laptop (per-user active suppression — the reported requirement).
+	s.markActive(bobLaptop)
 	if got := s.selectRecipients(subs, aliceLaptop, true, nil); len(got) != 0 {
-		t.Fatalf("active recipient should be skipped, got %d: %+v", len(got), got)
+		t.Fatalf("all of an active user's devices should be skipped, got %d: %+v", len(got), got)
 	}
 }
 

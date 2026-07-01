@@ -125,9 +125,10 @@ const maxPushConcurrency = 32
 // excludes the sender — by exact device token AND by owning user, so none of the
 // sender's *other* devices buzz for a message they sent (each device carries its
 // own token now, so an exact-token match alone would miss the sibling devices).
-// When skipActive it also drops any device the recipient is currently reading on,
-// and when recipients is non-nil it keeps only devices whose owner is in that set
-// (thread membership).
+// When skipActive it also drops ALL of a recipient's devices if they're reading on
+// any one of them (per-user, mirroring the sender exclusion — a per-device check
+// would still buzz your phone while you read on your laptop), and when recipients is
+// non-nil it keeps only devices whose owner is in that set (thread membership).
 func (s *Server) selectRecipients(subs []PushSub, exceptToken string, skipActive bool, recipients map[string]bool) []PushSub {
 	senderUser := ""
 	if exceptToken != "" {
@@ -138,17 +139,18 @@ func (s *Server) selectRecipients(subs []PushSub, exceptToken string, skipActive
 		if exceptToken != "" && sub.Token == exceptToken {
 			continue // the exact device that sent it
 		}
-		// Resolve the owner once — needed for sender-user exclusion and membership.
+		// Resolve the owner once — needed for sender-user exclusion, the per-user
+		// active check, and membership.
 		var uid string
 		var known bool
-		if senderUser != "" || recipients != nil {
+		if senderUser != "" || recipients != nil || skipActive {
 			uid, known = s.db.deviceTokenUser(sub.Token)
 		}
 		if senderUser != "" && known && uid == senderUser {
 			continue // another of the sender's own devices — don't notify yourself
 		}
-		if skipActive && s.isActive(sub.Token) {
-			continue // they're reading the chat on this device right now
+		if skipActive && s.isUserActive(uid) {
+			continue // this person is reading on one of their devices right now
 		}
 		if recipients != nil && (!known || !recipients[uid]) {
 			continue // not a member of this thread
