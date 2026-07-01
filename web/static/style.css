@@ -138,6 +138,31 @@ html, body {
    collapses to content height, and the composer floats with blank space below it. */
 #app { height: 100%; }
 
+/* Full-screen loading cover (see index.html) — matches the pre-painted theme bg,
+   fades out once the app's first real paint is ready. */
+.app-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  transition: opacity 0.25s ease;
+}
+.app-loading.hidden { opacity: 0; pointer-events: none; }
+.spinner {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--ink) 15%, transparent);
+  border-top-color: var(--accent);
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; opacity: 0.5; }
+}
+
 button {
   font: inherit;
   cursor: pointer;
@@ -204,9 +229,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .status-spinner {
   width: 30px; height: 30px; border-radius: 50%;
   border: 3px solid var(--border); border-top-color: var(--accent);
-  animation: spin 0.8s linear infinite; margin-bottom: 14px;
+  animation: spin 0.8s linear infinite; margin-bottom: 14px; /* @keyframes spin defined above */
 }
-@keyframes spin { to { transform: rotate(360deg); } }
 .card .row { display: flex; gap: 10px; margin-top: 14px; }
 
 
@@ -744,6 +768,62 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .typing.hidden { display: none; }
 
+/* composer autocomplete (:emoji / @mention) — sits above the composer, in flow */
+.typeahead {
+  margin: 0 8px 6px;
+  max-height: 216px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.typeahead.hidden { display: none; }
+.ta-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border: none;
+  padding: 8px 12px;
+  font-size: 15px;
+}
+.ta-item.active { background: var(--bubble-them); }
+.ta-item .avatar { width: 28px; height: 28px; font-size: 13px; flex: none; }
+.ta-emoji { font-size: 20px; width: 24px; text-align: center; flex: none; }
+.ta-code { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* an @mention inside a message — just bold; it inherits the bubble ink, so it
+   stays legible in both the grey "them" and accent "me" bubbles. */
+.mention { font-weight: 600; }
+.mention-link { cursor: pointer; }
+.mention-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* the little menu a tapped mention opens (anchored + fixed, like .emoji-picker) */
+.mention-menu {
+  position: fixed;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px var(--shadow);
+  padding: 6px;
+  z-index: 60;
+}
+.mention-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.mention-menu-item:hover { background: var(--bubble-them); }
+
 .composer {
   display: flex;
   gap: 8px;
@@ -1110,6 +1190,13 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .list-row:hover:not(.static) { background: var(--bubble-them); }
 .list-row.static { cursor: default; }
 .list-row input { width: auto; }
+/* member row: tappable identity on the left, a Remove action on the right */
+.member-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  background: transparent; color: inherit; border: none; text-align: left; font: inherit; padding: 0; cursor: pointer;
+}
+.member-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-remove { flex: none; background: transparent; color: var(--danger); font-weight: 600; font-size: 14px; padding: 4px 8px; }
 .sheet-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
 /* theme picker (kebab → Theme) */

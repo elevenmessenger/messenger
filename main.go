@@ -129,6 +129,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
 	mux.HandleFunc("POST /api/threads/{id}/leave", s.postThreadLeave)
 	mux.HandleFunc("POST /api/threads/{id}/cancel-invite", s.cancelInvite)
+	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
+	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
@@ -808,6 +810,81 @@ func (s *Server) postThreadLeave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.removeThreadMember(r.PathValue("id"), uid); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadHidden closes (hidden=true) or reopens (hidden=false) a chat for the
+// caller — a per-user marker that syncs across their devices. Any member may set
+// it on their own view; it never affects anyone else.
+func (s *Server) postThreadHidden(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		Hidden bool   `json:"hidden"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if err := s.db.setThreadHidden(uid, threadID, body.Hidden); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadRemove removes another member from a group. Any member may remove
+// any other (matching how adding/renaming work today — the group is flat). Like
+// leaving, the key isn't rotated: the server just stops delivering to them.
+func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		UserID string `json:"user_id"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	// Only groups: removing from a DM would break the one-thread-per-pair model.
+	if s.db.threadKind(threadID) != "group" {
+		httpError(w, http.StatusBadRequest, "can only remove people from a group")
+		return
+	}
+	if body.UserID == "" || body.UserID == uid || !s.db.threadMember(threadID, body.UserID) {
+		httpError(w, http.StatusBadRequest, "not a member of this group") // self uses /leave
+		return
+	}
+	if err := s.db.removeThreadMember(threadID, body.UserID); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

@@ -35,6 +35,34 @@ export function shouldSend(e, coarse) {
   return e.key === "Enter" && !e.shiftKey && !coarse;
 }
 
+// ---- composer typeahead -------------------------------------------------
+// Detect an in-progress ":emoji" or "@mention" token immediately before the
+// caret, for the composer autocomplete. Returns { kind: "emoji"|"mention",
+// query, start } (start = index of the trigger char, so the caller can replace
+// text.slice(start, caret)), or null when the caret isn't in such a token.
+//
+// The trigger must sit at a boundary — start of text or just after whitespace —
+// so "10:30", "http://…", and "email@host" don't pop the menu. Emoji needs at
+// least one character after ":" (a lone ":" is common punctuation); "@" opens on
+// its own so you can browse everyone. Pure, so it's unit-tested in Node.
+const TOKEN_CHAR = /[a-z0-9_+-]/i;
+export function composerToken(text, caret) {
+  text = text == null ? "" : String(text);
+  if (caret == null || caret > text.length) caret = text.length;
+  let i = caret;
+  while (i > 0 && TOKEN_CHAR.test(text[i - 1])) i--;
+  const trigger = text[i - 1];
+  if (trigger !== "@" && trigger !== ":") return null;
+  const before = text[i - 2]; // char before the trigger (undefined at start)
+  if (before !== undefined && !/\s/.test(before)) return null;
+  const query = text.slice(i, caret);
+  if (trigger === ":") {
+    if (!query) return null; // a bare ":" is punctuation, not an emoji search
+    return { kind: "emoji", query, start: i - 1 };
+  }
+  return { kind: "mention", query, start: i - 1 };
+}
+
 // ---- attachment policy --------------------------------------------------
 // Which non-image file types may be shared, keyed by extension. It's extension-
 // driven (not MIME) because browsers report inconsistent — often empty — types

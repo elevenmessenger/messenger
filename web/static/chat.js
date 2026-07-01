@@ -27,9 +27,10 @@ import {
   normalizeTheme,
   normalizeAppearance,
   colorScheme,
+  composerToken,
 } from "/static/ui.js";
-import { richTokens, typingSummary, replySnippet, formatBytes } from "/static/format.js";
-import { emojify } from "/static/emoji.js";
+import { richTokens, typingSummary, replySnippet, formatBytes, autoGroupTitle } from "/static/format.js";
+import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { qrCanvas } from "/static/qrcode.js";
 import {
@@ -45,6 +46,7 @@ import {
 } from "/static/push.js";
 
 const SESSION_KEY = "lchat_session";
+const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
 const MAX_UPLOAD = 25 * 1024 * 1024; // matches maxUploadBytes (main.go)
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
@@ -244,6 +246,7 @@ let replyCountEls = {};
 let myReactions = new Set(); // "<msgId>|<emoji>" the current user has reacted with
 let editing = null; // message id being edited, or null
 let replyingTo = null; // { id, name, snippet } being replied to, or null
+let typeahead = null; // active composer autocomplete: { kind, start, items, index } or null
 
 // Typing presence (for the open thread only): sender name -> epoch ms at which
 // their "typing" lapses, plus the timers driving our own beat and the receiver
@@ -269,10 +272,12 @@ const threadPreview = {}; // thread id -> last-message snippet
 // recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
 const inviteLinks = {};
 const unread = {}; // thread id -> bool
+const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
+let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
@@ -291,13 +296,7 @@ async function boot() {
     await ensurePubkey();
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
-    renderApp();
-    // Just joined via an invite link? Open that chat first (set by the join flow).
-    const openId = localStorage.getItem("lchat_open_thread");
-    if (openId) {
-      localStorage.removeItem("lchat_open_thread");
-      openThreadById(openId);
-    }
+    const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
@@ -309,12 +308,26 @@ async function boot() {
         if (e.data && e.data.type === "open-thread" && e.data.thread) openThreadById(e.data.thread);
       });
     }
+    // Reveal only once the initial feed is loaded + scrolled — so the first paint
+    // is the finished layout, not an empty feed that then jumps to the bottom.
+    await opened;
   } catch (e) {
     console.error(e);
     app.innerHTML =
       `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
       `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
+  } finally {
+    hideLoading();
   }
+}
+
+// Fade out and remove the full-screen loading cover (shown until the app's first
+// meaningful paint). Idempotent — safe to call from any entry path.
+function hideLoading() {
+  const el = document.getElementById("app-loading");
+  if (!el) return;
+  el.classList.add("hidden");
+  setTimeout(() => el.remove(), 250); // after the CSS fade
 }
 
 // ---- data ---------------------------------------------------------------
@@ -337,6 +350,17 @@ async function loadRoster() {
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
   return e ? e.label : "Someone";
+}
+
+// A small "BOT" tag to mark an agent in the roster picker, so it's clear before
+// you add it that it isn't a person. Self-contained styling (no CSS dependency).
+function agentTag() {
+  const t = document.createElement("span");
+  t.textContent = "BOT";
+  t.title = "This is an agent (bot), not a person";
+  t.style.cssText =
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;background:var(--accent,#888);color:#fff;vertical-align:middle;";
+  return t;
 }
 
 // The instance key is a single AES key shared by all members, used only for
@@ -477,6 +501,7 @@ async function loadThreads() {
       }
     }
     threadName[t.id] = await displayName(t);
+    hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     if (t.last_blob && threadKeys[t.id]) {
       try {
         threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
@@ -569,15 +594,18 @@ async function displayName(t) {
     const other = (t.members || []).find((id) => id !== myUserId);
     return rosterLabel(other);
   }
-  // group: the name is encrypted in name_blob under the thread key.
+  // group: an explicit name is encrypted in name_blob under the thread key;
+  // with no name (or if it won't decrypt), fall back to the member names —
+  // "Paul, Ciara & Luan", collapsing to "Paul, Ciara & 24 more" past three.
+  const fallback = autoGroupTitle((t.members || []).filter((id) => id !== myUserId).map(rosterLabel));
   if (t.name_blob && threadKeys[t.id]) {
     try {
-      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "Group";
+      return (await decrypt(threadKeys[t.id], t.name_blob)).name || fallback;
     } catch {
-      return "Group";
+      return fallback;
     }
   }
-  return "Group";
+  return fallback;
 }
 
 // ---- shell --------------------------------------------------------------
@@ -667,6 +695,10 @@ function renderApp() {
     closeTMenu();
     showMembers();
   };
+  document.getElementById("thread-close").onclick = () => {
+    closeTMenu();
+    closeChat();
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -691,8 +723,16 @@ function renderApp() {
     text.style.height = Math.min(text.scrollHeight, 140) + "px";
     if (text.value.trim()) noteTyping();
     else stopTyping();
+    updateTypeahead(); // :emoji / @mention autocomplete
   });
   text.addEventListener("keydown", (e) => {
+    // The typeahead grabs the nav keys first when it's open.
+    if (typeahead) {
+      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
+      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
+      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
+      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
+    }
     if (e.key === "Enter" && shouldSend(e, isCoarse)) {
       e.preventDefault();
       composer.requestSubmit();
@@ -707,6 +747,12 @@ function renderApp() {
       }
     }
   });
+  // Caret moves (click / arrows) can enter or leave a token too — re-check.
+  text.addEventListener("keyup", (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
+  });
+  text.addEventListener("click", () => updateTypeahead());
+  text.addEventListener("blur", () => setTimeout(closeTypeahead, 100)); // let a tap land first
   composer.onsubmit = (e) => {
     e.preventDefault();
     if (!sendMessage(text.value)) return; // still uploading — keep what's typed
@@ -714,6 +760,7 @@ function renderApp() {
     text.value = "";
     text.style.height = "auto";
     sendBtn.hidden = true;
+    closeTypeahead();
     if (isCoarse) text.focus(); // keep the on-screen keyboard up after sending
   };
 
@@ -746,16 +793,26 @@ function renderApp() {
   });
 
   renderThreadList();
-  // A notification tapped while the app was closed opens with #thread=<id> —
-  // land straight in it (on any platform). Otherwise desktop shows the first
-  // chat; touch stays on the list.
+  // Choose the thread to land in, in priority order: a tapped-notification
+  // deep-link (#thread=), the one we were last in (so a refresh reloads where you
+  // were), else — desktop only — the first visible chat. Returns the open promise
+  // so boot() can drop the loading cover once the feed is in place (no jump).
   const deep = initialThreadId();
-  if (deep && threads.some((t) => t.id === deep)) {
+  let target = null;
+  // A fresh join (set by the join flow) wins — land straight in that new chat.
+  const justJoined = localStorage.getItem("lchat_open_thread");
+  if (justJoined) localStorage.removeItem("lchat_open_thread");
+  if (justJoined && threads.some((t) => t.id === justJoined)) {
+    target = justJoined;
+  } else if (deep && threads.some((t) => t.id === deep)) {
     history.replaceState(null, "", location.pathname + location.search); // consume the deep link
-    openThread(deep);
-  } else if (!isCoarse && threads.length) {
-    openThread(threads[0].id);
+    target = deep;
+  } else {
+    const saved = localStorage.getItem(ACTIVE_KEY);
+    if (saved && threads.some((t) => t.id === saved) && !hidden[saved]) target = saved;
+    else if (!isCoarse) target = (threads.find((t) => !hidden[t.id]) || {}).id || null;
   }
+  return target ? openThread(target) : Promise.resolve();
 }
 
 // The thread id from a deep-link fragment (#thread=<id>), or null. Kept in the
@@ -789,9 +846,11 @@ function renderThreadList() {
     list.appendChild(empty);
     return;
   }
+  // A search reveals everything that matches (so a closed chat can be found and
+  // reopened); the default list hides closed chats.
   const shown = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
-    : threads;
+    : threads.filter((t) => !hidden[t.id]);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -968,6 +1027,8 @@ function refreshSenderName(el) {
 
 function showList() {
   document.getElementById("tt").classList.remove("show-thread");
+  // Back to the list is the state to restore on refresh (mobile), not the thread.
+  localStorage.removeItem(ACTIVE_KEY);
 }
 
 // Header avatar: a group's photo, or the DM/self person's profile photo.
@@ -1046,6 +1107,29 @@ function stashFeed(id) {
   c.nodes = frag;
 }
 
+// Paint the thread header (title, member-count subtitle, kebab). Separate from
+// openThread so membership changes (add/remove people) can refresh it in place —
+// openThread now early-returns for the already-open thread (feed cache), so it
+// can't be reused to re-render the header.
+function paintThreadHeader(id) {
+  const t = threads.find((x) => x.id === id);
+  const isGroup = t && t.kind === "group";
+  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  const sub = document.getElementById("thread-sub");
+  const n = t ? (t.members || []).length : 0;
+  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
+  sub.style.cursor = isGroup ? "pointer" : "";
+  // The kebab is always available (every chat can be closed); the group-only
+  // items (add / edit / members / leave) show only for groups.
+  document.getElementById("thread-menu-wrap").style.display = "";
+  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-leave"]) {
+    const el = document.getElementById(gid);
+    if (el) el.style.display = isGroup ? "" : "none";
+  }
+  paintHeaderAvatar(id);
+}
+
 async function openThread(id) {
   // Re-tapping the thread that's already open must not rebuild it — just reveal
   // the pane (mobile navigates list → thread). No flash, no wiped draft.
@@ -1060,24 +1144,23 @@ async function openThread(id) {
 
   const myOpen = ++openSeq;
   activeId = id;
+  localStorage.setItem(ACTIVE_KEY, id); // remember where we are, to restore on refresh
   unread[id] = false;
+  // Opening a closed chat reopens it (locally + server, synced to your devices).
+  if (hidden[id]) {
+    hidden[id] = false;
+    fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: false }),
+    }).catch(() => {});
+  }
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
-  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
-  // Subtitle + kebab: a member count and rename/members menu, for groups only.
-  const t = threads.find((x) => x.id === id);
-  const isGroup = t && t.kind === "group";
-  const sub = document.getElementById("thread-sub");
-  const n = t ? (t.members || []).length : 0;
-  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
-  // Tapping "N members" opens the member list (groups only).
-  sub.onclick = isGroup ? () => showMembers() : null;
-  sub.style.cursor = isGroup ? "pointer" : "";
-  document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
-  paintHeaderAvatar(id);
+  paintThreadHeader(id);
   // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
   // share link; a normal chat clears any stale banner.
-  updatePendingBanner(t);
+  updatePendingBanner(threads.find((x) => x.id === id));
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -1912,7 +1995,10 @@ function cancelReply() {
 // uploading, so the caller keeps the typed text rather than wiping it.
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return true;
+  // Can't send right now (no open thread, or the socket is down / reconnecting) —
+  // return false so the composer keeps what's typed rather than clearing it. The
+  // send button is greyed meanwhile, but Enter can still land here.
+  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -2150,7 +2236,9 @@ function updateSendVisibility() {
   const sendBtn = document.getElementById("send-btn");
   if (!text || !sendBtn) return;
   sendBtn.hidden = text.value.trim() === "" && pending.length === 0;
-  sendBtn.disabled = pending.some((p) => p.loading);
+  // Disabled while an attachment is still uploading, or while the socket is down
+  // (a send would be silently dropped) — greyed via .send-btn:disabled in CSS.
+  sendBtn.disabled = pending.some((p) => p.loading) || !wsConnected;
 }
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
@@ -2377,6 +2465,8 @@ function connectWS() {
       reconnectStatusTimer = null;
     }
     showConnStatus("");
+    wsConnected = true;
+    updateSendVisibility(); // re-enable the send button now the socket's back
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
     // The server ignores unknown frame types (see hub.go).
@@ -2500,6 +2590,8 @@ function connectWS() {
       renderThreadList();
       return;
     }
+    // New activity reopens a closed chat (the server clears its hidden flag too).
+    hidden[tid] = false;
     if (tid === activeId) {
       await appendMessage(tid, msg, true);
     } else {
@@ -2520,6 +2612,8 @@ function connectWS() {
     if (tid === activeId) updatePendingBanner(threads.find((x) => x.id === tid));
   };
   ws.onclose = () => {
+    wsConnected = false;
+    updateSendVisibility(); // grey out send — a message now would be dropped
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
@@ -2657,10 +2751,29 @@ function resetTyping() {
 
 // Edit group: photo + name in one modal (mirrors editProfile). The group photo
 // rides on the thread key (member-readable, server-blind), like its messages.
-function editGroup() {
+// The explicit name stored for a group (decrypted from name_blob), or "" when
+// none is set — distinct from the display title, which falls back to the member
+// names. The edit field shows THIS, so a nameless group reads as blank (and
+// keeps auto-generating) rather than looking like its members are its name.
+async function storedGroupName(t) {
+  if (t && t.kind === "group" && t.name_blob && threadKeys[t.id]) {
+    try {
+      return (await decrypt(threadKeys[t.id], t.name_blob)).name || "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+async function editGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
   const id = activeId;
+  // The auto-title (member names) — shown as the field's placeholder, and the
+  // display name to fall back to if the explicit name is cleared.
+  const autoName = autoGroupTitle((t.members || []).filter((x) => x !== myUserId).map(rosterLabel));
+  const stored = await storedGroupName(t);
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
   const h = document.createElement("h2");
@@ -2723,9 +2836,11 @@ function editGroup() {
   label.className = "field-label";
   label.textContent = "Group name";
   const input = document.createElement("input");
-  input.value = threadName[id] || "";
+  input.value = stored; // the explicit name, blank if none — not the auto-title
+  input.placeholder = autoName; // ghost text previews the auto-generated name
   input.maxLength = 60;
-  input.addEventListener("input", () => paintAvatar(av, input.value || "?", loader));
+  // A blank field still shows the auto-name's initial on the avatar.
+  input.addEventListener("input", () => paintAvatar(av, input.value || autoName || "?", loader));
   card.appendChild(label);
   card.appendChild(input);
 
@@ -2739,10 +2854,12 @@ function editGroup() {
   save.textContent = "Save";
   save.onclick = async () => {
     const next = input.value.trim();
-    if (next && next !== threadName[id]) {
+    if (next !== stored) {
       save.disabled = true;
       try {
-        const name_blob = await encrypt(threadKeys[id], { name: next });
+        // A blank name clears it (name_blob=""), so the group reverts to its
+        // auto-generated member-name title.
+        const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
         const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2750,8 +2867,8 @@ function editGroup() {
         });
         if (!r.ok) throw new Error("server");
         t.name_blob = name_blob;
-        threadName[id] = next;
-        if (activeId === id) document.getElementById("thread-title").textContent = next;
+        threadName[id] = next || autoName;
+        if (activeId === id) document.getElementById("thread-title").textContent = threadName[id];
         renderThreadList();
       } catch {
         save.disabled = false;
@@ -2775,20 +2892,24 @@ function showMembers() {
   const h = document.createElement("h2");
   h.textContent = "Members";
   card.appendChild(h);
+  const isGroup = t.kind === "group";
   const list = document.createElement("div");
   list.className = "pick-list";
   for (const uid of t.members || []) {
     const name = rosterLabel(uid);
     const me = uid === myUserId;
-    const row = document.createElement(me ? "div" : "button");
+    const row = document.createElement("div");
     row.className = "list-row" + (me ? " static" : "");
-    row.appendChild(avatarEl(name, () => avatarFor(uid)));
+
+    // The identity area (avatar + name); tapping a member opens/reopens a DM.
+    const main = document.createElement(me ? "div" : "button");
+    main.className = "member-main";
+    main.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
-    row.appendChild(lbl);
-    // Tapping another member opens (or reopens) a DM with them.
+    main.appendChild(lbl);
     if (!me)
-      row.onclick = async () => {
+      main.onclick = async () => {
         backdrop.remove();
         const dm = existingDM(uid);
         if (dm) {
@@ -2804,9 +2925,64 @@ function showMembers() {
           console.error(e);
         }
       };
+    row.appendChild(main);
+
+    // Remove-from-group (groups only, not yourself — use Leave for that).
+    if (!me && isGroup) {
+      const rm = document.createElement("button");
+      rm.className = "member-remove";
+      rm.textContent = "Remove";
+      rm.setAttribute("aria-label", `Remove ${name}`);
+      rm.onclick = () => removeMember(uid, name, backdrop);
+      row.appendChild(rm);
+    }
     list.appendChild(row);
   }
   card.appendChild(list);
+}
+
+// Remove another member from the current group (any member may; no key rotation —
+// the server just stops delivering to them, like leaving). Confirms first.
+async function removeMember(uid, name, backdrop) {
+  const id = activeId;
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.kind !== "group") return;
+  if (!confirm(`Remove ${name} from the group?`)) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, user_id: uid }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    alert("Couldn't remove them. Try again.");
+    return;
+  }
+  if (backdrop) backdrop.remove();
+  await loadThreads(); // refresh members + the (possibly member-derived) name
+  renderThreadList();
+  if (activeId === id) paintThreadHeader(id); // update the member count / title
+}
+
+// Close (hide) the open chat: it drops off the list until there's new activity or
+// you find it via search. Per-user, synced across your devices.
+async function closeChat() {
+  const id = activeId;
+  if (!id) return;
+  hidden[id] = true;
+  fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, hidden: true }),
+  }).catch(() => {});
+  stashFeed(id); // keep its rendered feed cached for a quick reopen
+  activeId = null;
+  localStorage.removeItem(ACTIVE_KEY); // don't reopen a closed chat on refresh
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
 }
 
 // addPeople adds joined instance members (not already in the group) by wrapping
@@ -2887,7 +3063,7 @@ function addPeople() {
       backdrop.remove();
       await loadThreads();
       renderThreadList();
-      openThread(activeId); // refresh the header member count
+      if (activeId) paintThreadHeader(activeId); // refresh the member count / name
     } catch (e) {
       console.error(e);
       add.disabled = false;
@@ -2918,6 +3094,7 @@ async function leaveGroup() {
   threads = threads.filter((x) => x.id !== activeId);
   delete threadKeys[activeId];
   activeId = null;
+  localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
   renderThreadList();
   document.getElementById("thread-view").classList.add("hidden");
   document.getElementById("thread-empty").classList.remove("hidden");
@@ -3047,7 +3224,7 @@ function showNewChat() {
     let nameInput;
     if (mode === "group") {
       nameInput = document.createElement("input");
-      nameInput.placeholder = "Group name";
+      nameInput.placeholder = "Group name (optional)";
       nameInput.maxLength = 60;
       nameInput.className = "sheet-input";
       card.appendChild(nameInput);
@@ -3090,6 +3267,7 @@ function showNewChat() {
           };
           const nm = document.createElement("span");
           nm.textContent = e.label;
+          if (e.is_agent) nm.appendChild(agentTag());
           row.appendChild(cb);
           row.appendChild(nm);
           list.appendChild(row);
@@ -3097,6 +3275,7 @@ function showNewChat() {
           const b = document.createElement("button");
           b.className = "list-row";
           b.textContent = e.label;
+          if (e.is_agent) b.appendChild(agentTag());
           b.onclick = () => {
             const dm = existingDM(e.user_id);
             if (dm) {
@@ -3152,7 +3331,9 @@ async function createThread(otherIds, opts = {}) {
     members.push({ user_id: uid, wrapped: await wrapThreadKey(b64, e.public_key) });
   }
   const body = { token: session.token, kind: group ? "group" : "dm", members };
-  if (group) body.name_blob = await encrypt(key, { name: opts.name || "Group" });
+  // Only store a name when one was actually given — a nameless group falls back
+  // to its member names for display (see displayName), rather than "Group".
+  if (group && opts.name) body.name_blob = await encrypt(key, { name: opts.name });
   const r = await (
     await fetch("/api/threads", {
       method: "POST",
@@ -3712,6 +3893,7 @@ function parseLink(text) {
 }
 
 function showNoInvite() {
+  hideLoading();
   app.appendChild(tpl("noinvite-tpl"));
   const linkInput = document.getElementById("link");
   const nameInput = document.getElementById("name");
@@ -3772,6 +3954,7 @@ function showNoInvite() {
 }
 
 function showA2HS(done) {
+  hideLoading();
   app.innerHTML = "";
   app.appendChild(tpl("a2hs-tpl"));
   document.getElementById("a2hs-continue").onclick = () => {
@@ -3798,6 +3981,189 @@ function tpl(id) {
 // Render message text into `el` with auto-linking + inline formatting. Builds
 // text nodes + a single wrapper element per token (never innerHTML) — XSS-safe.
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+// ---- composer typeahead (:emoji and @mention) ---------------------------
+
+// Recompute the autocomplete from the text before the caret. Opens the menu when
+// the caret sits in a ":emoji" or "@mention" token with matches, else closes it.
+function updateTypeahead() {
+  const text = document.getElementById("text");
+  if (!text) return closeTypeahead();
+  const tok = composerToken(text.value, text.selectionStart);
+  if (!tok) return closeTypeahead();
+  let items;
+  if (tok.kind === "emoji") {
+    items = emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
+  } else {
+    const q = tok.query.toLowerCase();
+    items = roster
+      .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " }));
+  }
+  if (!items.length) return closeTypeahead();
+  typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
+  renderTypeahead();
+}
+
+function renderTypeahead() {
+  const box = document.getElementById("typeahead");
+  if (!typeahead || !box) return;
+  box.innerHTML = "";
+  typeahead.items.forEach((it, i) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "ta-item" + (i === typeahead.index ? " active" : "");
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(i === typeahead.index));
+    if (typeahead.kind === "emoji") {
+      const g = document.createElement("span");
+      g.className = "ta-emoji";
+      g.textContent = it.glyph;
+      const c = document.createElement("span");
+      c.className = "ta-code";
+      c.textContent = ":" + it.code + ":";
+      row.appendChild(g);
+      row.appendChild(c);
+    } else {
+      row.appendChild(avatarEl(it.name, () => avatarFor(it.userId)));
+      const n = document.createElement("span");
+      n.className = "ta-name";
+      n.textContent = it.name;
+      row.appendChild(n);
+    }
+    // pointerdown fires before the textarea blurs, so the tap isn't lost.
+    row.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      typeahead.index = i;
+      acceptTypeahead();
+    });
+    box.appendChild(row);
+  });
+  box.classList.remove("hidden");
+}
+
+function moveTypeahead(dir) {
+  if (!typeahead) return;
+  const n = typeahead.items.length;
+  typeahead.index = (typeahead.index + dir + n) % n;
+  renderTypeahead();
+  document.getElementById("typeahead")?.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
+}
+
+// Replace the token (trigger + query) with the chosen emoji/mention.
+function acceptTypeahead() {
+  const text = document.getElementById("text");
+  if (!typeahead || !text) return;
+  const it = typeahead.items[typeahead.index];
+  const caret = text.selectionStart;
+  const before = text.value.slice(0, typeahead.start);
+  const after = text.value.slice(caret);
+  text.value = before + it.insert + after;
+  const pos = before.length + it.insert.length;
+  text.setSelectionRange(pos, pos);
+  closeTypeahead();
+  text.dispatchEvent(new Event("input")); // resize + send-visibility + re-check token
+  text.focus();
+}
+
+function closeTypeahead() {
+  typeahead = null;
+  const box = document.getElementById("typeahead");
+  if (box) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+  }
+}
+
+// ---- message text rendering ---------------------------------------------
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Append a plain-text run, wrapping @mentions of known members in a chip. Names
+// can contain spaces, so we match the actual roster labels (longest first)
+// rather than a generic word; a mention must begin at a boundary so emails and
+// mid-word "@" don't light up.
+function appendTextWithMentions(el, text) {
+  const labels = roster.map((e) => e.label).filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!labels.length) {
+    el.appendChild(document.createTextNode(text));
+    return;
+  }
+  const re = new RegExp("@(?:" + labels.map(escapeRegExp).join("|") + ")(?![\\w])", "g");
+  let last = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    const prev = text[m.index - 1];
+    if (prev !== undefined && /[\w@.]/.test(prev)) continue; // mid-word / email → not a mention
+    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
+    el.appendChild(buildMention(m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+}
+
+// A single "@Name" chip. When it resolves to a member other than you, it's
+// tappable and opens a little menu (Message them). Otherwise it's just bold text.
+function buildMention(display) {
+  const entry = roster.find((e) => e.label === display.slice(1)); // strip the "@"
+  const span = document.createElement("span");
+  span.className = "mention";
+  span.textContent = display;
+  if (entry && entry.user_id !== myUserId) {
+    span.classList.add("mention-link");
+    span.setAttribute("role", "button");
+    span.tabIndex = 0;
+    const open = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMentionMenu(entry, span);
+    };
+    span.addEventListener("click", open);
+    span.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") open(e);
+    });
+  }
+  return span;
+}
+
+// Small menu anchored to a tapped @mention. One action for now — message the
+// person (reopen the existing DM, or start one) — with room to grow.
+function openMentionMenu(entry, anchor) {
+  document.querySelector(".mention-menu")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "mention-menu";
+  const msg = document.createElement("button");
+  msg.className = "mention-menu-item";
+  msg.textContent = `Message ${entry.label}`;
+  msg.onclick = async () => {
+    pop.remove();
+    const dm = existingDM(entry.user_id);
+    if (dm) return openThread(dm.id);
+    try {
+      const id = await createThread([entry.user_id], { group: false });
+      await loadThreads();
+      renderThreadList();
+      openThread(id);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  pop.appendChild(msg);
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
 function renderText(el, text) {
   for (const t of richTokens(text)) {
     if (t.href) {
@@ -3812,7 +4178,7 @@ function renderText(el, text) {
       w.textContent = t.text;
       el.appendChild(w);
     } else {
-      el.appendChild(document.createTextNode(t.text));
+      appendTextWithMentions(el, t.text);
     }
   }
 }
