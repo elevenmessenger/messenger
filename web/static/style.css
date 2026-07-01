@@ -165,7 +165,7 @@ html, body {
 
 button {
   font: inherit;
-  cursor: pointer;
+  cursor: var(--ui-cursor, pointer);
   border: none;
   border-radius: 999px;
   padding: 10px 18px;
@@ -1299,13 +1299,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 
 /* Native wrapper (html.native, set from the "lchatMac" user agent): app chrome uses
-   the normal arrow, not the web "hand" cursor. Content stays as-is — message URLs and
-   link-preview cards keep the pointer, images keep zoom-in — so only chrome is listed.
-   `button` covers the nav rows, header/composer controls, reaction chips and menu
-   items (all <button>); the rest are the non-button pointer bits. !important because
-   #thread-sub sets its cursor via an inline JS style, which only !important can beat.
-   Mirror new chrome cursors here. */
-html.native button,
+   the normal arrow, not the web "hand" cursor. Content is untouched — message URLs and
+   link-preview cards keep the pointer, images keep zoom-in.
+   Buttons switch through the --ui-cursor variable so each button has just ONE cursor
+   declaration (resolving to default) rather than a base `pointer` + an override — a
+   WKWebView flickers when it has two competing values to choose between. The remaining
+   non-button pointer bits still override directly (!important because #thread-sub sets
+   its cursor via an inline JS style). Mirror new chrome cursors here. */
+html.native { --ui-cursor: default; }
 html.native #thread-sub,
 html.native .toggle-row,
 html.native .reply-count,
