@@ -61,8 +61,16 @@
     <section>
       <h2>Add an agent</h2>
       <p class="sub" style="margin:0 0 8px">Adds an AI bot as a member. This mints a one-time link the agent sidecar uses to set up the bot's identity; it then appears in chats as a member with a BOT badge. The sidecar for this instance must be running.</p>
-      <form id="agentForm" class="inline-form" autocomplete="off">
-        <input id="agentLabel" placeholder="Bot name (e.g. Claude)" maxlength="60" />
+      <form id="agentForm" autocomplete="off">
+        <input id="agentLabel" placeholder="Bot name (e.g. Claude)" maxlength="60" style="display:block;width:100%;margin:0 0 8px" />
+        <select id="agentModel" style="display:block;width:100%;margin:0 0 8px">
+          <option value="">Default model (Opus)</option>
+          <option value="claude-opus-4-8">Opus — most capable</option>
+          <option value="claude-sonnet-5">Sonnet — balanced</option>
+          <option value="claude-haiku-4-5">Haiku — fast &amp; cheap</option>
+        </select>
+        <textarea id="agentPrompt" rows="4" placeholder="Personality / instructions (system prompt). Leave blank for a friendly default. A safety + privacy preamble is always applied on top." style="display:block;width:100%;margin:0 0 8px"></textarea>
+        <textarea id="agentDocs" rows="3" placeholder="Reference the bot should always know — house rules, an FAQ, etc. Optional." style="display:block;width:100%;margin:0 0 8px"></textarea>
         <button type="submit">Add agent</button>
       </form>
     </section>

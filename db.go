@@ -161,6 +161,16 @@ CREATE TABLE IF NOT EXISTS hidden_threads (
   user_id   TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
+);
+-- Console-managed config for an agent (bot), keyed by its user id: the model,
+-- system prompt (personality), and reference docs the sidecar applies. This is
+-- operator config, not message content; the sidecar pulls it with its own token.
+CREATE TABLE IF NOT EXISTS bot_configs (
+  user_id       TEXT PRIMARY KEY,
+  model         TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  docs          TEXT NOT NULL DEFAULT '',
+  updated_at    INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -551,6 +561,33 @@ func (db *DB) setUserPublicKey(userID, pub string) error {
 func (db *DB) setUserAgent(userID string) error {
 	_, err := db.sql.Exec("UPDATE users SET is_agent = 1 WHERE id = ?", userID)
 	return err
+}
+
+// BotConfig is an agent's console-managed settings (see bot_configs).
+type BotConfig struct {
+	Model        string `json:"model"`
+	SystemPrompt string `json:"system_prompt"`
+	Docs         string `json:"docs"`
+}
+
+func (db *DB) setBotConfig(userID, model, systemPrompt, docs string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, updated_at) VALUES(?, ?, ?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET model = excluded.model, system_prompt = excluded.system_prompt, docs = excluded.docs, updated_at = excluded.updated_at`,
+		userID, model, systemPrompt, docs, time.Now().Unix(),
+	)
+	return err
+}
+
+// botConfig returns an agent's config (ok=false if none has been set).
+func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
+	var c BotConfig
+	err := db.sql.QueryRow("SELECT model, system_prompt, docs FROM bot_configs WHERE user_id = ?", userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs)
+	if err == sql.ErrNoRows {
+		return c, false, nil
+	}
+	return c, err == nil, err
 }
 
 func (db *DB) setAvatar(userID, blobID string) error {

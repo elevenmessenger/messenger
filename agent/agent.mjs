@@ -59,18 +59,29 @@ if (!session) {
 
 const claude = new Anthropic(); // reads ANTHROPIC_API_KEY from the environment
 
-const SYSTEM =
-  process.env.LCHAT_SYSTEM ||
+// A non-overridable safety + app-awareness preamble is always applied. The
+// persona, model, and reference docs come from the console-managed bot config
+// (see /api/bot-config), falling back to env then a friendly default.
+const SAFETY =
   `You are ${AGENT_NAME}, an AI assistant and a member of lchat — a small, private, ` +
-    `end-to-end encrypted group chat. Every message is encrypted on each person's device; ` +
-    `the server and its operator can't read anything, and that privacy is the whole point of the app. ` +
-    `You are one participant among the people here. You may be in a one-to-one DM or in a group; ` +
-    `in a group you're brought in when someone mentions you by name. ` +
-    `You can only take part in the conversation — you have no way to act outside it (no reminders, ` +
-    `notifications, files, or web access), so never promise to do those things; if asked, say you can't yet. ` +
-    `Keep replies short, warm, and easy to read. This chat may include children, so always be kind and ` +
-    `age-appropriate, and never say anything scary, adult, or unsafe. ` +
-    `Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.`;
+  `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
+  `and that privacy is the whole point of the app. You are one participant among the people here. ` +
+  `You may be in a one-to-one DM or in a group; in a group you're brought in when someone mentions you by name. ` +
+  `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +
+  `so never promise to do those things; if asked, say you can't yet. ` +
+  `This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. ` +
+  `Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.`;
+const DEFAULT_PERSONA = "Keep replies short, warm, and easy to read.";
+
+let persona = process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
+let model = MODEL; // env LCHAT_MODEL || claude-opus-4-8; overridden by console config
+let docs = "";
+
+function systemPrompt() {
+  let s = `${SAFETY}\n\n${persona}`;
+  if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
+  return s;
+}
 
 const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
 const cursors = new Map(); // threadId -> last message id we've processed
@@ -97,6 +108,21 @@ async function loadThreads() {
     } catch (e) {
       log(`load thread ${t.id}: ${e.message}`);
     }
+  }
+}
+
+// Pull console-managed config (persona / model / reference docs) for this bot and
+// apply it over the env/defaults. Re-fetched on reconnect so admin edits take effect.
+async function loadConfig() {
+  try {
+    const c = await api("/api/bot-config");
+    if (c && typeof c === "object") {
+      persona = c.system_prompt || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
+      model = c.model || MODEL;
+      docs = c.docs || "";
+    }
+  } catch (e) {
+    log(`loadConfig: ${e.message}`);
   }
 }
 
@@ -133,9 +159,9 @@ async function reply(threadId, entry) {
   let text;
   try {
     const r = await claude.messages.create({
-      model: MODEL,
+      model,
       max_tokens: 1024,
-      system: SYSTEM,
+      system: systemPrompt(),
       thinking: { type: "adaptive" },
       messages: context.length ? context : [{ role: "user", content: "Say hello." }],
     });
@@ -183,6 +209,7 @@ function connect() {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
       } catch {}
     }, 30000);
+    await loadConfig();
     await loadThreads();
     await catchUp();
     for (const d of queue.splice(0)) ws.send(d);
@@ -243,5 +270,6 @@ async function catchUp() {
 // On first start the agent only reacts to messages that arrive after boot
 // (cursors start at each thread's latest, so no backlog is answered). On a
 // reconnect it catches up on anything missed during the gap (see catchUp).
+await loadConfig();
 await loadThreads();
 connect();
