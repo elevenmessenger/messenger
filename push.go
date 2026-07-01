@@ -18,15 +18,20 @@ type PushSub struct {
 	Token    string
 	P256dh   string
 	Auth     string
+	UserID   string // who this belongs to (so removing a user drops their subs)
 }
 
 func (db *DB) addSubscription(s PushSub) error {
+	var uid any
+	if s.UserID != "" {
+		uid = s.UserID
+	}
 	_, err := db.sql.Exec(
-		`INSERT INTO push_subscriptions(endpoint, token, p256dh, auth, created_at)
-		 VALUES(?, ?, ?, ?, ?)
+		`INSERT INTO push_subscriptions(endpoint, token, p256dh, auth, user_id, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(endpoint) DO UPDATE SET
-		   token=excluded.token, p256dh=excluded.p256dh, auth=excluded.auth`,
-		s.Endpoint, s.Token, s.P256dh, s.Auth, time.Now().Unix(),
+		   token=excluded.token, p256dh=excluded.p256dh, auth=excluded.auth, user_id=excluded.user_id`,
+		s.Endpoint, s.Token, s.P256dh, s.Auth, uid, time.Now().Unix(),
 	)
 	return err
 }
