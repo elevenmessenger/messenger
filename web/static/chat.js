@@ -259,6 +259,7 @@ const unread = {}; // thread id -> bool
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
+let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
@@ -281,6 +282,13 @@ async function boot() {
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
+    // Tapping a notification while a tab is already open posts us the thread to
+    // open (the SW can't navigate a live SPA) — jump straight to it.
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.addEventListener("message", (e) => {
+        if (e.data && e.data.type === "open-thread" && e.data.thread) openThreadById(e.data.thread);
+      });
+    }
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -503,9 +511,16 @@ function startHeartbeat() {
   beat();
   setInterval(beat, 30000);
   document.addEventListener("visibilitychange", beat);
-  // Returning to the app (tab/window visible again) → check for a newer build.
+  // Returning to the app (tab/window visible again) → check for a newer build,
+  // and catch up on any messages missed while hidden. This is what fixes a tapped
+  // notification landing on a stale thread: the socket may still look OPEN (the OS
+  // froze it without firing onclose), so a reconnect never fires — but refocus
+  // always does, and re-fetches the missed messages.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") checkForUpdate();
+    if (document.visibilityState === "visible") {
+      checkForUpdate();
+      resyncActive();
+    }
   });
 }
 
@@ -696,7 +711,33 @@ function renderApp() {
   });
 
   renderThreadList();
-  if (!isCoarse && threads.length) openThread(threads[0].id);
+  // A notification tapped while the app was closed opens with #thread=<id> —
+  // land straight in it (on any platform). Otherwise desktop shows the first
+  // chat; touch stays on the list.
+  const deep = initialThreadId();
+  if (deep && threads.some((t) => t.id === deep)) {
+    history.replaceState(null, "", location.pathname + location.search); // consume the deep link
+    openThread(deep);
+  } else if (!isCoarse && threads.length) {
+    openThread(threads[0].id);
+  }
+}
+
+// The thread id from a deep-link fragment (#thread=<id>), or null. Kept in the
+// fragment (not a query) so it never reaches the server — see sw.js.
+function initialThreadId() {
+  const m = /(?:^|[#&])thread=([^&]+)/.exec(location.hash || "");
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+// Open a thread by id, tolerating one we haven't loaded yet (e.g. a notification
+// for a thread created while this tab was asleep). Used by the SW deep-link.
+async function openThreadById(id) {
+  if (!threads.some((t) => t.id === id)) {
+    await loadThreads();
+    renderThreadList();
+  }
+  if (threads.some((t) => t.id === id)) openThread(id);
 }
 
 function renderThreadList() {
@@ -1856,6 +1897,44 @@ function showConnStatus(text) {
   el.classList.toggle("hidden", !text);
 }
 
+// Catch up on messages missed while we were offline. The WebSocket only relays
+// *live* messages — nothing is replayed on connect — so anything that arrived
+// while the socket was down (phone asleep, tab hidden, a tapped notification
+// re-focusing a now-stale tab) never reaches the open feed until you leave and
+// re-enter the thread. Called on reconnect and on refocus: refresh the thread
+// list (previews / last-activity / any new threads) and append any messages the
+// open feed is missing. Incremental (append-only) so it doesn't clear the feed
+// or fight the scroll position when there's nothing new.
+let resyncing = false;
+async function resyncActive() {
+  if (resyncing || !session) return;
+  resyncing = true;
+  try {
+    await loadThreads();
+    renderThreadList();
+    const id = activeId;
+    if (!id || !threadKeys[id]) return;
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+    ).json();
+    if (id !== activeId) return; // switched threads while fetching — abandon
+    const feed = document.getElementById("feed");
+    let added = 0;
+    for (const m of r.messages || []) {
+      if (msgEls[m.id]) continue; // already rendered (live or from the initial load)
+      await appendMessage(id, m, false);
+      added++;
+    }
+    // Only jump to the newest when we actually appended something, so a plain
+    // refocus doesn't yank someone out of the history they were reading.
+    if (added && id === activeId && feed) pinFeedToBottom(feed, openSeq);
+  } catch (e) {
+    console.error("resync", e);
+  } finally {
+    resyncing = false;
+  }
+}
+
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
   ws = new WebSocket(`${proto}${location.host}/ws?token=${encodeURIComponent(session.token)}`);
@@ -1872,6 +1951,11 @@ function connectWS() {
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
     }, 25000);
+    // A reconnect (not the first connect) means we were offline — pull anything
+    // the socket missed while it was down. The initial connect follows boot()'s
+    // fresh load, so there's nothing to catch up on then.
+    if (everConnected) resyncActive();
+    everConnected = true;
   };
   ws.onmessage = async (ev) => {
     let msg;

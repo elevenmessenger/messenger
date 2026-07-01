@@ -85,8 +85,9 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 // the service worker decrypts it locally with the group key. Expired subscriptions
 // (404/410) are pruned. Best-effort; runs in its own goroutine.
 // pushNewMessage notifies everyone except the sender — you don't want a push on
-// your own devices for a message you just sent. The sender is identified by the
-// invite token from their WebSocket (their subscriptions carry the same token).
+// any of your own devices for a message you just sent. The sender's device token
+// (from their WebSocket) identifies both that device and, via its owning user,
+// all their other devices, which selectRecipients excludes.
 func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 	members, err := s.db.memberUserIDs(threadID)
 	if err != nil {
@@ -115,36 +116,59 @@ func (s *Server) sendTestPush() int {
 // so fanning out turns O(N) sequential latency into ~O(N/concurrency).
 const maxPushConcurrency = 32
 
-// sendToRecipients delivers a payload to subscriptions, skipping any whose token
-// equals exceptToken and (when skipActive) any token currently active on some
-// device. When recipients is non-nil, only subscriptions whose token belongs to
-// a user in that set are notified (thread membership). Prunes dead subs
-// (404/410). Sends run concurrently, bounded by maxPushConcurrency. Returns the
-// number of successful sends.
+// selectRecipients decides which subscriptions should receive a payload. It
+// excludes the sender — by exact device token AND by owning user, so none of the
+// sender's *other* devices buzz for a message they sent (each device carries its
+// own token now, so an exact-token match alone would miss the sibling devices).
+// When skipActive it also drops any device the recipient is currently reading on,
+// and when recipients is non-nil it keeps only devices whose owner is in that set
+// (thread membership).
+func (s *Server) selectRecipients(subs []PushSub, exceptToken string, skipActive bool, recipients map[string]bool) []PushSub {
+	senderUser := ""
+	if exceptToken != "" {
+		senderUser, _ = s.db.deviceTokenUser(exceptToken)
+	}
+	out := make([]PushSub, 0, len(subs))
+	for _, sub := range subs {
+		if exceptToken != "" && sub.Token == exceptToken {
+			continue // the exact device that sent it
+		}
+		// Resolve the owner once — needed for sender-user exclusion and membership.
+		var uid string
+		var known bool
+		if senderUser != "" || recipients != nil {
+			uid, known = s.db.deviceTokenUser(sub.Token)
+		}
+		if senderUser != "" && known && uid == senderUser {
+			continue // another of the sender's own devices — don't notify yourself
+		}
+		if skipActive && s.isActive(sub.Token) {
+			continue // they're reading the chat on this device right now
+		}
+		if recipients != nil && (!known || !recipients[uid]) {
+			continue // not a member of this thread
+		}
+		out = append(out, sub)
+	}
+	return out
+}
+
+// sendToRecipients delivers a payload to the subscriptions selectRecipients
+// picks. Prunes dead subs (404/410). Sends run concurrently, bounded by
+// maxPushConcurrency. Returns the number of successful sends.
 func (s *Server) sendToRecipients(payload []byte, kind, exceptToken string, skipActive bool, recipients map[string]bool) int {
 	subs, err := s.db.listSubscriptions()
 	if err != nil {
 		log.Println("push: list subs:", err)
 		return 0
 	}
-	log.Printf("push[%s]: %d subscription(s)", kind, len(subs))
+	targets := s.selectRecipients(subs, exceptToken, skipActive, recipients)
+	log.Printf("push[%s]: %d subscription(s), %d after exclusions", kind, len(subs), len(targets))
 
 	sem := make(chan struct{}, maxPushConcurrency)
 	var wg sync.WaitGroup
 	var sent atomic.Int64
-	for _, sub := range subs {
-		if exceptToken != "" && sub.Token == exceptToken {
-			continue // don't notify the sender's own devices
-		}
-		if skipActive && s.isActive(sub.Token) {
-			continue // they're reading the chat on another device right now
-		}
-		if recipients != nil {
-			uid, ok := s.db.deviceTokenUser(sub.Token)
-			if !ok || !recipients[uid] {
-				continue // not a member of this thread
-			}
-		}
+	for _, sub := range targets {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(sub PushSub) {
