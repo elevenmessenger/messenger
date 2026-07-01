@@ -58,6 +58,30 @@ export const EMOJI = {
   checkered_flag: "🏁", tada_alias: "🎉", jack_o_lantern: "🎃", santa: "🎅",
 };
 
+// emojiMatches ranks shortcodes for a typed ":query" (prefix hits first, then
+// substring), returning up to `limit` { code, emoji } for the composer typeahead.
+// De-dupes aliases that resolve to the same emoji (e.g. joy/laughing) — keeping
+// the first (shortest-name) match — so the menu isn't full of duplicate glyphs.
+export function emojiMatches(query, limit = 8) {
+  const q = String(query || "").toLowerCase();
+  if (!q) return [];
+  const names = Object.keys(EMOJI).filter((n) => n.includes(q));
+  names.sort((a, b) => {
+    const ap = a.startsWith(q) ? 0 : 1;
+    const bp = b.startsWith(q) ? 0 : 1;
+    return ap - bp || a.length - b.length || a.localeCompare(b);
+  });
+  const out = [];
+  const seen = new Set();
+  for (const code of names) {
+    if (seen.has(EMOJI[code])) continue;
+    seen.add(EMOJI[code]);
+    out.push({ code, emoji: EMOJI[code] });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 const SHORTCODE_RE = /:([a-z0-9_+-]+):/gi;
 
 // emojify replaces known :shortcodes: with their emoji, leaving unknown ones

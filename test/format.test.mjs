@@ -1,7 +1,7 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
 import { tokenizeText, richTokens, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle } from "../web/static/format.js";
-import { emojify } from "../web/static/emoji.js";
+import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -251,6 +251,18 @@ await test("autoGroupTitle lists members and collapses past three", () => {
 await test("autoGroupTitle ignores empty names", () => {
   assert.equal(autoGroupTitle(["Paul", "", "Ciara"]), "Paul & Ciara");
   assert.equal(autoGroupTitle(null), "Group");
+});
+
+await test("emojiMatches ranks prefix hits and finds :tada:", () => {
+  const m = emojiMatches("tada");
+  assert.equal(m[0].emoji, "🎉");
+  assert.equal(m[0].code, "tada");
+  assert.equal(emojiMatches("").length, 0); // no query → no menu
+});
+
+await test("emojiMatches de-dupes aliases to the same glyph", () => {
+  const glyphs = emojiMatches("smi").map((m) => m.emoji);
+  assert.equal(new Set(glyphs).size, glyphs.length); // no repeated emoji
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
