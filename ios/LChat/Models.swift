@@ -45,6 +45,9 @@ struct RosterEntry: Codable, Equatable {
     let label: String
     let public_key: String
     var avatar: String?
+    var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
+
+    var isAgent: Bool { is_agent ?? false }
 }
 
 // GET /api/messages row (used here only to count unread; the feed is rendered by

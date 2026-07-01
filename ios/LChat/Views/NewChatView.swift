@@ -1,51 +1,52 @@
 import SwiftUI
 
-// Start a new chat: pick one person for a DM, or several for a group (with an
-// optional name). The thread key is generated and wrapped to each member natively
-// (ThreadStore.createChat); the server dedupes DMs. On success the new thread opens.
+// Start a new chat, iMessage-style: the sheet lists people — tap one and the DM
+// starts immediately (the server dedupes, so an existing DM just opens). "New
+// group" pushes the multi-select flow. Agent helpers get their own section with
+// a BOT badge, mirroring the web picker. All key wrapping happens natively in
+// ThreadStore.createChat.
 struct NewChatView: View {
     @ObservedObject var store: ThreadStore
     @Environment(\.dismiss) private var dismiss
     let onCreated: (String) -> Void
 
-    @State private var selected: Set<String> = []
-    @State private var groupName = ""
-    @State private var busy = false
+    @State private var busyWith: String? // user id of the DM being created
     @State private var error: String?
 
-    private var others: [RosterEntry] {
-        store.roster.filter { $0.user_id != store.myUserId }
-    }
-    private var isGroup: Bool { selected.count >= 2 }
+    private var others: [RosterEntry] { store.roster.filter { $0.user_id != store.myUserId } }
+    private var people: [RosterEntry] { others.filter { !$0.isAgent } }
+    private var helpers: [RosterEntry] { others.filter { $0.isAgent } }
 
     var body: some View {
         NavigationStack {
-            Form {
-                if isGroup {
-                    Section("Group name") {
-                        TextField("Optional", text: $groupName)
-                            .autocorrectionDisabled()
+            List {
+                Section {
+                    NavigationLink {
+                        NewGroupView(store: store, onCreated: finish)
+                    } label: {
+                        Label {
+                            Text("New group").font(.body.weight(.medium))
+                        } icon: {
+                            Image(systemName: "person.3.fill")
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
                 }
-                Section(header: Text(selected.isEmpty ? "Add people" : "\(selected.count) selected")) {
-                    if others.isEmpty {
-                        Text("No one else has joined this workspace yet.")
+
+                if others.isEmpty {
+                    Section {
+                        Text("No one else has joined this chat yet.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(others, id: \.user_id) { person in
-                        Button { toggle(person.user_id) } label: {
-                            HStack(spacing: 12) {
-                                Avatar(name: person.label, size: 32)
-                                Text(person.label).foregroundStyle(.primary)
-                                Spacer()
-                                if selected.contains(person.user_id) {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
-                                } else {
-                                    Image(systemName: "circle").foregroundStyle(.tertiary)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
+                }
+                if !people.isEmpty {
+                    Section("People") {
+                        ForEach(people, id: \.user_id) { person in personRow(person) }
+                    }
+                }
+                if !helpers.isEmpty {
+                    Section("Helpers") {
+                        ForEach(helpers, id: \.user_id) { person in personRow(person) }
                     }
                 }
                 if let error {
@@ -56,12 +57,88 @@ struct NewChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if busy { ProgressView() }
-                    else {
-                        Button(isGroup ? "Create" : "Start") { create() }
-                            .disabled(selected.isEmpty)
+            }
+        }
+    }
+
+    private func personRow(_ person: RosterEntry) -> some View {
+        Button { startDM(person) } label: {
+            HStack(spacing: 12) {
+                Avatar(name: person.label, size: 36)
+                Text(person.label).foregroundStyle(.primary)
+                if person.isAgent { BotBadge() }
+                Spacer()
+                if busyWith == person.user_id { ProgressView() }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(busyWith != nil)
+    }
+
+    private func startDM(_ person: RosterEntry) {
+        busyWith = person.user_id
+        error = nil
+        Task {
+            let id = await store.createChat(memberIDs: [person.user_id], groupName: nil)
+            busyWith = nil
+            if let id { finish(id) } else { error = store.loadError ?? "Couldn't start the chat." }
+        }
+    }
+
+    private func finish(_ id: String) {
+        onCreated(id)
+        dismiss()
+    }
+}
+
+// The multi-select group flow, pushed from NewChatView.
+struct NewGroupView: View {
+    @ObservedObject var store: ThreadStore
+    let onCreated: (String) -> Void
+
+    @State private var selected: Set<String> = []
+    @State private var groupName = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var others: [RosterEntry] { store.roster.filter { $0.user_id != store.myUserId } }
+
+    var body: some View {
+        Form {
+            Section("Group name") {
+                TextField("Optional", text: $groupName)
+                    .autocorrectionDisabled()
+            }
+            Section(header: Text(selected.isEmpty ? "Add people" : "\(selected.count) selected")) {
+                ForEach(others, id: \.user_id) { person in
+                    Button { toggle(person.user_id) } label: {
+                        HStack(spacing: 12) {
+                            Avatar(name: person.label, size: 32)
+                            Text(person.label).foregroundStyle(.primary)
+                            if person.isAgent { BotBadge() }
+                            Spacer()
+                            if selected.contains(person.user_id) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                            } else {
+                                Image(systemName: "circle").foregroundStyle(.tertiary)
+                            }
+                        }
                     }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let error {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+        }
+        .navigationTitle("New group")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if busy { ProgressView() }
+                else {
+                    Button("Create") { create() }
+                        .disabled(selected.isEmpty)
                 }
             }
         }
@@ -75,15 +152,21 @@ struct NewChatView: View {
         busy = true
         error = nil
         Task {
-            let id = await store.createChat(memberIDs: Array(selected),
-                                            groupName: isGroup ? groupName : nil)
+            let id = await store.createChat(memberIDs: Array(selected), groupName: groupName)
             busy = false
-            if let id {
-                onCreated(id)
-                dismiss()
-            } else {
-                error = store.loadError ?? "Couldn't start the chat."
-            }
+            if let id { onCreated(id) } else { error = store.loadError ?? "Couldn't create the group." }
         }
+    }
+}
+
+// The "BOT" tag next to agent helpers — mirrors the web picker's badge.
+struct BotBadge: View {
+    var body: some View {
+        Text("BOT")
+            .font(.caption2.weight(.bold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+            .foregroundStyle(Color.accentColor)
     }
 }

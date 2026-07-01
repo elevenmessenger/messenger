@@ -40,8 +40,9 @@ struct ServerDrawer: View {
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
-        .background(Color(.systemBackground))
-        .ignoresSafeArea(edges: .bottom)
+        // The panel paints to the screen edge, but the content (the Add row) stays
+        // inside the safe area so it clears the home indicator.
+        .background(Color(.systemBackground).ignoresSafeArea())
     }
 
     private func row(_ inst: SavedInstance) -> some View {
