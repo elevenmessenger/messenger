@@ -951,6 +951,13 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .list-row:hover:not(.static) { background: var(--bubble-them); }
 .list-row.static { cursor: default; }
 .list-row input { width: auto; }
+/* member row: tappable identity on the left, a Remove action on the right */
+.member-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+  background: transparent; color: inherit; border: none; text-align: left; font: inherit; padding: 0; cursor: pointer;
+}
+.member-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-remove { flex: none; background: transparent; color: var(--danger); font-weight: 600; font-size: 14px; padding: 4px 8px; }
 .sheet-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
 /* theme picker (kebab → Theme) */

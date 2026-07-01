@@ -153,6 +153,14 @@ CREATE TABLE IF NOT EXISTS dm_pairs (
 CREATE TABLE IF NOT EXISTS instance_keys (
   user_id TEXT PRIMARY KEY,
   wrapped TEXT NOT NULL
+);
+-- per-user "closed" chats: a thread hidden from that user's list (synced across
+-- their devices). Just a marker — no content. Cleared for everyone on new
+-- activity (see insertMessage) so a closed chat returns when it's messaged.
+CREATE TABLE IF NOT EXISTS hidden_threads (
+  user_id   TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_id, thread_id)
 );`)
 	if err != nil {
 		return err
@@ -620,6 +628,8 @@ type Thread struct {
 	LastAt   int64  `json:"last_at,omitempty"`
 	// Avatar is the group photo's blob id (encrypted with the thread key).
 	Avatar string `json:"avatar,omitempty"`
+	// Hidden is true when the requesting user has closed (hidden) this chat.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -739,7 +749,8 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		SELECT t.id, t.kind, COALESCE(t.name_blob, ''), t.created_at, COALESCE(k.wrapped, ''),
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
-		  COALESCE(t.avatar_blob, '')
+		  COALESCE(t.avatar_blob, ''),
+		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
@@ -753,7 +764,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -785,6 +796,26 @@ func (db *DB) removeThreadMember(threadID, userID string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// setThreadHidden closes (hidden=true) or reopens (hidden=false) a chat for one
+// user — a per-user marker, synced across their devices via getThreads.
+func (db *DB) setThreadHidden(userID, threadID string, hidden bool) error {
+	if hidden {
+		_, err := db.sql.Exec(
+			"INSERT OR IGNORE INTO hidden_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+		)
+		return err
+	}
+	_, err := db.sql.Exec("DELETE FROM hidden_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
+	return err
+}
+
+// clearThreadHidden reopens a thread for every user who had closed it — called on
+// new activity so a closed chat returns to the list when it's messaged.
+func (db *DB) clearThreadHidden(threadID string) error {
+	_, err := db.sql.Exec("DELETE FROM hidden_threads WHERE thread_id = ?", threadID)
+	return err
 }
 
 // setThreadName updates a group's (client-encrypted) name. Server-blind.
@@ -870,6 +901,8 @@ func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) 
 	if err != nil {
 		return Message{}, err
 	}
+	// New activity reopens the thread for anyone who'd closed it (best-effort).
+	_ = db.clearThreadHidden(threadID)
 	return Message{ID: id, CreatedAt: now, Blob: blob}, nil
 }
 

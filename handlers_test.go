@@ -544,6 +544,99 @@ func TestPostThreadDedupesDM(t *testing.T) {
 	}
 }
 
+// Closing a chat hides it for that user (synced via getThreads); new activity
+// reopens it; and a group member can be removed (but not from a DM).
+func TestThreadHiddenAndRemove(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	mkUser := func(label string) (tok, uid string) {
+		u, err := srv.db.createUser(label)
+		if err != nil {
+			t.Fatalf("createUser %s: %v", label, err)
+		}
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", 0); err != nil {
+			t.Fatalf("createKeyInvite %s: %v", label, err)
+		}
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label)
+		if err != nil || !ok {
+			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
+		}
+		if err := srv.db.setUserPublicKey(u, "pub-"+label); err != nil {
+			t.Fatalf("setUserPublicKey %s: %v", label, err)
+		}
+		return tk, u
+	}
+	tokA, uidA := mkUser("Alice")
+	_, uidB := mkUser("Bob")
+	gid, err := srv.db.createThread("group", "", []ThreadMemberKey{{UserID: uidA, Wrapped: "wa"}, {UserID: uidB, Wrapped: "wb"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+
+	post := func(path, body string) int {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	hiddenForAlice := func() bool {
+		resp, err := http.Get(ts.URL + "/api/threads?token=" + tokA)
+		if err != nil {
+			t.Fatalf("getThreads: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Threads []Thread `json:"threads"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for _, th := range out.Threads {
+			if th.ID == gid {
+				return th.Hidden
+			}
+		}
+		t.Fatalf("group %q missing from Alice's threads", gid)
+		return false
+	}
+
+	if code := post("/api/threads/"+gid+"/hidden", `{"token":"`+tokA+`","hidden":true}`); code != 200 {
+		t.Fatalf("hide: got %d", code)
+	}
+	if !hiddenForAlice() {
+		t.Fatal("chat should be hidden for Alice after closing")
+	}
+	// New activity reopens it.
+	if _, err := srv.db.insertMessage(gid, "blob", "author"); err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+	if hiddenForAlice() {
+		t.Fatal("new activity should reopen the closed chat")
+	}
+
+	// Remove Bob from the group.
+	if code := post("/api/threads/"+gid+"/remove", `{"token":"`+tokA+`","user_id":"`+uidB+`"}`); code != 200 {
+		t.Fatalf("remove: got %d", code)
+	}
+	if srv.db.threadMember(gid, uidB) {
+		t.Fatal("Bob should no longer be a member")
+	}
+	if !srv.db.threadMember(gid, uidA) {
+		t.Fatal("Alice should still be a member")
+	}
+
+	// Removal is groups-only — a DM rejects it.
+	dm, err := srv.db.createThread("dm", "", []ThreadMemberKey{{UserID: uidA, Wrapped: "wa"}, {UserID: uidB, Wrapped: "wb"}})
+	if err != nil {
+		t.Fatalf("createThread dm: %v", err)
+	}
+	if code := post("/api/threads/"+dm+"/remove", `{"token":"`+tokA+`","user_id":"`+uidB+`"}`); code != 400 {
+		t.Fatalf("remove from DM should be 400, got %d", code)
+	}
+}
+
 // joinedMember sets up a real "joined" member — a user with a device token and a
 // registered public key — plus a thread they belong to, for exercising the
 // thread-scoped APIs. Returns the device token, the user id, and the thread id.

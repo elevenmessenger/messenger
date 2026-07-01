@@ -259,6 +259,7 @@ const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new me
 const threadName = {}; // thread id -> display name
 const threadPreview = {}; // thread id -> last-message snippet
 const unread = {}; // thread id -> bool
+const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
@@ -461,6 +462,7 @@ async function loadThreads() {
       }
     }
     threadName[t.id] = await displayName(t);
+    hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     if (t.last_blob && threadKeys[t.id]) {
       try {
         threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
@@ -650,6 +652,10 @@ function renderApp() {
     closeTMenu();
     showMembers();
   };
+  document.getElementById("thread-close").onclick = () => {
+    closeTMenu();
+    closeChat();
+  };
   document.getElementById("thread-leave").onclick = () => {
     closeTMenu();
     leaveGroup();
@@ -761,9 +767,11 @@ function renderThreadList() {
     list.appendChild(empty);
     return;
   }
+  // A search reveals everything that matches (so a closed chat can be found and
+  // reopened); the default list hides closed chats.
   const shown = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
-    : threads;
+    : threads.filter((t) => !hidden[t.id]);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -1018,6 +1026,29 @@ function stashFeed(id) {
   c.nodes = frag;
 }
 
+// Paint the thread header (title, member-count subtitle, kebab). Separate from
+// openThread so membership changes (add/remove people) can refresh it in place —
+// openThread now early-returns for the already-open thread (feed cache), so it
+// can't be reused to re-render the header.
+function paintThreadHeader(id) {
+  const t = threads.find((x) => x.id === id);
+  const isGroup = t && t.kind === "group";
+  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  const sub = document.getElementById("thread-sub");
+  const n = t ? (t.members || []).length : 0;
+  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
+  sub.style.cursor = isGroup ? "pointer" : "";
+  // The kebab is always available (every chat can be closed); the group-only
+  // items (add / edit / members / leave) show only for groups.
+  document.getElementById("thread-menu-wrap").style.display = "";
+  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-leave"]) {
+    const el = document.getElementById(gid);
+    if (el) el.style.display = isGroup ? "" : "none";
+  }
+  paintHeaderAvatar(id);
+}
+
 async function openThread(id) {
   // Re-tapping the thread that's already open must not rebuild it — just reveal
   // the pane (mobile navigates list → thread). No flash, no wiped draft.
@@ -1033,20 +1064,18 @@ async function openThread(id) {
   const myOpen = ++openSeq;
   activeId = id;
   unread[id] = false;
+  // Opening a closed chat reopens it (locally + server, synced to your devices).
+  if (hidden[id]) {
+    hidden[id] = false;
+    fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: false }),
+    }).catch(() => {});
+  }
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
-  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
-  // Subtitle + kebab: a member count and rename/members menu, for groups only.
-  const t = threads.find((x) => x.id === id);
-  const isGroup = t && t.kind === "group";
-  const sub = document.getElementById("thread-sub");
-  const n = t ? (t.members || []).length : 0;
-  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
-  // Tapping "N members" opens the member list (groups only).
-  sub.onclick = isGroup ? () => showMembers() : null;
-  sub.style.cursor = isGroup ? "pointer" : "";
-  document.getElementById("thread-menu-wrap").style.display = isGroup ? "" : "none";
-  paintHeaderAvatar(id);
+  paintThreadHeader(id);
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
@@ -2152,6 +2181,8 @@ function connectWS() {
       renderThreadList();
       return;
     }
+    // New activity reopens a closed chat (the server clears its hidden flag too).
+    hidden[tid] = false;
     if (tid === activeId) {
       await appendMessage(tid, msg, true);
     } else {
@@ -2449,20 +2480,24 @@ function showMembers() {
   const h = document.createElement("h2");
   h.textContent = "Members";
   card.appendChild(h);
+  const isGroup = t.kind === "group";
   const list = document.createElement("div");
   list.className = "pick-list";
   for (const uid of t.members || []) {
     const name = rosterLabel(uid);
     const me = uid === myUserId;
-    const row = document.createElement(me ? "div" : "button");
+    const row = document.createElement("div");
     row.className = "list-row" + (me ? " static" : "");
-    row.appendChild(avatarEl(name, () => avatarFor(uid)));
+
+    // The identity area (avatar + name); tapping a member opens/reopens a DM.
+    const main = document.createElement(me ? "div" : "button");
+    main.className = "member-main";
+    main.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
     lbl.textContent = me ? `${name} (you)` : name;
-    row.appendChild(lbl);
-    // Tapping another member opens (or reopens) a DM with them.
+    main.appendChild(lbl);
     if (!me)
-      row.onclick = async () => {
+      main.onclick = async () => {
         backdrop.remove();
         const dm = existingDM(uid);
         if (dm) {
@@ -2478,9 +2513,63 @@ function showMembers() {
           console.error(e);
         }
       };
+    row.appendChild(main);
+
+    // Remove-from-group (groups only, not yourself — use Leave for that).
+    if (!me && isGroup) {
+      const rm = document.createElement("button");
+      rm.className = "member-remove";
+      rm.textContent = "Remove";
+      rm.setAttribute("aria-label", `Remove ${name}`);
+      rm.onclick = () => removeMember(uid, name, backdrop);
+      row.appendChild(rm);
+    }
     list.appendChild(row);
   }
   card.appendChild(list);
+}
+
+// Remove another member from the current group (any member may; no key rotation —
+// the server just stops delivering to them, like leaving). Confirms first.
+async function removeMember(uid, name, backdrop) {
+  const id = activeId;
+  const t = threads.find((x) => x.id === id);
+  if (!t || t.kind !== "group") return;
+  if (!confirm(`Remove ${name} from the group?`)) return;
+  try {
+    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, user_id: uid }),
+    });
+    if (!r.ok) throw new Error("server");
+  } catch {
+    alert("Couldn't remove them. Try again.");
+    return;
+  }
+  if (backdrop) backdrop.remove();
+  await loadThreads(); // refresh members + the (possibly member-derived) name
+  renderThreadList();
+  if (activeId === id) paintThreadHeader(id); // update the member count / title
+}
+
+// Close (hide) the open chat: it drops off the list until there's new activity or
+// you find it via search. Per-user, synced across your devices.
+async function closeChat() {
+  const id = activeId;
+  if (!id) return;
+  hidden[id] = true;
+  fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, hidden: true }),
+  }).catch(() => {});
+  stashFeed(id); // keep its rendered feed cached for a quick reopen
+  activeId = null;
+  renderThreadList();
+  document.getElementById("thread-view").classList.add("hidden");
+  document.getElementById("thread-empty").classList.remove("hidden");
+  showList();
 }
 
 // addPeople adds joined instance members (not already in the group) by wrapping
@@ -2561,7 +2650,7 @@ function addPeople() {
       backdrop.remove();
       await loadThreads();
       renderThreadList();
-      openThread(activeId); // refresh the header member count
+      if (activeId) paintThreadHeader(activeId); // refresh the member count / name
     } catch (e) {
       console.error(e);
       add.disabled = false;
