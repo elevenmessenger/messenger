@@ -43,3 +43,32 @@ targets:
         # test against a `go run .` instance during development.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+
+  # A genuinely native macOS app (NOT Catalyst). It shares only the platform-
+  # neutral core (Crypto/Models/LChatAPI/Keychain) with the iOS target — the UI
+  # layer is macOS-native (see LChatMac/). The message feed is still the web
+  # client in a WKWebView; the chrome (window, sidebar, toolbar, menu bar) is real.
+  LChatMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: LChatMac
+      - path: LChat/Crypto.swift
+      - path: LChat/Models.swift
+      - path: LChat/LChatAPI.swift
+      - path: LChat/Keychain.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lchat.mac
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: LChatMac/Info.plist
+      properties:
+        CFBundleDisplayName: Eleven
+        CFBundleName: Eleven
+        LSApplicationCategoryType: public.app-category.social-networking
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true

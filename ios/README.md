@@ -6,6 +6,72 @@ encryption contract as the web app: the AES-GCM group key lives only in the
 invite link's `#fragment`, stays on-device (Keychain), and the server only ever
 sees opaque ciphertext and blob ids.
 
+> **Two Mac stories in this project.** The original client (the **`LChat`**
+> target) is an iPhone/iPad app that also runs on the Mac via **Mac Catalyst** —
+> that's what the sections below describe. The newer **`LChatMac`** target —
+> **"Eleven"** — is a *genuinely native* macOS app (no Catalyst) and is the
+> current direction for the desktop. Both live in this one `ios/` project and
+> share the platform-neutral core (`Crypto`/`Models`/`LChatAPI`/`Keychain`). If
+> you're here to work on the Mac app, start with the next section.
+
+## Native macOS app — "Eleven" (`LChatMac`)
+
+A native macOS SwiftUI app, **not Mac Catalyst**. It wraps the existing web
+client (`chat.js`) in a `WKWebView` for the message feed + composer — so all
+rendering and, crucially, **all encryption stay in the one audited web layer** —
+and puts a native shell around it: a Discord-style **server rail** (one icon per
+instance, ⌘1–9 to switch, hover for the name), a draggable header, native menus,
+and cached webviews so switching instances is instant.
+
+### Run it (the iteration loop)
+
+Requires Xcode 16+ and [`xcodegen`](https://github.com/yonsm/XcodeGen)
+(`brew install xcodegen`).
+
+```sh
+cd ios
+xcodegen generate          # writes LChat.xcodeproj from project.yml
+open LChat.xcodeproj
+```
+
+In Xcode, choose the **LChatMac** scheme (run-destination menu, top-left) and hit
+**⌘R**. Xcode signs it "to run locally" automatically — **no signing team or
+Apple account needed**. Edit a Swift file, ⌘R again for an incremental rebuild —
+that's the fast loop. Only re-run `xcodegen generate` when `project.yml` or the
+file list changes, not on every build. (For web-like hot reload of SwiftUI views,
+drop in [Inject](https://github.com/krzysztofzablocki/Inject) — optional.)
+
+Headless compile check (no Xcode UI, ends in `** BUILD SUCCEEDED **`):
+
+```sh
+xcodebuild -project LChat.xcodeproj -scheme LChatMac \
+  -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+```
+
+### Using it
+
+Press **⇧⌘N** (or the **+** in the rail), paste an invite link — it's added as
+soon as it's a valid link, and the web join flow then asks for your screen name.
+Point it at your instance (e.g. `https://lchat.run.garden/join/…`). Hover a rail
+icon for its name; ⌘1–9 jump between instances.
+
+### Scaffold caveats (this is a WIP spike)
+
+- **Signing:** built and run **ad-hoc** (no identity needed). Because ad-hoc
+  can't mint the entitlement the data-protection Keychain requires, the server
+  list is persisted to a JSON file in `~/Library/Application Support/lchat/` and
+  the **App Sandbox is off**. A ship build with a real signing identity should
+  re-enable the sandbox and switch back to the Keychain (`ChatsStore`).
+- **The feed is a webview**, not native — so no native text-selection /
+  context-menus / ⌘F *inside the feed* yet. Making the feed native is the next big
+  step; see the native-clients plan.
+- **Header dragging** on the web header is done by an injected script (a
+  `WKWebView` can't be OS-dragged); the top of the rail drags via the system
+  title-bar region.
+- **Name + icon** ("Eleven", the "11" squircle) are placeholders in a normal
+  asset catalog — easy to swap.
+
 ## What it does
 
 - **Join** by pasting an invite link (`https://host/join/<token>#k=…`). The host
