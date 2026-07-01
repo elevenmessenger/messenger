@@ -368,6 +368,10 @@ async function boot() {
     prebuildVisibleThreads();
   } catch (e) {
     console.error(e);
+    if (e && e.sessionInvalid) {
+      showSessionInvalid();
+      return;
+    }
     app.innerHTML =
       `<div class="center"><div class="card"><h1>Something went wrong</h1>` +
       `<p>Couldn't load your chats. Try reloading.</p></div></div>`;
@@ -489,7 +493,15 @@ function ensurePubkey() {
 }
 
 async function loadRoster() {
-  const r = await (await fetch(`${base}/api/roster?token=${encodeURIComponent(session.token)}`)).json();
+  const res = await fetch(`${base}/api/roster?token=${encodeURIComponent(session.token)}`);
+  // A rejected token can never fix itself — flag it so callers show the real
+  // problem ("this server doesn't recognise you") instead of an empty roster.
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error("session rejected");
+    err.sessionInvalid = true;
+    throw err;
+  }
+  const r = await res.json();
   roster = r.roster || [];
   // In embed mode the shell tells us our user id up front (it can't be matched by
   // public key — the webview never holds one). Otherwise find ourselves by pubkey.
@@ -3013,6 +3025,7 @@ async function resyncActive() {
 }
 
 function connectWS() {
+  if (sessionInvalidShown) return; // a dead token rejects every attempt — don't loop
   // Connect to the active server's origin (base), which may be a different host
   // than this page — http(s)→ws(s). Cross-origin sockets are accepted server-side.
   const wsBase = (base || location.origin).replace(/^http/, "ws");
@@ -3191,7 +3204,16 @@ function connectWS() {
     if (!reconnectStatusTimer) {
       reconnectStatusTimer = setTimeout(() => showConnStatus("Reconnecting…"), 2500);
     }
-    setTimeout(connectWS, 2000);
+    // The socket API hides WHY it closed. Probe before retrying: a rejected
+    // token (server reset, device removed) fails every reconnect, so surface
+    // that instead of looping "Reconnecting…" forever. A network blip fails
+    // the probe too — that path keeps retrying as before.
+    fetch(`${base}/api/me?token=${encodeURIComponent(session.token)}`)
+      .then((r) => {
+        if (r.status === 401 || r.status === 403) showSessionInvalid();
+        else setTimeout(connectWS, 2000);
+      })
+      .catch(() => setTimeout(connectWS, 2000));
   };
   ws.onerror = () => {
     try {
@@ -4588,12 +4610,17 @@ function loadServers() {
     const raw = JSON.parse(localStorage.getItem(SERVERS_KEY) || "[]");
     if (Array.isArray(raw)) list = raw.filter(validServer);
   } catch {}
-  // One-time migration: fold a pre-multi-server single session into the registry,
-  // keyed to this page's origin (the only server it could have belonged to).
+  // Fold a single-session key into the registry, keyed to this page's origin
+  // (the only server it could have belonged to). The join page still writes this
+  // key on every successful claim, so it always WINS over an existing record for
+  // this origin: whatever we had before is a previous identity — typically a
+  // stale token from a reset server — and keeping it would boot us as a ghost.
   try {
     const legacy = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (legacy && legacy.token && !list.some((s) => s.origin === location.origin)) {
+    if (legacy && legacy.token) {
+      list = list.filter((s) => s.origin !== location.origin);
       list.unshift({ origin: location.origin, ...legacy });
+      localStorage.setItem(ACTIVE_SERVER_KEY, location.origin); // land where we just joined
     }
   } catch {}
   localStorage.removeItem(SESSION_KEY);
@@ -4635,6 +4662,60 @@ function activeOrigin() {
   return base || location.origin;
 }
 
+let sessionInvalidShown = false; // stops the WS retry loop once we know the token is dead
+
+// The active server no longer recognises this device's token — usually the
+// server was reset (dev) or this device was removed. Retrying can never fix
+// that, so stop the reconnect loop and say what actually helps: rejoin with a
+// fresh invite link. Removing the record takes you back to any other servers.
+function showSessionInvalid() {
+  if (sessionInvalidShown) return;
+  sessionInvalidShown = true;
+  if (ws) {
+    ws.onclose = null;
+    ws.onerror = null;
+    try { ws.close(); } catch {}
+    ws = null;
+  }
+  if (reconnectStatusTimer) {
+    clearTimeout(reconnectStatusTimer);
+    reconnectStatusTimer = null;
+  }
+  if (pingTimer) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+  const origin = activeOrigin();
+  app.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "center";
+  const card = document.createElement("div");
+  card.className = "card";
+  const h = document.createElement("h1");
+  h.textContent = "This chat doesn't recognise you";
+  const p = document.createElement("p");
+  p.textContent =
+    `The server at ${new URL(origin).host} rejected this device's sign-in — usually it was reset, ` +
+    `or this device was removed. Ask for a fresh invite link to rejoin. ` +
+    (servers.length > 1 ? "Your other chats are unaffected." : "");
+  const foot = document.createElement("div");
+  foot.className = "sheet-foot";
+  const btn = document.createElement("button");
+  btn.textContent = servers.length > 1 ? "Remove it and go to your other chats" : "Remove this chat";
+  btn.onclick = () => {
+    servers = servers.filter((s) => s.origin !== origin);
+    saveServers();
+    if (localStorage.getItem(ACTIVE_SERVER_KEY) === origin) localStorage.removeItem(ACTIVE_SERVER_KEY);
+    location.reload(); // boot picks the next server, or the paste-to-join screen
+  };
+  foot.appendChild(btn);
+  card.appendChild(h);
+  card.appendChild(p);
+  card.appendChild(foot);
+  wrap.appendChild(card);
+  app.appendChild(wrap);
+}
+
 // Fold the active session's mutable fields (e.g. renamed) back into its record.
 function persistActive() {
   const rec = servers.find((s) => s.origin === activeOrigin());
@@ -4655,6 +4736,7 @@ async function switchServer(origin) {
     ws = null;
   }
   everConnected = false;
+  sessionInvalidShown = false; // the new server gets a fresh verdict
   activate(origin);
   roster = [];
   myUserId = "";
@@ -4680,6 +4762,10 @@ async function switchServer(origin) {
     await Promise.all([setupInstanceKey(), loadThreads()]);
   } catch (e) {
     console.error("switch server", e);
+    if (e && e.sessionInvalid) {
+      showSessionInvalid();
+      return;
+    }
   }
   renderApp();
   connectWS();
