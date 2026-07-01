@@ -1069,6 +1069,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		Model        string `json:"model"`
 		SystemPrompt string `json:"system_prompt"`
 		Docs         string `json:"docs"`
+		// Helpers catalog metadata (only when Agent): the one-line blurb members
+		// see, and whether the bot shows in everyone's Helpers list (docs/bots.md).
+		Description string `json:"description"`
+		Available   bool   `json:"available_to_members"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1077,7 +1081,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	// Wrapped is optional now: a fresh-person invite carries no key (the joiner
 	// generates their own user keypair). Only an add-device invite wraps the
 	// user's private key. See docs/threads-and-dms.md.
-	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 || len(body.Description) > 300 {
 		httpError(w, http.StatusBadRequest, "missing id")
 		return
 	}
@@ -1098,7 +1102,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs); err != nil {
+		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs, strings.TrimSpace(body.Description), body.Available); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

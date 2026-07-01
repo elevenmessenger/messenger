@@ -215,6 +215,11 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// Bot flag: a user driven by an agent (see agent/), not a person. Only
 		// used to badge them in the UI — it grants no privilege.
 		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
+		// Helpers catalog (docs/bots.md): admin-authored one-line description shown
+		// to members, and the "show in members' Helpers list" flag. Catalog metadata
+		// like the roster label — in clear, never message content.
+		"ALTER TABLE bot_configs ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE bot_configs ADD COLUMN available_to_members INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -684,6 +689,9 @@ type RosterEntry struct {
 	PublicKey string `json:"public_key"`
 	Avatar    string `json:"avatar,omitempty"`
 	IsAgent   bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
+	// One-line admin-authored blurb for agents (the Helpers catalog entry —
+	// doubles as the consent hint). Always "" for people.
+	Description string `json:"description,omitempty"`
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -827,11 +835,16 @@ type BotConfig struct {
 	Docs         string `json:"docs"`
 }
 
-func (db *DB) setBotConfig(userID, model, systemPrompt, docs string) error {
+func (db *DB) setBotConfig(userID, model, systemPrompt, docs, description string, available bool) error {
+	av := 0
+	if available {
+		av = 1
+	}
 	_, err := db.sql.Exec(
-		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, updated_at) VALUES(?, ?, ?, ?, ?)
-		 ON CONFLICT(user_id) DO UPDATE SET model = excluded.model, system_prompt = excluded.system_prompt, docs = excluded.docs, updated_at = excluded.updated_at`,
-		userID, model, systemPrompt, docs, time.Now().Unix(),
+		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, description, available_to_members, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET model = excluded.model, system_prompt = excluded.system_prompt, docs = excluded.docs,
+		   description = excluded.description, available_to_members = excluded.available_to_members, updated_at = excluded.updated_at`,
+		userID, model, systemPrompt, docs, description, av, time.Now().Unix(),
 	)
 	return err
 }
@@ -861,7 +874,9 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, label, public_key, COALESCE(avatar_blob, ''), COALESCE(is_agent, 0) FROM users WHERE public_key IS NOT NULL AND public_key <> '' ORDER BY label",
+		`SELECT u.id, u.label, u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
+		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
 	if err != nil {
 		return nil, err
@@ -875,16 +890,23 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connected to, or by inviting someone new. Keyless people (a pending invitee who
 // hasn't joined yet) are included so a pending DM can still show their name; the
 // client omits keyless entries from the "start a new chat" picker.
+//
+// The one exemption is the Helpers catalog (docs/bots.md): agents the admin has
+// marked available_to_members are shown to everyone — bots share no thread when
+// new, so they can't ride the connections rule for discovery. People stay
+// connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0)
-		FROM users u
+		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
 		     SELECT m2.user_id FROM thread_members m1
 		     JOIN thread_members m2 ON m2.thread_id = m1.thread_id
 		     WHERE m1.user_id = ? AND m2.user_id <> ?
 		   )
+		   OR (COALESCE(u.is_agent, 0) = 1 AND COALESCE(b.available_to_members, 0) = 1
+		       AND u.public_key IS NOT NULL AND u.public_key <> '')
 		ORDER BY u.label`, userID, userID, userID)
 	if err != nil {
 		return nil, err
@@ -898,10 +920,13 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	for rows.Next() {
 		var e RosterEntry
 		var isAgent int
-		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar, &isAgent); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar, &isAgent, &e.Description); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
+		if !e.IsAgent {
+			e.Description = "" // description is Helpers-catalog metadata, agents only
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
