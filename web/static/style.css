@@ -1354,7 +1354,15 @@ html.native .thread-head {
 .native-embed .composer-edit {
   display: none;
 }
+/* The native shell can run this page full-bleed with floating (glass) bars over
+   it. It injects the bar+keyboard heights as --native-top/bottom-inset; pad the
+   feed with them so messages scroll UNDER the bars but rest clear of them. The
+   vars default to 0, so a shell that doesn't inject them gets the plain layout. */
+.native-embed #feed {
+  padding-top: calc(18px + var(--native-top-inset, 0px));
+  padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
+}
 /* Keep the attachment preview visible: it's how a staged photo shows up just above
    the native composer (drag-drop or the native + button stage into it). The composer
-   below is hidden, so add the bottom padding it would have provided. */
-.native-embed .composer-preview { padding-bottom: 10px; }
+   below is hidden, so clear the native bar's height (plus the old 10px breathing room). */
+.native-embed .composer-preview { padding-bottom: calc(10px + var(--native-bottom-inset, 0px)); }
