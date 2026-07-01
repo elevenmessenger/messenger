@@ -821,6 +821,20 @@ func (db *DB) removeUser(id string) error {
 	return tx.Commit()
 }
 
+// setUserLabel renames a user in the roster (admin roster management — e.g.
+// renaming a bot). Labels are display names, not identity: keys, tokens, and
+// message history are untouched.
+func (db *DB) setUserLabel(userID, label string) error {
+	res, err := db.sql.Exec("UPDATE users SET label = ? WHERE id = ?", label, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // setUserAgent flags a user as an agent (bot) so the UI can badge it. Purely
 // cosmetic — it confers no extra permission.
 func (db *DB) setUserAgent(userID string) error {

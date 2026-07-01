@@ -145,7 +145,11 @@ async function buildContext(threadId, key) {
       continue; // e.g. a message from before we held the key
     }
     if (!p.text) continue;
-    const mine = p.name === session.name;
+    // Self-identity is AGENT_NAME (config), not the name frozen into the session
+    // file at provision time — so renaming a bot is an env change + roster
+    // relabel, no re-provision. Messages posted under an old name read as
+    // other-people context, which is the honest thing anyway.
+    const mine = p.name === AGENT_NAME;
     out.push({ role: mine ? "assistant" : "user", content: mine ? p.text : `${p.name}: ${p.text}` });
   }
   // The API requires the first turn to be `user`.
@@ -175,13 +179,13 @@ async function reply(threadId, entry) {
     return;
   }
   if (!text) return;
-  send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, { name: session.name, text, ts: Date.now() }) });
+  send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, { name: AGENT_NAME, text, ts: Date.now() }) });
 }
 
 async function sendTyping(threadId, key) {
   try {
     // Same shape chat.js emits (see hub.go's "typing" relay).
-    send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name: session.name, expiry: 15 }) });
+    send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name: AGENT_NAME, expiry: 15 }) });
   } catch {}
 }
 
@@ -235,7 +239,7 @@ async function processMsg(threadId, id, blob) {
   } catch {
     return;
   }
-  if (p.name === session.name) return; // our own message, echoed back
+  if (p.name === AGENT_NAME) return; // our own message, echoed back
   if (!wantsReply(entry.kind, p.text)) return;
   await reply(threadId, entry);
 }

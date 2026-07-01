@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -154,6 +155,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/key-invites", s.createKeyInvite)
 	mux.HandleFunc("GET /api/admin/users", s.listUsers)
 	mux.HandleFunc("POST /api/admin/users/{id}/remove", s.removeUser)
+	mux.HandleFunc("POST /api/admin/users/{id}/label", s.renameUser)
 	// A member can mint a fresh invite for their own account (add a device).
 	mux.HandleFunc("POST /api/device-invites", s.createDeviceInvite)
 	// A member can invite a new person straight into a DM (gated by an admin setting).
@@ -1180,6 +1182,36 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+// renameUser changes a user's roster label (admin roster management — e.g.
+// renaming a bot after its default changes). Display only: keys and history
+// are untouched, and messages keep the name they were sent under (it's inside
+// the encrypted payload, which the server can't rewrite anyway).
+func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Label string `json:"label"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	label := strings.TrimSpace(body.Label)
+	if label == "" || len(label) > 60 {
+		httpError(w, http.StatusBadRequest, "bad label")
+		return
+	}
+	if err := s.db.setUserLabel(r.PathValue("id"), label); err == sql.ErrNoRows {
+		httpError(w, http.StatusBadRequest, "unknown user")
+		return
+	} else if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // removeUser deletes a person from the instance (admin roster management).
