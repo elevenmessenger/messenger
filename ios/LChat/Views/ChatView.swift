@@ -46,7 +46,7 @@ struct ChatView: View {
                 composer
             } else {
                 ContentUnavailableView("Can't open this chat", systemImage: "exclamationmark.triangle",
-                                       description: Text("This workspace's address is invalid."))
+                                       description: Text("This chat's address is invalid."))
             }
         }
         .navigationTitle(isMac ? "" : thread.title)

@@ -48,74 +48,88 @@ final class AppState: ObservableObject {
     }
 }
 
-// Holds the live navigation: which instance is open (and its ThreadStore) and which
-// thread is selected. One ThreadStore at a time, swapped when the instance changes,
-// so the thread column and the feed observe the same store.
+// Holds the live navigation: which instance (server) is open and its ThreadStore.
+// One ThreadStore at a time, swapped when the server changes, so the chat list and
+// the feed observe the same store.
 @MainActor
 final class NavModel: ObservableObject {
     @Published var instanceID: String?
-    @Published var threadID: String?
     @Published var store: ThreadStore?
 
     func selectInstance(_ inst: SavedInstance?) {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
-        threadID = nil
         store = inst.map { ThreadStore(instance: $0) }
     }
 }
 
-// The three-pane shell: instances (switcher) → threads (sidebar) → feed. On iPhone
-// these collapse into a push stack; on iPad/Mac they sit side by side.
+// The shell, structured like the Mac app translated to a phone: the main index is
+// the active server's chat list; the top-left server button slides in an overlay
+// (the Mac rail as a drawer) to switch servers or add one; tapping a chat pushes
+// its feed.
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @StateObject private var nav = NavModel()
-    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var path: [String] = [] // pushed thread ids
+    @State private var showServers = false
+    @State private var showAdd = false
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            InstanceSidebar(selectedID: Binding(
-                get: { nav.instanceID },
-                set: { id in nav.selectInstance(app.instances.first { $0.id == id }) }
-            ))
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-        } content: {
-            if let store = nav.store {
-                ThreadListView(store: store, threadID: $nav.threadID)
-                    .navigationSplitViewColumnWidth(min: 280, ideal: 340)
-            } else {
-                ContentUnavailableView("No chat", systemImage: "bubble.left.and.bubble.right",
-                                       description: Text("Pick a chat on the left, or add one."))
+        NavigationStack(path: $path) {
+            Group {
+                if let store = nav.store {
+                    ThreadListView(store: store, path: $path, showServers: $showServers)
+                } else {
+                    noServers
+                }
             }
-        } detail: {
-            if let store = nav.store {
-                DetailPane(store: store, threadID: nav.threadID)
-            } else {
-                ContentUnavailableView("No chat", systemImage: "bubble.left",
-                                       description: Text("Pick a chat to open it."))
-            }
+        }
+        .overlay { drawer }
+        .sheet(isPresented: $showAdd) {
+            AddInstanceView(onAdded: select)
         }
         .onAppear {
             if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
         }
     }
-}
 
-// The feed column: resolves the selected thread from the (observed) store and hands
-// it to ChatView, so it updates as the store loads (e.g. once the instance key for
-// avatars arrives).
-private struct DetailPane: View {
-    @ObservedObject var store: ThreadStore
-    let threadID: String?
+    private func select(_ inst: SavedInstance) {
+        path = [] // pushed chats belong to the previous server
+        nav.selectInstance(inst)
+        withAnimation(.easeOut(duration: 0.2)) { showServers = false }
+    }
 
-    var body: some View {
-        if let id = threadID, let thread = store.threads.first(where: { $0.id == id }) {
-            ChatView(instance: store.instance, thread: thread,
-                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(store.instance.id + "|" + thread.id) // fresh webview per thread
-        } else {
-            ContentUnavailableView("No chat", systemImage: "bubble.left",
-                                   description: Text("Pick a chat to open it."))
+    @ViewBuilder private var drawer: some View {
+        ZStack(alignment: .leading) {
+            if showServers {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { showServers = false } }
+                    .transition(.opacity)
+                ServerDrawer(
+                    activeID: nav.instanceID,
+                    onSelect: select,
+                    onAdd: {
+                        showServers = false
+                        showAdd = true
+                    }
+                )
+                .transition(.move(edge: .leading))
+            }
         }
+        .animation(.easeOut(duration: 0.22), value: showServers)
+    }
+
+    private var noServers: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 44)).foregroundStyle(.secondary)
+            Text("No chats yet").font(.headline)
+            Text("Add one with an invite link you were sent.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+        }
+        .padding()
     }
 }

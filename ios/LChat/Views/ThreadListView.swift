@@ -1,19 +1,20 @@
 import SwiftUI
 
-// The native thread sidebar for one instance (the content column): DMs, groups and
-// Notes, each with a decrypted name + last-message preview. Selecting one opens its
-// feed in the detail column. The ThreadStore does the native ECIES unwrap + preview
-// decryption; this view is just presentation + selection.
+// The main index: the active server's chats (DMs, groups, Notes), each with a
+// decrypted name + last-message preview. Tapping one pushes its feed; the top-left
+// server button slides in the server drawer (see RootView). The ThreadStore does
+// the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
-    @Binding var threadID: String?
+    @Binding var path: [String]
+    @Binding var showServers: Bool
     @State private var showNew = false
 
     var body: some View {
-        List(selection: $threadID) {
+        List {
             ForEach(store.threads) { t in
-                row(t).tag(t.id)
+                NavigationLink(value: t.id) { row(t) }
             }
         }
         .listStyle(.plain)
@@ -22,22 +23,36 @@ struct ThreadListView: View {
         .navigationTitle(store.instanceName.isEmpty ? store.instance.displayName : store.instanceName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { withAnimation(.easeOut(duration: 0.22)) { showServers = true } } label: {
+                    Avatar(name: store.instanceName.isEmpty ? store.instance.displayName : store.instanceName,
+                           size: 30)
+                }
+                .accessibilityLabel("Servers")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat")
             }
         }
         .sheet(isPresented: $showNew) {
-            NewChatView(store: store) { newID in threadID = newID }
+            NewChatView(store: store) { newID in path.append(newID) }
+        }
+        .navigationDestination(for: String.self) { id in
+            if let t = store.threads.first(where: { $0.id == id }) {
+                ChatView(instance: store.instance, thread: t,
+                         myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                    .id(store.instance.id + "|" + t.id) // fresh webview per thread
+                    .onAppear { store.markRead(t) }
+            } else {
+                ContentUnavailableView("Chat not found", systemImage: "bubble.left")
+            }
         }
         .refreshable { await load() }
-        // Keyed on the instance: when the store swaps in place (switching workspace),
+        // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
-        // workspace's threads would never load.
+        // server's chats would never load.
         .task(id: store.instance.id) { await load() }
-        .onChange(of: threadID) { _, id in
-            if let id, let t = store.threads.first(where: { $0.id == id }) { store.markRead(t) }
-        }
     }
 
     private func row(_ t: Thread) -> some View {

@@ -1,53 +1,75 @@
 import SwiftUI
 
-// The workspace switcher: every saved instance, plus a button to add another.
-// Selecting one opens its thread list (the content column).
-struct InstanceSidebar: View {
+// The server switcher: the Mac app's rail, as a slide-in drawer. Every saved
+// server, the active one ticked, plus the same "Add a chat" flow as the Mac.
+// Presented by RootView as a leading overlay; tapping the dimmed area dismisses.
+struct ServerDrawer: View {
     @EnvironmentObject var app: AppState
-    @Binding var selectedID: String?
-    @State private var showAdd = false
+    let activeID: String?
+    var onSelect: (SavedInstance) -> Void
+    var onAdd: () -> Void
 
     var body: some View {
-        List(selection: $selectedID) {
-            ForEach(app.instances) { inst in
-                row(inst).tag(inst.id)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Servers")
+                .font(.title2.weight(.semibold))
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 10)
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(app.instances) { inst in
+                        row(inst)
+                    }
+                }
+                .padding(.horizontal, 10)
             }
-            .onDelete { offsets in offsets.map { app.instances[$0] }.forEach(app.remove) }
-        }
-        .navigationTitle("Chats")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { showAdd = true } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("Add a chat")
+
+            Divider()
+
+            Button(action: onAdd) {
+                Label("Add a chat", systemImage: "plus")
+                    .font(.body.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
-        .overlay { if app.instances.isEmpty { empty } }
-        .sheet(isPresented: $showAdd) {
-            AddInstanceView(onAdded: { selectedID = $0.id }) // open the new workspace
-        }
+        .frame(width: 300)
+        .frame(maxHeight: .infinity)
+        .background(Color(.systemBackground))
+        .ignoresSafeArea(edges: .bottom)
     }
 
     private func row(_ inst: SavedInstance) -> some View {
-        HStack(spacing: 12) {
-            Avatar(name: inst.displayName, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(inst.displayName).font(.headline).lineLimit(1)
-                Text("as \(inst.screenName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        Button { onSelect(inst) } label: {
+            HStack(spacing: 12) {
+                Avatar(name: inst.displayName, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(inst.displayName).font(.headline).lineLimit(1)
+                    Text("as \(inst.screenName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if inst.id == activeID {
+                    Image(systemName: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(inst.id == activeID ? Color(.secondarySystemFill) : .clear,
+                    in: RoundedRectangle(cornerRadius: 10))
+        .contextMenu {
+            Button(role: .destructive) { app.remove(inst) } label: {
+                Label("Remove", systemImage: "trash")
             }
         }
-        .padding(.vertical, 2)
-    }
-
-    private var empty: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("No chats yet").font(.headline)
-            Text("Add one with an invite link you were sent.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-        }
-        .padding()
     }
 }
