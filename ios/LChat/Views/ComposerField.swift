@@ -14,6 +14,9 @@ import UIKit
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    // Caret position as a UTF-16 offset (UIKit's native unit) — drives the
+    // typeahead, which needs to know which token the caret sits in.
+    var caret: Binding<Int>? = nil
     var placeholder: String = ""
     var sendOnReturn: Bool
     var onSend: () -> Void
@@ -65,7 +68,12 @@ struct ComposerField: UIViewRepresentable {
 
         func textViewDidChange(_ tv: UITextView) {
             parent.text = tv.text
+            parent.caret?.wrappedValue = tv.selectedRange.location
             (tv as? GrowingTextView)?.placeholderLabel.isHidden = !tv.text.isEmpty
+        }
+
+        func textViewDidChangeSelection(_ tv: UITextView) {
+            parent.caret?.wrappedValue = tv.selectedRange.location
         }
 
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange,

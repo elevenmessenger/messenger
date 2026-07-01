@@ -21,6 +21,7 @@ struct ChatView: View {
     @StateObject private var bridge = WebBridge()
 
     @State private var text = ""
+    @State private var caret = 0 // UTF-16, kept in sync by ComposerField
     @State private var composerFocused = false
     @State private var showPhotos = false
     @State private var pickerItem: PhotosPickerItem?
@@ -97,8 +98,100 @@ struct ChatView: View {
 
     // Floats over the feed (installed via safeAreaInset): a glass plus-button and
     // input capsule on iOS 26, thin material before that — no opaque bar, the
-    // messages show through underneath (the Signal/Messages look).
+    // messages show through underneath (the Signal/Messages look). A staged
+    // reply (swipe-right in the feed) shows as a glass banner above the row.
     private var composer: some View {
+        VStack(spacing: 8) {
+            if let replying = bridge.replying {
+                replyBanner(replying)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let ta = bridge.typeahead {
+                typeaheadStrip(ta)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            composerRow
+        }
+        .animation(.easeOut(duration: 0.18), value: bridge.replying)
+        .animation(.easeOut(duration: 0.12), value: bridge.typeahead)
+        // The cluster's blank padding consumes taps: a near-miss focuses the
+        // input rather than falling through to the feed and closing the keyboard.
+        .contentShape(Rectangle())
+        .onTapGesture { composerFocused = true }
+        .onChange(of: bridge.replying) { _, r in
+            if r != nil { composerFocused = true } // mirror the web: replying focuses the input
+        }
+        .onChange(of: text) { _, _ in bridge.updateTypeahead(text: text, caretUTF16: caret) }
+        .onChange(of: caret) { _, _ in bridge.updateTypeahead(text: text, caretUTF16: caret) }
+    }
+
+    // Horizontal strip of :emoji / @mention candidates, floating like the rest
+    // of the composer cluster. Tap to splice the pick into the field.
+    private func typeaheadStrip(_ ta: WebBridge.Typeahead) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(ta.items.enumerated()), id: \.offset) { _, item in
+                    Button { pick(ta, item) } label: {
+                        Text(item.label)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .floatingGlass(in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    // Replace the token (trigger + typed query) with the pick. Offsets from the
+    // web layer are UTF-16 — splice in that space so emoji upstream don't skew.
+    private func pick(_ ta: WebBridge.Typeahead, _ item: WebBridge.TypeaheadItem) {
+        let units = Array(text.utf16)
+        let start = max(0, min(ta.start, units.count))
+        let end = max(start, min(caret, units.count))
+        let head = String(utf16CodeUnits: Array(units[0..<start]), count: start)
+        let tail = String(utf16CodeUnits: Array(units[end...]), count: units.count - end)
+        text = head + item.insert + tail
+        bridge.typeahead = nil
+        composerFocused = true
+    }
+
+    private func replyBanner(_ replying: WebBridge.Replying) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrowshape.turn.up.left.fill")
+                .font(.footnote)
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Replying to \(replying.name)")
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                if !replying.snippet.isEmpty {
+                    Text(replying.snippet)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Button { bridge.cancelReply() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel reply")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .floatingGlass(in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+    }
+
+    private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             Menu {
                 Button { presentAfterMenu { showPhotos = true } } label: { Label("Photo Library", systemImage: "photo") }
@@ -114,6 +207,7 @@ struct ChatView: View {
                 ComposerField(
                     text: $text,
                     focused: $composerFocused,
+                    caret: $caret,
                     placeholder: "Message",
                     sendOnReturn: isMac,
                     onSend: { if canSend { send() } }
@@ -125,12 +219,15 @@ struct ChatView: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 28))
                         .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
+                        // 44pt minimum target — the visible icon is 28pt, but a
+                        // near-miss to its right must still send, not fall through
+                        // to the feed (which dismisses the keyboard).
+                        .frame(width: 44, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityLabel("Send")
-                .padding(.trailing, 4)
-                .padding(.bottom, 4)
             }
             .floatingGlass(in: RoundedRectangle(cornerRadius: 22))
         }
@@ -217,6 +314,57 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // surfaces it as an alert, then clears it — so an attachment never just vanishes.
     @Published var lastError: String?
 
+    // The web layer's staged reply (swipe-right / the message menu set it). The
+    // native shell shows the banner — the web one is hidden in embed mode.
+    struct Replying: Equatable {
+        let name: String
+        let snippet: String
+    }
+    @Published var replying: Replying?
+
+    // The native banner's ✕: clear locally right away (no round-trip lag), then
+    // tell chat.js to drop its staged reply so the next send doesn't carry it.
+    func cancelReply() {
+        replying = nil
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.cancelReply && window.lchatNative.cancelReply()")
+    }
+
+    // Composer typeahead (:emoji / @mention): token detection and ranking live
+    // in the web layer (one implementation for all clients); native just renders
+    // the strip and splices the pick into its field. Offsets are UTF-16 on both
+    // sides, so they line up even with emoji already in the text.
+    struct TypeaheadItem: Equatable {
+        let label: String
+        let insert: String
+    }
+    struct Typeahead: Equatable {
+        let start: Int // UTF-16 offset of the token's trigger char
+        let items: [TypeaheadItem]
+    }
+    @Published var typeahead: Typeahead?
+
+    func updateTypeahead(text: String, caretUTF16: Int) {
+        guard let webView,
+              let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let arg = String(data: data, encoding: .utf8) else { return }
+        let js = "window.lchatNative && window.lchatNative.typeahead ? window.lchatNative.typeahead(\(arg)[0], \(caretUTF16)) : null"
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let d = result as? [String: Any],
+                  let start = d["start"] as? Int,
+                  let raw = d["items"] as? [[String: Any]] else {
+                self?.typeahead = nil
+                return
+            }
+            let items = raw.compactMap { item -> TypeaheadItem? in
+                guard let label = item["label"] as? String,
+                      let insert = item["insert"] as? String else { return nil }
+                return TypeaheadItem(label: label, insert: insert)
+            }
+            self?.typeahead = items.isEmpty ? nil : Typeahead(start: start, items: items)
+        }
+    }
+
     // Forwards typed text to chat.js's window.lchatNative.sendText. JSON-encoding the
     // string safely escapes quotes/newlines/unicode before it crosses into JS. The
     // completion reports whether the web layer accepted it (socket open, hook present,
@@ -265,6 +413,14 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
         if let staged = body["staged"] as? Bool { attachmentStaged = staged }
         if let err = body["error"] as? String { lastError = err }
+        if body.keys.contains("replying") {
+            if let r = body["replying"] as? [String: Any] {
+                replying = Replying(name: (r["name"] as? String) ?? "",
+                                    snippet: (r["snippet"] as? String) ?? "")
+            } else {
+                replying = nil // {replying: null} — reply cancelled or sent
+            }
+        }
     }
 }
 
