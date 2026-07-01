@@ -106,11 +106,16 @@ async function handlePush(event) {
     badge: "/static/icon-192.png",
     tag: "lchat-message",
     renotify: true,
+    // Carry the thread id so a tap can open straight to it. Present even on the
+    // generic fallback (payload had it; we just couldn't decrypt the body);
+    // absent on the test notification, which has no thread.
+    data: { thread: data.thread },
   });
 }
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const thread = event.notification.data && event.notification.data.thread;
   event.waitUntil(
     (async () => {
       // Clear any other lchat notifications too, so a single tap dismisses the
@@ -118,11 +123,21 @@ self.addEventListener("notificationclick", (event) => {
       try {
         for (const n of await self.registration.getNotifications()) n.close();
       } catch {}
+      // Open straight to the notification's thread. An already-open tab gets a
+      // postMessage (it's a single-page app — no reload); a cold start rides the
+      // URL hash, which the page reads on boot. Fragments stay client-side, so
+      // the thread id never hits the server's access log.
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const c of wins) {
-        if ("focus" in c) return c.focus();
+        if ("focus" in c) {
+          await c.focus();
+          if (thread) c.postMessage({ type: "open-thread", thread });
+          return;
+        }
       }
-      if (self.clients.openWindow) return self.clients.openWindow("/");
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(thread ? `/#thread=${encodeURIComponent(thread)}` : "/");
+      }
     })()
   );
 });
