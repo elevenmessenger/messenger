@@ -212,9 +212,9 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     try {
       const r = await api().messages.create({
         model,
-        // Thinking + a tool call share this budget; 1024 could cut the tool_use
-        // block off after the text, silently dropping the chip.
-        max_tokens: 2048,
+        // Thinking, text and any tool call all share this budget — a tight cap
+        // truncates the tool_use off the end and the chip silently vanishes.
+        max_tokens: 4096,
         system: systemPrompt(),
         thinking: { type: "adaptive" },
         ...(tools ? { tools } : {}),
@@ -228,6 +228,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       // Tool calls become one-tap chips on the message; there's no tool_result
       // round-trip — the "result" is the member tapping (or not tapping) it.
       if (tools) actions = actionsFromToolUse(r.content);
+      if (!text && !actions.length) tag(`empty reply dropped (stop_reason=${r.stop_reason})`);
     } catch (e) {
       console.error(`[${name}] Claude error:`, e.message);
       return;
