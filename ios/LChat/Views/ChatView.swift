@@ -18,7 +18,9 @@ import UIKit
 // the + button stages a photo via window.lchatNative.stageAttachment. Both run the
 // one crypto/upload path (the web layer).
 struct ChatView: View {
-    @StateObject private var bridge = WebBridge()
+    // Owned by FeedWebCache alongside the thread's webview, so both survive
+    // leaving the chat and re-opening attaches the same live page.
+    @ObservedObject private var bridge: WebBridge
 
     @State private var text = ""
     @State private var caret = 0 // UTF-16, kept in sync by ComposerField
@@ -34,6 +36,16 @@ struct ChatView: View {
     var myUserId: String = ""
     let instanceKeyB64: String?
 
+    @MainActor
+    init(instance: SavedInstance, thread: Thread, myUserId: String = "", instanceKeyB64: String?) {
+        self.instance = instance
+        self.thread = thread
+        self.myUserId = myUserId
+        self.instanceKeyB64 = instanceKeyB64
+        bridge = FeedWebCache.shared.bridge(for: instance, thread: thread,
+                                            myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+    }
+
     private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
 
     private var canSend: Bool {
@@ -42,12 +54,12 @@ struct ChatView: View {
 
     var body: some View {
         ZStack {
-            if let url = instance.baseURL {
+            if instance.baseURL != nil {
                 // Full-bleed: the feed scrolls under the (glass) nav bar and the
                 // floating composer. The page gets the real insets as CSS vars via
                 // the geometry probe below, so messages clear the bars + keyboard.
                 ChatFeedWebView(instance: instance, thread: thread, myUserId: myUserId,
-                                instanceKeyB64: instanceKeyB64, origin: url, bridge: bridge)
+                                instanceKeyB64: instanceKeyB64)
                     .ignoresSafeArea()
                     // The webview is the full-bleed reference surface: its own
                     // global frame is what the insets are measured against (never
@@ -90,7 +102,10 @@ struct ChatView: View {
         .modifier(GlassNavigationBar())
         .navigationTitle(isMac ? "" : thread.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if isMac { composerFocused = true } }
+        .onAppear {
+            bridge.didAttach() // a cached feed may need re-pinning to its newest message
+            if isMac { composerFocused = true }
+        }
         #if targetEnvironment(macCatalyst)
         .background(MacWindowTitle(title: thread.title))
         #endif
@@ -339,6 +354,19 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         applyInsets()
     }
 
+    // Called when this thread's (possibly cached) webview lands on screen. A parked
+    // page keeps receiving messages, but with rendering suspended its smooth-scroll
+    // pinning can't run — so the saved offset sits a bubble or two shy of the newest
+    // message. Re-pin unless the user had deliberately scrolled up into history.
+    func didAttach() {
+        webView?.evaluateJavaScript("""
+        (function(){
+          var f = document.getElementById('feed');
+          if (f && f.scrollHeight - f.scrollTop - f.clientHeight < f.clientHeight) f.scrollTop = f.scrollHeight;
+        })()
+        """)
+    }
+
     // Whether the web composer currently has a photo staged. Drives the native send
     // button so an image-only message can be sent. Kept in sync by the "lchat" handler.
     @Published var attachmentStaged = false
@@ -457,59 +485,22 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     }
 }
 
-// WKWebView host for one thread's feed. Loads the instance origin (`/`) and injects
-// window.__lchatEmbed at documentStart with the material chat.js needs to render this
-// one thread: the device token, our screen name + user id, the thread id, and the
-// already-unwrapped thread key (plus the instance key for avatars, if we have it).
+// WKWebView host for one thread's feed. The webview itself (and its embed seed —
+// see FeedWebCache.bootScript) lives in FeedWebCache: reused across opens, and
+// possibly already loaded by a prewarm, which is what makes opening a chat
+// instant instead of a page boot behind the loading spinner.
 struct ChatFeedWebView: UIViewRepresentable {
     let instance: SavedInstance
     let thread: Thread
     let myUserId: String
     let instanceKeyB64: String?
-    let origin: URL
-    let bridge: WebBridge
 
     func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        cfg.allowsInlineMediaPlayback = true
-        if let script = bootScript() {
-            cfg.userContentController.addUserScript(script)
-        }
-        cfg.userContentController.add(bridge, name: "lchat")
-        let web = WKWebView(frame: .zero, configuration: cfg)
-        bridge.webView = web
-        web.navigationDelegate = bridge
-        // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
-        // add its own on top when the webview runs full-bleed.
-        web.scrollView.contentInsetAdjustmentBehavior = .never
-        #if DEBUG
-        if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
-        #endif
-        web.load(URLRequest(url: origin))
-        return web
+        FeedWebCache.shared.webView(for: instance, thread: thread, myUserId: myUserId,
+                                    instanceKeyB64: instanceKeyB64)
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
-
-    // Runs before any page script: hand chat.js the embed seed for this thread. Only
-    // the thread key crosses over — never the user private key.
-    private func bootScript() -> WKUserScript? {
-        var seed: [String: Any] = [
-            "token": instance.deviceToken,
-            "name": instance.screenName,
-            "myUserId": myUserId,
-            "threadId": thread.id,
-            "threadKey": thread.threadKeyB64,
-        ]
-        if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
-        guard let data = try? JSONSerialization.data(withJSONObject: seed),
-              let json = String(data: data, encoding: .utf8) else { return nil }
-        // json is a JSON object literal (valid JS). Assigning it as the flag means
-        // chat.js both detects embed mode and reads the seed from one global.
-        let js = "window.__lchatEmbed = \(json);"
-        return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-    }
 }
 
 // Liquid Glass on iOS 26, thin material below — one modifier so every floating

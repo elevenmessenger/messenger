@@ -101,6 +101,11 @@ struct ThreadListView: View {
     private func load() async {
         await store.refresh()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
+        // Warm the top chats' feed webviews off-screen so tapping one attaches an
+        // already-rendered feed — the native mirror of the web's prebuild.
+        FeedWebCache.shared.warm(instance: store.instance,
+                                 threads: Array(store.threads.prefix(FeedWebCache.prewarmCount)),
+                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
     }
 }
 
@@ -115,7 +120,7 @@ struct ThreadDestination: View {
         if let t = store.threads.first(where: { $0.id == id }) {
             ChatView(instance: store.instance, thread: t,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(store.instance.id + "|" + t.id) // fresh webview per thread
+                .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
                 .onAppear {
                     store.markRead(t)
                     PushManager.activeThreadID = t.id // suppress banners for the open chat
