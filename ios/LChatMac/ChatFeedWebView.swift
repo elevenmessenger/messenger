@@ -244,6 +244,17 @@ final class DropWebView: WKWebView {
         return true
     }
 
+    // A chat window, not a browser: drop WebKit's navigation context-menu items
+    // (Reload / Back / Forward / Open Frame) so a right-click doesn't offer them.
+    // Text/link items (Copy, Look Up, spellcheck) are left intact.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        let navItems = ["Reload", "GoBack", "GoForward", "OpenFrameInNewWindow"]
+        menu.items.removeAll { item in
+            guard let id = item.identifier?.rawValue else { return false }
+            return navItems.contains { id.contains($0) }
+        }
+    }
+
     private func fileDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
         sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: fileOpts) ? .copy : NSDragOperation()
     }
