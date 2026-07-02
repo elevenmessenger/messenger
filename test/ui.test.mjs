@@ -12,6 +12,7 @@ import {
   composerToken,
   pinnedFirst,
   ownMessage,
+  memberCountLabel,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
@@ -185,6 +186,21 @@ await test("sanitizeActions: caps the count and tolerates garbage", () => {
   assert.equal(sanitizeActions(many).length, 4);
   const longLabel = sanitizeActions([{ type: "open_profile", label: "x".repeat(99) }]);
   assert.equal(longLabel[0].label.length, 40);
+});
+
+await test("memberCountLabel: people and bots counted separately", () => {
+  assert.equal(memberCountLabel(2, 3), "2 members, 3 bots");
+  assert.equal(memberCountLabel(1, 1), "1 member, 1 bot");
+});
+
+await test("memberCountLabel: no bots → members only (no ', 0 bots')", () => {
+  assert.equal(memberCountLabel(5, 0), "5 members");
+  assert.equal(memberCountLabel(1, 0), "1 member");
+  assert.equal(memberCountLabel(0, 0), "0 members");
+});
+
+await test("memberCountLabel: all bots → bots only (no '0 members')", () => {
+  assert.equal(memberCountLabel(0, 2), "2 bots");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

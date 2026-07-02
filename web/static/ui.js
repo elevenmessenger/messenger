@@ -75,6 +75,18 @@ export function ownMessage(payload, myUserId, myName) {
   return !!myName && payload.name === myName;
 }
 
+// ---- group header ---------------------------------------------------------
+// The member-count subtitle for a group header, counting people and bots
+// separately ("2 members, 3 bots") so a room's bot presence is visible at a
+// glance. Bots are omitted when there are none; an all-bot group (people = 0,
+// bots > 0) shows just the bot count. Pure, so it's unit-tested in Node.
+export function memberCountLabel(people, bots) {
+  const parts = [];
+  if (people || !bots) parts.push(`${people} member${people === 1 ? "" : "s"}`);
+  if (bots) parts.push(`${bots} bot${bots === 1 ? "" : "s"}`);
+  return parts.join(", ");
+}
+
 // ---- chat list ordering --------------------------------------------------
 // Stable pinned-first partition of the thread list: pinned chats float to the
 // top keeping their relative (recency) order, everything else follows in its
