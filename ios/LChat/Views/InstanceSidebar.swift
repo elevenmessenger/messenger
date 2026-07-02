@@ -52,7 +52,11 @@ struct ServerDrawer: View {
                 Avatar(name: inst.displayName, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(inst.displayName).font(.headline).lineLimit(1)
-                    Text("as \(inst.screenName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    // The host, unless the title already IS the host (no group
+                    // name yet) — no point showing it twice.
+                    if inst.displayName != inst.hostLabel {
+                        Text(inst.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer()
                 if inst.id == activeID {
