@@ -25,7 +25,7 @@ const SAFETY = (name) =>
   `You are ${name}, an AI assistant and a member of lchat — a small, private, ` +
   `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
   `and that privacy is the whole point of the app. You are one participant among the people here. ` +
-  `You may be in a one-to-one DM or in a group; in a group you're brought in only when someone @mentions you or speaks to you directly by name. ` +
+  `You may be in a one-to-one DM or in a group; in a group you're brought in only when someone addresses you directly (usually an @mention). ` +
   `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +
   `so never promise to do those things; if asked, say you can't yet. ` +
   `This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. ` +
@@ -39,6 +39,10 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
   let persona = builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
   let model = MODEL;
   let docs = builtinDocs;
+  // How the bot listens in groups: "mention" (default) replies only to an
+  // explicit @Name; "name" also considers a bare-name mention (still gated by
+  // the classifier below). Console config wins; env is the headless fallback.
+  let listen = process.env.LCHAT_LISTEN || "mention";
 
   const tag = (m) => log(`[${name}] ${m}`);
 
@@ -101,20 +105,21 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
         persona = c.system_prompt || builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
         model = c.model || MODEL;
         docs = c.docs || builtinDocs;
+        listen = c.listen || process.env.LCHAT_LISTEN || "mention";
       }
     } catch (e) {
       tag(`loadConfig: ${e.message}`);
     }
   }
 
-  // DMs to the bot: always answer. Groups are layered: an explicit @Name is a
-  // guaranteed, deterministic reply; a bare name is ambiguous — people talk
-  // *about* a bot as often as *to* it — so it only earns a reply if the
-  // classifier below agrees we're being addressed. Anything else is ignored.
+  // DMs to the bot: always answer. Groups: an explicit @Name is a guaranteed,
+  // deterministic reply. A bare name counts only in listen mode "name" — and
+  // even then it's ambiguous (people talk *about* a bot as often as *to* it),
+  // so it must also pass the classifier below. Anything else is ignored.
   function replyTrigger(kind, text) {
     if (kind === "dm") return "always";
     if (new RegExp(`(^|[^a-z0-9])@${name}\\b`, "i").test(text || "")) return "always";
-    if (new RegExp(`(^|[^a-z0-9])${name}\\b`, "i").test(text || "")) return "classify";
+    if (listen === "name" && new RegExp(`(^|[^a-z0-9])${name}\\b`, "i").test(text || "")) return "classify";
     return null;
   }
 

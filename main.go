@@ -1174,6 +1174,9 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// see, and whether the bot shows in everyone's Helpers list (docs/bots.md).
 		Description string `json:"description"`
 		Available   bool   `json:"available_to_members"`
+		// Listen mode (only when Agent): when the bot replies in groups —
+		// ""/"mention" = @mention only (default), "name" = also on its bare name.
+		Listen string `json:"listen"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1199,11 +1202,15 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Agent {
+		if body.Listen != "" && body.Listen != "mention" && body.Listen != "name" {
+			httpError(w, http.StatusBadRequest, "bad listen")
+			return
+		}
 		if err := s.db.setUserAgent(userID); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
-		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs, strings.TrimSpace(body.Description), body.Available); err != nil {
+		if err := s.db.setBotConfig(userID, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

@@ -113,6 +113,7 @@ function wireCreateAgent() {
       model: document.getElementById("agentModel").value,
       system_prompt: document.getElementById("agentPrompt").value.trim(),
       docs: document.getElementById("agentDocs").value.trim(),
+      listen: document.getElementById("agentListen").value,
       description: document.getElementById("agentDescription").value.trim(),
       available_to_members: document.getElementById("agentAvailable").checked,
     };
@@ -123,6 +124,7 @@ function wireCreateAgent() {
     document.getElementById("agentModel").value = "";
     document.getElementById("agentPrompt").value = "";
     document.getElementById("agentDocs").value = "";
+    document.getElementById("agentListen").value = "";
     document.getElementById("agentAvailable").checked = true;
     showInviteModal(minted.link, name || "New agent");
     loadUsers();

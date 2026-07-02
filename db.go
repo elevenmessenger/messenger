@@ -233,6 +233,10 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// like the roster label — in clear, never message content.
 		"ALTER TABLE bot_configs ADD COLUMN description TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE bot_configs ADD COLUMN available_to_members INTEGER NOT NULL DEFAULT 0",
+		// Listen mode (docs/bots.md): when a bot replies in a group — ''/'mention'
+		// = only on an @mention (the default), 'name' = also when spoken to by
+		// bare name (the sidecar still gates that through a classifier).
+		"ALTER TABLE bot_configs ADD COLUMN listen TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -877,18 +881,19 @@ type BotConfig struct {
 	Model        string `json:"model"`
 	SystemPrompt string `json:"system_prompt"`
 	Docs         string `json:"docs"`
+	Listen       string `json:"listen"` // ''/'mention' = @mention only, 'name' = also bare name
 }
 
-func (db *DB) setBotConfig(userID, model, systemPrompt, docs, description string, available bool) error {
+func (db *DB) setBotConfig(userID, model, systemPrompt, docs, listen, description string, available bool) error {
 	av := 0
 	if available {
 		av = 1
 	}
 	_, err := db.sql.Exec(
-		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, description, available_to_members, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO bot_configs(user_id, model, system_prompt, docs, listen, description, available_to_members, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(user_id) DO UPDATE SET model = excluded.model, system_prompt = excluded.system_prompt, docs = excluded.docs,
-		   description = excluded.description, available_to_members = excluded.available_to_members, updated_at = excluded.updated_at`,
-		userID, model, systemPrompt, docs, description, av, time.Now().Unix(),
+		   listen = excluded.listen, description = excluded.description, available_to_members = excluded.available_to_members, updated_at = excluded.updated_at`,
+		userID, model, systemPrompt, docs, listen, description, av, time.Now().Unix(),
 	)
 	return err
 }
@@ -896,8 +901,8 @@ func (db *DB) setBotConfig(userID, model, systemPrompt, docs, description string
 // botConfig returns an agent's config (ok=false if none has been set).
 func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
 	var c BotConfig
-	err := db.sql.QueryRow("SELECT model, system_prompt, docs FROM bot_configs WHERE user_id = ?", userID).
-		Scan(&c.Model, &c.SystemPrompt, &c.Docs)
+	err := db.sql.QueryRow("SELECT model, system_prompt, docs, listen FROM bot_configs WHERE user_id = ?", userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
