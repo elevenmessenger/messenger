@@ -45,7 +45,9 @@ struct Sidebar: View {
                 return true
             }
         }
-        .task(id: app.chats) { await loadNames() }
+        // Keyed by the SET of chat ids (not the array) so reordering doesn't re-run
+        // the name fetch — only adding/removing an instance does.
+        .task(id: Set(app.chats.map(\.id))) { await loadNames() }
     }
 
     private var addButton: some View {

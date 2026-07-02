@@ -124,25 +124,20 @@ final class MacAppState: ObservableObject {
         return Double(h % 360) / 360.0
     }
 
-    // Icon initials for the rail + palette: one letter per instance, bumped to the
-    // first letters of the first two WORDS when instances collide on a first letter
-    // (lchat.run.garden → LR, lchat testing → LT); single-word names stay one letter.
+    // Icon initials for the rail + palette. Single-word names get one letter; names
+    // with two or more words get the first letters of the first two words (Campbell
+    // Family → CF, lchat.run.garden → LR). Computed per-instance, independent of the
+    // other chats and their order — so reordering the rail never changes an initial.
     func initials() -> [String: String] {
         func words(_ chat: SavedChat) -> [Substring] {
             serverName(chat).split { !($0.isLetter || $0.isNumber) }
         }
         func head(_ w: Substring?) -> String? { w?.first.map { String($0).uppercased() } }
-        var firstCount: [String: Int] = [:]
-        for chat in chats { if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 } }
         var out: [String: String] = [:]
         for chat in chats {
             let ws = words(chat)
             guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
-            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
-                out[chat.id] = first + second
-            } else {
-                out[chat.id] = first
-            }
+            out[chat.id] = ws.count >= 2 ? first + (head(ws[1]) ?? "") : first
         }
         return out
     }
