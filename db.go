@@ -458,6 +458,8 @@ type User struct {
 	// in-app invite), vs a bare admin invite. The admin doesn't re-send DM invites —
 	// the inviting member does, in-app.
 	PendingDM bool `json:"pending_dm"`
+	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
+	IsAgent bool `json:"is_agent,omitempty"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -472,7 +474,7 @@ func (db *DB) createUser(label string) (string, error) {
 func (db *DB) listUsers() ([]User, error) {
 	now := time.Now().Unix()
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, u.created_at,
+		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0),
 		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
@@ -488,8 +490,8 @@ func (db *DB) listUsers() ([]User, error) {
 	for rows.Next() {
 		var u User
 		var joinedAt sql.NullInt64
-		var pending, pendingDM int
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &u.Devices, &joinedAt, &pending, &pendingDM); err != nil {
+		var pending, pendingDM, isAgent int
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM); err != nil {
 			return nil, err
 		}
 		if joinedAt.Valid {
@@ -498,6 +500,7 @@ func (db *DB) listUsers() ([]User, error) {
 		}
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
+		u.IsAgent = isAgent != 0
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -863,6 +866,14 @@ func (db *DB) setUserAgent(userID string) error {
 	return err
 }
 
+// isAgent reports whether a user is a bot (the admin bot-config endpoints
+// refuse to attach config to a person).
+func (db *DB) isAgent(userID string) bool {
+	var n int
+	db.sql.QueryRow("SELECT COALESCE(is_agent, 0) FROM users WHERE id = ?", userID).Scan(&n)
+	return n != 0
+}
+
 // isVettedAgent reports whether a user is an agent the admin marked available
 // to members. Vetted bots are instance-wide infrastructure: they appear in
 // everyone's Helpers catalog and read the full joined roster (so e.g. Eleven
@@ -906,6 +917,30 @@ func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
+	return c, err == nil, err
+}
+
+// FullBotConfig is BotConfig plus the Helpers-catalog metadata — what the
+// admin console edits (the sidecar's own view stays BotConfig).
+type FullBotConfig struct {
+	BotConfig
+	Description string `json:"description"`
+	Available   bool   `json:"available_to_members"`
+}
+
+// fullBotConfig returns everything the console shows for a bot; ok=false when
+// no config row exists yet (a pre-console bot — fields default to empty).
+func (db *DB) fullBotConfig(userID string) (FullBotConfig, bool, error) {
+	var c FullBotConfig
+	var av int
+	err := db.sql.QueryRow(
+		`SELECT model, system_prompt, docs, COALESCE(listen, ''), COALESCE(description, ''), COALESCE(available_to_members, 0)
+		 FROM bot_configs WHERE user_id = ?`, userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Description, &av)
+	if err == sql.ErrNoRows {
+		return c, false, nil
+	}
+	c.Available = av != 0
 	return c, err == nil, err
 }
 

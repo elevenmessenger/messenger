@@ -182,6 +182,12 @@ function renderUsers(users) {
     const label = document.createElement("div");
     label.className = "label";
     label.textContent = u.label || "(no name)";
+    if (u.is_agent) {
+      const tag = document.createElement("span");
+      tag.textContent = "BOT";
+      tag.className = "bot-tag";
+      label.appendChild(tag);
+    }
     const joined = u.devices > 0;
     const date = (t) => new Date(t * 1000).toLocaleDateString();
     const status = document.createElement("div");
@@ -222,6 +228,15 @@ function renderUsers(users) {
       row.appendChild(reissue);
     }
 
+    // Bots are editable after creation: persona, model, docs + catalog entry.
+    if (u.is_agent) {
+      const edit = document.createElement("button");
+      edit.className = "secondary";
+      edit.textContent = "Edit bot";
+      edit.onclick = () => showEditBotModal(u);
+      row.appendChild(edit);
+    }
+
     // Remove a person from the instance (roster management).
     const remove = document.createElement("button");
     remove.className = "linkish danger";
@@ -236,6 +251,120 @@ function renderUsers(users) {
 
     box.appendChild(row);
   }
+}
+
+// Edit an existing bot's config in place. The sidecar re-pulls config on its
+// next reconnect (~a minute), so persona/model/docs edits apply without a
+// redeploy; catalog changes (description / Helpers visibility) are immediate.
+async function showEditBotModal(u) {
+  const res = await api("GET", `/api/admin/bots/${encodeURIComponent(u.id)}/config`);
+  if (!res.ok) {
+    toast("Couldn't load the bot's config");
+    return;
+  }
+  const cfg = await res.json();
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "qr-screen"; // same full-screen takeover as the QR modal
+  const card = document.createElement("div");
+  card.className = "card qr-modal";
+  const h = document.createElement("h2");
+  h.textContent = `Edit bot: ${u.label}`;
+  card.appendChild(h);
+
+  const field = (el, value) => {
+    el.style.cssText = "display:block;width:100%;margin:0 0 8px";
+    el.value = value || "";
+    card.appendChild(el);
+    return el;
+  };
+  const model = field(document.createElement("select"), "");
+  for (const [v, t] of [
+    ["", "Default model (Sonnet)"],
+    ["claude-opus-4-8", "Opus — most capable"],
+    ["claude-sonnet-5", "Sonnet — balanced"],
+    ["claude-haiku-4-5", "Haiku — fast & cheap"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    model.appendChild(o);
+  }
+  model.value = cfg.model || "";
+  const desc = field(document.createElement("input"), cfg.description);
+  desc.placeholder = "What this helper does, in one line — members see this in the Helpers list";
+  desc.maxLength = 200;
+  const prompt = field(document.createElement("textarea"), cfg.system_prompt);
+  prompt.rows = 4;
+  prompt.placeholder = "Personality / instructions (system prompt). Leave blank for the bot's default.";
+  const docs = field(document.createElement("textarea"), cfg.docs);
+  docs.rows = 3;
+  docs.placeholder = "Reference the bot should always know. Optional.";
+  const listen = field(document.createElement("select"), "");
+  for (const [v, t] of [
+    ["", "Replies in groups only when @mentioned (default)"],
+    ["name", "Also replies when spoken to by name (“Claude, …”)"],
+  ]) {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    listen.appendChild(o);
+  }
+  // 'mention' and '' are the same mode; the form only mints '' and 'name'.
+  listen.value = cfg.listen === "name" ? "name" : "";
+  const availRow = document.createElement("label");
+  availRow.className = "toggle-row";
+  availRow.style.margin = "0 0 8px";
+  const avail = document.createElement("input");
+  avail.type = "checkbox";
+  avail.checked = !!cfg.available_to_members;
+  const availText = document.createElement("span");
+  availText.textContent = "Show in everyone's Helpers list";
+  availRow.appendChild(avail);
+  availRow.appendChild(availText);
+  card.appendChild(availRow);
+
+  const rowEl = document.createElement("div");
+  rowEl.className = "row";
+  const cancel = document.createElement("button");
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  const save = document.createElement("button");
+  save.textContent = "Save";
+  rowEl.appendChild(cancel);
+  rowEl.appendChild(save);
+  card.appendChild(rowEl);
+
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKey);
+  cancel.onclick = close;
+  save.onclick = async () => {
+    save.disabled = true;
+    const r = await api("POST", `/api/admin/bots/${encodeURIComponent(u.id)}/config`, {
+      model: model.value,
+      system_prompt: prompt.value.trim(),
+      docs: docs.value.trim(),
+      listen: listen.value,
+      description: desc.value.trim(),
+      available_to_members: avail.checked,
+    });
+    if (r.ok) {
+      toast("Saved — the bot picks it up within a minute");
+      close();
+    } else {
+      toast("Couldn't save");
+      save.disabled = false;
+    }
+  };
+
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
 }
 
 // Show a scannable QR of an invite link, for joining in person. The QR encodes
