@@ -178,6 +178,13 @@ CREATE TABLE IF NOT EXISTS hidden_threads (
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
 );
+-- per-user pinned chats: threads that user keeps at the top of their list
+-- (synced across their devices). Just a marker — no content.
+CREATE TABLE IF NOT EXISTS pinned_threads (
+  user_id   TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  PRIMARY KEY (user_id, thread_id)
+);
 -- Console-managed config for an agent (bot), keyed by its user id: the model,
 -- system prompt (personality), and reference docs the sidecar applies. This is
 -- operator config, not message content; the sidecar pulls it with its own token.
@@ -1018,6 +1025,9 @@ type Thread struct {
 	Avatar string `json:"avatar,omitempty"`
 	// Hidden is true when the requesting user has closed (hidden) this chat.
 	Hidden bool `json:"hidden,omitempty"`
+	// Pinned is true when the requesting user keeps this chat at the top of
+	// their list.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // ThreadMemberKey pairs a member with the thread key wrapped to their pubkey.
@@ -1138,12 +1148,14 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT blob FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), ''),
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
-		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id)
+		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
+		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
 		WHERE m.user_id = ?
-		ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		ORDER BY pinned DESC,
+		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
 		         t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -1152,7 +1164,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden, &t.Pinned); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -1196,6 +1208,19 @@ func (db *DB) setThreadHidden(userID, threadID string, hidden bool) error {
 		return err
 	}
 	_, err := db.sql.Exec("DELETE FROM hidden_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
+	return err
+}
+
+// setThreadPinned pins (pinned=true) or unpins (pinned=false) a chat for one
+// user — a per-user marker, synced across their devices via getThreads.
+func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
+	if pinned {
+		_, err := db.sql.Exec(
+			"INSERT OR IGNORE INTO pinned_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+		)
+		return err
+	}
+	_, err := db.sql.Exec("DELETE FROM pinned_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
 	return err
 }
 
