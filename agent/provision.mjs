@@ -23,13 +23,16 @@ export async function provision(T, { name = AGENT_NAME, path = SESSION_PATH } = 
       body: JSON.stringify(body),
     }).then((r) => r.json());
 
-  const { id } = await deriveInvite(T);
+  const { id, claimSecret } = await deriveInvite(T);
   const info = await (await fetch(`${BASE}/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite is used or invalid — mint a fresh one");
   if (info.wrapped) throw new Error("that's an add-device link; use a fresh-person invite");
 
   const kp = await generateUserKeypair();
-  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { label: name });
+  // The claim must prove knowledge of the invite secret (claim_secret is the
+  // preimage of the stored claim_hash). The screen name is never sent — an agent's
+  // label was set on the server when the admin minted the invite. (Mirrors join.js.)
+  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { claim_secret: claimSecret });
   if (!claim.ok || !claim.token) throw new Error("couldn't claim the invite (it may have just been used)");
   await post("/api/pubkey", { token: claim.token, public_key: kp.publicKey });
 

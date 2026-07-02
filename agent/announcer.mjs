@@ -52,8 +52,10 @@ async function loadOrProvision() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     }).then((r) => r.json());
-  const { id } = await deriveInvite(T);
-  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { label: ANNOUNCER_NAME });
+  const { id, claimSecret } = await deriveInvite(T);
+  // Prove knowledge of the invite secret (claim_secret = preimage of claim_hash);
+  // the announcer's label was set server-side when the admin minted the invite.
+  const claim = await post(`/api/key-invite/${encodeURIComponent(id)}/claim`, { claim_secret: claimSecret });
   if (!claim.ok || !claim.token) throw new Error("couldn't claim the announcer invite (used or expired?)");
   const kp = await generateUserKeypair();
   await post("/api/pubkey", { token: claim.token, public_key: kp.publicKey });
