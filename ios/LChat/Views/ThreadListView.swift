@@ -43,7 +43,13 @@ struct ThreadListView: View {
                 ChatView(instance: store.instance, thread: t,
                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                     .id(store.instance.id + "|" + t.id) // fresh webview per thread
-                    .onAppear { store.markRead(t) }
+                    .onAppear {
+                        store.markRead(t)
+                        PushManager.activeThreadID = t.id // suppress banners for the open chat
+                    }
+                    .onDisappear {
+                        if PushManager.activeThreadID == t.id { PushManager.activeThreadID = nil }
+                    }
             } else {
                 ContentUnavailableView("Chat not found", systemImage: "bubble.left")
             }

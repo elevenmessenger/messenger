@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   auth       TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS apns_tokens (
+  apns_token TEXT PRIMARY KEY,
+  token      TEXT NOT NULL,
+  sandbox    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reactions (
   message_id INTEGER NOT NULL,
   token      TEXT NOT NULL,
@@ -791,6 +797,9 @@ func (db *DB) removeUser(id string) error {
 	}{
 		{"DELETE FROM thread_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM thread_members WHERE user_id = ?", []any{id}},
+		// APNs tokens hang off device-session tokens — resolve them BEFORE the
+		// device_tokens rows below are gone.
+		{"DELETE FROM apns_tokens WHERE token IN (SELECT token FROM device_tokens WHERE user_id = ?)", []any{id}},
 		{"DELETE FROM device_tokens WHERE user_id = ?", []any{id}},
 		{"DELETE FROM key_invites WHERE user_id = ?", []any{id}},
 		{"DELETE FROM instance_keys WHERE user_id = ?", []any{id}},

@@ -68,6 +68,11 @@ final class ThreadStore: ObservableObject {
                 preview = previewText(kind: t.kind, payload: p)
             }
             let lastAt = t.last_at ?? 0
+            // Park the key + decrypted title for the notification extension: a
+            // push's ciphertext is decrypted on-device against this store.
+            SharedThreadKeys.save(threadID: t.id, entry: .init(
+                key: raw, title: threadTitle(t, key: key),
+                origin: instance.origin, group: t.kind == "group"))
             rows.append(Thread(
                 id: t.id,
                 kind: t.kind,

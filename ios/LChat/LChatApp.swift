@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct LChatApp: App {
+    @UIApplicationDelegateAdaptor(PushManager.self) private var push
     @StateObject private var app = AppState()
 
     var body: some Scene {
@@ -69,6 +70,7 @@ final class NavModel: ObservableObject {
 // its feed.
 struct RootView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject private var push: PushManager
     @StateObject private var nav = NavModel()
     @State private var path: [String] = [] // pushed thread ids
     @State private var showServers = false
@@ -90,12 +92,32 @@ struct RootView: View {
         }
         .onAppear {
             if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
+            // Someone with chats wants to hear about them (no-op without the
+            // push entitlement; asks permission the first time).
+            if !app.instances.isEmpty { push.enablePush() }
+        }
+        // A tapped notification lands in its chat: the shared key store knows
+        // which instance the thread belongs to.
+        .onReceive(NotificationCenter.default.publisher(for: PushManager.openThread)) { note in
+            guard let threadID = note.object as? String else { return }
+            if let entry = SharedThreadKeys.lookup(threadID: threadID),
+               let inst = app.instances.first(where: { $0.origin == entry.origin }) {
+                if nav.instanceID != inst.id {
+                    path = []
+                    nav.selectInstance(inst)
+                }
+                if path.last != threadID { path.append(threadID) }
+            }
         }
     }
 
     private func select(_ inst: SavedInstance) {
         path = [] // pushed chats belong to the previous server
         nav.selectInstance(inst)
+        // First join included: ask for notification permission the moment there's
+        // a chat worth hearing about, and (re)register this instance.
+        push.enablePush()
+        push.subscribeNewInstance(inst)
         withAnimation(.easeOut(duration: 0.2)) { showServers = false }
     }
 

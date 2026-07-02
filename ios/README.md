@@ -149,3 +149,32 @@ cd ios && swiftc -parse-as-library LChat/Crypto.swift \
   LChatTests/ECIESVectorTest.swift -o /tmp/eciesvec \
   && /tmp/eciesvec LChatTests/thread-key-vector.json
 ```
+
+## Push notifications (APNs) — built, gated on paid signing
+
+The pipeline is E2EE-preserving end to end: the server pushes only the
+ciphertext blob + thread id (`apns.go`); the app parks each thread's key in the
+shared keychain (`SharedThreadKeys`); the notification extension (`LChatNSE`)
+decrypts on-device and rewrites the banner. Registration + routing live in
+`PushManager.swift`.
+
+Verified: server handler tests (`TestAPNsSubscribe`), the cross-implementation
+decrypt gate (`LChatTests/PushBlobDecryptTest.swift` — run like the ECIES
+vector), banner delivery + permission flow in the simulator. **The simulator
+does NOT run notification service extensions for `simctl push`** — banners show
+the placeholder there; the decrypted rewrite can only be seen on a real device
+with real APNs.
+
+To go live (needs a paid Apple Developer membership):
+
+1. developer.apple.com → Keys → new key with the APNs service → download the
+   `.p8`, note the Key ID and Team ID.
+2. Deploy each instance with the extra env (base64 the key to survive env
+   quoting): `LCHAT_APNS_KEY` (p8 PEM or its base64), `LCHAT_APNS_KEY_ID`,
+   `LCHAT_APNS_TEAM_ID`, `LCHAT_APNS_TOPIC` (the app bundle id).
+3. In the app project: add the `aps-environment` entitlement to LChat, sign
+   LChat + LChatNSE with the paid team, and give BOTH targets the same
+   keychain access group (update the constant in `SharedThreadKeys.swift` to
+   `<TeamID>.<bundle id>.shared`).
+4. Dev builds register with `sandbox: true` (`#if DEBUG`) and are delivered via
+   Apple's sandbox gateway; TestFlight/App Store builds use production.

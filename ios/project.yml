@@ -16,6 +16,8 @@ targets:
     platform: iOS
     sources:
       - path: LChat
+    dependencies:
+      - target: LChatNSE
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lchat.client
@@ -43,6 +45,26 @@ targets:
         # test against a `go run .` instance during development.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  # Notification service extension: decrypts pushed ciphertext on-device (the
+  # E2EE half of APNs). Shares the crypto/keychain sources with the app.
+  LChatNSE:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LChatNSE
+      - path: LChat/Crypto.swift
+      - path: LChat/Models.swift
+      - path: LChat/SharedThreadKeys.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lchat.client.nse
+    info:
+      path: LChatNSE/Info.plist
+      properties:
+        CFBundleDisplayName: Eleven Notifications
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
   # End-to-end UI tests (Simulator only). They need a live server and an invite
   # link, passed as TEST_RUNNER_INVITE_LINK on the xcodebuild invocation; without
   # it the test skips itself. See LChatUITests/JoinAndChatTests.swift.

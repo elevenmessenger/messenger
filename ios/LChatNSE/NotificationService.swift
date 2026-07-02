@@ -1,0 +1,47 @@
+import UserNotifications
+
+// The E2EE half of push: the APNs payload carries only the ciphertext blob and
+// thread id (apns.go) — this extension decrypts it ON DEVICE with the thread key
+// the app parked in the shared keychain (SharedThreadKeys) and rewrites the
+// placeholder "New message" banner into the real sender + text. If anything is
+// missing (no key yet, undecryptable, dev build without the shared keychain
+// entitlement) the placeholder ships as-is — never an error, never plaintext
+// leaving the device.
+final class NotificationService: UNNotificationServiceExtension {
+    private var handler: ((UNNotificationContent) -> Void)?
+    private var bestEffort: UNMutableNotificationContent?
+
+    override func didReceive(_ request: UNNotificationRequest,
+                             withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
+        handler = contentHandler
+        let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
+        bestEffort = content
+
+        let info = request.content.userInfo
+        guard let thread = info["thread"] as? String,
+              let blob = info["blob"] as? String,
+              let entry = SharedThreadKeys.lookup(threadID: thread),
+              let key = try? GroupKey(rawKey: entry.key),
+              let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
+        else {
+            contentHandler(content)
+            return
+        }
+
+        let sender = payload.name ?? "Someone"
+        var text = payload.text ?? ""
+        if text.isEmpty {
+            let n = payload.attachments?.count ?? 0
+            text = n > 0 ? (n == 1 ? "📎 Attachment" : "📎 \(n) attachments") : "New message"
+        }
+        content.title = entry.title
+        // In a DM the title already names the sender; groups prefix them.
+        content.body = entry.group ? "\(sender): \(text)" : text
+        content.threadIdentifier = thread
+        contentHandler(content)
+    }
+
+    override func serviceExtensionTimeWillExpire() {
+        if let bestEffort { handler?(bestEffort) }
+    }
+}
