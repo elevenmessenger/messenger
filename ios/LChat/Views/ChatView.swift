@@ -145,7 +145,10 @@ struct ChatView: View {
         .onChange(of: bridge.replying) { _, r in
             if r != nil { composerFocused = true } // mirror the web: replying focuses the input
         }
-        .onChange(of: text) { _, _ in bridge.updateTypeahead(text: text, caretUTF16: caret) }
+        .onChange(of: text) { _, _ in
+            bridge.updateTypeahead(text: text, caretUTF16: caret)
+            bridge.noteTyping(hasText: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
         .onChange(of: caret) { _, _ in bridge.updateTypeahead(text: text, caretUTF16: caret) }
     }
 
@@ -396,6 +399,14 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
             }
             self?.typeahead = items.isEmpty ? nil : Typeahead(start: start, items: items)
         }
+    }
+
+    // Mirrors the web composer's per-keystroke typing beat: while there's text we
+    // keep this thread's "X is typing…" alive on other members' screens; an emptied
+    // field (or a send) stops it immediately. chat.js paces the actual broadcasts.
+    func noteTyping(hasText: Bool) {
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.typing && window.lchatNative.typing(\(hasText))")
     }
 
     // Forwards typed text to chat.js's window.lchatNative.sendText. JSON-encoding the
