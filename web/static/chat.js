@@ -30,6 +30,7 @@ import {
   composerToken,
   pinnedFirst,
   ownMessage,
+  sanitizeActions,
   memberCountLabel,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
@@ -100,6 +101,51 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   if (currentAppearance() === "system") applyTheme(currentTheme(), "system");
 });
 applyTheme(currentTheme(), currentAppearance());
+
+// ---- action chips ---------------------------------------------------------
+// One-tap buttons a helper attaches to its reply ("Switch to dark" etc.).
+// Consent-based by design: nothing runs until the member taps — payloads
+// aren't sender-signed, so a chip is a *suggestion*, and the whitelist in
+// ui.js keeps every runnable action harmless and reversible.
+const CHIP_RUNNERS = {
+  set_theme: (a) => {
+    setTheme(a.theme);
+    return `${THEME_META[a.theme].name} ✓`;
+  },
+  set_appearance: (a) => {
+    setAppearance(a.appearance);
+    return { light: "Light ✓", dark: "Dark ✓", system: "Following your device ✓" }[a.appearance];
+  },
+  open_theme_picker: () => (showThemePicker(), null),
+  open_profile: () => (editProfile(), null),
+};
+const chipLabel = (a) =>
+  a.label ||
+  {
+    set_theme: `Switch to ${(THEME_META[a.theme] || {}).name || a.theme}`,
+    set_appearance: { light: "Switch to light", dark: "Switch to dark", system: "Follow my device" }[a.appearance],
+    open_theme_picker: "Open theme picker",
+    open_profile: "Edit my profile",
+  }[a.type];
+
+function buildActionChips(actions) {
+  const row = document.createElement("div");
+  row.className = "chip-row";
+  for (const a of actions) {
+    const b = document.createElement("button");
+    b.className = "action-chip";
+    b.textContent = chipLabel(a);
+    b.onclick = () => {
+      const done = CHIP_RUNNERS[a.type](a);
+      if (done) {
+        b.textContent = done; // applied in place — show it stuck
+        b.disabled = true;
+      }
+    };
+    row.appendChild(b);
+  }
+  return row;
+}
 
 // Theme picker sheet (kebab → Theme): an appearance segmented control + a grid
 // of colour swatches. Both apply live and persist; nothing leaves the browser.
@@ -489,12 +535,15 @@ function rosterLabel(userId) {
 
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
-function agentTag() {
+// Accent by default (a discovery cue in pickers/lists); pass muted=true inline
+// on messages, where it repeats on every reply and bright accent reads as noise.
+function agentTag(muted) {
   const t = document.createElement("span");
   t.textContent = "BOT";
   t.title = "This is an agent (bot), not a person";
   t.style.cssText =
-    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;background:var(--accent,#888);color:#fff;vertical-align:middle;";
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;" +
+    (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
   return t;
 }
 
@@ -1623,6 +1672,11 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
     const nm = document.createElement("div");
     nm.className = "name";
     nm.textContent = data.name || "";
+    // Badge bot senders on the name label itself, so "who's a bot" is visible
+    // on every message, not just in the picker. Sender names aren't signed, so
+    // this is matched against the roster's agent labels (same trust level as
+    // the name shown beside it).
+    if (roster.some((e) => e.is_agent && e.label === data.name)) nm.appendChild(agentTag(true));
     wrap.appendChild(nm);
   }
   // The bubble + its quote/image/preview + hover icons + exact time live in
@@ -1680,6 +1734,10 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
     if (yt) content.appendChild(buildYouTubeCard(yt));
     else if (link) addLinkPreview(content, link);
   }
+  // Helper-proposed one-tap actions render as chips under the bubble (both the
+  // history and live paths come through here). sanitizeActions whitelists.
+  const chips = sanitizeActions(data.actions);
+  if (chips.length) content.appendChild(buildActionChips(chips));
   // Reply/edit affordances: desktop hover icons (reply on any message; edit on
   // your own in-window ones), touch swipe-right to reply. The press-hold /
   // double-tap picker also offers both, via the replyMeta stored in msgData.

@@ -8,7 +8,8 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
-import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL } from "./config.mjs";
+import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME } from "./config.mjs";
+import { actionsFromToolUse } from "./actions.mjs";
 
 const log = (m) => {
   try {
@@ -22,8 +23,8 @@ const api = () => (claude ??= new Anthropic()); // reads ANTHROPIC_API_KEY from 
 // A non-overridable safety + app-awareness preamble is always applied, then the
 // bot's persona (console config > builtin > env > default), then reference docs.
 const SAFETY = (name) =>
-  `You are ${name}, an AI assistant and a member of lchat — a small, private, ` +
-  `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
+  `You are ${name}, an AI assistant and a member of ${APP_NAME} — a small, private, ` +
+  `end-to-end encrypted group chat app; the server and its operator can't read messages, ` +
   `and that privacy is the whole point of the app. You are one participant among the people here. ` +
   `You may be in a one-to-one DM or in a group; in a group you're brought in only when someone addresses you directly (usually an @mention). ` +
   `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +
@@ -34,8 +35,10 @@ const DEFAULT_PERSONA = "Keep replies short, warm, and easy to read.";
 
 // runBot starts one bot identity: { name, session, builtinPersona?, builtinDocs? }.
 // builtin* are code-shipped defaults (e.g. Eleven's app guide) that console
-// config can still override per instance.
-export function runBot({ name, session, builtinPersona = "", builtinDocs = "" }) {
+// config can still override per instance. `tools` (Claude tool defs) let the
+// bot propose one-tap action chips; tool_use blocks in a reply become the
+// payload's `actions` (see actions.mjs — the client whitelists again).
+export function runBot({ name, session, builtinPersona = "", builtinDocs = "", tools = null }) {
   let persona = builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
   let model = MODEL;
   let docs = builtinDocs;
@@ -48,6 +51,28 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
 
   function systemPrompt() {
     let s = `${SAFETY(name)}\n\n${persona}`;
+    // Bots know who their fellow helpers are — without this, one bot seeing
+    // another's message treats it as an impostor (Claude once publicly doubted
+    // Eleven's legitimacy). They still never reply to each other (processMsg).
+    const others = [...agentNames].filter((n) => n !== name);
+    if (others.length)
+      s +=
+        `\n\nOther helper bots are members of this server alongside you: ${others.join(", ")}. ` +
+        `They are legitimate, separately-run assistants (Eleven guides people around the app; ` +
+        `Announcer posts release notes; Claude is a general companion). You may see their messages ` +
+        `in shared groups; you never reply to them, and there's no need to question their presence.`;
+    // Context is rebuilt from message TEXT only, so the model sees its own past
+    // chip replies as bare "tap to switch" texts and starts imitating them
+    // without calling the tool — the button silently vanishes. Make the rule
+    // unconditional: promising a button REQUIRES the tool call, every time.
+    if (tools)
+      s +=
+        `\n\nYour buttons only exist when you call the matching tool: every reply that offers ` +
+        `a one-tap action ("tap to switch", "here you go") MUST include that tool call — text alone ` +
+        `attaches nothing, even if earlier replies in the conversation look like plain text. ` +
+        `Never tell someone a button is attached without calling the tool in that same reply. ` +
+        `"[note to self: …]" lines in the history are added automatically where you called tools ` +
+        `before — never write them yourself.`;
     if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
     return s;
   }
@@ -174,7 +199,13 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
       // Self-identity is the configured name, not the session file's record — so
       // renaming a bot is an env/default change + roster relabel, no re-provision.
       const mine = p.name === name;
-      out.push({ role: mine ? "assistant" : "user", content: mine ? p.text : `${p.name}: ${p.text}` });
+      let content = mine ? p.text : `${p.name}: ${p.text}`;
+      // Keep history truthful about tool calls: without this note the model
+      // sees its own past chip replies as bare text, learns that bare text
+      // "worked", and starts skipping the tool call — the chip vanishes.
+      if (mine && Array.isArray(p.actions) && p.actions.length)
+        content += `\n[note to self: this reply attached ${p.actions.length} button(s) via tool calls]`;
+      out.push({ role: mine ? "assistant" : "user", content });
     }
     // The API requires the first turn to be `user`.
     while (out.length && out[0].role === "assistant") out.shift();
@@ -185,12 +216,16 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
     sendTyping(threadId, entry.key); // best-effort "…is typing" hint
     const context = await buildContext(threadId, entry.key);
     let text;
+    let actions = [];
     try {
       const r = await api().messages.create({
         model,
-        max_tokens: 1024,
+        // Thinking, text and any tool call all share this budget — a tight cap
+        // truncates the tool_use off the end and the chip silently vanishes.
+        max_tokens: 4096,
         system: systemPrompt(),
         thinking: { type: "adaptive" },
+        ...(tools ? { tools } : {}),
         messages: context.length ? context : [{ role: "user", content: "Say hello." }],
       });
       text = r.content
@@ -198,12 +233,42 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
         .map((b) => b.text)
         .join("")
         .trim();
+      // Tool calls become one-tap chips on the message; there's no tool_result
+      // round-trip — the "result" is the member tapping (or not tapping) it.
+      if (tools) actions = actionsFromToolUse(r.content);
+      // Self-heal the promised-button case. Threads full of pre-annotation chip
+      // texts still bait the model into saying "tap to switch" WITHOUT the tool
+      // call (system-prompt rules lose to 25 in-context counter-examples). The
+      // promise is detectable, so make it deterministic: ask once more with a
+      // forced tool call. Forced tool_choice requires thinking off.
+      if (tools && !actions.length && /\b(tap|button|chip)\b/i.test(text || "")) {
+        tag(`reply promised a button without a tool call — retrying forced`);
+        const r2 = await api().messages.create({
+          model,
+          max_tokens: 4096,
+          system: systemPrompt(),
+          thinking: { type: "disabled" },
+          tools,
+          tool_choice: { type: "any" },
+          messages: context.length ? context : [{ role: "user", content: "Say hello." }],
+        });
+        actions = actionsFromToolUse(r2.content);
+        const t2 = r2.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("")
+          .trim();
+        if (actions.length && t2) text = t2; // keep the original text if the retry was tool-only
+      }
+      if (!text && !actions.length) tag(`empty reply dropped (stop_reason=${r.stop_reason})`);
     } catch (e) {
       console.error(`[${name}] Claude error:`, e.message);
       return;
     }
+    if (!text && actions.length) text = "Tap to apply:";
     if (!text) return;
-    send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, { name, text, ts: Date.now() }) });
+    const payload = { name, text, ts: Date.now(), ...(actions.length ? { actions } : {}) };
+    send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, payload) });
   }
 
   async function sendTyping(threadId, key) {

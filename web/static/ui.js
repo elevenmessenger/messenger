@@ -140,3 +140,40 @@ export function fileIcon(name) {
   const t = FILE_TYPES[fileExt(name)];
   return t ? t.icon : "📎";
 }
+
+// ---- action chips ---------------------------------------------------------
+// Helpers (bots) may attach proposed actions to a message payload — the client
+// renders them as one-tap chips under the bubble. Chips are CONSENT-BASED: a
+// chip only runs when the member taps it, and this whitelist is the only thing
+// the client will render — unknown types and invalid params are dropped.
+// Payloads aren't sender-signed (yet), so any member could craft one: every
+// action here must therefore be harmless and reversible (switch a theme, open
+// a panel) — never destructive, never data-revealing.
+export const CHIP_TYPES = {
+  set_theme: { param: "theme", valid: (v) => THEMES.includes(v) },
+  set_appearance: { param: "appearance", valid: (v) => APPEARANCES.includes(v) },
+  open_theme_picker: {},
+  open_profile: {},
+};
+
+// sanitizeActions coerces an untrusted payload `actions` array to renderable
+// chips: whitelist the type, validate the param, cap the count and label size.
+export function sanitizeActions(actions) {
+  if (!Array.isArray(actions)) return [];
+  const out = [];
+  for (const a of actions) {
+    if (out.length === 4) break; // a message is not a menu
+    if (!a || typeof a !== "object") continue;
+    const spec = CHIP_TYPES[a.type];
+    if (!spec) continue;
+    const chip = { type: a.type };
+    if (spec.param) {
+      const v = a[spec.param];
+      if (typeof v !== "string" || !spec.valid(v)) continue;
+      chip[spec.param] = v;
+    }
+    if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, 40);
+    out.push(chip);
+  }
+  return out;
+}
