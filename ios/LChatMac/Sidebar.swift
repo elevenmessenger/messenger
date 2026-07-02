@@ -1,13 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// A private drag type for rail reordering. Using a dedicated UTI (not `.text`) keeps
-// SwiftUI's rail drop from claiming the public text/file drags that were shadowing
-// the chat feed's native Finder file-drop (see DropWebView in ChatFeedWebView).
-extension UTType {
-    static let lchatServer = UTType(exportedAs: "chat.luan.server")
-}
-
 // The native sidebar as a Discord/Slack-style server rail: one circular icon per
 // saved instance (an initial for now; server images come later), selected icon
 // morphs to a squircle with a leading pill indicator, and a trailing "+" adds one.
@@ -35,13 +28,9 @@ struct Sidebar: View {
                     }
                     .onDrag {
                         dragging = chat
-                        let provider = NSItemProvider()
-                        provider.registerDataRepresentation(forTypeIdentifier: UTType.lchatServer.identifier, visibility: .ownProcess) { done in
-                            done(Data(chat.id.utf8), nil); return nil
-                        }
-                        return provider
+                        return NSItemProvider(object: "\(chat.id)" as NSString)
                     }
-                    .onDrop(of: [.lchatServer], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
+                    .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
                 }
                 addButton
             }
@@ -51,7 +40,7 @@ struct Sidebar: View {
             .frame(maxWidth: .infinity)
             // Catch a drop that lands in the rail's gaps (not on an icon) so the drag
             // state resets and the reordered list is saved.
-            .onDrop(of: [.lchatServer], isTargeted: nil) { _ in
+            .onDrop(of: [.text], isTargeted: nil) { _ in
                 if dragging != nil { app.persistChats(); dragging = nil }
                 return true
             }
