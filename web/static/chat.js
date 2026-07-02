@@ -915,12 +915,14 @@ function renderApp() {
       if (!stickBottom) return;
       feedForBlur.scrollTop = feedForBlur.scrollHeight;
       // WebKit restores the pre-resize scroll position *after* observers run,
-      // undoing the line above (Chrome doesn't) — re-assert on the next frame,
-      // once its restoration has happened. The interim scroll event leaves
-      // stickBottom true (the gap is far below the 80px threshold), so this
-      // never fights a user who scrolled away.
+      // undoing the line above (Chrome doesn't). Re-assert on the next frame,
+      // once its restoration has happened — unconditionally: the was-at-bottom
+      // decision was made above, and the restoration's own scroll event may
+      // have already pushed the gap past the threshold (e.g. the 216px
+      // typeahead), flipping stickBottom false. A user can't scroll within
+      // the same frame, so this never fights a real scroll-away.
       requestAnimationFrame(() => {
-        if (stickBottom) feedForBlur.scrollTop = feedForBlur.scrollHeight;
+        feedForBlur.scrollTop = feedForBlur.scrollHeight;
       });
     }).observe(feedForBlur);
   }
@@ -939,8 +941,17 @@ function renderApp() {
   });
   text.addEventListener("input", () => {
     updateSendVisibility();
+    // Autogrow, keeping the feed pinned. The height:auto + scrollHeight-read
+    // dance forces an intermediate layout with a *shorter* textarea — the feed
+    // is momentarily taller there, and WebKit clamps its scrollTop down during
+    // that layout (every keystroke), which is what used to strand the chat a
+    // line short of the bottom while typing. Judge "was at bottom" before the
+    // dance, re-pin after: the last write in the turn wins.
+    const feedEl = document.getElementById("feed");
+    const atBottom = feedEl && feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
     text.style.height = "auto";
     text.style.height = Math.min(text.scrollHeight, 140) + "px";
+    if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
     if (text.value.trim()) noteTyping();
     else stopTyping();
     updateTypeahead(); // :emoji / @mention autocomplete
