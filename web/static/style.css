@@ -351,7 +351,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .bubble pre { background: color-mix(in srgb, var(--bubble-me-ink) 22%, transparent); }
 /* "> " blockquote — quiet left rule, slightly dimmed text */
 .msg .bubble blockquote {
-  margin: 6px 0;
+  margin: 10px 0;
   padding: 1px 0 1px 10px;
   border-left: 3px solid color-mix(in srgb, var(--ink) 30%, transparent);
   color: color-mix(in srgb, var(--ink) 72%, transparent);
