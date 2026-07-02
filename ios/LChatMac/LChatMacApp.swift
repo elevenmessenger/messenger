@@ -177,16 +177,20 @@ final class MacAppState: ObservableObject {
     // Native appearance follows the web feed's light/dark: each webview reports its
     // effective mode (setAppearance), and the *selected* instance's mode drives the
     // whole app (rail, palette, title bar) so the chrome matches what's on screen.
-    private var appearanceDark: [String: Bool] = [:]
+    private var appearanceMode: [String: String] = [:] // "light" | "dark" | "system"
 
-    func setAppearance(dark: Bool, for id: String) {
-        appearanceDark[id] = dark
+    func setAppearance(mode: String, for id: String) {
+        appearanceMode[id] = mode
         if id == selection { applyAppearance() }
     }
 
     private func applyAppearance() {
-        guard let sel = selection, let dark = appearanceDark[sel] else { return }
-        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        guard let sel = selection, let mode = appearanceMode[sel] else { return }
+        // "system" must UNPIN (nil = follow macOS): the webview's
+        // prefers-color-scheme reads NSApp.appearance, so a pinned value here is
+        // what the page's "follow my device" resolves against — pinning dark once
+        // would make system mode stick dark forever.
+        NSApp.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
     }
 }
 
