@@ -62,8 +62,10 @@ struct ServerMessage: Codable, Identifiable {
 // ---- decrypted payloads (native decrypts only previews + group names) ----
 
 // The decrypted message body — same shape chat.js builds before encrypt(). Native
-// only needs `name`/`text`/`attachments` for the sidebar preview line.
+// needs `name`/`text`/`attachments` for the sidebar preview line, and `uid` (the
+// sender's user id, carried inside the ciphertext) to spot our own messages.
 struct MessagePayload: Codable {
+    var uid: String?
     var name: String?
     var text: String?
     var attachments: [Attachment]?

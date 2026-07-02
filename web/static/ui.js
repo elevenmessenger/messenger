@@ -63,6 +63,18 @@ export function composerToken(text, caret) {
   return { kind: "mention", query, start: i - 1 };
 }
 
+// ---- message attribution --------------------------------------------------
+// Whether a decrypted message payload was sent by this user (any of their
+// devices). Newer payloads carry the sender's user id (`uid` — inside the
+// ciphertext, so the server never sees it); older ones only the screen name,
+// so fall back to comparing that (same rule the bubble renderer has always
+// used for mine-vs-theirs).
+export function ownMessage(payload, myUserId, myName) {
+  if (!payload) return false;
+  if (payload.uid && myUserId) return payload.uid === myUserId;
+  return !!myName && payload.name === myName;
+}
+
 // ---- chat list ordering --------------------------------------------------
 // Stable pinned-first partition of the thread list: pinned chats float to the
 // top keeping their relative (recency) order, everything else follows in its

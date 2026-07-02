@@ -63,9 +63,18 @@ final class ThreadStore: ObservableObject {
             else { continue }
             let key = try? GroupKey(rawKey: raw)
             var preview = ""
+            var lastMine = false
             if let lb = t.last_blob, !lb.isEmpty, let key,
                let p = try? key.decryptJSON(MessagePayload.self, blob: lb) {
                 preview = previewText(kind: t.kind, payload: p)
+                // A chat whose latest message is ours isn't unread — sending from
+                // any device means we've read it. Old payloads have no uid; fall
+                // back to the screen name (mirrors ownMessage in web/static/ui.js).
+                if let uid = p.uid, !myUserId.isEmpty {
+                    lastMine = uid == myUserId
+                } else if let n = p.name, !n.isEmpty {
+                    lastMine = n == rosterLabels[myUserId]
+                }
             }
             let lastAt = t.last_at ?? 0
             // Park the key + decrypted title for the notification extension: a
@@ -79,7 +88,7 @@ final class ThreadStore: ObservableObject {
                 title: threadTitle(t, key: key),
                 preview: preview,
                 lastAt: lastAt,
-                unread: lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
+                unread: !lastMine && lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
                 pinned: t.pinned ?? false,
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString()

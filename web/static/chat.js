@@ -29,6 +29,7 @@ import {
   colorScheme,
   composerToken,
   pinnedFirst,
+  ownMessage,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -754,7 +755,7 @@ function previewText(t, data) {
 function maybeNativeNotify(tid, data, preview) {
   const bridge = window.webkit?.messageHandlers?.lchatNotify;
   if (!bridge) return;
-  if (data.name === session.name) return;
+  if (ownMessage(data, myUserId, session.name)) return;
   if (tid === activeId && document.hasFocus()) return;
   try {
     bridge.postMessage({ title: threadName[tid] || "New message", body: preview, thread: tid });
@@ -1536,7 +1537,7 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
   if (!cache && data.name && typingUntil.delete(data.name)) renderTyping();
   const feed = document.getElementById("feed");
   const target = container || feed; // where the node lands; feed for live appends
-  const mine = data.name === session.name;
+  const mine = ownMessage(data, myUserId, session.name);
   const t = threads.find((x) => x.id === threadId);
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them");
@@ -2380,7 +2381,10 @@ function sendMessage(raw) {
   // is kept; the user sends once every chip resolves.
   if (pending.some((p) => p.loading)) return false;
   if (!text && !pending.length) return true;
+  // The sender's user id rides inside the ciphertext (never as server metadata):
+  // it's what lets your other devices recognise the message as yours.
   const payload = { name: session.name, text, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
   if (pending.length) {
     // The name/type/size ride inside the encrypted payload; strip local-only fields.
     payload.attachments = pending.map((a) => {
@@ -2963,22 +2967,29 @@ function connectWS() {
     }
     // New activity reopens a closed chat (the server clears its hidden flag too).
     hidden[tid] = false;
+    // Decrypt once up front: the payload feeds the list preview, and the sender
+    // identity inside it decides the unread dot — your own message (sent from
+    // another device or tab) must not light the chat up, and replying elsewhere
+    // means you've read it, so it clears an existing dot too.
+    let payload = null;
+    try {
+      payload = await decrypt(threadKeys[tid], msg.blob);
+    } catch {}
     if (tid === activeId) {
       await appendMessage(tid, msg, true);
     } else {
-      unread[tid] = true;
+      unread[tid] = !ownMessage(payload, myUserId, session.name);
       bumpThread(tid);
     }
     // Refresh the chat-list preview + last-activity time for this thread.
     const t = threads.find((x) => x.id === tid);
     if (t) {
       t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
-      try {
-        const nd = await decrypt(threadKeys[tid], msg.blob);
-        const preview = previewText(t, nd);
+      if (payload) {
+        const preview = previewText(t, payload);
         threadPreview[tid] = preview;
-        maybeNativeNotify(tid, nd, preview);
-      } catch {}
+        maybeNativeNotify(tid, payload, preview);
+      }
     }
     renderThreadList();
     // If the just-joined invitee's message cleared the pending state, drop the
