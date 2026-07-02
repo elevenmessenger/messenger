@@ -81,13 +81,6 @@ CREATE TABLE IF NOT EXISTS config (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS invites (
-  token      TEXT PRIMARY KEY,
-  label      TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  claimed_at INTEGER,
-  revoked    INTEGER NOT NULL DEFAULT 0
-);
 CREATE TABLE IF NOT EXISTS messages (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at INTEGER NOT NULL,
@@ -227,6 +220,10 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// preimage, so reading the DB (which stores only the id + this hash) is not
 		// enough to claim a pending invite. See deriveInvite in crypto.js.
 		"ALTER TABLE key_invites ADD COLUMN claim_hash TEXT",
+		// Legacy invites are removed (superseded by key-invites). Their tokens were
+		// stored in clear and are no longer accepted; drop the table so a stolen DB
+		// retains no plaintext credentials. Members re-authenticate via device tokens.
+		"DROP TABLE IF EXISTS invites",
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
@@ -418,92 +415,6 @@ func (db *DB) checkAdmin(token string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(want)) == 1
-}
-
-// ---- invites ------------------------------------------------------------
-
-type Invite struct {
-	Token     string `json:"token"`
-	Label     string `json:"label"`
-	CreatedAt int64  `json:"created_at"`
-	ClaimedAt *int64 `json:"claimed_at"`
-	Revoked   bool   `json:"revoked"`
-}
-
-func (db *DB) createInvite(label string) (Invite, error) {
-	tok, err := randToken()
-	if err != nil {
-		return Invite{}, err
-	}
-	now := time.Now().Unix()
-	_, err = db.sql.Exec(
-		"INSERT INTO invites(token, label, created_at) VALUES(?, ?, ?)",
-		tok, label, now,
-	)
-	if err != nil {
-		return Invite{}, err
-	}
-	return Invite{Token: tok, Label: label, CreatedAt: now}, nil
-}
-
-func (db *DB) listInvites() ([]Invite, error) {
-	rows, err := db.sql.Query(
-		"SELECT token, label, created_at, claimed_at, revoked FROM invites ORDER BY created_at DESC",
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Invite{}
-	for rows.Next() {
-		var inv Invite
-		var revoked int
-		if err := rows.Scan(&inv.Token, &inv.Label, &inv.CreatedAt, &inv.ClaimedAt, &revoked); err != nil {
-			return nil, err
-		}
-		inv.Revoked = revoked != 0
-		out = append(out, inv)
-	}
-	return out, rows.Err()
-}
-
-// inviteStatus reports whether a token exists and whether it is revoked.
-func (db *DB) inviteStatus(token string) (exists, revoked bool, err error) {
-	var r int
-	err = db.sql.QueryRow("SELECT revoked FROM invites WHERE token = ?", token).Scan(&r)
-	if err == sql.ErrNoRows {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, err
-	}
-	return true, r != 0, nil
-}
-
-// inviteLabel returns the admin's label for an invite (used to pre-fill the
-// screen name). Empty string if the invite doesn't exist or has no label.
-func (db *DB) inviteLabel(token string) (string, error) {
-	var label string
-	err := db.sql.QueryRow("SELECT label FROM invites WHERE token = ?", token).Scan(&label)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	return label, err
-}
-
-// claimInvite marks the first use of an invite. Reusable afterwards (so a kid
-// can reopen the link on another device) unless revoked.
-func (db *DB) claimInvite(token string) error {
-	_, err := db.sql.Exec(
-		"UPDATE invites SET claimed_at = COALESCE(claimed_at, ?) WHERE token = ? AND revoked = 0",
-		time.Now().Unix(), token,
-	)
-	return err
-}
-
-func (db *DB) revokeInvite(token string) error {
-	_, err := db.sql.Exec("UPDATE invites SET revoked = 1 WHERE token = ?", token)
-	return err
 }
 
 // ---- users, key-invites, device tokens (invite redesign) ----------------

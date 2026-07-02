@@ -15,38 +15,6 @@ func newTestDB(t *testing.T) *DB {
 	return db
 }
 
-func TestInviteLifecycle(t *testing.T) {
-	db := newTestDB(t)
-
-	inv, err := db.createInvite("Sophie")
-	if err != nil || inv.Token == "" {
-		t.Fatalf("createInvite: %v token=%q", err, inv.Token)
-	}
-
-	exists, revoked, err := db.inviteStatus(inv.Token)
-	if err != nil || !exists || revoked {
-		t.Fatalf("fresh invite: exists=%v revoked=%v err=%v", exists, revoked, err)
-	}
-
-	if label, _ := db.inviteLabel(inv.Token); label != "Sophie" {
-		t.Fatalf("inviteLabel = %q, want Sophie", label)
-	}
-
-	if err := db.claimInvite(inv.Token); err != nil {
-		t.Fatalf("claimInvite: %v", err)
-	}
-
-	if err := db.revokeInvite(inv.Token); err != nil {
-		t.Fatalf("revokeInvite: %v", err)
-	}
-	if _, revoked, _ := db.inviteStatus(inv.Token); !revoked {
-		t.Fatal("invite should be revoked")
-	}
-
-	if exists, _, _ := db.inviteStatus("does-not-exist"); exists {
-		t.Fatal("unknown token should not exist")
-	}
-}
 
 func TestAdminToken(t *testing.T) {
 	db := newTestDB(t)
@@ -165,16 +133,16 @@ func TestEditMessage(t *testing.T) {
 
 func TestPushSubscriptions(t *testing.T) {
 	db := newTestDB(t)
-	inv, _ := db.createInvite("x")
+	tok := mintDeviceToken(t, db, "x")
 
-	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: inv.Token, P256dh: "p", Auth: "a"})
-	db.addSubscription(PushSub{Endpoint: "https://e/2", Token: inv.Token, P256dh: "p", Auth: "a"})
+	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: tok, P256dh: "p", Auth: "a"})
+	db.addSubscription(PushSub{Endpoint: "https://e/2", Token: tok, P256dh: "p", Auth: "a"})
 	if subs, _ := db.listSubscriptions(); len(subs) != 2 {
 		t.Fatalf("expected 2 subs, got %d", len(subs))
 	}
 
 	// Same endpoint upserts, not duplicates.
-	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: inv.Token, P256dh: "p2", Auth: "a2"})
+	db.addSubscription(PushSub{Endpoint: "https://e/1", Token: tok, P256dh: "p2", Auth: "a2"})
 	if subs, _ := db.listSubscriptions(); len(subs) != 2 {
 		t.Fatalf("upsert duplicated: %d", len(subs))
 	}
@@ -183,7 +151,7 @@ func TestPushSubscriptions(t *testing.T) {
 	if subs, _ := db.listSubscriptions(); len(subs) != 1 {
 		t.Fatalf("after delete: %d", len(subs))
 	}
-	db.deleteSubscriptionsForToken(inv.Token)
+	db.deleteSubscriptionsForToken(tok)
 	if subs, _ := db.listSubscriptions(); len(subs) != 0 {
 		t.Fatalf("after token delete: %d", len(subs))
 	}

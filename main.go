@@ -162,10 +162,6 @@ func (s *Server) handler() http.Handler {
 	// caches it, and serves cached results immediately (refreshing stale ones).
 	mux.HandleFunc("GET /api/unfurl", s.unfurl)
 
-	// Invite lifecycle (legacy join page)
-	mux.HandleFunc("GET /api/invite/{token}", s.getInvite)
-	mux.HandleFunc("POST /api/invite/{token}/claim", s.claimInvite)
-
 	// Key-invites (invite redesign): server stores a client-wrapped key it can't
 	// open; claiming mints a device token. See docs/invite-redesign.md.
 	mux.HandleFunc("GET /api/key-invite/{id}", s.getKeyInvite)
@@ -191,9 +187,6 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
 	// Admin API (requires admin token)
-	mux.HandleFunc("POST /api/admin/invites", s.createInvite)
-	mux.HandleFunc("GET /api/admin/invites", s.listInvites)
-	mux.HandleFunc("POST /api/admin/invites/{token}/revoke", s.revokeInvite)
 	mux.HandleFunc("GET /api/admin/settings", s.getSettings)
 	mux.HandleFunc("POST /api/admin/settings", s.setSettings)
 
@@ -460,9 +453,6 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) tokenOK(token string) bool {
 	if token == "" {
 		return false
-	}
-	if exists, revoked, err := s.db.inviteStatus(token); err == nil && exists && !revoked {
-		return true
 	}
 	return s.db.deviceTokenValid(token)
 }
@@ -1140,40 +1130,6 @@ func (s *Server) fetchAndCachePreview(norm string) LinkPreview {
 	return pv
 }
 
-// ---- invite (join flow) -------------------------------------------------
-
-func (s *Server) getInvite(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
-	exists, revoked, err := s.db.inviteStatus(token)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	label := ""
-	if exists {
-		label, _ = s.db.inviteLabel(token)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": exists && !revoked, "revoked": revoked, "label": label})
-}
-
-func (s *Server) claimInvite(w http.ResponseWriter, r *http.Request) {
-	token := r.PathValue("token")
-	exists, revoked, err := s.db.inviteStatus(token)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	if !exists || revoked {
-		httpError(w, http.StatusForbidden, "invalid invite")
-		return
-	}
-	if err := s.db.claimInvite(token); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 // ---- key-invites (invite redesign) --------------------------------------
 
 // createKeyInvite stores a client-wrapped group key (the admin's browser did the
@@ -1638,48 +1594,6 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func (s *Server) createInvite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	var body struct {
-		Label string `json:"label"`
-	}
-	json.NewDecoder(r.Body).Decode(&body)
-	inv, err := s.db.createInvite(strings.TrimSpace(body.Label))
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	writeJSON(w, http.StatusOK, inv)
-}
-
-func (s *Server) listInvites(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	invites, err := s.db.listInvites()
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
-}
-
-func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
-	token := r.PathValue("token")
-	if err := s.db.revokeInvite(token); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	// A revoked participant should also stop receiving push notifications.
-	_ = s.db.deleteSubscriptionsForToken(token)
-	_ = s.db.deleteAPNsTokensForToken(token)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
 
 // ---- push notifications -------------------------------------------------
 
