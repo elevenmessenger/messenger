@@ -1389,38 +1389,3 @@ html.native .thread-head {
    the native composer (drag-drop or the native + button stage into it). The composer
    below is hidden, so clear the native bar's height (plus the old 10px breathing room). */
 .native-embed .composer-preview { padding-bottom: calc(10px + var(--native-bottom-inset, 0px)); }
-
-/* ---- mini-app surfaces ---------------------------------------------------
-   The panel surface sits between the thread header and the feed. It carries no
-   chrome itself, so when every app renders nothing (empty panels, hidden below)
-   it collapses to zero height. Each app owns one .app-panel section. */
-.app-surface { display: flex; flex-direction: column; flex: 0 0 auto; }
-.app-panel {
-  padding: 10px 16px; border-bottom: 1px solid var(--border);
-  background: var(--panel); max-height: 40vh; overflow-y: auto;
-}
-.app-panel:empty { display: none; }
-.todo-head {
-  font-size: 12px; font-weight: 600; color: var(--muted);
-  margin-bottom: 6px; letter-spacing: 0.02em;
-}
-.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.todo-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-.todo-check {
-  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
-  border: 1.5px solid var(--border); background: transparent; color: var(--accent-ink);
-  font-size: 12px; line-height: 1; display: flex; align-items: center; justify-content: center;
-  cursor: var(--ui-cursor, pointer); padding: 0;
-}
-.todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
-.todo-remove {
-  flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
-  font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
-  opacity: 0; transition: opacity 0.12s;
-}
-.todo-item:hover .todo-remove, .todo-remove:focus-visible { opacity: 1; }
-@media (pointer: coarse) { .todo-remove { opacity: 1; } }
-/* A mini-app's optional line in the message stream (e.g. "X added … to the to-do"). */
-.app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }

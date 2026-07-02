@@ -146,5 +146,24 @@ await test("resetThread clears a thread's folded state", () => {
   assert.equal(appStateFor("t3", "todo"), undefined);
 });
 
+await test("foldEvent is idempotent per server message id (no dup on re-fold)", () => {
+  resetThread("t4");
+  // The same message (msg id 42) folded twice — as happens when catch-up re-reads
+  // the window on every thread re-open — must add the item only once.
+  const first = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  const again = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  assert.equal(first.name, "todo"); // first fold applied, returns the app
+  assert.equal(again, null); // duplicate message → skipped, returns null (no line)
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a"]);
+  // A genuinely different message still folds.
+  foldEvent("t4", { type: "todo.add", id: "b", text: "bread" }, { id: 43 });
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a", "b"]);
+  // After reset, the same message id may fold again (fresh window rebuild).
+  resetThread("t4");
+  const afterReset = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  assert.equal(afterReset.name, "todo");
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a"]);
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

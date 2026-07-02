@@ -22,12 +22,42 @@ const apps = [];
 const typeOwner = new Map(); // event type → owning app
 const commandOwner = new Map(); // "/todo" → owning app
 
-// defineApp registers a mini-app. Called at module load by each app file.
+// injectStyles adds a <style> once, keyed so re-registration never duplicates
+// it. This is how an app ships its own CSS *inside its own file* — no edits to
+// the shared stylesheet, so a mini-app is a single self-contained module. Runs
+// only in the browser (guarded so apps.js stays importable in Node tests).
+function injectStyles(key, css) {
+  if (!css || typeof document === "undefined") return;
+  const id = "app-style-" + key;
+  if (document.getElementById(id)) return;
+  const el = document.createElement("style");
+  el.id = id;
+  el.textContent = css;
+  document.head.appendChild(el);
+}
+
+// The framework's own chrome: the panel mount + per-app section, and the generic
+// stream line. Everything app-specific ships in the app's own `styles`. Injected
+// on load so nothing mini-app-related has to live in the shared style.css.
+injectStyles(
+  "framework",
+  `.app-surface { display: flex; flex-direction: column; flex: 0 0 auto; }
+.app-panel {
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+  background: var(--panel); max-height: 40vh; overflow-y: auto;
+}
+.app-panel:empty { display: none; }
+.app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }`,
+);
+
+// defineApp registers a mini-app. Called at module load by each app file. An app
+// may carry a `styles` string; it's injected once so the app is a single file.
 export function defineApp(spec) {
   const app = { surface: "none", types: [], commands: {}, ...spec };
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
   for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
+  injectStyles(app.name, app.styles);
   return app;
 }
 
@@ -40,6 +70,7 @@ export function isAppType(type) {
 // ---- per-thread state: threadId → (appName → reducerState) --------------
 
 const store = new Map();
+const foldedIds = new Map(); // threadId → Set(server message id) already folded
 
 function threadStore(threadId) {
   let m = store.get(threadId);
@@ -50,22 +81,33 @@ function threadStore(threadId) {
   return m;
 }
 
-// resetThread drops a thread's folded state so its window can be re-folded from
-// scratch (called before a fresh feed build — see openThread).
+// resetThread drops a thread's folded state (and the folded-id set) so its window
+// can be re-folded from scratch — called before a fresh feed build (openThread).
 export function resetThread(threadId) {
   store.delete(threadId);
+  foldedIds.delete(threadId);
 }
 
 export function appStateFor(threadId, appName) {
   return threadStore(threadId).get(appName);
 }
 
-// foldEvent routes a decrypted app-event payload into its owning app's reducer
-// and stores the new state. Returns the owning app (so the caller can refresh
-// its surface / render an inline line), or null if no app owns the type.
+// foldEvent routes a decrypted app-event payload into its owning app's reducer and
+// stores the new state. Returns the owning app (so the caller can refresh its
+// surface / render an inline line), or null if no app owns the type OR this exact
+// message was already folded. Dedup is keyed on the unique server message id
+// (meta.id): the message window gets re-read on every thread re-open (catch-up),
+// so folding MUST be idempotent — otherwise each reopen re-adds every item.
 export function foldEvent(threadId, event, meta) {
   const app = typeOwner.get(event.type);
   if (!app || !app.reduce) return null;
+  const mid = meta && meta.id;
+  if (mid != null) {
+    let seen = foldedIds.get(threadId);
+    if (!seen) foldedIds.set(threadId, (seen = new Set()));
+    if (seen.has(mid)) return null; // already folded this message — skip (no dup)
+    seen.add(mid);
+  }
   const states = threadStore(threadId);
   const prev = states.has(app.name) ? states.get(app.name) : undefined;
   states.set(app.name, app.reduce(prev, event, meta || {}));

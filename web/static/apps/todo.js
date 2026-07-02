@@ -45,6 +45,33 @@ defineApp({
   commands,
   reduce,
 
+  // This app's CSS travels with it — the framework injects it once. It reads the
+  // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
+  styles: `
+.todo-head {
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  margin-bottom: 6px; letter-spacing: 0.02em;
+}
+.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.todo-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.todo-check {
+  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+  border: 1.5px solid var(--border); background: transparent; color: var(--accent-ink);
+  font-size: 12px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  cursor: var(--ui-cursor, pointer); padding: 0;
+}
+.todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
+.todo-remove {
+  flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
+  font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
+  opacity: 0; transition: opacity 0.12s;
+}
+.todo-item:hover .todo-remove, .todo-remove:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .todo-remove { opacity: 1; } }
+`,
+
   // Panel surface: the live list above the feed. Renders nothing when empty, so
   // the panel collapses until the first item is added.
   render(state, el, ctx) {
