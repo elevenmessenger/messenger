@@ -57,6 +57,26 @@ func isPublicIP(ip net.IP) bool {
 	return true
 }
 
+// guardDialControl blocks any connection whose *resolved* IP is not public, so a
+// server-side fetch can't be pointed at the server's own network (SSRF). Shared
+// by the unfurl fetcher and the Web Push sender — both dial attacker-influenced
+// hosts. Checking at dial time (not on the pre-resolution hostname) also defeats
+// DNS rebinding: every connection and redirect hop is re-validated. Honors
+// allowPrivatePreviewHosts so tests can reach a loopback httptest server.
+func guardDialControl(network, address string, _ syscall.RawConn) error {
+	if allowPrivatePreviewHosts {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if !isPublicIP(net.ParseIP(host)) {
+		return fmt.Errorf("blocked non-public address %s", address)
+	}
+	return nil
+}
+
 // ogClient fetches preview pages. Its dialer checks the *resolved* IP of every
 // connection, which also defeats DNS-rebinding (each hop is re-validated).
 var ogClient = &http.Client{
@@ -64,19 +84,7 @@ var ogClient = &http.Client{
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout: previewTimeout,
-			Control: func(network, address string, _ syscall.RawConn) error {
-				if allowPrivatePreviewHosts {
-					return nil
-				}
-				host, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return err
-				}
-				if !isPublicIP(net.ParseIP(host)) {
-					return fmt.Errorf("blocked non-public address %s", address)
-				}
-				return nil
-			},
+			Control: guardDialControl,
 		}).DialContext,
 		TLSHandshakeTimeout:   previewTimeout,
 		ResponseHeaderTimeout: previewTimeout,
