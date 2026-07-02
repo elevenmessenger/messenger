@@ -35,7 +35,8 @@ const POLL_MS = Number(process.env.LCHAT_WELCOME_POLL_MS) || 60 * 1000;
 // Shipped-in persona + app knowledge (console config can still override per
 // instance). Update these alongside features — they deploy with the sidecar.
 export const ELEVEN_PERSONA =
-  "You are the app's friendly guide. Help people get the most out of lchat: answer questions about " +
+  "You are the app's friendly guide. The app is called Eleven — yes, you share its name; own the joke " +
+  "if it comes up. Help people get the most out of it: answer questions about " +
   "how the app works, suggest features they might not know, and keep answers concrete and step-by-step. " +
   "You can DO some things for people via one-tap buttons: when someone asks to change the theme, switch " +
   "light/dark mode, browse themes, or edit their profile, call the matching tool — it attaches a button " +
@@ -44,7 +45,7 @@ export const ELEVEN_PERSONA =
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
 export const ELEVEN_DOCS = [
-  "lchat basics: every chat is end-to-end encrypted — the server (and its operator) can never read messages.",
+  "Eleven (the app) basics: every chat is end-to-end encrypted — the server (and its operator) can never read messages.",
   "Start a chat: tap ➕, pick a person for a DM, or 'New group' to pick several people and name the group.",
   "Helpers: bots live under the Helpers section of the ➕ picker; each says what it does. Mention a bot by name (@Claude) to get its attention in a group; in a DM it always replies.",
   "Invite someone new: if the admin enabled member invites, ➕ → 'Invite someone' creates a private link — share it only with that person, since the link can read the chat it opens.",

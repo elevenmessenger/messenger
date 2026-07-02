@@ -8,7 +8,7 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
-import { BASE, WS_BASE, MODEL } from "./config.mjs";
+import { BASE, WS_BASE, MODEL, APP_NAME } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 
 const log = (m) => {
@@ -23,8 +23,8 @@ const api = () => (claude ??= new Anthropic()); // reads ANTHROPIC_API_KEY from 
 // A non-overridable safety + app-awareness preamble is always applied, then the
 // bot's persona (console config > builtin > env > default), then reference docs.
 const SAFETY = (name) =>
-  `You are ${name}, an AI assistant and a member of lchat — a small, private, ` +
-  `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
+  `You are ${name}, an AI assistant and a member of ${APP_NAME} — a small, private, ` +
+  `end-to-end encrypted group chat app; the server and its operator can't read messages, ` +
   `and that privacy is the whole point of the app. You are one participant among the people here. ` +
   `You may be in a one-to-one DM or in a group; in a group you're brought in when someone mentions you by name. ` +
   `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +

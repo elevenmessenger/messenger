@@ -12,6 +12,9 @@ export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
 export const WS_BASE = BASE.replace(/^http/, "ws");
 
 export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
+// The app's user-facing name (the product is called Eleven; lchat is the
+// project/repo name). Bots refer to the app by this.
+export const APP_NAME = process.env.LCHAT_APP_NAME || "Eleven";
 export const MODEL = process.env.LCHAT_MODEL || "claude-sonnet-5";
 
 // Session lives next to this module by default so `node agent.mjs` works from
