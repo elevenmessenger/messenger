@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import AppKit
 import UniformTypeIdentifiers
+import UserNotifications
 
 // Hosts one chat instance's web client (chat.js) in a WKWebView — the "feed as a
 // webview" half. All rendering, the composer, the WebSocket and (crucially) every
@@ -42,6 +43,7 @@ struct ChatFeedWebView: NSViewRepresentable {
                          injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
+        cfg.userContentController.add(context.coordinator, name: "lchatNotify")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
@@ -135,11 +137,17 @@ struct ChatFeedWebView: NSViewRepresentable {
             web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
         }
 
-        // Move the window by the pointer delta the injected header-drag reports.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "lchatDrag",
-                  let body = message.body as? [String: Any],
-                  let window = webView?.window else { return }
+            switch message.name {
+            case "lchatDrag": moveWindow(message)
+            case "lchatNotify": showNotification(message)
+            default: break
+            }
+        }
+
+        // Move the window by the pointer delta the injected header-drag reports.
+        private func moveWindow(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any], let window = webView?.window else { return }
             let dx = (body["dx"] as? Double) ?? 0
             let dy = (body["dy"] as? Double) ?? 0
             guard dx != 0 || dy != 0 else { return }
@@ -147,6 +155,21 @@ struct ChatFeedWebView: NSViewRepresentable {
             origin.x += dx
             origin.y -= dy   // web y grows downward; AppKit's grows upward
             window.setFrameOrigin(origin)
+        }
+
+        // Post a local (non-APNs) notification for a message chat.js decrypted. The
+        // web layer already suppressed your own messages + the chat you're reading;
+        // we just display it, tagged with this instance so a tap can jump back.
+        private func showNotification(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any] else { return }
+            let content = UNMutableNotificationContent()
+            content.title = (body["title"] as? String) ?? "New message"
+            content.body = (body["body"] as? String) ?? ""
+            content.sound = .default
+            content.userInfo = ["instance": chat.id, "thread": (body["thread"] as? String) ?? ""]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            )
         }
 
         // After the origin loads, if this origin has no stored session, claim the

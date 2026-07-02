@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UserNotifications
 
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
@@ -10,6 +12,7 @@ import SwiftUI
 // the "native chrome around the web feed" spike, minus Catalyst.
 @main
 struct LChatMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = MacAppState()
 
     var body: some Scene {
@@ -17,6 +20,7 @@ struct LChatMacApp: App {
             RootView()
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
+                .onAppear { appDelegate.appState = app }
         }
         // Hide the title bar so the feed runs to the top; the web header is made
         // draggable via an injected script (see ChatFeedWebView), and the top of the
@@ -39,6 +43,39 @@ struct LChatMacApp: App {
                 }
             }
         }
+    }
+}
+
+// Owns notification authorization + delivery. Local notifications only (no APNs /
+// no paid account): chat.js posts a decrypted preview via the `lchatNotify` bridge,
+// we display it, and a tap jumps to that instance.
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var appState: MacAppState?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    // Show the banner even when Eleven is frontmost — the web layer already dropped
+    // the one chat you're actively reading, so anything that reaches here is wanted.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    // Tapping a notification brings Eleven forward and selects the message's instance.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["instance"] as? String
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            if let id { self.appState?.selection = id }
+        }
+        completionHandler()
     }
 }
 
