@@ -3929,7 +3929,7 @@ async function createThread(otherIds, opts = {}) {
 // stores blobs. Returns the pending thread id; the link lands in inviteLinks.
 async function inviteSomeone(name) {
   const T = randomSecret();
-  const { id, wrapKey } = await deriveInvite(T);
+  const { id, wrapKey, claimHash } = await deriveInvite(T);
   const { key, b64 } = await generateKey();
   const me = roster.find((e) => e.user_id === myUserId);
   if (!me || !me.public_key) throw new Error("your account isn't loaded yet");
@@ -3939,7 +3939,7 @@ async function inviteSomeone(name) {
     await fetch("/api/invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label: name, id, wrapped, self_wrapped: selfWrapped }),
+      body: JSON.stringify({ token: session.token, label: name, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash }),
     })
   ).json();
   if (!r.thread_id) throw new Error("invite failed");
@@ -3964,13 +3964,13 @@ async function resendInvite(threadId) {
   const other = (t.members || []).find((uid) => uid !== myUserId);
   const name = rosterLabel(other);
   const T = randomSecret();
-  const { id, wrapKey } = await deriveInvite(T);
+  const { id, wrapKey, claimHash } = await deriveInvite(T);
   const wrapped = await encrypt(wrapKey, { threadKey: b64 });
   const r = await (
     await fetch("/api/invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, id, wrapped, thread_id: threadId }),
+      body: JSON.stringify({ token: session.token, id, wrapped, thread_id: threadId, claim_hash: claimHash }),
     })
   ).json();
   if (!r.ok) throw new Error("resend failed");
@@ -4111,13 +4111,13 @@ async function addDevice() {
   let link;
   try {
     const T = randomSecret();
-    const { id, wrapKey } = await deriveInvite(T);
+    const { id, wrapKey, claimHash } = await deriveInvite(T);
     // Ship this user's keypair (so the new device can read every thread).
     const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv });
     const res = await fetch("/api/device-invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
+      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped, claim_hash: claimHash }),
     });
     if (!res.ok) throw new Error("server");
     const slug = (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
@@ -4398,7 +4398,7 @@ function doSignout() {
 // for a new person; unwrap the shipped one for an added device), register the
 // public key, and store the session.
 async function claimInvite(T, name) {
-  const { id, wrapKey } = await deriveInvite(T);
+  const { id, wrapKey, claimSecret } = await deriveInvite(T);
   const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
   let pub, priv, wrappedSelf = "";
@@ -4427,7 +4427,7 @@ async function claimInvite(T, name) {
     await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
+      body: JSON.stringify({ label: name, wrapped: wrappedSelf, claim_secret: claimSecret }),
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");

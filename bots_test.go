@@ -91,8 +91,8 @@ func TestChangelogEndpoint(t *testing.T) {
 	}
 
 	uid, _ := srv.db.createUser("Paul")
-	srv.db.createKeyInvite("inv-cl", uid, "", 0)
-	tok, _, _ := srv.db.claimKeyInvite("inv-cl", "Paul", "")
+	srv.db.createKeyInvite("inv-cl", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-cl", "Paul", "", testClaimSecret)
 	rr, _ := http.Get(ts.URL + "/api/changelog?token=" + tok)
 	var out struct {
 		Entries []ChangelogEntry `json:"entries"`
@@ -118,15 +118,15 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 
 	// A member with no connection to the bot.
 	paul, _ := srv.db.createUser("Paul")
-	srv.db.createKeyInvite("inv-paul", paul, "", 0)
-	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "")
+	srv.db.createKeyInvite("inv-paul", paul, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "", testClaimSecret)
 	srv.db.setUserPublicKey(paul, "pub-paul")
 
 	// Admin mints an agent invite with a description, shown to members.
 	r := adminPost(t, ts.URL+"/api/admin/key-invites",
 		`{"label":"Sunny","id":"inv-bot","wrapped":"","agent":true,
 		  "model":"","system_prompt":"","docs":"",
-		  "description":"A friendly helper","available_to_members":true}`)
+		  "description":"A friendly helper","available_to_members":true,"claim_hash":"`+testClaimHash+`"}`)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("create agent invite: got %d", r.StatusCode)
 	}
@@ -148,7 +148,7 @@ func TestHelpersCatalogHTTP(t *testing.T) {
 
 	// The sidecar claims the invite and registers its key (as agent/provision.mjs
 	// does) → the helper appears for the unconnected member, badge + blurb intact.
-	botTok, ok, err := srv.db.claimKeyInvite("inv-bot", "Sunny", "")
+	botTok, ok, err := srv.db.claimKeyInvite("inv-bot", "Sunny", "", testClaimSecret)
 	if err != nil || !ok {
 		t.Fatalf("bot claim: ok=%v err=%v", ok, err)
 	}
@@ -177,8 +177,8 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 	ts, srv := newTestServer(t)
 	join := func(label, inv string) (string, string) {
 		uid, _ := srv.db.createUser(label)
-		srv.db.createKeyInvite(inv, uid, "", 0)
-		tok, _, _ := srv.db.claimKeyInvite(inv, label, "")
+		srv.db.createKeyInvite(inv, uid, "", testClaimHash, 0)
+		tok, _, _ := srv.db.claimKeyInvite(inv, label, "", testClaimSecret)
 		srv.db.setUserPublicKey(uid, "pub-"+label)
 		return uid, tok
 	}
@@ -227,8 +227,8 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 func TestBotConfigListen(t *testing.T) {
 	ts, srv := newTestServer(t)
 	uid, _ := srv.db.createUser("Sunny")
-	srv.db.createKeyInvite("inv-listen", uid, "", 0)
-	tok, _, _ := srv.db.claimKeyInvite("inv-listen", "Sunny", "")
+	srv.db.createKeyInvite("inv-listen", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-listen", "Sunny", "", testClaimSecret)
 	srv.db.setUserAgent(uid)
 	if err := srv.db.setBotConfig(uid, "", "", "", "name", "A helper", true); err != nil {
 		t.Fatalf("setBotConfig: %v", err)

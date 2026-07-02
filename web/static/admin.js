@@ -138,12 +138,13 @@ async function mintInvite(label, userId, agent, config) {
   // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
   // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
-  const { id } = await deriveInvite(T);
+  const { id, claimHash } = await deriveInvite(T);
   const res = await api("POST", "/api/admin/key-invites", {
     label,
     user_id: userId || "",
     id,
     wrapped: "",
+    claim_hash: claimHash,
     agent: !!agent,
     ...(config || {}), // model, system_prompt, docs — agent only
   });
