@@ -1659,6 +1659,13 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "missing subscription")
 		return
 	}
+	// The endpoint is attacker-controlled and the server POSTs to it; reject
+	// anything that isn't a plain https URL so it can't be aimed at our own
+	// network (SSRF). The pushClient dialer enforces the resolved-IP check.
+	if err := validatePushEndpoint(body.Subscription.Endpoint); err != nil {
+		httpError(w, http.StatusBadRequest, "bad subscription endpoint")
+		return
+	}
 	uid, _ := s.db.deviceTokenUser(body.Token) // "" for a legacy (non-device) token
 	if err := s.db.addSubscription(PushSub{
 		Endpoint: body.Subscription.Endpoint,

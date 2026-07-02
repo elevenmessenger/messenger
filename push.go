@@ -2,15 +2,67 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
+
+// pushClient sends Web Push POSTs. The endpoint is attacker-controlled data (any
+// member registers one at subscribe time), so — like ogClient — its dialer
+// validates the resolved IP of every connection to stop the server being pointed
+// at its own network (SSRF), and re-validates each redirect hop (defeating DNS
+// rebinding). webpush-go otherwise uses http.DefaultClient, which has no guard.
+var pushClient = &http.Client{
+	Timeout: 30 * time.Second,
+	Transport: &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 10 * time.Second,
+			Control: guardDialControl,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		DisableKeepAlives:     true,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if req.URL.Scheme != "https" {
+			return errors.New("non-https redirect")
+		}
+		return nil
+	},
+}
+
+// validatePushEndpoint is the first line of the SSRF guard: it rejects anything
+// that isn't a plain https URL with a host before we ever store it. Real Web Push
+// services (FCM, Mozilla, Apple, Windows) are always https. The resolved-IP check
+// that actually blocks internal targets lives in pushClient's dialer above, so a
+// stale stored endpoint is still guarded when we send.
+func validatePushEndpoint(endpoint string) error {
+	if len(endpoint) > 2048 {
+		return errors.New("endpoint too long")
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "https" {
+		return errors.New("endpoint must be https")
+	}
+	if u.Hostname() == "" {
+		return errors.New("endpoint has no host")
+	}
+	return nil
+}
 
 // PushSub is a stored Web Push subscription, tied to the invite token that made it.
 type PushSub struct {
@@ -200,6 +252,9 @@ func (s *Server) sendOne(payload []byte, kind string, sub PushSub) bool {
 		Endpoint: sub.Endpoint,
 		Keys:     webpush.Keys{P256dh: sub.P256dh, Auth: sub.Auth},
 	}, &webpush.Options{
+		// Route through the SSRF-guarded client, not webpush-go's default
+		// http.DefaultClient — the endpoint is attacker-controlled.
+		HTTPClient: pushClient,
 		// Pass the bare e-mail: webpush-go prepends "mailto:" itself. Passing
 		// "mailto:…" yields "mailto:mailto:…", which Apple rejects (BadJwtToken).
 		Subscriber:      "admin@luan.chat",
