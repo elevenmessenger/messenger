@@ -383,6 +383,8 @@ async function boot() {
     // Names are encrypted under the instance key, which is only ready now — decrypt
     // the roster and publish our own (new joiner, or migrating an old plaintext name).
     await decryptRosterLabels();
+    await recomputeThreadNames(); // titles were cached (by loadThreads) before the key was ready
+    syncThreadKeysToSW(); // and so were the SW's notification titles
     await publishMyLabel();
     const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
@@ -592,7 +594,7 @@ async function publishMyLabel() {
 
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
-  return e ? e.label : "Someone";
+  return e && e.label ? e.label : "Someone";
 }
 
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
@@ -684,6 +686,12 @@ async function pollForInstanceKey(tries = 6) {
       try {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
         instanceKey = await importKey(instanceKeyB64);
+        // The key just arrived: names can now decrypt, and we can finally publish
+        // our own. Refresh titles (not only avatars) so a new joiner stops seeing
+        // "Chat"/"Someone" for the people they're actually talking to.
+        await decryptRosterLabels();
+        await publishMyLabel();
+        await refreshNamesUI();
         refreshAvatars();
         refreshProfilePhotoBtn();
       } catch {}
@@ -892,6 +900,27 @@ async function displayName(t) {
     }
   }
   return fallback;
+}
+
+// threadName[] is cached from the roster labels available at load time. Those
+// names are encrypted under the instance key, so a new joiner who receives the
+// key late (or anyone getting a live label update) has stale titles. Re-derive
+// them from the current roster labels.
+async function recomputeThreadNames() {
+  await Promise.all(threads.map(async (t) => (threadName[t.id] = await displayName(t))));
+}
+
+// Recompute titles and repaint everywhere a name shows — the chat list, the open
+// thread header, and the service worker's notification titles. For use after the
+// app shell exists (post-boot: the key arriving, or a live label event).
+async function refreshNamesUI() {
+  await recomputeThreadNames();
+  renderThreadList();
+  if (activeId) {
+    const el = document.getElementById("thread-title");
+    if (el) el.textContent = threadName[activeId] || "Chat";
+  }
+  syncThreadKeysToSW();
 }
 
 // ---- shell --------------------------------------------------------------
@@ -3099,7 +3128,7 @@ function connectWS() {
             e.label = await decrypt(instanceKey, msg.label_blob);
           } catch {}
         }
-        renderThreadList();
+        await refreshNamesUI(); // a name changed — re-derive any thread titled by it
       }
       return;
     }
