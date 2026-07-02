@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WebKit
 import UserNotifications
 
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
@@ -90,6 +91,11 @@ final class MacAppState: ObservableObject {
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
     @Published var recent: [String] = []
+    // The selected instance's webview (set by ChatFeedWebView.updateNSView). NOT
+    // @Published — it's a routing handle, not UI state. A Finder drop can be caught
+    // by any instance's (hidden, stacked) webview, so we always inject the file into
+    // THIS one — the feed you're actually viewing — never a different chat.
+    weak var activeWebView: WKWebView?
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {
