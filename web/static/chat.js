@@ -38,14 +38,26 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
+  setCurrentUser,
+  setAppThreadResolver,
+  setToast,
   runCommand,
   isAppType,
   foldEvent,
   resetThread,
   renderSurfaces,
+  renderApp as renderMiniApp,
+  appByName,
+  personalApps,
   renderInline as renderAppLine,
 } from "/static/apps.js";
-import "/static/apps/todo.js"; // registers the /todo mini-app (side-effect import)
+// Register the mini-apps (side-effect imports). Each is a single self-contained
+// file (JS + its own CSS). Personal apps get their own sidebar thread; shared
+// apps run inside a chat.
+import "/static/apps/todo.js";
+import "/static/apps/countdown.js";
+import "/static/apps/bookmarks.js";
+import "/static/apps/poll.js";
 import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
@@ -358,6 +370,7 @@ let threads = []; // server Thread objects (id, kind, name_blob, members, wrappe
 const threadKeys = {}; // thread id -> CryptoKey
 const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
+const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
@@ -441,6 +454,7 @@ async function bootEmbed() {
   document.body.classList.add("native-embed");
   try {
     myUserId = embed.myUserId || "";
+    setCurrentUser(myUserId);
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -561,6 +575,7 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
+  setCurrentUser(myUserId); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -886,7 +901,22 @@ function maybeNativeNotify(tid, data, preview) {
 }
 
 async function displayName(t) {
-  if (t.kind === "self") return "Notes";
+  if (t.kind === "self") {
+    // A self thread may be a mini-app: its app id rides encrypted in name_blob
+    // (the server can't tell a todo from a poll from plain "Notes"). Decrypt to
+    // find out which app to render; a bare self thread is "Notes".
+    if (t.name_blob && threadKeys[t.id]) {
+      try {
+        const d = await decrypt(threadKeys[t.id], t.name_blob);
+        if (d && d.app) {
+          threadApp[t.id] = d.app;
+          const a = appByName(d.app);
+          return a ? a.title || a.name : d.app;
+        }
+      } catch {}
+    }
+    return "Notes";
+  }
   if (t.kind === "dm") {
     const other = (t.members || []).find((id) => id !== myUserId);
     return rosterLabel(other);
@@ -1291,14 +1321,23 @@ function renderThreadList() {
     row.dataset.id = t.id; // lets prebuildVisibleThreads map a visible row to its thread
 
     // DM/self rows show the person's profile photo; groups use initials (group
-    // photos are thread-scoped — phase 2).
-    let loader = null;
-    if (t.kind === "group") loader = () => threadAvatarFor(t.id);
-    else {
-      const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
-      loader = () => avatarFor(u);
+    // photos are thread-scoped — phase 2). An app-thread shows the app's glyph.
+    const appName = threadApp[t.id];
+    if (appName) {
+      const app = appByName(appName);
+      const av = document.createElement("span");
+      av.className = "avatar app-avatar";
+      av.textContent = (app && app.glyph) || "▦";
+      row.appendChild(av);
+    } else {
+      let loader = null;
+      if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+      else {
+        const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+        loader = () => avatarFor(u);
+      }
+      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
     }
-    row.appendChild(avatarEl(threadName[t.id] || "?", loader));
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
@@ -1306,6 +1345,12 @@ function renderThreadList() {
     name.className = "thread-row-name";
     name.textContent = threadName[t.id] || "Chat";
     body.appendChild(name);
+    if (appName) {
+      const badge = document.createElement("span");
+      badge.className = "app-badge";
+      badge.textContent = "app";
+      name.appendChild(badge);
+    }
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
       prev.className = "thread-row-preview";
@@ -1613,6 +1658,13 @@ async function openThread(id) {
   updatePendingBanner(threads.find((x) => x.id === id));
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
+
+  // A personal app-thread renders the app full-pane (no chat feed / composer).
+  if (threadApp[id]) {
+    await openAppThreadView(id, myOpen);
+    return;
+  }
+  setAppThreadMode(false); // a normal chat: restore feed + composer
 
   // The composer is never carried between threads: a staged photo is encrypted to
   // the old thread's key, and a half-typed line belongs to the thread you left.
@@ -2699,10 +2751,88 @@ setEmitTransport((threadId, event) => {
   });
 });
 
-// Re-draw the active thread's app surfaces (the panel above the feed) from its
-// folded state. Cheap and idempotent — called after each folded event.
+// A personal-app command typed in a normal chat files into that app's own thread
+// (not the chat), so confirm with a toast — otherwise it looks like the message
+// vanished.
+setToast((msg) => toast(msg));
+
+// createAppThread makes a personal app's single-member thread: a `self` thread
+// whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
+// just another opaque self thread — it never learns which app it hosts.
+async function createAppThread(appName) {
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (!me || !me.public_key) return null;
+  const { key, b64 } = await generateKey();
+  const wrapped = await wrapThreadKey(b64, me.public_key);
+  const name_blob = await encrypt(key, { app: appName });
+  const r = await (
+    await fetch("/api/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, kind: "self", name_blob, members: [{ user_id: myUserId, wrapped }] }),
+    })
+  ).json();
+  if (!r.thread_id) return null;
+  threadKeys[r.thread_id] = key;
+  threadKeyB64[r.thread_id] = b64;
+  threadApp[r.thread_id] = appName;
+  const a = appByName(appName);
+  threadName[r.thread_id] = a ? a.title || a.name : appName;
+  await loadThreads();
+  renderThreadList();
+  return r.thread_id;
+}
+
+// resolveAppThread returns the user's thread for a personal app, creating it on
+// first use. The in-flight guard stops a fast double "/todo" spawning two.
+const appThreadInflight = {};
+async function resolveAppThread(appName) {
+  for (const id in threadApp) if (threadApp[id] === appName) return id;
+  if (appThreadInflight[appName]) return appThreadInflight[appName];
+  const p = createAppThread(appName).finally(() => delete appThreadInflight[appName]);
+  appThreadInflight[appName] = p;
+  return p;
+}
+setAppThreadResolver(resolveAppThread);
+
+// "App mode": the app renders full-pane; the chat feed / composer / shared-app
+// panel are hidden (an app-thread has no chat feed).
+function setAppThreadMode(on) {
+  const tv = document.getElementById("thread-view");
+  if (tv) tv.classList.toggle("app-mode", on);
+}
+
+// Open a personal app-thread: fold its whole (small, dedicated) event log and
+// render the app full-pane. getState() is exactly this fold — one source of
+// truth, no separate state store.
+async function openAppThreadView(id, gen) {
+  setAppThreadMode(true);
+  const pane = document.getElementById("app-pane");
+  if (pane) pane.textContent = "";
+  resetThread(id);
+  try {
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+    ).json();
+    if (gen !== openSeq) return;
+    for (const m of r.messages || []) {
+      try {
+        const data = await decrypt(threadKeys[id], m.blob);
+        if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
+      } catch {}
+    }
+    if (gen !== openSeq) return;
+    renderMiniApp(id, threadApp[id], pane);
+  } catch (e) {
+    console.error("open app-thread", e);
+  }
+}
+
+// Re-draw whatever the active thread hosts: a personal app full-pane, or the
+// shared-app panel above a normal chat feed. Called after each folded event.
 function renderActiveSurfaces() {
-  renderSurfaces(activeId, document.getElementById("app-surface"));
+  if (threadApp[activeId]) renderMiniApp(activeId, threadApp[activeId], document.getElementById("app-pane"));
+  else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
 
 // The id of your most recent message that's still editable (yours, has text, and
@@ -3894,6 +4024,32 @@ function showNewChat() {
     }
   };
 
+  // An "Apps" section at the bottom of the picker: start (or reopen) a personal
+  // app — its own thread in the sidebar. Returns a block, or null if no apps.
+  const appsSection = () => {
+    const list = personalApps();
+    if (!list.length) return null;
+    const wrap = document.createElement("div");
+    wrap.appendChild(pickerSection("Apps"));
+    for (const app of list) {
+      const b = document.createElement("button");
+      b.className = "list-row";
+      const g = document.createElement("span");
+      g.className = "avatar app-avatar";
+      g.textContent = app.glyph || "▦";
+      const nm = document.createElement("span");
+      nm.textContent = app.title || app.name;
+      b.append(g, nm);
+      b.onclick = async () => {
+        backdrop.remove();
+        const id = await resolveAppThread(app.name);
+        if (id) openThread(id);
+      };
+      wrap.appendChild(b);
+    }
+    return wrap;
+  };
+
   // "people": tap a name → DM. "group": multi-select + name → group.
   const render = (mode) => {
     card.innerHTML = "";
@@ -3968,6 +4124,8 @@ function showNewChat() {
         p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
         card.appendChild(p);
       }
+      const as = appsSection();
+      if (as) card.appendChild(as);
       return;
     }
 
@@ -4045,6 +4203,12 @@ function showNewChat() {
     };
     filter.addEventListener("input", renderList);
     renderList();
+
+    // Apps live at the bottom of the people picker (start one as its own thread).
+    if (mode === "people") {
+      const as = appsSection();
+      if (as) card.appendChild(as);
+    }
 
     // Enter submits: in a group, create it; in the picker, open the top match.
     submitOnEnter(filter, () => {

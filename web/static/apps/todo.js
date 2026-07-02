@@ -1,22 +1,23 @@
-// The /todo mini-app: a shared to-do list per thread. Proves the mini-app model
-// end to end — a command that emits typed events, a reducer that folds them into
-// state, and two surfaces (a live panel above the feed + a subtle line in the
-// message stream). Every event is a normal encrypted message, so the list is
-// end-to-end encrypted and syncs to every member for free; the server sees only
-// ciphertext, never a to-do.
+// The to-do mini-app: your own personal checklist. It's a `personal` app, so it
+// lives as its own thread in the sidebar and renders full-pane; `/todo buy milk`
+// typed in ANY chat files into it. Every action is a normal encrypted message on
+// the app's thread, so the list syncs across your devices for free and the server
+// only ever sees ciphertext — never a to-do.
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp } from "../apps.js";
 
 // Fold to-do events into { items: [{ id, text, done, by }] }. Append-only events
-// (add / done / reopen / remove) make the fold order-independent enough for a
-// shared list: last writer wins per item, which is fine for ticking things off.
+// (add / done / reopen / remove), deduped by id, make the fold order-independent
+// and idempotent — the same event folded twice is a no-op.
 export function reduce(state, e) {
   const items = state ? state.items.map((i) => ({ ...i })) : [];
   switch (e.type) {
     case "todo.add":
-      if (e.id && e.text) items.push({ id: e.id, text: e.text, done: false, by: e.name || "" });
+      if (e.id && e.text && !items.some((i) => i.id === e.id)) {
+        items.push({ id: e.id, text: e.text, done: false, by: e.name || "" });
+      }
       return { items };
     case "todo.done":
     case "todo.reopen": {
@@ -40,24 +41,29 @@ export const commands = {
 
 defineApp({
   name: "todo",
+  title: "To-do",
+  glyph: "✓",
+  scope: "personal",
   types: ["todo.add", "todo.done", "todo.reopen", "todo.remove"],
-  surface: "panel",
   commands,
   reduce,
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
   styles: `
-.todo-head {
-  font-size: 12px; font-weight: 600; color: var(--muted);
-  margin-bottom: 6px; letter-spacing: 0.02em;
+.todo-add { display: flex; gap: 8px; }
+.todo-input {
+  flex: 1 1 auto; width: auto; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--panel); color: var(--ink);
 }
-.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.todo-item { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.todo-add-btn { flex: 0 0 auto; }
+.todo-count { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.todo-item { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
 .todo-check {
-  flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+  flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%;
   border: 1.5px solid var(--border); background: transparent; color: var(--accent-ink);
-  font-size: 12px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  font-size: 13px; line-height: 1; display: flex; align-items: center; justify-content: center;
   cursor: var(--ui-cursor, pointer); padding: 0;
 }
 .todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
@@ -65,24 +71,43 @@ defineApp({
 .todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
 .todo-remove {
   flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
-  font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
+  font-size: 20px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 4px;
   opacity: 0; transition: opacity 0.12s;
 }
 .todo-item:hover .todo-remove, .todo-remove:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .todo-remove { opacity: 1; } }
 `,
 
-  // Panel surface: the live list above the feed. Renders nothing when empty, so
-  // the panel collapses until the first item is added.
+  // Full-pane render: an add row on top, a count line, then the checklist.
   render(state, el, ctx) {
     const items = (state && state.items) || [];
-    if (!items.length) return;
-    const open = items.filter((i) => !i.done).length;
 
-    const head = document.createElement("div");
-    head.className = "todo-head";
-    head.textContent = open ? `To-do · ${open} left` : "To-do · all done 🎉";
-    el.appendChild(head);
+    const form = document.createElement("form");
+    form.className = "todo-add";
+    const input = document.createElement("input");
+    input.className = "todo-input";
+    input.placeholder = "Add a to-do…";
+    input.maxLength = 200;
+    const add = document.createElement("button");
+    add.type = "submit";
+    add.textContent = "Add";
+    form.append(input, add);
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      const t = input.value.trim();
+      if (t) {
+        ctx.emit({ type: "todo.add", id: ctx.id(), text: t });
+        input.value = "";
+      }
+      input.focus();
+    };
+    el.appendChild(form);
+
+    const open = items.filter((i) => !i.done).length;
+    const count = document.createElement("div");
+    count.className = "todo-count";
+    count.textContent = items.length ? (open ? `${open} left` : "all done 🎉") : "No to-dos yet — add one above";
+    el.appendChild(count);
 
     const list = document.createElement("ul");
     list.className = "todo-list";
@@ -112,15 +137,5 @@ defineApp({
       list.appendChild(li);
     }
     el.appendChild(list);
-  },
-
-  // Stream surface: a subtle line in the feed when an item is added, so the
-  // to-do also leaves a trace in the conversation. Other events fold silently.
-  renderEvent(e) {
-    if (e.type !== "todo.add") return null;
-    const line = document.createElement("div");
-    line.className = "app-line";
-    line.textContent = `${e.name || "Someone"} added “${e.text}” to the to-do`;
-    return line;
   },
 });

@@ -113,9 +113,12 @@
             </div>
           </div>
         </header>
-        <!-- Mini-app panel surfaces (e.g. the /todo list) mount here, above the
-             feed. Collapses to nothing when no app has state (see .app-surface). -->
+        <!-- Shared-app panel surfaces (e.g. a poll) mount here, above the feed.
+             Collapses to nothing when no app has state (see .app-surface). -->
         <div class="app-surface" id="app-surface"></div>
+        <!-- A personal app-thread renders full-pane here instead of the chat feed
+             (shown only in .app-mode; see the framework CSS). -->
+        <div class="app-pane" id="app-pane"></div>
         <div class="feed" id="feed"></div>
         <div class="drop-overlay hidden" id="drop-overlay">Drop a photo or file to send</div>
         <!-- Zero-height anchor at the top of the composer stack: the staged-

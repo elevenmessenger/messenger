@@ -47,18 +47,52 @@ injectStyles(
   background: var(--panel); max-height: 40vh; overflow-y: auto;
 }
 .app-panel:empty { display: none; }
-.app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }`,
+.app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }
+/* Personal app-thread: the app renders full-pane instead of the chat feed. */
+.app-pane { display: none; }
+.thread-view.app-mode .feed,
+.thread-view.app-mode .app-surface,
+.thread-view.app-mode .composer,
+.thread-view.app-mode .composer-float,
+.thread-view.app-mode .typing,
+.thread-view.app-mode .typeahead,
+.thread-view.app-mode .composer-reply,
+.thread-view.app-mode .composer-edit,
+.thread-view.app-mode .drop-overlay { display: none !important; }
+.thread-view.app-mode .app-pane {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; padding: 16px; gap: 10px;
+}
+/* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
+.app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
+.app-badge {
+  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--muted); background: var(--bubble-them); border-radius: 6px;
+  padding: 1px 5px; margin-left: 6px; vertical-align: middle;
+}`,
 );
 
-// defineApp registers a mini-app. Called at module load by each app file. An app
-// may carry a `styles` string; it's injected once so the app is a single file.
+// defineApp registers a mini-app. Called at module load by each app file. Fields:
+//   name, title, glyph — identity (title/glyph shown in the sidebar + header)
+//   scope: "personal" (its own single-member app-thread, rendered full-pane) |
+//          "shared" (runs in the current chat, rendered as a panel above the feed)
+//   types, commands, reduce, render, styles (styles injected once → self-contained)
 export function defineApp(spec) {
-  const app = { surface: "none", types: [], commands: {}, ...spec };
+  const app = { scope: "personal", types: [], commands: {}, ...spec };
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
   for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
   injectStyles(app.name, app.styles);
   return app;
+}
+
+// appByName / personalApps let chat.js render an app by id and list the apps a
+// user can start (the "Apps" section of the New-chat dialog).
+export function appByName(name) {
+  return apps.find((a) => a.name === name) || null;
+}
+export function personalApps() {
+  return apps.filter((a) => a.scope === "personal");
 }
 
 // isAppType reports whether some app owns this payload type — i.e. this message
@@ -123,13 +157,34 @@ export function setEmitTransport(fn) {
   transport = fn;
 }
 
-function makeCtx(threadId) {
+// chat.js injects: the current user's id (for per-user logic like "your vote"), a
+// resolver that finds-or-creates the user's app-thread for a personal app, and a
+// toast fn for the "filed into your list" confirmation.
+let currentUser = null;
+export function setCurrentUser(uid) {
+  currentUser = uid;
+}
+let resolveAppThread = null; // (appName) → Promise<threadId>
+export function setAppThreadResolver(fn) {
+  resolveAppThread = fn;
+}
+let toastFn = null;
+export function setToast(fn) {
+  toastFn = fn;
+}
+
+function makeCtx(threadId, app) {
   return {
     threadId,
     // Emit a typed event into the thread (encrypted + sent as a normal message).
     emit: (event) => (transport ? transport(threadId, event) : Promise.resolve(false)),
     // A stable unique id for app entities (todo items, etc).
     id: () => crypto.randomUUID(),
+    // The current user's id — for per-user logic (whose vote, etc).
+    me: currentUser,
+    // Latest state: a derived read over the app's folded event log. No second
+    // store — two devices folding the same events converge by construction.
+    getState: () => appStateFor(threadId, app.name),
   };
 }
 
@@ -146,12 +201,27 @@ export function parseCommand(text) {
   return { name, args: sp === -1 ? "" : text.slice(sp + 1).trim() };
 }
 
-// runCommand executes a slash command against a thread. Returns true when the
-// text was a handled command (so the caller skips the normal chat send).
-export function runCommand(text, threadId) {
+// runCommand executes a slash command. Returns true synchronously when the text
+// was a handled command (so the composer clears immediately). The emit itself is
+// async: a personal app's command is routed to the user's own app-thread —
+// created on first use — no matter which chat it was typed in, then a toast
+// confirms it landed there. A shared app's command targets the current chat.
+export function runCommand(text, activeThreadId) {
   const cmd = parseCommand(text);
   if (!cmd) return false;
-  commandOwner.get(cmd.name).commands[cmd.name](cmd.args, makeCtx(threadId));
+  const app = commandOwner.get(cmd.name);
+  (async () => {
+    let target = activeThreadId;
+    if (app.scope === "personal") {
+      target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    }
+    if (!target) return;
+    await app.commands[cmd.name](cmd.args, makeCtx(target, app));
+    // Typed from a different chat → confirm where it went (it didn't post here).
+    if (app.scope === "personal" && target !== activeThreadId && toastFn) {
+      toastFn(`Added to ${app.title || app.name}`);
+    }
+  })();
   return true;
 }
 
@@ -170,14 +240,13 @@ export function renderInline(app, event, meta) {
   return app.renderEvent(event, meta || {});
 }
 
-// renderSurfaces (re)draws every panel-surface app for a thread into `mount`
-// (the #app-surface element). Each app gets its own container; an app that has no
-// state renders nothing, so the container (and the surface) collapse via CSS.
+// renderSurfaces (re)draws every SHARED app for a thread into `mount` (the
+// #app-surface panel above a chat feed). Each app gets its own container; an app
+// that has no state renders nothing, so the container (and surface) collapse.
 export function renderSurfaces(threadId, mount) {
   if (!mount) return;
-  const ctx = makeCtx(threadId);
   for (const app of apps) {
-    if (app.surface !== "panel" || !app.render) continue;
+    if (app.scope !== "shared" || !app.render) continue;
     let el = mount.querySelector(`.app-panel[data-app="${app.name}"]`);
     if (!el) {
       el = document.createElement("section");
@@ -186,6 +255,15 @@ export function renderSurfaces(threadId, mount) {
       mount.appendChild(el);
     }
     el.textContent = "";
-    app.render(appStateFor(threadId, app.name), el, ctx);
+    app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
   }
+}
+
+// renderApp draws a single (personal) app full-pane into `el` — the whole thread
+// view when you open the app from the sidebar. State is the folded event log.
+export function renderApp(threadId, appName, el) {
+  const app = appByName(appName);
+  if (!app || !app.render || !el) return;
+  el.textContent = "";
+  app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
 }
