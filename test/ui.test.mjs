@@ -11,6 +11,7 @@ import {
   colorScheme,
   composerToken,
   pinnedFirst,
+  ownMessage,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
 } from "../web/static/ui.js";
@@ -144,6 +145,22 @@ await test("pinnedFirst: floats pinned chats, keeping order within each band", (
 await test("pinnedFirst: no pins leaves the list unchanged", () => {
   const list = [{ id: "a" }, { id: "b" }];
   assert.deepEqual(pinnedFirst(list, () => false), list);
+});
+
+await test("ownMessage: matches by uid when both sides have one", () => {
+  assert.equal(ownMessage({ uid: "u1", name: "Paul" }, "u1", "Paul"), true);
+  assert.equal(ownMessage({ uid: "u2", name: "Paul" }, "u1", "Paul"), false); // same name, other user
+});
+
+await test("ownMessage: legacy payloads (no uid) fall back to the screen name", () => {
+  assert.equal(ownMessage({ name: "Paul" }, "u1", "Paul"), true);
+  assert.equal(ownMessage({ name: "Maud" }, "u1", "Paul"), false);
+});
+
+await test("ownMessage: never matches on empty identity", () => {
+  assert.equal(ownMessage(null, "u1", "Paul"), false);
+  assert.equal(ownMessage({ name: "" }, "u1", ""), false);
+  assert.equal(ownMessage({}, "u1", "Paul"), false);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
