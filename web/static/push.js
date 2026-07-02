@@ -153,7 +153,7 @@ export async function unsubscribePush() {
     await fetch("/api/push/unsubscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ endpoint: sub.endpoint }),
+      body: JSON.stringify({ token: session.token, endpoint: sub.endpoint }),
     });
     await sub.unsubscribe();
   } catch (e) {

@@ -114,6 +114,16 @@ func (db *DB) deleteSubscription(endpoint string) error {
 	return err
 }
 
+// deleteOwnSubscription removes a subscription only if it belongs to the given
+// token, so knowing someone else's endpoint isn't enough to silence their device.
+func (db *DB) deleteOwnSubscription(endpoint, token string) error {
+	_, err := db.sql.Exec(
+		"DELETE FROM push_subscriptions WHERE endpoint = ? AND token_hash = ?",
+		endpoint, hashToken(token),
+	)
+	return err
+}
+
 func (db *DB) deleteSubscriptionsForToken(token string) error {
 	_, err := db.sql.Exec("DELETE FROM push_subscriptions WHERE token_hash = ?", hashToken(token))
 	return err

@@ -1726,11 +1726,22 @@ func (s *Server) subscribePush(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) unsubscribePush(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Token    string `json:"token"`
 		Endpoint string `json:"endpoint"`
 	}
-	json.NewDecoder(r.Body).Decode(&body)
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Require a valid participant token and only remove that token's own
+	// subscription — otherwise anyone who learned an endpoint could silently
+	// unsubscribe (deny notifications to) someone else's device.
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
 	if body.Endpoint != "" {
-		_ = s.db.deleteSubscription(body.Endpoint)
+		_ = s.db.deleteOwnSubscription(body.Endpoint, body.Token)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
