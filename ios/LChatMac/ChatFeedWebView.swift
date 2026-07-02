@@ -27,6 +27,7 @@ import UserNotifications
 struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
     let app: MacAppState
+    let isActive: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
 
@@ -68,7 +69,15 @@ struct ChatFeedWebView: NSViewRepresentable {
         return web
     }
 
-    func updateNSView(_ web: WKWebView, context: Context) {}
+    func updateNSView(_ web: WKWebView, context: Context) {
+        // Only the visible/selected instance accepts Finder file-drops. Every opened
+        // instance keeps its webview mounted (hidden), and each is a registered drop
+        // target — so a drop could otherwise land on a hidden instance's webview
+        // instead of the feed you're looking at. That's what intermittently broke
+        // drag-to-upload once more than one server had been opened.
+        if isActive { web.registerForDraggedTypes([.fileURL]) }
+        else { web.unregisterDraggedTypes() }
+    }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
     // user presses in the header on a non-interactive element and stream the pointer
@@ -139,7 +148,29 @@ struct ChatFeedWebView: NSViewRepresentable {
         private var didAttemptJoin = false
         weak var webView: WKWebView?
 
-        init(chat: SavedChat, app: MacAppState) { self.chat = chat; self.app = app }
+        init(chat: SavedChat, app: MacAppState) {
+            self.chat = chat
+            self.app = app
+            super.init()
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(appDidBecomeActive),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        // When Eleven regains focus, drop the caret into the selected instance's
+        // message box (chat.js's #text) so you can start typing immediately. Only the
+        // active instance reacts, and only when a composer is present.
+        @objc private func appDidBecomeActive() {
+            guard app.selection == chat.id, let web = webView else { return }
+            DispatchQueue.main.async {
+                web.window?.makeFirstResponder(web)
+                web.evaluateJavaScript(
+                    "(function(){var t=document.getElementById('text'); if (t) t.focus();})()",
+                    completionHandler: nil)
+            }
+        }
 
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
         // chat.js's file input. Base64 crosses the JS bridge safely.
