@@ -148,7 +148,29 @@ struct ChatFeedWebView: NSViewRepresentable {
         private var didAttemptJoin = false
         weak var webView: WKWebView?
 
-        init(chat: SavedChat, app: MacAppState) { self.chat = chat; self.app = app }
+        init(chat: SavedChat, app: MacAppState) {
+            self.chat = chat
+            self.app = app
+            super.init()
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(appDidBecomeActive),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        // When Eleven regains focus, drop the caret into the selected instance's
+        // message box (chat.js's #text) so you can start typing immediately. Only the
+        // active instance reacts, and only when a composer is present.
+        @objc private func appDidBecomeActive() {
+            guard app.selection == chat.id, let web = webView else { return }
+            DispatchQueue.main.async {
+                web.window?.makeFirstResponder(web)
+                web.evaluateJavaScript(
+                    "(function(){var t=document.getElementById('text'); if (t) t.focus();})()",
+                    completionHandler: nil)
+            }
+        }
 
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
         // chat.js's file input. Base64 crosses the JS bridge safely.
