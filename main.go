@@ -45,6 +45,7 @@ type Server struct {
 	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
 	vapidPub  string
 	vapidPriv string
+	apns      *apnsClient // nil unless LCHAT_APNS_* env is configured
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -97,6 +98,7 @@ func main() {
 	} else {
 		s.vapidPub, s.vapidPriv = pub, priv
 	}
+	s.apns = newAPNsClient()
 
 	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
 	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
@@ -131,6 +133,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
+	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
+	mux.HandleFunc("POST /api/apns/unsubscribe", s.apnsUnsubscribe)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
@@ -526,6 +530,7 @@ func (s *Server) signout(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.db.deleteDeviceToken(body.Token)
 	_ = s.db.deleteSubscriptionsForToken(body.Token)
+	_ = s.db.deleteAPNsTokensForToken(body.Token)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1558,6 +1563,7 @@ func (s *Server) revokeInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	// A revoked participant should also stop receiving push notifications.
 	_ = s.db.deleteSubscriptionsForToken(token)
+	_ = s.db.deleteAPNsTokensForToken(token)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1755,4 +1761,51 @@ func printAdminLink(addr, token string) {
 		host = "localhost" + host
 	}
 	log.Printf("\n\n  Admin link (open once, keep it secret):\n  http://%s/admin#token=%s\n\n", host, token)
+}
+
+// ---- APNs (native iOS app) -----------------------------------------------
+
+// apnsSubscribe registers an iPhone's APNs device token against the caller's
+// session token, so the same suppression rules as Web Push apply. sandbox marks
+// tokens from development builds (delivered via Apple's sandbox gateway).
+func (s *Server) apnsSubscribe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		APNsToken string `json:"apns_token"`
+		Sandbox   bool   `json:"sandbox"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	if body.APNsToken == "" || len(body.APNsToken) > 200 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.addAPNsToken(APNsToken{APNsToken: body.APNsToken, Token: body.Token, Sandbox: body.Sandbox}); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.apns != nil})
+}
+
+func (s *Server) apnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		APNsToken string `json:"apns_token"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	_ = s.db.deleteAPNsToken(body.APNsToken)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

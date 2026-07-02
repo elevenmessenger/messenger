@@ -760,3 +760,61 @@ func joinedMember(t *testing.T, srv *Server, label string) (token, userID, threa
 	}
 	return tok, uid, tid
 }
+
+// APNs registration is token-gated and idempotent; unsubscribe removes the row.
+func TestAPNsSubscribe(t *testing.T) {
+	ts, s := newTestServer(t)
+
+	// Mint a member the same way TestKeyInviteFlow does: admin key-invite + claim.
+	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Pat","id":"apns-invite","wrapped":""}`)
+	r, _ := http.Post(ts.URL+"/api/key-invite/apns-invite/claim", "application/json",
+		strings.NewReader(`{"label":"Pat"}`))
+	var claim struct {
+		Ok    bool   `json:"ok"`
+		Token string `json:"token"`
+	}
+	json.NewDecoder(r.Body).Decode(&claim)
+	if !claim.Ok || claim.Token == "" {
+		t.Fatalf("claim: %+v", claim)
+	}
+	post := func(path, body string) *http.Response {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Bad token refused.
+	if resp := post("/api/apns/subscribe", `{"token":"nope","apns_token":"abc"}`); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", resp.StatusCode)
+	}
+
+	// Valid registration lands; enabled=false without LCHAT_APNS_* configured.
+	resp := post("/api/apns/subscribe", `{"token":"`+claim.Token+`","apns_token":"abc","sandbox":true}`)
+	var out struct {
+		Ok      bool `json:"ok"`
+		Enabled bool `json:"enabled"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if !out.Ok || out.Enabled {
+		t.Fatalf("subscribe: %+v", out)
+	}
+	rows, err := s.db.listAPNsTokens()
+	if err != nil || len(rows) != 1 || rows[0].APNsToken != "abc" || !rows[0].Sandbox || rows[0].Token != claim.Token {
+		t.Fatalf("stored: %v %v", rows, err)
+	}
+
+	// Re-registering the same APNs token updates in place, never duplicates.
+	post("/api/apns/subscribe", `{"token":"`+claim.Token+`","apns_token":"abc"}`)
+	if rows, _ = s.db.listAPNsTokens(); len(rows) != 1 || rows[0].Sandbox {
+		t.Fatalf("upsert: %v", rows)
+	}
+
+	if resp := post("/api/apns/unsubscribe", `{"token":"`+claim.Token+`","apns_token":"abc"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("unsubscribe: %d", resp.StatusCode)
+	}
+	if rows, _ = s.db.listAPNsTokens(); len(rows) != 0 {
+		t.Fatalf("not removed: %v", rows)
+	}
+}

@@ -10,18 +10,32 @@ struct ThreadListView: View {
     @Binding var path: [String]
     @Binding var showServers: Bool
     @State private var showNew = false
+    @State private var search = ""
+
+    // Mirrors the web's sidebar filter: case-insensitive match on the chat name.
+    private var visibleThreads: [Thread] {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return store.threads }
+        return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
         List {
-            ForEach(store.threads) { t in
+            ForEach(visibleThreads) { t in
                 NavigationLink(value: t.id) { row(t) }
             }
         }
         .listStyle(.plain)
+        .searchable(text: $search, prompt: "Search chats")
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
-        .navigationTitle(store.instanceName.isEmpty ? store.instance.displayName : store.instanceName)
-        .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if !store.threads.isEmpty && visibleThreads.isEmpty {
+                ContentUnavailableView.search(text: search)
+            }
+        }
+        .navigationTitle("Chats")
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { withAnimation(.easeOut(duration: 0.22)) { showServers = true } } label: {
@@ -43,7 +57,13 @@ struct ThreadListView: View {
                 ChatView(instance: store.instance, thread: t,
                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                     .id(store.instance.id + "|" + t.id) // fresh webview per thread
-                    .onAppear { store.markRead(t) }
+                    .onAppear {
+                        store.markRead(t)
+                        PushManager.activeThreadID = t.id // suppress banners for the open chat
+                    }
+                    .onDisappear {
+                        if PushManager.activeThreadID == t.id { PushManager.activeThreadID = nil }
+                    }
             } else {
                 ContentUnavailableView("Chat not found", systemImage: "bubble.left")
             }

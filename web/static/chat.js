@@ -748,6 +748,20 @@ function previewText(t, data) {
   return t.kind === "group" && data.name ? `${data.name}: ${body}` : body;
 }
 
+// Native (Eleven) local notification: inside the Mac wrapper, hand a decrypted
+// preview to the app so it posts a system notification. No-op on the web (there the
+// service worker handles push). Suppresses your own messages and the thread you're
+// actively reading in a focused window.
+function maybeNativeNotify(tid, data, preview) {
+  const bridge = window.webkit?.messageHandlers?.lchatNotify;
+  if (!bridge) return;
+  if (ownMessage(data, myUserId, session.name)) return;
+  if (tid === activeId && document.hasFocus()) return;
+  try {
+    bridge.postMessage({ title: threadName[tid] || "New message", body: preview, thread: tid });
+  } catch (e) {}
+}
+
 async function displayName(t) {
   if (t.kind === "self") return "Notes";
   if (t.kind === "dm") {
@@ -2971,7 +2985,11 @@ function connectWS() {
     const t = threads.find((x) => x.id === tid);
     if (t) {
       t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
-      if (payload) threadPreview[tid] = previewText(t, payload);
+      if (payload) {
+        const preview = previewText(t, payload);
+        threadPreview[tid] = preview;
+        maybeNativeNotify(tid, payload, preview);
+      }
     }
     renderThreadList();
     // If the just-joined invitee's message cleared the pending state, drop the
