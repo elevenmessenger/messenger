@@ -1105,9 +1105,14 @@ func (db *DB) instanceKeyHolders() ([]string, error) {
 	return out, rows.Err()
 }
 
+// grantInstanceKey wraps the instance key to a member who doesn't yet hold it.
+// DO NOTHING (not overwrite): any member may call this for any user id, so
+// overwriting would let one member replace another's good wrapped key with junk
+// and brick their avatar decryption. Grants only ever fill a missing holder;
+// there is no re-key path through here.
 func (db *DB) grantInstanceKey(userID, wrapped string) error {
 	_, err := db.sql.Exec(
-		"INSERT INTO instance_keys(user_id, wrapped) VALUES(?, ?) ON CONFLICT(user_id) DO UPDATE SET wrapped = excluded.wrapped",
+		"INSERT INTO instance_keys(user_id, wrapped) VALUES(?, ?) ON CONFLICT(user_id) DO NOTHING",
 		userID, wrapped,
 	)
 	return err
@@ -1174,7 +1179,11 @@ func (db *DB) createThread(kind, nameBlob string, members []ThreadMemberKey) (st
 	return id, tx.Commit()
 }
 
-// addThreadMember adds (or re-keys) one member of an existing thread.
+// addThreadMember adds one member of an existing thread. The thread_keys insert
+// is DO NOTHING, never REPLACE: any member may add another, so replacing would
+// let one member overwrite an existing member's good wrapped key with junk and
+// lock them out of the thread. Legitimate re-keying (invite adoption) is a
+// separate, explicit path (see adoptUserInvite).
 func (db *DB) addThreadMember(threadID, userID, wrapped string) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
@@ -1185,7 +1194,7 @@ func (db *DB) addThreadMember(threadID, userID, wrapped string) error {
 	if _, err := tx.Exec("INSERT OR IGNORE INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", threadID, userID, now); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT OR REPLACE INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", threadID, userID, wrapped); err != nil {
+	if _, err := tx.Exec("INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?) ON CONFLICT(thread_id, user_id) DO NOTHING", threadID, userID, wrapped); err != nil {
 		return err
 	}
 	return tx.Commit()
