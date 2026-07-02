@@ -502,18 +502,6 @@ func (s *Server) getInstanceInfo(w http.ResponseWriter, r *http.Request) {
 // already share a thread with (a DM or a group). It is deliberately NOT the whole
 // instance: you reach new people by inviting them, not by browsing a directory of
 // everyone on the server. (A legacy token with no user gets an empty roster.)
-// getInstanceInfo returns display metadata about this instance — the group name
-// the client's server switcher shows. It's the same (plaintext, admin-set) name
-// already substituted into every served page; token-gated like all data
-// endpoints so strangers can't enumerate instances.
-func (s *Server) getInstanceInfo(w http.ResponseWriter, r *http.Request) {
-	if !s.tokenOK(r.URL.Query().Get("token")) {
-		httpError(w, http.StatusForbidden, "not a member")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName()})
-}
-
 func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {

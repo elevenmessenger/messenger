@@ -72,8 +72,9 @@ async function start() {
   }
 
   // New person: pick a screen name (pre-filled if the inviter suggested one), then
-  // generate a fresh keypair.
-  const existing = loadSession();
+  // generate a fresh keypair. In the native embed the shell owns identities (and a
+  // confirm() would freeze the webview) — skip the replace warning there.
+  const existing = window.__lchatEmbed ? null : loadSession();
   if (existing && existing.token && !confirmReplace(existing)) return location.replace("/");
   showForm(fragName || info.label, async (name) => {
     showStatus("Setting up…");

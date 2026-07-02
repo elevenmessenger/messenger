@@ -4902,7 +4902,7 @@ async function switchServer(origin) {
   roster = [];
   myUserId = "";
   threads = [];
-  for (const m of [threadKeys, threadKeyB64, threadName, threadPreview, unread, hidden, undecryptable, inviteLinks, feedCache]) {
+  for (const m of [threadKeys, threadKeyB64, threadName, threadPreview, unread, hidden, pinned, undecryptable, inviteLinks, feedCache]) {
     for (const k of Object.keys(m)) delete m[k];
   }
   // Decrypted-content caches are per-server too (blob/user ids only mean
