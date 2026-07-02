@@ -42,7 +42,7 @@ export const ELEVEN_PERSONA =
 export const ELEVEN_DOCS = [
   "lchat basics: every chat is end-to-end encrypted — the server (and its operator) can never read messages.",
   "Start a chat: tap ➕, pick a person for a DM, or 'New group' to pick several people and name the group.",
-  "Helpers: bots live under the Helpers section of the ➕ picker; each says what it does. @mention a bot (@Claude) in a group for a guaranteed reply — speaking to it by name also works, but it stays quiet when a message merely talks about it. In a DM it always replies.",
+  "Helpers: bots live under the Helpers section of the ➕ picker; each says what it does. @mention a bot (@Claude) to get its attention in a group; in a DM it always replies.",
   "Invite someone new: if the admin enabled member invites, ➕ → 'Invite someone' creates a private link — share it only with that person, since the link can read the chat it opens.",
   "Groups: tap the group name for members; add people via the menu; swipe right on a message (or use the message menu) to reply; double-tap (touch) or press-and-hold (desktop) to react.",
   "Photos & files: the paperclip attaches them; images are shrunk and stripped of location data before upload, and everything is encrypted.",

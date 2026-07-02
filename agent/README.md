@@ -8,7 +8,7 @@ its wire format is guaranteed to match the app.
 
 | agent | what it does |
 |---|---|
-| **Claude** | The plain assistant: replies to every DM; in groups an @mention always gets a reply, and a bare-name mention only does if a cheap classifier judges the bot is actually being addressed (not just talked about). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
+| **Claude** | The plain assistant: replies to every DM; in groups only when @mentioned (the default listen mode — the console can widen a bot to also answer its bare name, gated by a cheap "am I being addressed?" classifier). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
 | **Eleven** | The app guide: same chat loop with a shipped-in persona + app reference (updated with every deploy), and it **DMs each new member a welcome** when they join. (`eleven.mjs`, `LCHAT_ELEVEN_*`.) |
 | **Announcer** | Write-only deploy notes: polls the embedded changelog (`/api/changelog`) and posts what's new to groups it's added to. Never reads messages, never calls the Claude API. (`announcer.mjs`, `LCHAT_ANNOUNCER_*`.) |
 
@@ -20,13 +20,15 @@ console, its `#fragment` passed once as the matching `*_INVITE` env var.
 
 | | |
 |---|---|
-| `ANTHROPIC_API_KEY` | The only recurring secret + cost. Every DM and every group @mention is one Claude API call billed to your account (bare-name mentions also spend a fraction-of-a-cent Haiku call to decide whether to answer — `LCHAT_CLASSIFIER_MODEL` overrides). |
+| `ANTHROPIC_API_KEY` | The only recurring secret + cost. Every DM and every group @mention is one Claude API call billed to your account (bots in the "name" listen mode also spend a fraction-of-a-cent Haiku call per bare-name mention to decide whether to answer — `LCHAT_CLASSIFIER_MODEL` overrides). |
 | `LCHAT_BASE` | Your instance URL, e.g. `https://test.luan.chat`. |
 | `LCHAT_INVITE` | **One-time.** The `#fragment` of a `/join/…` link minted in the admin console (tick "This is an agent"). Spent after provisioning. |
 
 Optional: `LCHAT_AGENT_NAME` (default `Claude`), `LCHAT_MODEL` (default
 `claude-sonnet-5`; try `claude-opus-4-8` when a bot needs deeper reasoning), `LCHAT_SYSTEM` (system
-prompt), `LCHAT_SESSION` (session-file path).
+prompt), `LCHAT_SESSION` (session-file path), `LCHAT_LISTEN` (`mention` = groups
+reply only on @mention, the default; `name` = also consider bare-name mentions —
+console config overrides per bot).
 
 ## Run
 
@@ -44,10 +46,10 @@ LCHAT_BASE=https://test.luan.chat npm start
 ```
 
 Then, in the app, add the agent to a group or start a DM with it. It replies to
-every message in a DM. In a group, an explicit @mention is a guaranteed reply;
-a message that just uses its name gets a reply only when a small classifier
-call agrees the bot is being spoken *to* rather than *about* — so chatting
-about a bot doesn't summon it.
+every message in a DM, and in a group only when @mentioned. An admin can widen
+an individual bot's listen mode to `name`, where a message that just uses its
+name also gets a reply — but only when a small classifier call agrees the bot is
+being spoken *to* rather than *about*, so chatting about a bot never summons it.
 
 ## Eleven & the Announcer
 

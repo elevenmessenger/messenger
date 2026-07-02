@@ -76,6 +76,10 @@
         </select>
         <textarea id="agentPrompt" rows="4" placeholder="Personality / instructions (system prompt). Leave blank for a friendly default. A safety + privacy preamble is always applied on top." style="display:block;width:100%;margin:0 0 8px"></textarea>
         <textarea id="agentDocs" rows="3" placeholder="Reference the bot should always know — house rules, an FAQ, etc. Optional." style="display:block;width:100%;margin:0 0 8px"></textarea>
+        <select id="agentListen" style="display:block;width:100%;margin:0 0 8px">
+          <option value="">Replies in groups only when @mentioned (default)</option>
+          <option value="name">Also replies when spoken to by name (&ldquo;Claude, &hellip;&rdquo;)</option>
+        </select>
         <label class="toggle-row" style="margin:0 0 8px">
           <input type="checkbox" id="agentAvailable" checked />
           <span>Show in everyone's Helpers list (untick to add it to chats yourself)</span>

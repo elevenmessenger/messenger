@@ -26,7 +26,7 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 	if err := db.setUserAgent(bot); err != nil {
 		t.Fatalf("setUserAgent: %v", err)
 	}
-	if err := db.setBotConfig(bot, "", "", "", "Answers questions and summarises chats", true); err != nil {
+	if err := db.setBotConfig(bot, "", "", "", "", "Answers questions and summarises chats", true); err != nil {
 		t.Fatalf("setBotConfig: %v", err)
 	}
 
@@ -54,7 +54,7 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 	}
 
 	// Admin flips availability off → the bot drops back out (still no shared thread).
-	if err := db.setBotConfig(bot, "", "", "", "Answers questions and summarises chats", false); err != nil {
+	if err := db.setBotConfig(bot, "", "", "", "", "Answers questions and summarises chats", false); err != nil {
 		t.Fatalf("setBotConfig off: %v", err)
 	}
 	conns, _ = db.connections(paul)
@@ -71,7 +71,7 @@ func TestHelpersCatalogInConnections(t *testing.T) {
 	if err := db.setUserAgent(ghost); err != nil {
 		t.Fatalf("setUserAgent ghost: %v", err)
 	}
-	if err := db.setBotConfig(ghost, "", "", "", "not joined yet", true); err != nil {
+	if err := db.setBotConfig(ghost, "", "", "", "", "not joined yet", true); err != nil {
 		t.Fatalf("setBotConfig ghost: %v", err)
 	}
 	conns, _ = db.connections(paul)
@@ -185,7 +185,7 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 	_, paulTok := join("Paul", "inv-p")
 	botID, botTok := join("Eleven", "inv-b")
 	srv.db.setUserAgent(botID)
-	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", true); err != nil {
+	if err := srv.db.setBotConfig(botID, "", "", "", "", "Your guide to the app", true); err != nil {
 		t.Fatalf("setBotConfig: %v", err)
 	}
 
@@ -213,10 +213,38 @@ func TestVettedAgentSeesFullRoster(t *testing.T) {
 	}
 
 	// Unvetted: flip availability off — the bot drops back to connections-only.
-	if err := srv.db.setBotConfig(botID, "", "", "", "Your guide to the app", false); err != nil {
+	if err := srv.db.setBotConfig(botID, "", "", "", "", "Your guide to the app", false); err != nil {
 		t.Fatalf("setBotConfig off: %v", err)
 	}
 	if got := labels(botTok); got["Paul"] {
 		t.Fatalf("unvetted agent must not see strangers: %v", got)
+	}
+}
+
+// The listen mode (@mention-only vs bare-name) set at agent-invite time must
+// round-trip to /api/bot-config — the sidecar's reply gating depends on it —
+// and unknown values must be rejected at the API boundary.
+func TestBotConfigListen(t *testing.T) {
+	ts, srv := newTestServer(t)
+	uid, _ := srv.db.createUser("Sunny")
+	srv.db.createKeyInvite("inv-listen", uid, "", 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-listen", "Sunny", "")
+	srv.db.setUserAgent(uid)
+	if err := srv.db.setBotConfig(uid, "", "", "", "name", "A helper", true); err != nil {
+		t.Fatalf("setBotConfig: %v", err)
+	}
+
+	rr, _ := http.Get(ts.URL + "/api/bot-config?token=" + tok)
+	var c BotConfig
+	json.NewDecoder(rr.Body).Decode(&c)
+	if c.Listen != "name" {
+		t.Fatalf("listen should round-trip to the sidecar: %+v", c)
+	}
+
+	// The invite endpoint only accepts the known modes.
+	resp := adminPost(t, ts.URL+"/api/admin/key-invites",
+		`{"id":"inv-bad-listen","label":"Bad","agent":true,"listen":"watcher"}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown listen mode: want 400, got %d", resp.StatusCode)
 	}
 }

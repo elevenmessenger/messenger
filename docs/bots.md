@@ -55,10 +55,11 @@ A headless Node sidecar that behaves like a member's browser:
 - `agent.mjs` — connect `/ws`, unwrap thread keys, on each incoming `msg`
   decrypt, build context from the thread's recent history, call Claude
   (`claude-opus-4-8`, adaptive thinking), post an encrypted reply. **DM → replies
-  to everything; group → @mention always replies, a bare-name mention replies
-  only if a cheap Haiku yes/no call judges the bot is actually being addressed
-  (talking *about* a bot doesn't summon it).** Reconnects with backoff; picks up
-  new threads on first unknown `thread_id`.
+  to everything; group → only on @mention by default.** A per-bot **listen mode**
+  (console `bot_configs.listen`) can widen that to `name`, where a bare-name
+  mention also replies — but only if a cheap Haiku yes/no call judges the bot is
+  actually being addressed (talking *about* a bot doesn't summon it). Reconnects
+  with backoff; picks up new threads on first unknown `thread_id`.
 - Server + web: additive `users.is_agent` column, roster `BOT` tag, and a
   dedicated admin **"Add an agent"** section (distinct from inviting a person)
   that captures **model + system prompt + reference docs** and stores them in a
@@ -67,8 +68,9 @@ A headless Node sidecar that behaves like a member's browser:
   prepended, then the console-set persona, then the docs.
 - Still design, not built: **editing** an existing bot's config from the console;
   wrapping the config to the sidecar's key so the server can't read prompts/docs;
-  and the **read-scope / availability** fields (mention-only vs. watcher, Helpers
-  catalog visibility) — the form captures persona/model/docs only so far.
+  and the ambient **watcher** read scope. The form now captures persona/model/
+  docs, the catalog fields (description + availability), and the **listen mode**
+  (@mention-only, the default, vs. bare-name).
 
 Limits today: reactive only (no scheduler, can't self-initiate — so it **cannot
 remind you**, and may falsely promise to); short-term memory only (re-reads the
