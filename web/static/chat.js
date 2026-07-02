@@ -28,6 +28,7 @@ import {
   normalizeAppearance,
   colorScheme,
   composerToken,
+  pinnedFirst,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -231,6 +232,12 @@ const ICON_TRASH =
 const ICON_PLAY =
   '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
   '<path d="M8 5.5v13a1 1 0 0 0 1.53.85l10.2-6.5a1 1 0 0 0 0-1.7L9.53 4.65A1 1 0 0 0 8 5.5z"></path></svg>';
+// Filled pushpin marking pinned chats in the thread list — solid so it stays
+// crisp at ~12px, tilted via CSS for the classic "tacked on" look.
+const ICON_PIN =
+  '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+  '<path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 ' +
+  '3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"></path></svg>';
 // Overlapping pages, for the "Copy" action in the mobile long-press menu.
 const ICON_COPY =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" ' +
@@ -299,6 +306,7 @@ const threadPreview = {}; // thread id -> last-message snippet
 const inviteLinks = {};
 const unread = {}; // thread id -> bool
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
+const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
 let ws = null;
@@ -652,6 +660,7 @@ async function loadThreads() {
     }
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
+    pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
     if (t.last_blob && threadKeys[t.id]) {
       try {
         threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
@@ -845,6 +854,10 @@ function renderApp() {
     closeTMenu();
     showMembers();
   };
+  document.getElementById("thread-pin").onclick = () => {
+    closeTMenu();
+    togglePin();
+  };
   document.getElementById("thread-close").onclick = () => {
     closeTMenu();
     closeChat();
@@ -1022,10 +1035,11 @@ function renderThreadList() {
     return;
   }
   // A search reveals everything that matches (so a closed chat can be found and
-  // reopened); the default list hides closed chats.
+  // reopened); the default list hides closed chats and floats pinned ones to the
+  // top (bumpThread keeps recency order within each of the two bands).
   const shown = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
-    : threads.filter((t) => !hidden[t.id]);
+    : pinnedFirst(threads.filter((t) => !hidden[t.id]), (t) => pinned[t.id]);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -1067,9 +1081,15 @@ function renderThreadList() {
     const time = document.createElement("span");
     time.className = "thread-row-time";
     time.textContent = relTime(t.last_at);
+    meta.appendChild(time);
+    if (pinned[t.id]) {
+      const pin = document.createElement("span");
+      pin.className = "thread-row-pin";
+      pin.innerHTML = ICON_PIN; // static in-code SVG (safe)
+      meta.appendChild(pin);
+    }
     const dot = document.createElement("span");
     dot.className = "unread-dot" + (unread[t.id] ? " on" : "");
-    meta.appendChild(time);
     meta.appendChild(dot);
     row.appendChild(meta);
 
@@ -1303,6 +1323,7 @@ function paintThreadHeader(id) {
     const el = document.getElementById(gid);
     if (el) el.style.display = isGroup ? "" : "none";
   }
+  document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
   paintHeaderAvatar(id);
 }
 
@@ -3322,6 +3343,21 @@ async function closeChat() {
   document.getElementById("thread-view").classList.add("hidden");
   document.getElementById("thread-empty").classList.remove("hidden");
   showList();
+}
+
+// Pin/unpin the open chat: pinned chats float to the top of the list. Per-user,
+// synced across your devices.
+function togglePin() {
+  const id = activeId;
+  if (!id) return;
+  pinned[id] = !pinned[id];
+  fetch(`/api/threads/${encodeURIComponent(id)}/pinned`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, pinned: pinned[id] }),
+  }).catch(() => {});
+  document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  renderThreadList();
 }
 
 // addPeople adds joined instance members (not already in the group) by wrapping

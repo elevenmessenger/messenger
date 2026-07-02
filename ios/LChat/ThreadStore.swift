@@ -75,11 +75,13 @@ final class ThreadStore: ObservableObject {
                 preview: preview,
                 lastAt: lastAt,
                 unread: lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
+                pinned: t.pinned ?? false,
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString()
             ))
         }
-        rows.sort { $0.lastAt > $1.lastAt }
+        // Pinned chats first, then most-recent activity — mirrors the web list.
+        rows.sort { ($0.pinned != $1.pinned) ? $0.pinned : $0.lastAt > $1.lastAt }
         threads = rows
     }
 

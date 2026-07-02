@@ -145,6 +145,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/cancel-invite", s.cancelInvite)
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
+	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
@@ -906,6 +907,39 @@ func (s *Server) postThreadHidden(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.setThreadHidden(uid, threadID, body.Hidden); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadPinned pins (pinned=true) or unpins (pinned=false) a chat for the
+// caller — a per-user marker that syncs across their devices and floats the
+// thread to the top of their list. It never affects anyone else.
+func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token  string `json:"token"`
+		Pinned bool   `json:"pinned"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	if err := s.db.setThreadPinned(uid, threadID, body.Pinned); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

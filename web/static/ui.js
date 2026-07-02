@@ -63,6 +63,14 @@ export function composerToken(text, caret) {
   return { kind: "mention", query, start: i - 1 };
 }
 
+// ---- chat list ordering --------------------------------------------------
+// Stable pinned-first partition of the thread list: pinned chats float to the
+// top keeping their relative (recency) order, everything else follows in its
+// existing order. Pure, so the ordering rule is unit-tested in Node.
+export function pinnedFirst(list, isPinned) {
+  return [...list.filter((t) => isPinned(t)), ...list.filter((t) => !isPinned(t))];
+}
+
 // ---- attachment policy --------------------------------------------------
 // Which non-image file types may be shared, keyed by extension. It's extension-
 // driven (not MIME) because browsers report inconsistent — often empty — types

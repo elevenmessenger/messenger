@@ -10,6 +10,7 @@ import {
   normalizeAppearance,
   colorScheme,
   composerToken,
+  pinnedFirst,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
 } from "../web/static/ui.js";
@@ -129,6 +130,20 @@ await test("composerToken: only the token before the caret counts", () => {
   const t = composerToken(":tada: and :par", 15);
   assert.equal(t?.kind, "emoji");
   assert.equal(t.query, "par");
+});
+
+await test("pinnedFirst: floats pinned chats, keeping order within each band", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
+  const pins = { b: true, d: true };
+  assert.deepEqual(
+    pinnedFirst(list, (t) => pins[t.id]).map((t) => t.id),
+    ["b", "d", "a", "c"],
+  );
+});
+
+await test("pinnedFirst: no pins leaves the list unchanged", () => {
+  const list = [{ id: "a" }, { id: "b" }];
+  assert.deepEqual(pinnedFirst(list, () => false), list);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

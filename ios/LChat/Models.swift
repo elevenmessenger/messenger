@@ -38,6 +38,7 @@ struct ServerThread: Codable {
     var last_blob: String?
     var last_at: Int64?
     var avatar: String?
+    var pinned: Bool?
 }
 
 struct RosterEntry: Codable, Equatable {
@@ -88,6 +89,7 @@ struct Thread: Identifiable, Equatable {
     var preview: String       // last-message snippet
     var lastAt: Int64         // seconds; drives ordering + the relative time
     var unread: Bool
+    var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
     var members: [String]
     var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
 }

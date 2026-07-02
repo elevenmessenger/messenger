@@ -662,6 +662,79 @@ func TestThreadHiddenAndRemove(t *testing.T) {
 	}
 }
 
+// Pinning a chat floats it to the top of that user's list (synced via
+// getThreads) and survives new activity elsewhere; unpinning restores
+// recency order. Per-user: one member's pin never affects another's list.
+func TestThreadPinned(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	tokA, uidA, tid1 := joinedMember(t, srv, "Alice")
+	// A second thread with newer activity, so tid1 only sorts first when pinned.
+	tid2, err := srv.db.createThread("group", "", []ThreadMemberKey{{UserID: uidA, Wrapped: "wa"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+	if _, err := srv.db.insertMessage(tid2, "blob", "author"); err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+
+	post := func(path, body string) int {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	threadsForAlice := func() []Thread {
+		resp, err := http.Get(ts.URL + "/api/threads?token=" + tokA)
+		if err != nil {
+			t.Fatalf("getThreads: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Threads []Thread `json:"threads"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return out.Threads
+	}
+
+	if got := threadsForAlice(); got[0].ID != tid2 {
+		t.Fatalf("before pinning, newest-activity thread should sort first, got %q", got[0].ID)
+	}
+
+	if code := post("/api/threads/"+tid1+"/pinned", `{"token":"`+tokA+`","pinned":true}`); code != 200 {
+		t.Fatalf("pin: got %d", code)
+	}
+	got := threadsForAlice()
+	if got[0].ID != tid1 || !got[0].Pinned {
+		t.Fatalf("pinned thread should sort first with pinned=true, got id=%q pinned=%v", got[0].ID, got[0].Pinned)
+	}
+	// New activity in the other thread must not displace the pin.
+	if _, err := srv.db.insertMessage(tid2, "blob2", "author"); err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+	if got := threadsForAlice(); got[0].ID != tid1 {
+		t.Fatal("pinned thread should stay first over newer activity elsewhere")
+	}
+
+	if code := post("/api/threads/"+tid1+"/pinned", `{"token":"`+tokA+`","pinned":false}`); code != 200 {
+		t.Fatalf("unpin: got %d", code)
+	}
+	got = threadsForAlice()
+	if got[0].ID != tid2 || got[0].Pinned {
+		t.Fatalf("after unpinning, recency order should return, got id=%q pinned=%v", got[0].ID, got[0].Pinned)
+	}
+
+	// Non-members can't pin.
+	tokB, _, _ := joinedMember(t, srv, "Bob")
+	if code := post("/api/threads/"+tid1+"/pinned", `{"token":"`+tokB+`","pinned":true}`); code != 403 {
+		t.Fatalf("non-member pin should be 403, got %d", code)
+	}
+}
+
 // joinedMember sets up a real "joined" member — a user with a device token and a
 // registered public key — plus a thread they belong to, for exercising the
 // thread-scoped APIs. Returns the device token, the user id, and the thread id.
