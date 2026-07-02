@@ -76,15 +76,14 @@ struct ChatFeedWebView: NSViewRepresentable {
     func updateNSView(_ web: WKWebView, context: Context) {
         // Track the selected instance's webview so a dropped (or picked) file is always
         // injected into the feed you're viewing — never a hidden, stacked instance's
-        // webview (which is how drops leaked to a different chat). Keeping drop
-        // registration on the selected webview only is a first line; the routing in
-        // handleDroppedFiles is the guarantee.
-        if isActive {
-            app.activeWebView = web
-            web.registerForDraggedTypes([.fileURL])
-        } else {
-            web.unregisterDraggedTypes()
-        }
+        // webview (which is how drops leaked to a different chat). That routing in
+        // handleDroppedFiles is the sole guarantee: every webview stays registered for
+        // file drags, because WKWebView wipes the view's registered drag types on each
+        // navigation. Keeping only the selected one registered left dead states where
+        // no view accepted the drop at all — it silently did nothing until the next
+        // chat switch re-registered the visible webview.
+        if isActive { app.activeWebView = web }
+        web.registerForDraggedTypes([.fileURL])
     }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
@@ -251,6 +250,9 @@ struct ChatFeedWebView: NSViewRepresentable {
         // After the origin loads, if this origin has no stored session, claim the
         // invite once via the join link. Guarded so we never loop or re-claim.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // WKWebView clobbers the view's registered drag types during navigation,
+            // so re-assert file-drop registration after every page load.
+            webView.registerForDraggedTypes([.fileURL])
             guard !didAttemptJoin, let joinURL = URL(string: chat.url) else { return }
             webView.evaluateJavaScript("localStorage.getItem('lchat_session')") { [weak self] result, _ in
                 guard let self, !self.didAttemptJoin else { return }
@@ -260,6 +262,19 @@ struct ChatFeedWebView: NSViewRepresentable {
                     webView.load(URLRequest(url: joinURL))
                 }
             }
+        }
+
+        // chat.js reports failures (e.g. "couldn't add that file") with alert();
+        // macOS WKWebView drops those silently unless the host shows the panel, so
+        // real errors looked like nothing happening.
+        func webView(_ webView: WKWebView,
+                     runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping () -> Void) {
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.runModal()
+            completionHandler()
         }
 
         // macOS WKWebView needs this hook or the composer's "+" file picker does
