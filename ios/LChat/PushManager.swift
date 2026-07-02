@@ -39,7 +39,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
 
     func application(_ application: UIApplication,
                      didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        // Expected on dev builds without the push entitlement — nothing to do.
+        // Silent on dev builds without the push entitlement; real failures are
+        // visible as a missing /api/apns/subscribe in the server's router log.
     }
 
     /// Push the stored APNs token to an instance that was just added (the

@@ -53,20 +53,7 @@ struct ThreadListView: View {
             NewChatView(store: store) { newID in path.append(newID) }
         }
         .navigationDestination(for: String.self) { id in
-            if let t = store.threads.first(where: { $0.id == id }) {
-                ChatView(instance: store.instance, thread: t,
-                         myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                    .id(store.instance.id + "|" + t.id) // fresh webview per thread
-                    .onAppear {
-                        store.markRead(t)
-                        PushManager.activeThreadID = t.id // suppress banners for the open chat
-                    }
-                    .onDisappear {
-                        if PushManager.activeThreadID == t.id { PushManager.activeThreadID = nil }
-                    }
-            } else {
-                ContentUnavailableView("Chat not found", systemImage: "bubble.left")
-            }
+            ThreadDestination(store: store, id: id)
         }
         .refreshable { await load() }
         // Keyed on the instance: when the store swaps in place (switching server),
@@ -114,6 +101,34 @@ struct ThreadListView: View {
     private func load() async {
         await store.refresh()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
+    }
+}
+
+// Resolves a pushed thread id against the (observed) store, tolerating the store
+// still loading — a notification tap routes here before the fresh ThreadStore has
+// fetched anything, and bailing to "not found" on that race strands the tap.
+struct ThreadDestination: View {
+    @ObservedObject var store: ThreadStore
+    let id: String
+
+    var body: some View {
+        if let t = store.threads.first(where: { $0.id == id }) {
+            ChatView(instance: store.instance, thread: t,
+                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(store.instance.id + "|" + t.id) // fresh webview per thread
+                .onAppear {
+                    store.markRead(t)
+                    PushManager.activeThreadID = t.id // suppress banners for the open chat
+                }
+                .onDisappear {
+                    if PushManager.activeThreadID == t.id { PushManager.activeThreadID = nil }
+                }
+        } else if store.loading || store.threads.isEmpty {
+            ProgressView()
+                .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
+        } else {
+            ContentUnavailableView("Chat not found", systemImage: "bubble.left")
+        }
     }
 }
 
