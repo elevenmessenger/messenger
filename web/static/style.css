@@ -1117,6 +1117,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* admin: a labelled checkbox row (e.g. "let members invite people") */
 .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+/* BOT badge on admin People rows (chat.js has its own inline-styled agentTag) */
+.bot-tag {
+  margin-left: 6px; font-size: 0.7em; font-weight: 600; letter-spacing: 0.03em;
+  padding: 1px 5px; border-radius: 6px; background: var(--accent, #888); color: #fff; vertical-align: middle;
+}
 .toggle-row input { width: 18px; height: 18px; }
 
 /* pending DM: waiting for an invited person to join (web/static/chat.js). While

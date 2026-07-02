@@ -204,7 +204,19 @@ server awareness.
 
 ## How much a bot reads in a group
 
-Default: **a group bot does NOT read the whole conversation.** It ingests only
+> **Decision (2026-07-02): recent-history context stays.** In practice the
+> context is what makes replies good — a bot answering "@Claude is Bob right?"
+> without the surrounding conversation is useless — so a mention-TRIGGERED bot
+> reading recent thread history (what's built: ~30 recent messages at reply
+> time) is the accepted behaviour, and the mention-only ingestion described
+> below is NOT planned. Be honest about it in consent copy: adding a bot to a
+> group means it reads recent messages whenever it's called on. Watchers
+> (below) remain the distinct, heavier-consent mode: they process EVERY
+> message, not just when summoned. The original design rationale is kept for
+> the record:
+
+Original design default (superseded): **a group bot does NOT read the whole
+conversation.** It ingests only
 messages **addressed to it** — those that @mention it — plus, when a mention is a
 **reply**, the single message being replied to (so "@Claude is Bob right?" gives
 it Bob's message to answer). Its context in a group is just its own
