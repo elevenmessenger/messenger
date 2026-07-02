@@ -127,13 +127,41 @@ struct CommandPalette: View {
     @State private var index = 0
     @FocusState private var focused: Bool
 
-    // Case-insensitive substring match on the friendly name or the host.
+    // Fuzzy subsequence match on the friendly name or host, best-scored first — so
+    // "cfc" finds "Campbell family chat" (matches at word starts / contiguous runs
+    // score higher). Empty query shows everything in saved order.
     private var matches: [SavedChat] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = query.filter { !$0.isWhitespace }
         guard !q.isEmpty else { return app.chats }
-        return app.chats.filter {
-            app.serverName($0).lowercased().contains(q) || ($0.origin?.host ?? "").lowercased().contains(q)
+        return app.chats.enumerated()
+            .compactMap { i, chat -> (chat: SavedChat, score: Int, order: Int)? in
+                let scores = [fuzzyScore(q, app.serverName(chat)),
+                              fuzzyScore(q, chat.origin?.host ?? "")].compactMap { $0 }
+                guard let best = scores.max() else { return nil }
+                return (chat, best, i)
+            }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            .map(\.chat)
+    }
+
+    // Query chars must appear in `text` in order (case-insensitive). Word-boundary
+    // and contiguous matches score higher; nil when it isn't a subsequence at all.
+    private func fuzzyScore(_ query: String, _ text: String) -> Int? {
+        let q = Array(query.lowercased())
+        let t = Array(text.lowercased())
+        var qi = 0, score = 0, prevMatch = -2
+        var prevChar: Character?
+        for (ti, ch) in t.enumerated() {
+            if qi < q.count, ch == q[qi] {
+                if prevChar == nil || !(prevChar!.isLetter || prevChar!.isNumber) { score += 10 }
+                if ti == prevMatch + 1 { score += 5 }
+                score += 1
+                prevMatch = ti
+                qi += 1
+            }
+            prevChar = ch
         }
+        return qi == q.count ? score : nil
     }
     private var rowCount: Int { matches.count + 1 } // servers + "New Chat…"
 
