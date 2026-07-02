@@ -46,15 +46,28 @@ struct LChatMacApp: App {
 // Mirrors the iOS AppState, trimmed to what the Mac shell needs.
 final class MacAppState: ObservableObject {
     @Published var chats: [SavedChat]
-    @Published var selection: SavedChat.ID?
     @Published var showAdd = false
     @Published var showPalette = false
     // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
     @Published var names: [String: String] = [:]
+    // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
+    // keeps its own manual (drag-reorderable) order in `chats`.
+    @Published var recent: [String] = []
+
+    // Selecting a chat records it as most-recently-accessed (for the palette).
+    @Published var selection: SavedChat.ID? {
+        didSet {
+            guard let s = selection, s != oldValue else { return }
+            recent.removeAll { $0 == s }
+            recent.insert(s, at: 0)
+            MacChatsStore.saveRecent(recent)
+        }
+    }
 
     init() {
         chats = MacChatsStore.load()
-        selection = chats.first?.id
+        recent = MacChatsStore.loadRecent()
+        selection = chats.first?.id // didSet doesn't fire during init
     }
 
     var selected: SavedChat? { chats.first { $0.id == selection } }
@@ -63,6 +76,37 @@ final class MacAppState: ObservableObject {
     // URL (works for new-format links where `session` is nil).
     func serverName(_ chat: SavedChat) -> String {
         names[chat.id] ?? chat.origin?.host ?? "Chat"
+    }
+
+    // A stable hue per instance so its icon colour is the same across launches
+    // (String.hashValue is randomised per process, so roll a small FNV-ish hash).
+    func hue(for id: String) -> Double {
+        var h: UInt64 = 5381
+        for b in id.utf8 { h = (h &* 33) &+ UInt64(b) }
+        return Double(h % 360) / 360.0
+    }
+
+    // Icon initials for the rail + palette: one letter per instance, bumped to the
+    // first letters of the first two WORDS when instances collide on a first letter
+    // (lchat.run.garden → LR, lchat testing → LT); single-word names stay one letter.
+    func initials() -> [String: String] {
+        func words(_ chat: SavedChat) -> [Substring] {
+            serverName(chat).split { !($0.isLetter || $0.isNumber) }
+        }
+        func head(_ w: Substring?) -> String? { w?.first.map { String($0).uppercased() } }
+        var firstCount: [String: Int] = [:]
+        for chat in chats { if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 } }
+        var out: [String: String] = [:]
+        for chat in chats {
+            let ws = words(chat)
+            guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
+            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
+                out[chat.id] = first + second
+            } else {
+                out[chat.id] = first
+            }
+        }
+        return out
     }
 
     // The screen name is entered in the web join flow (and editable later in the
@@ -84,6 +128,18 @@ final class MacAppState: ObservableObject {
         if selection == chat.id { selection = chats.first?.id }
         MacChatsStore.save(chats)
     }
+
+    // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
+    // at the hovered chat's slot. Call persistChats() when the drop lands.
+    func reorder(_ dragging: SavedChat, over target: SavedChat) {
+        guard dragging.id != target.id,
+              let from = chats.firstIndex(where: { $0.id == dragging.id }),
+              let to = chats.firstIndex(where: { $0.id == target.id }) else { return }
+        let item = chats.remove(at: from)
+        chats.insert(item, at: to)
+    }
+
+    func persistChats() { MacChatsStore.save(chats) }
 }
 
 // The Mac scaffold persists its server list to a JSON file in Application Support
@@ -95,12 +151,14 @@ final class MacAppState: ObservableObject {
 // one-time secrets that are spent after joining. A ship build with a real signing
 // identity should switch back to the Keychain (ChatsStore).
 enum MacChatsStore {
-    private static var fileURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private static var base: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("lchat", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent("servers.json")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
+    private static var fileURL: URL { base.appendingPathComponent("servers.json") }
+    private static var recentURL: URL { base.appendingPathComponent("recent.json") }
 
     static func load() -> [SavedChat] {
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
@@ -110,5 +168,17 @@ enum MacChatsStore {
     static func save(_ chats: [SavedChat]) {
         guard let data = try? JSONEncoder().encode(chats) else { return }
         try? data.write(to: fileURL, options: .atomic)
+    }
+
+    // Recency list for the ⌘K palette (most-recent-first chat ids). Stored beside
+    // servers.json — the ids are the same invite URLs already persisted there.
+    static func loadRecent() -> [String] {
+        guard let data = try? Data(contentsOf: recentURL) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    static func saveRecent(_ ids: [String]) {
+        guard let data = try? JSONEncoder().encode(ids) else { return }
+        try? data.write(to: recentURL, options: .atomic)
     }
 }

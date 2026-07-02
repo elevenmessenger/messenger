@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The native sidebar as a Discord/Slack-style server rail: one circular icon per
 // saved instance (an initial for now; server images come later), selected icon
@@ -8,21 +9,28 @@ import SwiftUI
 // via RailTooltipKey, which RootView draws as an instant flyout to the right.
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
+    @State private var dragging: SavedChat?
 
     var body: some View {
-        let inits = railInitials()
+        let inits = app.initials()
         return ScrollView {
             VStack(spacing: 10) {
                 ForEach(app.chats) { chat in
                     ServerIcon(
                         initial: inits[chat.id] ?? "?",
-                        hue: hue(for: chat.id),
+                        hue: app.hue(for: chat.id),
                         selected: app.selection == chat.id,
                         tooltip: app.serverName(chat)
                     ) { app.selection = chat.id }
+                    .opacity(dragging?.id == chat.id ? 0.5 : 1)
                     .contextMenu {
                         Button("Remove", role: .destructive) { app.remove(chat) }
                     }
+                    .onDrag {
+                        dragging = chat
+                        return NSItemProvider(object: "\(chat.id)" as NSString)
+                    }
+                    .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
                 }
                 addButton
             }
@@ -30,6 +38,12 @@ struct Sidebar: View {
             .padding(.top, 34)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity)
+            // Catch a drop that lands in the rail's gaps (not on an icon) so the drag
+            // state resets and the reordered list is saved.
+            .onDrop(of: [.text], isTargeted: nil) { _ in
+                if dragging != nil { app.persistChats(); dragging = nil }
+                return true
+            }
         }
         .task(id: app.chats) { await loadNames() }
     }
@@ -48,42 +62,6 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .railTooltip("Add a chat")
-    }
-
-    // Rail initials: one letter per instance, bumped to two when another instance
-    // shares the same first letter — using the first letters of the first two WORDS,
-    // so "lchat.run.garden" → "LR" and "lchat testing" → "LT", while single-word
-    // "lchat" stays "L". Words split on any non-alphanumeric (spaces, dots, …).
-    private func railInitials() -> [String: String] {
-        func words(_ chat: SavedChat) -> [Substring] {
-            app.serverName(chat).split { !($0.isLetter || $0.isNumber) }
-        }
-        func head(_ w: Substring?) -> String? {
-            w?.first.map { String($0).uppercased() }
-        }
-        var firstCount: [String: Int] = [:]
-        for chat in app.chats {
-            if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 }
-        }
-        var out: [String: String] = [:]
-        for chat in app.chats {
-            let ws = words(chat)
-            guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
-            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
-                out[chat.id] = first + second
-            } else {
-                out[chat.id] = first
-            }
-        }
-        return out
-    }
-
-    // A stable hue per instance so icons are distinguishable across launches
-    // (String.hashValue is randomised per process, so roll a small FNV-ish hash).
-    private func hue(for s: String) -> Double {
-        var h: UInt64 = 5381
-        for b in s.utf8 { h = (h &* 33) &+ UInt64(b) }
-        return Double(h % 360) / 360.0
     }
 
     // Group-name lookup for the icon initial + tooltip. /api/group is public (no
@@ -133,6 +111,28 @@ private struct ServerIcon: View {
         .animation(.snappy(duration: 0.18), value: selected)
         .animation(.snappy(duration: 0.18), value: hovered)
         .background(RailTooltipEmitter(text: tooltip, active: hovered))
+    }
+}
+
+// Drag-to-reorder for the rail. The dragged instance is tracked in `dragging` (set
+// by onDrag); as it passes over another icon we live-reorder app.chats, and the new
+// order is persisted when the drop lands.
+private struct ServerDropDelegate: DropDelegate {
+    let item: SavedChat
+    @Binding var dragging: SavedChat?
+    let app: MacAppState
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d.id != item.id else { return }
+        withAnimation(.snappy(duration: 0.2)) { app.reorder(d, over: item) }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        app.persistChats()
+        dragging = nil
+        return true
     }
 }
 

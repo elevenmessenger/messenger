@@ -127,20 +127,37 @@ struct CommandPalette: View {
     @State private var index = 0
     @FocusState private var focused: Bool
 
-    // Fuzzy subsequence match on the friendly name or host, best-scored first — so
-    // "cfc" finds "Campbell family chat" (matches at word starts / contiguous runs
-    // score higher). Empty query shows everything in saved order.
+    // Recency rank for a chat (0 = most recently opened); unopened sort last.
+    private func recencyRank(_ chat: SavedChat) -> Int {
+        app.recent.firstIndex(of: chat.id) ?? Int.max
+    }
+
+    // With no query: most-recently-opened first, then any never-opened in saved
+    // order. With a query: fuzzy subsequence match on the friendly name or host,
+    // best score first, ties broken by recency — so "cfc" finds "Campbell family
+    // chat", and among comparable matches the one used most recently wins.
     private var matches: [SavedChat] {
         let q = query.filter { !$0.isWhitespace }
-        guard !q.isEmpty else { return app.chats }
-        return app.chats.enumerated()
-            .compactMap { i, chat -> (chat: SavedChat, score: Int, order: Int)? in
-                let scores = [fuzzyScore(q, app.serverName(chat)),
-                              fuzzyScore(q, chat.origin?.host ?? "")].compactMap { $0 }
+        let ranked = app.chats.enumerated().map {
+            (chat: $0.element, order: $0.offset, recency: recencyRank($0.element))
+        }
+        if q.isEmpty {
+            return ranked
+                .sorted { $0.recency != $1.recency ? $0.recency < $1.recency : $0.order < $1.order }
+                .map(\.chat)
+        }
+        return ranked
+            .compactMap { r -> (chat: SavedChat, score: Int, order: Int, recency: Int)? in
+                let scores = [fuzzyScore(q, app.serverName(r.chat)),
+                              fuzzyScore(q, r.chat.origin?.host ?? "")].compactMap { $0 }
                 guard let best = scores.max() else { return nil }
-                return (chat, best, i)
+                return (r.chat, best, r.order, r.recency)
             }
-            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            .sorted {
+                if $0.score != $1.score { return $0.score > $1.score }
+                if $0.recency != $1.recency { return $0.recency < $1.recency }
+                return $0.order < $1.order
+            }
             .map(\.chat)
     }
 
@@ -166,37 +183,55 @@ struct CommandPalette: View {
     private var rowCount: Int { matches.count + 1 } // servers + "New Chat…"
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.opacity(0.18).ignoresSafeArea()
+        let inits = app.initials()
+        return ZStack(alignment: .top) {
+            Color.black.opacity(0.2).ignoresSafeArea()
                 .onTapGesture { close() }
             VStack(spacing: 0) {
-                TextField("Jump to a server…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .padding(14)
-                    .focused($focused)
-                    .onSubmit(activate)
-                Divider()
+                // Search field: leading magnifying glass + a big, quiet placeholder.
+                HStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Jump to a chat…", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 21))
+                        .focused($focused)
+                        .onSubmit(activate)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 17)
+                Divider().opacity(0.5)
                 ScrollView {
-                    VStack(spacing: 2) {
+                    VStack(spacing: 4) {
                         ForEach(Array(matches.enumerated()), id: \.element.id) { i, chat in
-                            row(title: app.serverName(chat), sub: chat.origin?.host, highlighted: i == index) {
+                            row(chat: chat, initial: inits[chat.id] ?? "?", highlighted: i == index) {
                                 app.selection = chat.id; close()
                             }
                         }
-                        row(title: "New Chat…", sub: nil, highlighted: index == matches.count) {
+                        newChatRow(highlighted: index == matches.count) {
                             close(); app.showAdd = true
                         }
                     }
-                    .padding(6)
+                    .padding(8)
                 }
-                .frame(maxHeight: 288)
+                .frame(maxHeight: 340)
+                Divider().opacity(0.5)
+                // Footer hint bar, à la TinyStart's status line.
+                HStack(spacing: 16) {
+                    hint("↩", "Open")
+                    hint("↑ ↓", "Navigate")
+                    hint("esc", "Dismiss")
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 9)
             }
-            .frame(width: 460)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator.opacity(0.6)))
-            .shadow(color: .black.opacity(0.3), radius: 24, y: 10)
-            .padding(.top, 92)
+            .frame(width: 600)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.12)))
+            .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+            .padding(.top, 80)
         }
         .onAppear { index = 0; DispatchQueue.main.async { focused = true } }
         .onChange(of: query) { _, _ in index = 0 }
@@ -217,22 +252,77 @@ struct CommandPalette: View {
 
     private func close() { app.showPalette = false; query = "" }
 
+    // A server row, TinyStart-style: leading status dot, colour badge with the
+    // instance initial, name + host, a highlight and a ↩ on the active row.
     @ViewBuilder
-    private func row(title: String, sub: String?, highlighted: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title)
-                Spacer(minLength: 8)
-                if let sub, sub != title {
-                    Text(sub).font(.caption).foregroundStyle(.secondary)
+    private func row(chat: SavedChat, initial: String, highlighted: Bool, action: @escaping () -> Void) -> some View {
+        rowShell(highlighted: highlighted, action: action) {
+            statusDot(current: app.selection == chat.id)
+            Text(initial)
+                .font(.system(size: 16, weight: .semibold))
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(hue: app.hue(for: chat.id), saturation: 0.55, brightness: 0.78)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.serverName(chat)).font(.system(size: 16, weight: .semibold))
+                if let host = chat.origin?.host, host != app.serverName(chat) {
+                    Text(host).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+        }
+    }
+
+    @ViewBuilder
+    private func newChatRow(highlighted: Bool, action: @escaping () -> Void) -> some View {
+        rowShell(highlighted: highlighted, action: action) {
+            statusDot(current: false)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.secondary.opacity(0.18))
+                Image(systemName: "plus").font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .frame(width: 38, height: 38)
+            Text("New Chat…").font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
+        }
+    }
+
+    // Shared row chrome: the highlight background, trailing ↩, padding + button.
+    @ViewBuilder
+    private func rowShell<Content: View>(highlighted: Bool, action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                content()
+                Spacer(minLength: 8)
+                Image(systemName: "return")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(highlighted ? 1 : 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(highlighted ? Color.accentColor.opacity(0.22) : .clear))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(highlighted ? Color.accentColor.opacity(0.22) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func statusDot(current: Bool) -> some View {
+        Circle()
+            .fill(current ? Color.accentColor : Color.secondary.opacity(0.35))
+            .frame(width: 6, height: 6)
+    }
+
+    @ViewBuilder
+    private func hint(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            Text(key)
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(.secondary.opacity(0.18)))
+            Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
+        }
     }
 }
