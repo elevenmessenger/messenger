@@ -1165,6 +1165,9 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		WHERE m.user_id = ?
 		ORDER BY pinned DESC,
 		         COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) DESC,
+		         -- created_at is second-resolution, so threads active in the same
+		         -- second tie; message ids are monotonic, making the order stable.
+		         COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = t.id), 0) DESC,
 		         t.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
