@@ -1042,7 +1042,7 @@ function renderApp() {
       if (/^>\s*$/.test(currentLine)) {
         e.preventDefault();
         textItem.getAsString((pastedText) => {
-          const blockquoted = pastedText.split("\n").map((line) => "> " + line).join("\n");
+          const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
           const end = text.selectionEnd;
           const before = text.value.substring(0, start);
           const after = text.value.substring(end);
