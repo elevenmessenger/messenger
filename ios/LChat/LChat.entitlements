@@ -2,22 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Mac Catalyst runs sandboxed; without network.client the app can't open
-	     any connection (REST or WebSocket). The sandbox keys are macOS-only and
-	     are ignored on iOS. -->
 	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
-	<!-- Lets the sandboxed Mac build read files chosen via the file picker. -->
-	<key>com.apple.security.files.user-selected.read-only</key>
-	<true/>
-	<!-- Push + the keychain group shared with the notification extension (it
-	     decrypts pushed ciphertext with keys the app parks there). Both need a
-	     paid team; free/ad-hoc signing ignores or rejects them — see the
-	     go-live notes in ios/README.md. -->
-	<key>aps-environment</key>
-	<string>development</string>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.rushedsunlight.eleven.shared</string>
