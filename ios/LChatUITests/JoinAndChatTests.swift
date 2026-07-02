@@ -67,6 +67,20 @@ final class JoinAndChatTests: XCTestCase {
         shoot(app, "05-reply-received")
     }
 
+    // Approve the notification-permission alert (springboard-owned) so push
+    // verification can deliver banners. Run once after a join.
+    func testGrantNotifications() throws {
+        guard ProcessInfo.processInfo.environment["GRANT_PUSH"] == "1" else {
+            throw XCTSkip("Set TEST_RUNNER_GRANT_PUSH=1 to run the permission grant.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 10) { allow.tap() } // already granted otherwise
+        sleep(1)
+    }
+
     // Screens-only pass over an already-joined install: open the first chat,
     // raise the keyboard, screenshot each state. For eyeballing layout work
     // (floating bars, insets) without burning an invite.

@@ -107,6 +107,9 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 	// skipActive=true: don't notify people currently reading on another device.
 	// recipients=set: only this thread's members, never non-members.
 	s.sendToRecipients(payload, "msg", senderToken, true, set)
+	// Same message, same rules, over APNs to the native iOS apps (no-op unless
+	// LCHAT_APNS_* is configured).
+	s.apnsFanOut(threadID, blob, senderToken, true, set)
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
