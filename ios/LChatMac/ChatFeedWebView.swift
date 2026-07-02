@@ -1,0 +1,261 @@
+import SwiftUI
+import WebKit
+import AppKit
+import UniformTypeIdentifiers
+import UserNotifications
+
+// Hosts one chat instance's web client (chat.js) in a WKWebView — the "feed as a
+// webview" half. All rendering, the composer, the WebSocket and (crucially) every
+// bit of encryption stay in the web layer, so there is one audited crypto path and
+// the server still only ever sees ciphertext.
+//
+// Loading strategy: we load the *origin* (`/`) first, not the invite link. Once an
+// instance has been joined, its session lives in that origin's persistent
+// localStorage, so the feed renders directly. Only when there's no session yet do
+// we fall back to the one-time join link to claim it — reloading the join link on
+// every open is what produced the "this link doesn't work" error (a spent invite
+// re-claimed) when switching between servers.
+//
+// Window dragging: a WKWebView swallows mouse events, so the OS can't drag the
+// window from the web header. Instead we inject a script that detects a drag on the
+// header (not on a button) and forwards the movement to `moveWindow`.
+//
+// File drag-and-drop: macOS WKWebView doesn't reliably deliver Finder file-drops to
+// the page's DOM, so DropWebView intercepts them natively and feeds the bytes into
+// chat.js's own file input (`window.__lchatAddFiles`) — the same path a picked file
+// takes, so processing/encryption/upload all stay in the web layer.
+struct ChatFeedWebView: NSViewRepresentable {
+    let chat: SavedChat
+    let app: MacAppState
+
+    func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()   // persist localStorage/session per origin
+        // Advertise the native wrapper in the UA too (a reusable signal), but the
+        // load-bearing bit is this: tag <html>.native at document-start on EVERY
+        // load/navigation/reload, from the app side. That's what makes the native
+        // styling (dropped hand cursors, non-selectable header, …) survive reloads —
+        // relying on the server page's own UA detection wasn't reliable.
+        cfg.applicationNameForUserAgent = "lchatMac"
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: "document.documentElement.classList.add('native')",
+                         injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        cfg.userContentController.add(context.coordinator, name: "lchatDrag")
+        cfg.userContentController.add(context.coordinator, name: "lchatNotify")
+        cfg.userContentController.add(context.coordinator, name: "lchatTheme")
+        cfg.userContentController.addUserScript(
+            WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+        let web = DropWebView(frame: .zero, configuration: cfg)
+        web.registerForDraggedTypes([.fileURL])
+        web.onDropFiles = { [weak coordinator = context.coordinator] urls in
+            coordinator?.handleDroppedFiles(urls)
+        }
+        context.coordinator.webView = web
+        web.uiDelegate = context.coordinator
+        web.navigationDelegate = context.coordinator
+        web.allowsBackForwardNavigationGestures = false   // no two-finger swipe nav
+        web.setValue(false, forKey: "drawsBackground")   // let the page's own bg show
+        #if DEBUG
+        if #available(macOS 13.3, *) { web.isInspectable = true }
+        #endif
+        if let start = chat.origin ?? URL(string: chat.url) {
+            web.load(URLRequest(url: start))
+        }
+        return web
+    }
+
+    func updateNSView(_ web: WKWebView, context: Context) {}
+
+    // Runs on every page load. (1) Window drag: start a native window-drag when the
+    // user presses in the header on a non-interactive element and stream the pointer
+    // delta to native. (2) __lchatAddFiles: rebuild dropped files and hand them to
+    // chat.js's file input so they go through the normal attachment path.
+    private static let injectedScript = """
+    (function () {
+      if (window.__lchatInstalled) return;
+      window.__lchatInstalled = true;
+
+      // Kill the macOS webview rubber-band: a two-finger swipe past the edge would
+      // otherwise bounce/scroll the whole viewport (there's no native API for it).
+      var _oss = document.createElement('style');
+      _oss.textContent = 'html,body{overscroll-behavior:none!important;}';
+      (document.head || document.documentElement).appendChild(_oss);
+
+      var INTERACTIVE = 'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], svg';
+      function inHeader(el) { return el && el.closest && el.closest('.thread-head, .side-head'); }
+      function interactive(el) { return el && el.closest && el.closest(INTERACTIVE); }
+      function post(m) { try { window.webkit.messageHandlers.lchatDrag.postMessage(m); } catch (e) {} }
+      document.addEventListener('mousedown', function (e) {
+        if (e.button !== 0 || !inHeader(e.target) || interactive(e.target)) return;
+        e.preventDefault();
+        function move(ev) { post({ dx: ev.movementX, dy: ev.movementY }); }
+        function up() {
+          document.removeEventListener('mousemove', move, true);
+          document.removeEventListener('mouseup', up, true);
+        }
+        document.addEventListener('mousemove', move, true);
+        document.addEventListener('mouseup', up, true);
+      }, true);
+
+      window.__lchatAddFiles = function (items) {
+        var input = document.getElementById('file-input');
+        if (!input || !items || !items.length) return;
+        var dt = new DataTransfer();
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i], bin = atob(it.b64), bytes = new Uint8Array(bin.length);
+          for (var j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+          dt.items.add(new File([bytes], it.name, { type: it.type }));
+        }
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+
+      // Report the web feed's effective light/dark to native so the app chrome (rail,
+      // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
+      // 'dark', or 'light dark' (follow OS); resolve the last via matchMedia. No web
+      // change needed — we just read what the page already sets.
+      function effectiveDark() {
+        var cs = document.documentElement.style.colorScheme || '';
+        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return true;
+        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return false;
+        return matchMedia('(prefers-color-scheme: dark)').matches;
+      }
+      function reportTheme() {
+        try { window.webkit.messageHandlers.lchatTheme.postMessage({ dark: effectiveDark() }); } catch (e) {}
+      }
+      new MutationObserver(reportTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] });
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
+      reportTheme();
+    })();
+    """
+
+    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+        private let chat: SavedChat
+        private let app: MacAppState
+        private var didAttemptJoin = false
+        weak var webView: WKWebView?
+
+        init(chat: SavedChat, app: MacAppState) { self.chat = chat; self.app = app }
+
+        // Read dropped files (non-sandboxed, so plain reads work) and hand them to
+        // chat.js's file input. Base64 crosses the JS bridge safely.
+        func handleDroppedFiles(_ urls: [URL]) {
+            guard let web = webView else { return }
+            var items: [[String: String]] = []
+            for url in urls {
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                items.append(["b64": data.base64EncodedString(), "name": url.lastPathComponent, "type": type])
+            }
+            guard !items.isEmpty,
+                  let json = try? JSONSerialization.data(withJSONObject: items),
+                  let arg = String(data: json, encoding: .utf8) else { return }
+            web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            switch message.name {
+            case "lchatDrag": moveWindow(message)
+            case "lchatNotify": showNotification(message)
+            case "lchatTheme":
+                if let body = message.body as? [String: Any], let dark = body["dark"] as? Bool {
+                    app.setAppearance(dark: dark, for: chat.id)
+                }
+            default: break
+            }
+        }
+
+        // Move the window by the pointer delta the injected header-drag reports.
+        private func moveWindow(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any], let window = webView?.window else { return }
+            let dx = (body["dx"] as? Double) ?? 0
+            let dy = (body["dy"] as? Double) ?? 0
+            guard dx != 0 || dy != 0 else { return }
+            var origin = window.frame.origin
+            origin.x += dx
+            origin.y -= dy   // web y grows downward; AppKit's grows upward
+            window.setFrameOrigin(origin)
+        }
+
+        // Post a local (non-APNs) notification for a message chat.js decrypted. The
+        // web layer already suppressed your own messages + the chat you're reading;
+        // we just display it, tagged with this instance so a tap can jump back.
+        private func showNotification(_ message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any] else { return }
+            let content = UNMutableNotificationContent()
+            content.title = (body["title"] as? String) ?? "New message"
+            content.body = (body["body"] as? String) ?? ""
+            content.sound = .default
+            content.userInfo = ["instance": chat.id, "thread": (body["thread"] as? String) ?? ""]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            )
+        }
+
+        // After the origin loads, if this origin has no stored session, claim the
+        // invite once via the join link. Guarded so we never loop or re-claim.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !didAttemptJoin, let joinURL = URL(string: chat.url) else { return }
+            webView.evaluateJavaScript("localStorage.getItem('lchat_session')") { [weak self] result, _ in
+                guard let self, !self.didAttemptJoin else { return }
+                let hasSession = (result as? String).map { !$0.isEmpty } ?? false
+                if !hasSession {
+                    self.didAttemptJoin = true
+                    webView.load(URLRequest(url: joinURL))
+                }
+            }
+        }
+
+        // macOS WKWebView needs this hook or the composer's "+" file picker does
+        // nothing (unlike iOS).
+        func webView(_ webView: WKWebView,
+                     runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping ([URL]?) -> Void) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = parameters.allowsDirectories
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            panel.begin { response in
+                completionHandler(response == .OK ? panel.urls : nil)
+            }
+        }
+    }
+}
+
+// A WKWebView that accepts Finder file-drops itself (macOS WKWebView otherwise
+// won't surface them to the page). Non-file drags aren't registered, so the
+// webview's own behaviour is unaffected for those.
+final class DropWebView: WKWebView {
+    var onDropFiles: (([URL]) -> Void)?
+    private let fileOpts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: fileOpts) as? [URL],
+              !urls.isEmpty else { return false }
+        onDropFiles?(urls)
+        return true
+    }
+
+    // A chat window, not a browser: drop WebKit's navigation context-menu items
+    // (Reload / Back / Forward / Open Frame) so a right-click doesn't offer them.
+    // Text/link items (Copy, Look Up, spellcheck) are left intact.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        let navItems = ["Reload", "GoBack", "GoForward", "OpenFrameInNewWindow"]
+        menu.items.removeAll { item in
+            guard let id = item.identifier?.rawValue else { return false }
+            return navItems.contains { id.contains($0) }
+        }
+    }
+
+    private func fileDrag(_ sender: NSDraggingInfo) -> NSDragOperation {
+        sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: fileOpts) ? .copy : NSDragOperation()
+    }
+}
