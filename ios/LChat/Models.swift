@@ -22,6 +22,12 @@ struct SavedInstance: Codable, Identifiable, Equatable {
 
     /// A human label for the switcher until the real group name loads.
     var displayName: String { groupName.isEmpty ? (baseURL?.host ?? "lchat") : groupName }
+
+    /// The server's host (dropping a leading www.), for the switcher subtitle.
+    var hostLabel: String {
+        let h = baseURL?.host ?? origin
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+    }
 }
 
 // ---- server JSON --------------------------------------------------------
