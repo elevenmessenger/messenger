@@ -55,7 +55,9 @@ A headless Node sidecar that behaves like a member's browser:
 - `agent.mjs` — connect `/ws`, unwrap thread keys, on each incoming `msg`
   decrypt, build context from the thread's recent history, call Claude
   (`claude-opus-4-8`, adaptive thinking), post an encrypted reply. **DM → replies
-  to everything; group → only on @mention.** Reconnects with backoff; picks up
+  to everything; group → @mention always replies, a bare-name mention replies
+  only if a cheap Haiku yes/no call judges the bot is actually being addressed
+  (talking *about* a bot doesn't summon it).** Reconnects with backoff; picks up
   new threads on first unknown `thread_id`.
 - Server + web: additive `users.is_agent` column, roster `BOT` tag, and a
   dedicated admin **"Add an agent"** section (distinct from inviting a person)

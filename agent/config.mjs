@@ -13,6 +13,9 @@ export const WS_BASE = BASE.replace(/^http/, "ws");
 
 export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
 export const MODEL = process.env.LCHAT_MODEL || "claude-sonnet-5";
+// The bare-name "am I being addressed?" gate in runtime.mjs — a tiny yes/no
+// call, so it always uses the cheapest model regardless of the bot's MODEL.
+export const CLASSIFIER_MODEL = process.env.LCHAT_CLASSIFIER_MODEL || "claude-haiku-4-5";
 
 // Session lives next to this module by default so `node agent.mjs` works from
 // any cwd; override with LCHAT_SESSION.
