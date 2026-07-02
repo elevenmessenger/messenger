@@ -686,14 +686,7 @@ async function pollForInstanceKey(tries = 6) {
       try {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
         instanceKey = await importKey(instanceKeyB64);
-        // The key just arrived: names can now decrypt, and we can finally publish
-        // our own. Refresh titles (not only avatars) so a new joiner stops seeing
-        // "Chat"/"Someone" for the people they're actually talking to.
-        await decryptRosterLabels();
-        await publishMyLabel();
-        await refreshNamesUI();
-        refreshAvatars();
-        refreshProfilePhotoBtn();
+        await onInstanceKeyReady();
       } catch {}
       return;
     }
@@ -921,6 +914,19 @@ async function refreshNamesUI() {
     if (el) el.textContent = threadName[activeId] || "Chat";
   }
   syncThreadKeysToSW();
+}
+
+// The instance key just became available AFTER the app shell was up — a new
+// joiner received it late (via poll, or a holder granting it over the socket).
+// Everything gated on the key can now run: decrypt others' names, publish our
+// own (so the people we're talking to stop seeing "Someone"), and repaint.
+async function onInstanceKeyReady() {
+  if (!instanceKey) return;
+  await decryptRosterLabels();
+  await publishMyLabel();
+  await refreshNamesUI();
+  refreshAvatars();
+  refreshProfilePhotoBtn();
 }
 
 // ---- shell --------------------------------------------------------------
@@ -3098,24 +3104,26 @@ function connectWS() {
     }
     if (msg.type === "instance_key_nudge") {
       // A member lacks the instance key. If we hold it, (re-)wrap it to whoever's
-      // missing it so they can decrypt profile photos (and set their own).
+      // missing it so they can decrypt names + photos (and publish their own).
+      // Reload the roster first: the nudger is often a brand-new joiner who isn't
+      // in our cached roster yet, so without this we'd skip the very person asking.
       if (instanceKeyB64) {
         try {
+          await loadRoster();
           const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
           await grantInstanceKeyTo(ik.have || []);
+          await refreshNamesUI(); // the reload may have added the new joiner to our roster
         } catch {}
       }
       return;
     }
     if (msg.type === "instance_key_granted") {
       // A holder just wrapped the instance key to us. Pick it up live (fetch +
-      // unwrap) so an open tab stops showing "Photo syncing…" without a reload.
+      // unwrap) so an open tab recovers names + photos — and publishes our own
+      // name — without waiting for a reload.
       if (!instanceKey) {
         await setupInstanceKey();
-        if (instanceKey) {
-          refreshAvatars();
-          refreshProfilePhotoBtn();
-        }
+        await onInstanceKeyReady();
       }
       return;
     }
