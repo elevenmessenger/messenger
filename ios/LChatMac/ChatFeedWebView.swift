@@ -70,13 +70,17 @@ struct ChatFeedWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ web: WKWebView, context: Context) {
-        // Only the visible/selected instance accepts Finder file-drops. Every opened
-        // instance keeps its webview mounted (hidden), and each is a registered drop
-        // target — so a drop could otherwise land on a hidden instance's webview
-        // instead of the feed you're looking at. That's what intermittently broke
-        // drag-to-upload once more than one server had been opened.
-        if isActive { web.registerForDraggedTypes([.fileURL]) }
-        else { web.unregisterDraggedTypes() }
+        // Track the selected instance's webview so a dropped (or picked) file is always
+        // injected into the feed you're viewing — never a hidden, stacked instance's
+        // webview (which is how drops leaked to a different chat). Keeping drop
+        // registration on the selected webview only is a first line; the routing in
+        // handleDroppedFiles is the guarantee.
+        if isActive {
+            app.activeWebView = web
+            web.registerForDraggedTypes([.fileURL])
+        } else {
+            web.unregisterDraggedTypes()
+        }
     }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
@@ -122,15 +126,6 @@ struct ChatFeedWebView: NSViewRepresentable {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
-
-      // chat.js has its own web drag-drop uploader (dragover/drop on #thread-view),
-      // but macOS WKWebView doesn't hand Finder-drop files to the page, and the page's
-      // dragover preventDefault stops our native DropWebView from getting the drop.
-      // Swallow the page's drag events (capture phase, no preventDefault) so the native
-      // drop path — DropWebView → __lchatAddFiles → the file input — handles it instead.
-      ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(function (t) {
-        document.addEventListener(t, function (e) { e.stopImmediatePropagation(); }, true);
-      });
 
       // Report the web feed's appearance CHOICE to native so the app chrome (rail,
       // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
@@ -181,7 +176,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         // type right away — used on app re-focus and after adding a file. No-op when
         // no composer is present.
         func focusComposer() {
-            guard let web = webView else { return }
+            guard let web = app.activeWebView ?? webView else { return }
             DispatchQueue.main.async {
                 web.window?.makeFirstResponder(web)
                 web.evaluateJavaScript(
@@ -193,7 +188,10 @@ struct ChatFeedWebView: NSViewRepresentable {
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
         // chat.js's file input. Base64 crosses the JS bridge safely.
         func handleDroppedFiles(_ urls: [URL]) {
-            guard let web = webView else { return }
+            // Route to the SELECTED instance's webview: whichever hidden webview's
+            // NSView caught the Finder drop, the file must land in the feed you're
+            // viewing — not a different chat.
+            guard let web = app.activeWebView ?? webView else { return }
             var items: [[String: String]] = []
             for url in urls {
                 guard let data = try? Data(contentsOf: url) else { continue }
