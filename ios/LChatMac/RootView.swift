@@ -46,7 +46,7 @@ struct RootView: View {
         ZStack {
             ForEach(app.chats) { chat in
                 if activated.contains(chat.id) {
-                    ChatFeedWebView(chat: chat)
+                    ChatFeedWebView(chat: chat, app: app)
                         .opacity(chat.id == app.selection ? 1 : 0)
                         .allowsHitTesting(chat.id == app.selection)
                 }

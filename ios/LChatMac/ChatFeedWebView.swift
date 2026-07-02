@@ -26,8 +26,9 @@ import UserNotifications
 // takes, so processing/encryption/upload all stay in the web layer.
 struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
+    let app: MacAppState
 
-    func makeCoordinator() -> Coordinator { Coordinator(chat: chat) }
+    func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
@@ -44,6 +45,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         )
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.add(context.coordinator, name: "lchatNotify")
+        cfg.userContentController.add(context.coordinator, name: "lchatTheme")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
@@ -111,15 +113,33 @@ struct ChatFeedWebView: NSViewRepresentable {
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
+
+      // Report the web feed's effective light/dark to native so the app chrome (rail,
+      // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
+      // 'dark', or 'light dark' (follow OS); resolve the last via matchMedia. No web
+      // change needed — we just read what the page already sets.
+      function effectiveDark() {
+        var cs = document.documentElement.style.colorScheme || '';
+        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return true;
+        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return false;
+        return matchMedia('(prefers-color-scheme: dark)').matches;
+      }
+      function reportTheme() {
+        try { window.webkit.messageHandlers.lchatTheme.postMessage({ dark: effectiveDark() }); } catch (e) {}
+      }
+      new MutationObserver(reportTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] });
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
+      reportTheme();
     })();
     """
 
     final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
         private let chat: SavedChat
+        private let app: MacAppState
         private var didAttemptJoin = false
         weak var webView: WKWebView?
 
-        init(chat: SavedChat) { self.chat = chat }
+        init(chat: SavedChat, app: MacAppState) { self.chat = chat; self.app = app }
 
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
         // chat.js's file input. Base64 crosses the JS bridge safely.
@@ -141,6 +161,10 @@ struct ChatFeedWebView: NSViewRepresentable {
             switch message.name {
             case "lchatDrag": moveWindow(message)
             case "lchatNotify": showNotification(message)
+            case "lchatTheme":
+                if let body = message.body as? [String: Any], let dark = body["dark"] as? Bool {
+                    app.setAppearance(dark: dark, for: chat.id)
+                }
             default: break
             }
         }

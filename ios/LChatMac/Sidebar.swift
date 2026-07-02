@@ -101,9 +101,12 @@ private struct ServerIcon: View {
                 )
                 .frame(maxWidth: .infinity)
                 .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary)
-                        .frame(width: 4, height: selected ? 28 : (hovered ? 12 : 0))
+                    // Discord-style selection pill: flush against the rail's left edge,
+                    // rounded on the right only (not a floating capsule). Hidden when
+                    // idle, a short nub on hover, tall when selected.
+                    UnevenRoundedRectangle(bottomTrailingRadius: 3, topTrailingRadius: 3, style: .continuous)
+                        .fill(Color.primary.opacity(0.85))
+                        .frame(width: 4, height: selected ? 26 : (hovered ? 12 : 0))
                 }
         }
         .buttonStyle(.plain)

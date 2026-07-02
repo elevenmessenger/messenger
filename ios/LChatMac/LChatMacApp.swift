@@ -98,6 +98,7 @@ final class MacAppState: ObservableObject {
             recent.removeAll { $0 == s }
             recent.insert(s, at: 0)
             MacChatsStore.saveRecent(recent)
+            applyAppearance()
         }
     }
 
@@ -177,6 +178,21 @@ final class MacAppState: ObservableObject {
     }
 
     func persistChats() { MacChatsStore.save(chats) }
+
+    // Native appearance follows the web feed's light/dark: each webview reports its
+    // effective mode (setAppearance), and the *selected* instance's mode drives the
+    // whole app (rail, palette, title bar) so the chrome matches what's on screen.
+    private var appearanceDark: [String: Bool] = [:]
+
+    func setAppearance(dark: Bool, for id: String) {
+        appearanceDark[id] = dark
+        if id == selection { applyAppearance() }
+    }
+
+    private func applyAppearance() {
+        guard let sel = selection, let dark = appearanceDark[sel] else { return }
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    }
 }
 
 // The Mac scaffold persists its server list to a JSON file in Application Support
