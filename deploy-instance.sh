@@ -27,8 +27,14 @@ sed -e "s/^name = \"lchat\"\$/name = \"$INSTANCE\"/" \
     "$REPO/.miren/app.toml" > "$TMP/.miren/app.toml"
 
 echo "Deploying '$INSTANCE'  (disk: ${INSTANCE}-data,  host: $HOST,  cluster: $CLUSTER)"
+# APNs for the native app: forward the LCHAT_APNS_* vars when the caller has
+# them set (the transport is a no-op on instances deployed without them).
+EXTRA=()
+for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC; do
+  [ -n "${!v:-}" ] && EXTRA+=(-e "$v=${!v}")
+done
 miren deploy -d "$TMP" -C "$CLUSTER" -f \
-  -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN"
+  -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN" ${EXTRA[@]+"${EXTRA[@]}"}
 miren route set "$HOST" "$INSTANCE" -C "$CLUSTER"
 
 URL="https://$HOST/admin#token=$TOKEN"
