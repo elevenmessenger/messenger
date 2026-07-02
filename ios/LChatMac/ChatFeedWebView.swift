@@ -127,15 +127,6 @@ struct ChatFeedWebView: NSViewRepresentable {
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
 
-      // chat.js has its own web drag-drop uploader (dragover/drop on #thread-view),
-      // but macOS WKWebView doesn't hand Finder-drop files to the page, and the page's
-      // dragover preventDefault stops our native DropWebView from getting the drop.
-      // Swallow the page's drag events (capture phase, no preventDefault) so the native
-      // drop path — DropWebView → __lchatAddFiles → the file input — handles it instead.
-      ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(function (t) {
-        document.addEventListener(t, function (e) { e.stopImmediatePropagation(); }, true);
-      });
-
       // Report the web feed's appearance CHOICE to native so the app chrome (rail,
       // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
       // 'dark', or 'light dark' (follow OS). Crucially we report the mode, never a
