@@ -64,13 +64,16 @@ func validatePushEndpoint(endpoint string) error {
 	return nil
 }
 
-// PushSub is a stored Web Push subscription, tied to the invite token that made it.
+// PushSub is a stored Web Push subscription, tied to the session token that made
+// it. Only a hash of that token is persisted (it's a live credential); Token is
+// the raw value on the way in, TokenHash is what comes back out and is matched on.
 type PushSub struct {
-	Endpoint string
-	Token    string
-	P256dh   string
-	Auth     string
-	UserID   string // who this belongs to (so removing a user drops their subs)
+	Endpoint  string
+	Token     string // raw session token — input to addSubscription only, never stored
+	TokenHash string // hashToken(Token); the persisted, matched-on value
+	P256dh    string
+	Auth      string
+	UserID    string // who this belongs to (so removing a user drops their subs)
 }
 
 func (db *DB) addSubscription(s PushSub) error {
@@ -78,18 +81,19 @@ func (db *DB) addSubscription(s PushSub) error {
 	if s.UserID != "" {
 		uid = s.UserID
 	}
+	// Persist only the token hash; the plaintext `token` column stays empty.
 	_, err := db.sql.Exec(
-		`INSERT INTO push_subscriptions(endpoint, token, p256dh, auth, user_id, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?)
+		`INSERT INTO push_subscriptions(endpoint, token, token_hash, p256dh, auth, user_id, created_at)
+		 VALUES(?, '', ?, ?, ?, ?, ?)
 		 ON CONFLICT(endpoint) DO UPDATE SET
-		   token=excluded.token, p256dh=excluded.p256dh, auth=excluded.auth, user_id=excluded.user_id`,
-		s.Endpoint, s.Token, s.P256dh, s.Auth, uid, time.Now().Unix(),
+		   token='', token_hash=excluded.token_hash, p256dh=excluded.p256dh, auth=excluded.auth, user_id=excluded.user_id`,
+		s.Endpoint, hashToken(s.Token), s.P256dh, s.Auth, uid, time.Now().Unix(),
 	)
 	return err
 }
 
 func (db *DB) listSubscriptions() ([]PushSub, error) {
-	rows, err := db.sql.Query("SELECT endpoint, token, p256dh, auth FROM push_subscriptions")
+	rows, err := db.sql.Query("SELECT endpoint, COALESCE(token_hash, ''), p256dh, auth FROM push_subscriptions")
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +101,7 @@ func (db *DB) listSubscriptions() ([]PushSub, error) {
 	out := []PushSub{}
 	for rows.Next() {
 		var s PushSub
-		if err := rows.Scan(&s.Endpoint, &s.Token, &s.P256dh, &s.Auth); err != nil {
+		if err := rows.Scan(&s.Endpoint, &s.TokenHash, &s.P256dh, &s.Auth); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -111,7 +115,7 @@ func (db *DB) deleteSubscription(endpoint string) error {
 }
 
 func (db *DB) deleteSubscriptionsForToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM push_subscriptions WHERE token = ?", token)
+	_, err := db.sql.Exec("DELETE FROM push_subscriptions WHERE token_hash = ?", hashToken(token))
 	return err
 }
 
@@ -186,20 +190,22 @@ const maxPushConcurrency = 32
 // non-nil it keeps only devices whose owner is in that set (thread membership).
 func (s *Server) selectRecipients(subs []PushSub, exceptToken string, skipActive bool, recipients map[string]bool) []PushSub {
 	senderUser := ""
+	exceptHash := ""
 	if exceptToken != "" {
+		exceptHash = hashToken(exceptToken)
 		senderUser, _ = s.db.deviceTokenUser(exceptToken)
 	}
 	out := make([]PushSub, 0, len(subs))
 	for _, sub := range subs {
-		if exceptToken != "" && sub.Token == exceptToken {
+		if exceptHash != "" && sub.TokenHash == exceptHash {
 			continue // the exact device that sent it
 		}
 		// Resolve the owner once — needed for sender-user exclusion, the per-user
-		// active check, and membership.
+		// active check, and membership. Resolved from the stored token hash.
 		var uid string
 		var known bool
 		if senderUser != "" || recipients != nil || skipActive {
-			uid, known = s.db.deviceTokenUser(sub.Token)
+			uid, known = s.db.deviceTokenUserByHash(sub.TokenHash)
 		}
 		if senderUser != "" && known && uid == senderUser {
 			continue // another of the sender's own devices — don't notify yourself

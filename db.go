@@ -225,6 +225,11 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
+		// Store only a HASH of the session token in the push/APNs tables — the raw
+		// token is a live credential (cf. device_tokens.token_hash). Backfilled and
+		// scrubbed below for rows created before this migration.
+		"ALTER TABLE push_subscriptions ADD COLUMN token_hash TEXT",
+		"ALTER TABLE apns_tokens ADD COLUMN token_hash TEXT",
 		// Bot flag: a user driven by an agent (see agent/), not a person. Only
 		// used to badge them in the UI — it grants no privilege.
 		"ALTER TABLE users ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0",
@@ -239,6 +244,53 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		"ALTER TABLE bot_configs ADD COLUMN listen TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			return err
+		}
+	}
+	// Older push/APNs rows stored the session token in clear; replace it with its
+	// hash and scrub the plaintext so a stolen DB yields no live credentials.
+	return db.backfillPushTokenHashes()
+}
+
+// backfillPushTokenHashes migrates any legacy plaintext push/APNs token to a hash
+// and clears the plaintext column, so the tables never retain a usable credential.
+func (db *DB) backfillPushTokenHashes() error {
+	if err := db.backfillTokenHash("push_subscriptions", "endpoint"); err != nil {
+		return err
+	}
+	return db.backfillTokenHash("apns_tokens", "apns_token")
+}
+
+// backfillTokenHash rewrites rows that still hold a plaintext token. table/keyCol
+// are in-code constants, never user input, so the string-built SQL is safe.
+func (db *DB) backfillTokenHash(table, keyCol string) error {
+	rows, err := db.sql.Query(
+		"SELECT " + keyCol + ", token FROM " + table +
+			" WHERE (token_hash IS NULL OR token_hash = '') AND token != ''")
+	if err != nil {
+		return err
+	}
+	type legacy struct{ key, token string }
+	var pending []legacy
+	for rows.Next() {
+		var r legacy
+		if err := rows.Scan(&r.key, &r.token); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Update after the read completes (single-connection SQLite dislikes writing
+	// mid-iteration).
+	for _, r := range pending {
+		if _, err := db.sql.Exec(
+			"UPDATE "+table+" SET token_hash = ?, token = '' WHERE "+keyCol+" = ?",
+			hashToken(r.token), r.key,
+		); err != nil {
 			return err
 		}
 	}
@@ -692,8 +744,14 @@ func (db *DB) deviceTokenValid(token string) bool {
 // deviceTokenUser returns the user a device token belongs to (for self-service
 // "add a device"). ok=false for unknown or legacy (non-device) tokens.
 func (db *DB) deviceTokenUser(token string) (string, bool) {
+	return db.deviceTokenUserByHash(hashToken(token))
+}
+
+// deviceTokenUserByHash resolves the owning user from a token hash, so callers
+// that only hold the hash (push/APNs subscriptions) never need the raw token.
+func (db *DB) deviceTokenUserByHash(tokenHash string) (string, bool) {
 	var uid string
-	if db.sql.QueryRow("SELECT user_id FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&uid) != nil {
+	if db.sql.QueryRow("SELECT user_id FROM device_tokens WHERE token_hash = ?", tokenHash).Scan(&uid) != nil {
 		return "", false
 	}
 	return uid, true
@@ -811,9 +869,9 @@ func (db *DB) removeUser(id string) error {
 	}{
 		{"DELETE FROM thread_keys WHERE user_id = ?", []any{id}},
 		{"DELETE FROM thread_members WHERE user_id = ?", []any{id}},
-		// APNs tokens hang off device-session tokens — resolve them BEFORE the
-		// device_tokens rows below are gone.
-		{"DELETE FROM apns_tokens WHERE token IN (SELECT token FROM device_tokens WHERE user_id = ?)", []any{id}},
+		// APNs tokens hang off device-session tokens (matched by token hash) —
+		// resolve them BEFORE the device_tokens rows below are gone.
+		{"DELETE FROM apns_tokens WHERE token_hash IN (SELECT token_hash FROM device_tokens WHERE user_id = ?)", []any{id}},
 		{"DELETE FROM device_tokens WHERE user_id = ?", []any{id}},
 		{"DELETE FROM key_invites WHERE user_id = ?", []any{id}},
 		{"DELETE FROM instance_keys WHERE user_id = ?", []any{id}},

@@ -38,9 +38,12 @@ import (
 // a debug build sets sandbox=1 and is delivered via Apple's sandbox gateway.
 
 // APNsToken is one registered iOS device, tied to the session token that made it.
+// Only a hash of that token is persisted (it's a live credential); Token is the
+// raw value on the way in, TokenHash is what comes back out and is matched on.
 type APNsToken struct {
 	APNsToken string
-	Token     string
+	Token     string // raw session token — input to addAPNsToken only, never stored
+	TokenHash string // hashToken(Token); the persisted, matched-on value
 	Sandbox   bool
 }
 
@@ -49,17 +52,18 @@ func (db *DB) addAPNsToken(t APNsToken) error {
 	if t.Sandbox {
 		sandbox = 1
 	}
+	// Persist only the token hash; the plaintext `token` column stays empty.
 	_, err := db.sql.Exec(
-		`INSERT INTO apns_tokens(apns_token, token, sandbox, created_at)
-		 VALUES(?, ?, ?, ?)
-		 ON CONFLICT(apns_token) DO UPDATE SET token=excluded.token, sandbox=excluded.sandbox`,
-		t.APNsToken, t.Token, sandbox, time.Now().Unix(),
+		`INSERT INTO apns_tokens(apns_token, token, token_hash, sandbox, created_at)
+		 VALUES(?, '', ?, ?, ?)
+		 ON CONFLICT(apns_token) DO UPDATE SET token='', token_hash=excluded.token_hash, sandbox=excluded.sandbox`,
+		t.APNsToken, hashToken(t.Token), sandbox, time.Now().Unix(),
 	)
 	return err
 }
 
 func (db *DB) listAPNsTokens() ([]APNsToken, error) {
-	rows, err := db.sql.Query("SELECT apns_token, token, sandbox FROM apns_tokens")
+	rows, err := db.sql.Query("SELECT apns_token, COALESCE(token_hash, ''), sandbox FROM apns_tokens")
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +72,7 @@ func (db *DB) listAPNsTokens() ([]APNsToken, error) {
 	for rows.Next() {
 		var t APNsToken
 		var sandbox int
-		if err := rows.Scan(&t.APNsToken, &t.Token, &sandbox); err != nil {
+		if err := rows.Scan(&t.APNsToken, &t.TokenHash, &sandbox); err != nil {
 			return nil, err
 		}
 		t.Sandbox = sandbox == 1
@@ -83,7 +87,7 @@ func (db *DB) deleteAPNsToken(apnsToken string) error {
 }
 
 func (db *DB) deleteAPNsTokensForToken(token string) error {
-	_, err := db.sql.Exec("DELETE FROM apns_tokens WHERE token = ?", token)
+	_, err := db.sql.Exec("DELETE FROM apns_tokens WHERE token_hash = ?", hashToken(token))
 	return err
 }
 
@@ -222,7 +226,9 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 		return 0
 	}
 	senderUser := ""
+	exceptHash := ""
 	if exceptToken != "" {
+		exceptHash = hashToken(exceptToken)
 		senderUser, _ = s.db.deviceTokenUser(exceptToken)
 	}
 	sem := make(chan struct{}, maxPushConcurrency)
@@ -231,10 +237,10 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 	selected := 0
 	var mu sync.Mutex
 	for _, t := range tokens {
-		if exceptToken != "" && t.Token == exceptToken {
+		if exceptHash != "" && t.TokenHash == exceptHash {
 			continue
 		}
-		uid, known := s.db.deviceTokenUser(t.Token)
+		uid, known := s.db.deviceTokenUserByHash(t.TokenHash)
 		if senderUser != "" && known && uid == senderUser {
 			continue
 		}
