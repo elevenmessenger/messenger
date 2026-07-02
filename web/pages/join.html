@@ -4,7 +4,7 @@
 <title>__GROUP_NAME__</title>
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
-<script>
+<script nonce="__CSP_NONCE__">
   if (navigator.userAgent.includes("lchatMac"))
     document.documentElement.classList.add("native");
 </script>
@@ -19,7 +19,7 @@
 
 <!-- Apply the saved theme before first paint (see web/static/ui.js — the canonical
      list; this copy must stay in sync). A local preference, never sent to the server. -->
-<script>
+<script nonce="__CSP_NONCE__">
   (function () {
     try {
       var THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
