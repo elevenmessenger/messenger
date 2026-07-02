@@ -95,7 +95,18 @@ async function hkdf(tB64, info) {
   }));
 }
 
-// deriveInvite returns { id, wrapKey } from the secret T, domain-separated.
+// sha256hex is the lowercase hex SHA-256 of a string's UTF-8 bytes — it matches
+// the server's hashToken, so a claimHash computed here verifies against the
+// claimSecret presented at claim time.
+async function sha256hex(str) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// deriveInvite returns { id, wrapKey, claimSecret, claimHash } from the secret T,
+// each domain-separated. claimSecret proves knowledge of T when claiming; claimHash
+// is what the inviter hands the server to store. The server keeps only id + claimHash,
+// so reading the DB isn't enough to claim — you still need T to derive claimSecret.
 export async function deriveInvite(tB64) {
   const idd = await hkdf(tB64, "lchat-invite-id");
   const idBits = await crypto.subtle.deriveBits(idd.params, idd.ikm, 256);
@@ -103,7 +114,11 @@ export async function deriveInvite(tB64) {
   const wrapKey = await crypto.subtle.deriveKey(
     wkd.params, wkd.ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
   );
-  return { id: bytesToB64url(new Uint8Array(idBits)), wrapKey };
+  const cld = await hkdf(tB64, "lchat-invite-claim");
+  const claimBits = await crypto.subtle.deriveBits(cld.params, cld.ikm, 256);
+  const claimSecret = bytesToB64url(new Uint8Array(claimBits));
+  const claimHash = await sha256hex(claimSecret);
+  return { id: bytesToB64url(new Uint8Array(idBits)), wrapKey, claimSecret, claimHash };
 }
 
 // wrap/unwrap the group key (base64url) under a derived wrapping CryptoKey.

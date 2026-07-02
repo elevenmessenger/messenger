@@ -176,7 +176,7 @@ func TestKeyInviteFlow(t *testing.T) {
 	// Admin mints a key-invite. The browser would derive `id` and wrap the key;
 	// here we just store opaque strings (the server never interprets them).
 	resp := adminPost(t, ts.URL+"/api/admin/key-invites",
-		`{"label":"Paul","id":"derived-id-abc","wrapped":"wrapped-blob"}`)
+		`{"label":"Paul","id":"derived-id-abc","wrapped":"wrapped-blob","claim_hash":"`+testClaimHash+`"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("create key-invite: %d", resp.StatusCode)
 	}
@@ -206,7 +206,7 @@ func TestKeyInviteFlow(t *testing.T) {
 
 	// Claiming mints a device token...
 	r, _ = http.Post(ts.URL+"/api/key-invite/derived-id-abc/claim", "application/json",
-		strings.NewReader(`{"label":"laptop"}`))
+		strings.NewReader(`{"label":"laptop","claim_secret":"test-claim-secret-vector"}`))
 	var claim struct {
 		Ok    bool   `json:"ok"`
 		Token string `json:"token"`
@@ -223,7 +223,7 @@ func TestKeyInviteFlow(t *testing.T) {
 	}
 
 	// Single-use: a second claim fails and the wrapped blob is no longer served.
-	r, _ = http.Post(ts.URL+"/api/key-invite/derived-id-abc/claim", "application/json", strings.NewReader(`{}`))
+	r, _ = http.Post(ts.URL+"/api/key-invite/derived-id-abc/claim", "application/json", strings.NewReader(`{"claim_secret":"test-claim-secret-vector"}`))
 	if r.StatusCode == http.StatusOK {
 		t.Fatal("second claim should fail")
 	}
@@ -237,8 +237,8 @@ func TestKeyInviteFlow(t *testing.T) {
 func TestMemberAddsDevice(t *testing.T) {
 	ts, _ := newTestServer(t)
 	// Mint + claim a key-invite to get a member device token.
-	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Paul","id":"inv-1","wrapped":"w1"}`)
-	r, _ := http.Post(ts.URL+"/api/key-invite/inv-1/claim", "application/json", strings.NewReader(`{}`))
+	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Paul","id":"inv-1","wrapped":"w1","claim_hash":"`+testClaimHash+`"}`)
+	r, _ := http.Post(ts.URL+"/api/key-invite/inv-1/claim", "application/json", strings.NewReader(`{"claim_secret":"test-claim-secret-vector"}`))
 	var claim struct {
 		Token string `json:"token"`
 	}
@@ -248,7 +248,7 @@ func TestMemberAddsDevice(t *testing.T) {
 
 	// The member mints a device invite for themselves (no admin token).
 	r, _ = http.Post(ts.URL+"/api/device-invites", "application/json",
-		strings.NewReader(`{"token":"`+claim.Token+`","label":"Paul","id":"inv-2","wrapped":"w2"}`))
+		strings.NewReader(`{"token":"`+claim.Token+`","label":"Paul","id":"inv-2","wrapped":"w2","claim_hash":"`+testClaimHash+`"}`))
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("member add-device: %d", r.StatusCode)
 	}
@@ -518,10 +518,10 @@ func TestPostThreadDedupesDM(t *testing.T) {
 		if err != nil {
 			t.Fatalf("createUser %s: %v", label, err)
 		}
-		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", 0); err != nil {
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
 			t.Fatalf("createKeyInvite %s: %v", label, err)
 		}
-		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "")
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
@@ -579,10 +579,10 @@ func TestThreadHiddenAndRemove(t *testing.T) {
 		if err != nil {
 			t.Fatalf("createUser %s: %v", label, err)
 		}
-		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", 0); err != nil {
+		if err := srv.db.createKeyInvite("inv-"+label, u, "wrap", testClaimHash, 0); err != nil {
 			t.Fatalf("createKeyInvite %s: %v", label, err)
 		}
-		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "")
+		tk, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
 		if err != nil || !ok {
 			t.Fatalf("claimKeyInvite %s: ok=%v err=%v", label, ok, err)
 		}
@@ -744,10 +744,10 @@ func joinedMember(t *testing.T, srv *Server, label string) (token, userID, threa
 	if err != nil {
 		t.Fatalf("createUser: %v", err)
 	}
-	if err := srv.db.createKeyInvite("inv-"+label, uid, "wrap", 0); err != nil {
+	if err := srv.db.createKeyInvite("inv-"+label, uid, "wrap", testClaimHash, 0); err != nil {
 		t.Fatalf("createKeyInvite: %v", err)
 	}
-	tok, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "")
+	tok, ok, err := srv.db.claimKeyInvite("inv-"+label, label, "", testClaimSecret)
 	if err != nil || !ok {
 		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
 	}
@@ -766,9 +766,9 @@ func TestAPNsSubscribe(t *testing.T) {
 	ts, s := newTestServer(t)
 
 	// Mint a member the same way TestKeyInviteFlow does: admin key-invite + claim.
-	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Pat","id":"apns-invite","wrapped":""}`)
+	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Pat","id":"apns-invite","wrapped":"","claim_hash":"`+testClaimHash+`"}`)
 	r, _ := http.Post(ts.URL+"/api/key-invite/apns-invite/claim", "application/json",
-		strings.NewReader(`{"label":"Pat"}`))
+		strings.NewReader(`{"label":"Pat","claim_secret":"test-claim-secret-vector"}`))
 	var claim struct {
 		Ok    bool   `json:"ok"`
 		Token string `json:"token"`

@@ -222,6 +222,11 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// User invites: the pending DM thread an invite bootstraps the joiner into
 		// (null for admin auth-only / add-device invites). See createUserInvite.
 		"ALTER TABLE key_invites ADD COLUMN thread_id TEXT",
+		// Proof-of-secret for claiming: hashToken of a value derived from the invite
+		// secret T (which never reaches the server). Claiming requires presenting the
+		// preimage, so reading the DB (which stores only the id + this hash) is not
+		// enough to claim a pending invite. See deriveInvite in crypto.js.
+		"ALTER TABLE key_invites ADD COLUMN claim_hash TEXT",
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
@@ -361,6 +366,17 @@ func (db *DB) setConfig(key, value string) error {
 func hashToken(t string) string {
 	h := sha256.Sum256([]byte(t))
 	return hex.EncodeToString(h[:])
+}
+
+// validClaimSecret reports whether claimSecret is the preimage of the stored
+// invite claim_hash, compared in constant time. An invite with no claim_hash
+// (created before this migration) is unclaimable — we deliberately do not fall
+// back to unauthenticated claiming.
+func validClaimSecret(claimHash, claimSecret string) bool {
+	if claimHash == "" || claimSecret == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(claimHash), []byte(hashToken(claimSecret))) == 1
 }
 
 func randToken() (string, error) {
@@ -571,14 +587,14 @@ func (db *DB) userExists(id string) bool {
 }
 
 // createKeyInvite stores a client-wrapped key under a client-derived id.
-func (db *DB) createKeyInvite(id, userID, wrapped string, expiresAt int64) error {
-	return db.createKeyInviteWithThread(id, userID, wrapped, "", expiresAt)
+func (db *DB) createKeyInvite(id, userID, wrapped, claimHash string, expiresAt int64) error {
+	return db.createKeyInviteWithThread(id, userID, wrapped, "", claimHash, expiresAt)
 }
 
 // createKeyInviteWithThread is createKeyInvite that also links the invite to a
 // pending DM thread — used to re-send a user invite (a fresh link for the same
 // pending invitee), so a lost link can be replaced without spawning a new chat.
-func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID string, expiresAt int64) error {
+func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID, claimHash string, expiresAt int64) error {
 	var exp, tid any
 	if expiresAt > 0 {
 		exp = expiresAt
@@ -587,8 +603,8 @@ func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID string, ex
 		tid = threadID
 	}
 	_, err := db.sql.Exec(
-		"INSERT INTO key_invites(id, user_id, wrapped, thread_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)",
-		id, userID, wrapped, tid, time.Now().Unix(), exp,
+		"INSERT INTO key_invites(id, user_id, wrapped, thread_id, claim_hash, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+		id, userID, wrapped, tid, claimHash, time.Now().Unix(), exp,
 	)
 	return err
 }
@@ -602,7 +618,7 @@ func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID string, ex
 // inviter's own public key; bootstrapWrapped is it encrypted to the invite secret
 // (so the joiner can recover it). The server sees only blobs it can't open.
 // Returns the new thread id and the placeholder user id.
-func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inviterWrapped string, expiresAt int64) (string, string, error) {
+func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inviterWrapped, claimHash string, expiresAt int64) (string, string, error) {
 	inviteeID, err := randToken()
 	if err != nil {
 		return "", "", err
@@ -635,7 +651,7 @@ func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inv
 		{"INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", []any{threadID, inviteeID, now}},
 		{"INSERT INTO thread_keys(thread_id, user_id, wrapped) VALUES(?, ?, ?)", []any{threadID, inviterID, inviterWrapped}},
 		{"INSERT INTO dm_pairs(user_a, user_b, thread_id) VALUES(?, ?, ?)", []any{lo, hi, threadID}},
-		{"INSERT INTO key_invites(id, user_id, wrapped, thread_id, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?)", []any{inviteID, inviteeID, bootstrapWrapped, threadID, now, exp}},
+		{"INSERT INTO key_invites(id, user_id, wrapped, thread_id, claim_hash, created_at, expires_at) VALUES(?, ?, ?, ?, ?, ?, ?)", []any{inviteID, inviteeID, bootstrapWrapped, threadID, claimHash, now, exp}},
 	}
 	for _, s := range stmts {
 		if _, err := tx.Exec(s.q, s.args...); err != nil {
@@ -646,21 +662,22 @@ func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inv
 }
 
 type KeyInvite struct {
-	ID       string
-	UserID   string
-	Wrapped  string
-	ThreadID string // the pending DM this invite drops the joiner into ("" if none)
-	Used     bool
-	Expired  bool
+	ID        string
+	UserID    string
+	Wrapped   string
+	ThreadID  string // the pending DM this invite drops the joiner into ("" if none)
+	ClaimHash string // hashToken of the claim secret; "" for pre-migration invites
+	Used      bool
+	Expired   bool
 }
 
 func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 	var ki KeyInvite
 	var used, exp sql.NullInt64
-	var threadID sql.NullString
+	var threadID, claimHash sql.NullString
 	err := db.sql.QueryRow(
-		"SELECT id, user_id, wrapped, thread_id, used_at, expires_at FROM key_invites WHERE id = ?", id,
-	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &used, &exp)
+		"SELECT id, user_id, wrapped, thread_id, claim_hash, used_at, expires_at FROM key_invites WHERE id = ?", id,
+	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &claimHash, &used, &exp)
 	if err == sql.ErrNoRows {
 		return KeyInvite{}, false, nil
 	}
@@ -668,6 +685,7 @@ func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 		return KeyInvite{}, false, err
 	}
 	ki.ThreadID = threadID.String
+	ki.ClaimHash = claimHash.String
 	ki.Used = used.Valid
 	ki.Expired = exp.Valid && time.Now().Unix() > exp.Int64
 	return ki, true, nil
@@ -681,10 +699,15 @@ func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 // key wrapped to the joiner's own public key — we store it as their thread_keys
 // row so they can decrypt the DM immediately. The joiner IS the invite's user
 // (the placeholder created at invite time now becomes a real, joined person).
-func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf string) (string, bool, error) {
+func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (string, bool, error) {
 	ki, found, err := db.getKeyInvite(id)
 	if err != nil || !found || ki.Used || ki.Expired {
 		return "", false, err
+	}
+	// Proof of the invite secret: knowing the id (which the server stores) is not
+	// enough — the claimer must present the preimage of the stored claim_hash.
+	if !validClaimSecret(ki.ClaimHash, claimSecret) {
+		return "", false, nil
 	}
 	// A user invite (one that bootstraps a pending DM) is for a not-yet-joined
 	// placeholder. Refuse once that user has joined (has a device token): otherwise a
@@ -1431,10 +1454,13 @@ func (db *DB) otherThreadMember(threadID, notUserID string) (string, bool) {
 // messages of its own — is deleted either way. wrappedSelf is the thread key
 // wrapped to the existing user's public key. Returns the thread to open. ok=false
 // (no error) if the invite is unusable or lost the single-use race.
-func (db *DB) adoptUserInvite(inviteID, existingUserID, wrappedSelf string) (string, bool, error) {
+func (db *DB) adoptUserInvite(inviteID, existingUserID, wrappedSelf, claimSecret string) (string, bool, error) {
 	ki, found, err := db.getKeyInvite(inviteID)
 	if err != nil || !found || ki.Used || ki.Expired || ki.ThreadID == "" {
 		return "", false, err
+	}
+	if !validClaimSecret(ki.ClaimHash, claimSecret) {
+		return "", false, nil
 	}
 	placeholder := ki.UserID
 	inviter, ok := db.otherThreadMember(ki.ThreadID, placeholder)

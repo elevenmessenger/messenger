@@ -82,10 +82,10 @@ func TestBackfillScrubsPlaintextPushTokens(t *testing.T) {
 // join that replaced a query referencing a non-existent device_tokens.token column.
 func TestRemoveUserDropsAPNsTokens(t *testing.T) {
 	db := newTestDB(t)
-	if err := db.createKeyInvite("k1", "alice", "w", 0); err != nil {
+	if err := db.createKeyInvite("k1", "alice", "w", testClaimHash, 0); err != nil {
 		t.Fatalf("createKeyInvite: %v", err)
 	}
-	tok, ok, err := db.claimKeyInvite("k1", "phone", "")
+	tok, ok, err := db.claimKeyInvite("k1", "phone", "", testClaimSecret)
 	if err != nil || !ok {
 		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
 	}

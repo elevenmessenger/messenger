@@ -25,10 +25,17 @@ function init() {
   start();
 }
 
+// The claim secret derived from T (proves knowledge of the invite secret when
+// claiming/adopting). Set once in start(); read by finish()/adoptExisting().
+let inviteClaimSecret = "";
+
 async function start() {
   let id, wrapKey, info;
   try {
-    ({ id, wrapKey } = await deriveInvite(T));
+    const derived = await deriveInvite(T);
+    id = derived.id;
+    wrapKey = derived.wrapKey;
+    inviteClaimSecret = derived.claimSecret;
     info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
   } catch {
     return showError("Couldn't reach the server. Try again.");
@@ -87,7 +94,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
       await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
+        body: JSON.stringify({ label: name, wrapped: wrappedSelf, claim_secret: inviteClaimSecret }),
       })
     ).json();
   } catch {
@@ -132,7 +139,7 @@ async function adoptExisting(id, threadKeyB64, existing) {
       await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: existing.token, wrapped }),
+        body: JSON.stringify({ token: existing.token, wrapped, claim_secret: inviteClaimSecret }),
       })
     ).json();
     if (!r.ok) {

@@ -74,7 +74,7 @@ func TestUserInviteFreshJoin(t *testing.T) {
 		t.Fatalf("setUserPublicKey: %v", err)
 	}
 
-	threadID, invitee, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot-wrapped", "self-wrapped", 0)
+	threadID, invitee, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot-wrapped", "self-wrapped", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestUserInviteFreshJoin(t *testing.T) {
 	}
 
 	// Fresh join: the placeholder becomes them — token minted, DM key stored.
-	tok, ok, err := db.claimKeyInvite("inv1", "Grandma", "grandma-wrapped")
+	tok, ok, err := db.claimKeyInvite("inv1", "Grandma", "grandma-wrapped", testClaimSecret)
 	if err != nil || !ok || tok == "" {
 		t.Fatalf("claim: ok=%v tok=%q err=%v", ok, tok, err)
 	}
@@ -135,12 +135,12 @@ func TestUserInviteAdoptExisting(t *testing.T) {
 	inviter := mk("Paul")
 	existing := mk("Bob")
 
-	threadID, placeholder, err := db.createUserInvite(inviter, "inv1", "Bobby", "boot", "self", 0)
+	threadID, placeholder, err := db.createUserInvite(inviter, "inv1", "Bobby", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
 
-	tid, ok, err := db.adoptUserInvite("inv1", existing, "bob-wrapped")
+	tid, ok, err := db.adoptUserInvite("inv1", existing, "bob-wrapped", testClaimSecret)
 	if err != nil || !ok {
 		t.Fatalf("adopt: ok=%v err=%v", ok, err)
 	}
@@ -163,7 +163,7 @@ func TestUserInviteAdoptExisting(t *testing.T) {
 		t.Fatalf("dm pair should rekey to (inviter, existing): %q ok=%v", got, ok)
 	}
 	// Single-use: a second adopt fails.
-	if _, ok, _ := db.adoptUserInvite("inv1", existing, "x"); ok {
+	if _, ok, _ := db.adoptUserInvite("inv1", existing, "x", testClaimSecret); ok {
 		t.Fatal("invite should be single-use")
 	}
 }
@@ -189,12 +189,12 @@ func TestUserInviteAdoptDedupesExistingDM(t *testing.T) {
 		t.Fatalf("recordDMPair: %v", err)
 	}
 
-	pendingThread, placeholder, err := db.createUserInvite(inviter, "inv1", "Bobby", "boot", "self", 0)
+	pendingThread, placeholder, err := db.createUserInvite(inviter, "inv1", "Bobby", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
 
-	tid, ok, err := db.adoptUserInvite("inv1", existing, "bob-wrapped")
+	tid, ok, err := db.adoptUserInvite("inv1", existing, "bob-wrapped", testClaimSecret)
 	if err != nil || !ok {
 		t.Fatalf("adopt: ok=%v err=%v", ok, err)
 	}
@@ -213,7 +213,7 @@ func TestCancelUserInvite(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
 	db.setUserPublicKey(inviter, "pub-paul")
-	threadID, placeholder, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", 0)
+	threadID, placeholder, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
@@ -245,20 +245,20 @@ func TestUserInviteClaimBlockedAfterJoin(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
 	db.setUserPublicKey(inviter, "pub-paul")
-	threadID, invitee, err := db.createUserInvite(inviter, "invA", "Grandma", "boot", "self", 0)
+	threadID, invitee, err := db.createUserInvite(inviter, "invA", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
 	// A second, still-unused invite pointing at the same pending DM (a re-send).
-	if err := db.createKeyInviteWithThread("invB", invitee, "boot2", threadID, 0); err != nil {
+	if err := db.createKeyInviteWithThread("invB", invitee, "boot2", threadID, testClaimHash, 0); err != nil {
 		t.Fatalf("createKeyInviteWithThread: %v", err)
 	}
 	// Invitee joins via invite A.
-	if _, ok, err := db.claimKeyInvite("invA", "Grandma", "grandma-key"); err != nil || !ok {
+	if _, ok, err := db.claimKeyInvite("invA", "Grandma", "grandma-key", testClaimSecret); err != nil || !ok {
 		t.Fatalf("claim A: ok=%v err=%v", ok, err)
 	}
 	// Invite B must now be dead — the invitee already has a device token.
-	if tok, ok, _ := db.claimKeyInvite("invB", "Attacker", "attacker-key"); ok || tok != "" {
+	if tok, ok, _ := db.claimKeyInvite("invB", "Attacker", "attacker-key", testClaimSecret); ok || tok != "" {
 		t.Fatal("a second user-invite must not be claimable after the invitee joined")
 	}
 }
@@ -269,7 +269,7 @@ func TestRemoveUserTearsDownPendingInvite(t *testing.T) {
 	db := newTestDB(t)
 	inviter, _ := db.createUser("Paul")
 	db.setUserPublicKey(inviter, "pub-paul")
-	threadID, invitee, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", 0)
+	threadID, invitee, err := db.createUserInvite(inviter, "inv1", "Grandma", "boot", "self", testClaimHash, 0)
 	if err != nil {
 		t.Fatalf("createUserInvite: %v", err)
 	}
@@ -295,13 +295,13 @@ func TestRemoveUserTearsDownPendingInvite(t *testing.T) {
 func TestUserInviteHTTPGateAndRoster(t *testing.T) {
 	ts, srv := newTestServer(t)
 	uid, _ := srv.db.createUser("Paul")
-	srv.db.createKeyInvite("inv-paul", uid, "", 0)
-	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "")
+	srv.db.createKeyInvite("inv-paul", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-paul", "Paul", "", testClaimSecret)
 	srv.db.setUserPublicKey(uid, "pub-paul")
 
 	body := func(id string) string {
 		return `{"token":"` + tok + `","label":"Grandma","id":"` + id +
-			`","wrapped":"boot","self_wrapped":"self"}`
+			`","wrapped":"boot","self_wrapped":"self","claim_hash":"` + testClaimHash + `"}`
 	}
 
 	// Setting off (default) → forbidden.

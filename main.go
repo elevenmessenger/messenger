@@ -1207,11 +1207,12 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Label   string `json:"label"`
-		UserID  string `json:"user_id"`
-		ID      string `json:"id"`
-		Wrapped string `json:"wrapped"`
-		Expires int64  `json:"expires"`
-		Agent   bool   `json:"agent"` // mark the invited user as a bot (badge only)
+		UserID    string `json:"user_id"`
+		ID        string `json:"id"`
+		Wrapped   string `json:"wrapped"`
+		ClaimHash string `json:"claim_hash"` // proof-of-secret for claiming (see deriveInvite)
+		Expires   int64  `json:"expires"`
+		Agent     bool   `json:"agent"` // mark the invited user as a bot (badge only)
 		// Agent config (only when Agent) — the sidecar applies these.
 		Model        string `json:"model"`
 		SystemPrompt string `json:"system_prompt"`
@@ -1231,7 +1232,8 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	// Wrapped is optional now: a fresh-person invite carries no key (the joiner
 	// generates their own user keypair). Only an add-device invite wraps the
 	// user's private key. See docs/threads-and-dms.md.
-	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 || len(body.Description) > 300 {
+	if body.ID == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 || len(body.Description) > 300 ||
+		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
 		httpError(w, http.StatusBadRequest, "missing id")
 		return
 	}
@@ -1261,7 +1263,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.Expires); err != nil {
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, body.Expires); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1297,8 +1299,9 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 // thread id so the client opens it first.
 func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Label   string `json:"label"`
-		Wrapped string `json:"wrapped"`
+		Label       string `json:"label"`
+		Wrapped     string `json:"wrapped"`
+		ClaimSecret string `json:"claim_secret"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	if len(body.Wrapped) > 4096 {
@@ -1308,7 +1311,7 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Grab the pending DM (if any) before the claim consumes the invite.
 	ki, _, _ := s.db.getKeyInvite(id)
-	tok, ok, err := s.db.claimKeyInvite(id, strings.TrimSpace(body.Label), body.Wrapped)
+	tok, ok, err := s.db.claimKeyInvite(id, strings.TrimSpace(body.Label), body.Wrapped, body.ClaimSecret)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1437,10 +1440,11 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 // user, or creates one for a legacy member.
 func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token   string `json:"token"`
-		Label   string `json:"label"`
-		ID      string `json:"id"`
-		Wrapped string `json:"wrapped"`
+		Token     string `json:"token"`
+		Label     string `json:"label"`
+		ID        string `json:"id"`
+		Wrapped   string `json:"wrapped"`
+		ClaimHash string `json:"claim_hash"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1450,7 +1454,8 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 {
+	if body.ID == "" || body.Wrapped == "" || len(body.ID) > 200 || len(body.Wrapped) > 4096 ||
+		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
 		httpError(w, http.StatusBadRequest, "missing id/wrapped")
 		return
 	}
@@ -1464,7 +1469,7 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		userID = id
 	}
-	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, 0); err != nil {
+	if err := s.db.createKeyInvite(body.ID, userID, body.Wrapped, body.ClaimHash, 0); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1485,6 +1490,7 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		ID          string `json:"id"`
 		Wrapped     string `json:"wrapped"`
 		SelfWrapped string `json:"self_wrapped"`
+		ClaimHash   string `json:"claim_hash"`
 		ThreadID    string `json:"thread_id"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -1504,7 +1510,8 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "no user for token")
 		return
 	}
-	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 {
+	if body.ID == "" || len(body.ID) > 200 || body.Wrapped == "" || len(body.Wrapped) > 4096 ||
+		body.ClaimHash == "" || len(body.ClaimHash) > 128 {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
@@ -1528,7 +1535,7 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusBadRequest, "they've already joined")
 			return
 		}
-		if err := s.db.createKeyInviteWithThread(body.ID, invitee, body.Wrapped, body.ThreadID, 0); err != nil {
+		if err := s.db.createKeyInviteWithThread(body.ID, invitee, body.Wrapped, body.ThreadID, body.ClaimHash, 0); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
@@ -1541,7 +1548,7 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, label, body.Wrapped, body.SelfWrapped, 0)
+	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, label, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1555,8 +1562,9 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 // key wrapped to their existing public key. Auth is their own device token.
 func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Token   string `json:"token"`
-		Wrapped string `json:"wrapped"`
+		Token       string `json:"token"`
+		Wrapped     string `json:"wrapped"`
+		ClaimSecret string `json:"claim_secret"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1575,7 +1583,7 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	threadID, ok, err := s.db.adoptUserInvite(r.PathValue("id"), uid, body.Wrapped)
+	threadID, ok, err := s.db.adoptUserInvite(r.PathValue("id"), uid, body.Wrapped, body.ClaimSecret)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
