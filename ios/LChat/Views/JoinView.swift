@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import VisionKit
 
 // Add a workspace: paste a new-format invite link (`https://…/join/<slug>#<T>`), then
 // let the web join flow do the keypair work. The join runs in a one-shot WKWebView
@@ -22,6 +23,9 @@ struct AddInstanceView: View {
     @State private var origin = ""
     @State private var error: String?
     @State private var pending: Task<Void, Never>?
+    #if !targetEnvironment(macCatalyst)
+    @State private var showScanner = false
+    #endif
 
     // Called after the new chat is added, so the caller can select it (and show
     // its threads straight away).
@@ -80,10 +84,40 @@ struct AddInstanceView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                #if !targetEnvironment(macCatalyst)
+                if DataScannerViewController.isSupported {
+                    Button {
+                        error = nil
+                        showScanner = true
+                    } label: {
+                        Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                #endif
             }
             .padding()
         }
+        #if !targetEnvironment(macCatalyst)
+        .fullScreenCover(isPresented: $showScanner) {
+            QRScanSheet(onScanned: handleScanned)
+        }
+        #endif
     }
+
+    #if !targetEnvironment(macCatalyst)
+    // A scanned QR code carries the same invite link a paste would — route it
+    // through the identical validation/start path so both entry points behave alike.
+    private func handleScanned(_ payload: String) {
+        link = payload
+        guard parseJoinLink(payload) != nil else {
+            error = "That QR code doesn't look like an invite link."
+            return
+        }
+        start()
+    }
+    #endif
 
     private func step(_ n: Int, _ markdown: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -201,3 +235,77 @@ struct JoinWebView: UIViewRepresentable {
         }
     }
 }
+
+// DataScannerViewController is unavailable on Mac Catalyst; the Mac app has its
+// own AddChatView anyway, so QR scanning is iOS/iPadOS only.
+#if !targetEnvironment(macCatalyst)
+
+// Full-screen camera view presented from AddInstanceView's "Scan QR code" button.
+// Wraps the scanner with a Cancel bar since DataScannerViewController has no chrome
+// of its own.
+private struct QRScanSheet: View {
+    let onScanned: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            QRScannerView(onScanned: { payload in
+                dismiss()
+                onScanned(payload)
+            })
+            .ignoresSafeArea()
+
+            HStack {
+                Button("Cancel") { dismiss() }
+                    .foregroundStyle(.white)
+                Spacer()
+            }
+            .padding()
+            .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
+        }
+    }
+}
+
+// VisionKit's live camera scanner, restricted to QR payloads — we only want the
+// invite-link URL text out of the frame, not general barcode/text recognition.
+private struct QRScannerView: UIViewControllerRepresentable {
+    let onScanned: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let vc = DataScannerViewController(
+            recognizedDataTypes: [.barcode(symbologies: [.qr])],
+            qualityLevel: .balanced,
+            isHighlightingEnabled: true
+        )
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ vc: DataScannerViewController, context: Context) {
+        guard !vc.isScanning else { return }
+        try? vc.startScanning()
+    }
+
+    static func dismantleUIViewController(_ vc: DataScannerViewController, coordinator: Coordinator) {
+        vc.stopScanning()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onScanned: onScanned) }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onScanned: (String) -> Void
+        private var done = false
+
+        init(onScanned: @escaping (String) -> Void) {
+            self.onScanned = onScanned
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            guard !done, case let .barcode(barcode) = addedItems.first, let payload = barcode.payloadStringValue else { return }
+            done = true
+            onScanned(payload)
+        }
+    }
+}
+
+#endif
