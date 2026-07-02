@@ -1,6 +1,7 @@
 import SwiftUI
 import WebKit
 import VisionKit
+import AVFoundation
 
 // Add a workspace: paste a new-format invite link (`https://…/join/<slug>#<T>`), then
 // let the web join flow do the keypair work. The join runs in a one-shot WKWebView
@@ -242,18 +243,28 @@ struct JoinWebView: UIViewRepresentable {
 
 // Full-screen camera view presented from AddInstanceView's "Scan QR code" button.
 // Wraps the scanner with a Cancel bar since DataScannerViewController has no chrome
-// of its own.
+// of its own. Camera authorization is requested up front — DataScannerViewController
+// doesn't reliably surface the system permission prompt itself, and silently starting
+// it pre-authorization just shows a dead, empty camera view.
 private struct QRScanSheet: View {
     let onScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var authorized: Bool?
 
     var body: some View {
         ZStack(alignment: .top) {
-            QRScannerView(onScanned: { payload in
-                dismiss()
-                onScanned(payload)
-            })
-            .ignoresSafeArea()
+            switch authorized {
+            case true:
+                QRScannerView(onScanned: { payload in
+                    dismiss()
+                    onScanned(payload)
+                })
+                .ignoresSafeArea()
+            case false:
+                cameraDeniedMessage
+            case nil:
+                Color.black.ignoresSafeArea()
+            }
 
             HStack {
                 Button("Cancel") { dismiss() }
@@ -263,6 +274,37 @@ private struct QRScanSheet: View {
             .padding()
             .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
         }
+        .task {
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .authorized: authorized = true
+            case .notDetermined: authorized = await AVCaptureDevice.requestAccess(for: .video)
+            default: authorized = false
+            }
+        }
+    }
+
+    private var cameraDeniedMessage: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "camera.fill")
+                .font(.largeTitle)
+                .foregroundStyle(.white)
+            Text("Camera access is off")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text("Turn it on in Settings to scan an invite QR code.")
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+            Button("Open Settings") {
+                guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                UIApplication.shared.open(url)
+            }
+            .buttonStyle(.borderedProminent)
+            .padding(.top, 8)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
     }
 }
 
