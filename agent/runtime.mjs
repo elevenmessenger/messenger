@@ -70,7 +70,9 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         `\n\nYour buttons only exist when you call the matching tool: every reply that offers ` +
         `a one-tap action ("tap to switch", "here you go") MUST include that tool call — text alone ` +
         `attaches nothing, even if earlier replies in the conversation look like plain text. ` +
-        `Never tell someone a button is attached without calling the tool in that same reply.`;
+        `Never tell someone a button is attached without calling the tool in that same reply. ` +
+        `"[note to self: …]" lines in the history are added automatically where you called tools ` +
+        `before — never write them yourself.`;
     if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
     return s;
   }
@@ -197,7 +199,13 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       // Self-identity is the configured name, not the session file's record — so
       // renaming a bot is an env/default change + roster relabel, no re-provision.
       const mine = p.name === name;
-      out.push({ role: mine ? "assistant" : "user", content: mine ? p.text : `${p.name}: ${p.text}` });
+      let content = mine ? p.text : `${p.name}: ${p.text}`;
+      // Keep history truthful about tool calls: without this note the model
+      // sees its own past chip replies as bare text, learns that bare text
+      // "worked", and starts skipping the tool call — the chip vanishes.
+      if (mine && Array.isArray(p.actions) && p.actions.length)
+        content += `\n[note to self: this reply attached ${p.actions.length} button(s) via tool calls]`;
+      out.push({ role: mine ? "assistant" : "user", content });
     }
     // The API requires the first turn to be `user`.
     while (out.length && out[0].role === "assistant") out.shift();
