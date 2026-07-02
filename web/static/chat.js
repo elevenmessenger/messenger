@@ -534,12 +534,15 @@ function rosterLabel(userId) {
 
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
-function agentTag() {
+// Accent by default (a discovery cue in pickers/lists); pass muted=true inline
+// on messages, where it repeats on every reply and bright accent reads as noise.
+function agentTag(muted) {
   const t = document.createElement("span");
   t.textContent = "BOT";
   t.title = "This is an agent (bot), not a person";
   t.style.cssText =
-    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;background:var(--accent,#888);color:#fff;vertical-align:middle;";
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;" +
+    (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
   return t;
 }
 
@@ -1666,7 +1669,7 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
     // on every message, not just in the picker. Sender names aren't signed, so
     // this is matched against the roster's agent labels (same trust level as
     // the name shown beside it).
-    if (roster.some((e) => e.is_agent && e.label === data.name)) nm.appendChild(agentTag());
+    if (roster.some((e) => e.is_agent && e.label === data.name)) nm.appendChild(agentTag(true));
     wrap.appendChild(nm);
   }
   // The bubble + its quote/image/preview + hover icons + exact time live in
