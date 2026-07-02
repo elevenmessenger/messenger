@@ -1,0 +1,155 @@
+import WebKit
+import UIKit
+
+// Keeps each thread's feed webview (plus its WebBridge) alive after you leave the
+// chat, and pre-warms the top chats after a thread-list load — so tapping into a
+// chat attaches an already-rendered feed instead of booting the page from scratch
+// behind its loading spinner. The native mirror of chat.js's per-thread feed cache
+// + prebuild on web/desktop.
+//
+// The E2E posture is unchanged: every webview is still seeded with exactly ONE
+// thread's unwrapped key (never the user private key), so a page can't reach
+// another thread's content — we just keep more of those single-thread pages
+// around. Parked pages keep their WebSocket, and chat.js reconnects + catches up
+// on its own after a drop, so a re-attached feed is already current.
+@MainActor
+final class FeedWebCache {
+    static let shared = FeedWebCache()
+
+    // How many of the newest chats to warm after a thread-list load. Webviews are
+    // heavier than the web's cached DOM fragments (a content process + an open
+    // socket each), so this and the cap sit well under chat.js's PREBUILD_MAX.
+    static let prewarmCount = 5
+    private let maxEntries = 8
+
+    private final class Entry {
+        let web: WKWebView
+        let bridge: WebBridge
+        let seedKey: String // the thread key the page was seeded with
+        var lastUsed: Date
+        init(web: WKWebView, bridge: WebBridge, seedKey: String) {
+            self.web = web
+            self.bridge = bridge
+            self.seedKey = seedKey
+            self.lastUsed = Date()
+        }
+    }
+
+    private var entries: [String: Entry] = [:] // "instanceID|threadID" -> entry
+
+    private init() {
+        // Parked feeds are pure cache — shed them under memory pressure.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in FeedWebCache.shared.dropParked() }
+        }
+    }
+
+    // The live webview for this thread — reused if we have it, created (and left
+    // loading) if not. Marks the entry most-recently-used so eviction spares it.
+    func webView(for instance: SavedInstance, thread: Thread, myUserId: String,
+                 instanceKeyB64: String?) -> WKWebView {
+        let e = entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        e.lastUsed = Date()
+        return e.web
+    }
+
+    // The bridge that owns this thread's webview. ChatView observes this instead of
+    // creating its own, so composer state (staged reply/photo) survives with the page.
+    func bridge(for instance: SavedInstance, thread: Thread, myUserId: String,
+                instanceKeyB64: String?) -> WebBridge {
+        entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64).bridge
+    }
+
+    // Pre-warm feeds for the given threads (the top of the sidebar): create their
+    // webviews off-screen and start the page load, so the first tap attaches a
+    // feed that's already rendered. Existing entries are left as they are.
+    func warm(instance: SavedInstance, threads: [Thread], myUserId: String, instanceKeyB64: String?) {
+        for t in threads where !t.threadKeyB64.isEmpty {
+            _ = entry(for: instance, thread: t, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        }
+    }
+
+    private func entry(for instance: SavedInstance, thread: Thread, myUserId: String,
+                       instanceKeyB64: String?) -> Entry {
+        let key = instance.id + "|" + thread.id
+        // Reuse only if the page was seeded with the same thread key — a re-invite /
+        // key change makes the parked page stale, so rebuild it.
+        if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
+        if let e = entries.removeValue(forKey: key) { release(e) }
+        let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
+                          instanceKeyB64: instanceKeyB64)
+        entries[key] = e
+        evictIfNeeded()
+        return e
+    }
+
+    // The webview construction that used to live in ChatFeedWebView.makeUIView.
+    private func makeEntry(instance: SavedInstance, thread: Thread, myUserId: String,
+                           instanceKeyB64: String?) -> Entry {
+        let bridge = WebBridge()
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        cfg.allowsInlineMediaPlayback = true
+        if let script = Self.bootScript(instance: instance, thread: thread, myUserId: myUserId,
+                                        instanceKeyB64: instanceKeyB64) {
+            cfg.userContentController.addUserScript(script)
+        }
+        cfg.userContentController.add(bridge, name: "lchat")
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        bridge.webView = web
+        web.navigationDelegate = bridge
+        // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
+        // add its own on top when the webview runs full-bleed.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        #if DEBUG
+        if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
+        #endif
+        if let url = instance.baseURL { web.load(URLRequest(url: url)) }
+        return Entry(web: web, bridge: bridge, seedKey: thread.threadKeyB64)
+    }
+
+    // Runs before any page script: hand chat.js the embed seed for this thread. Only
+    // the thread key crosses over — never the user private key.
+    private static func bootScript(instance: SavedInstance, thread: Thread, myUserId: String,
+                                   instanceKeyB64: String?) -> WKUserScript? {
+        var seed: [String: Any] = [
+            "token": instance.deviceToken,
+            "name": instance.screenName,
+            "myUserId": myUserId,
+            "threadId": thread.id,
+            "threadKey": thread.threadKeyB64,
+        ]
+        if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        guard let data = try? JSONSerialization.data(withJSONObject: seed),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        // json is a JSON object literal (valid JS). Assigning it as the flag means
+        // chat.js both detects embed mode and reads the seed from one global.
+        let js = "window.__lchatEmbed = \(json);"
+        return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+    }
+
+    // Trim least-recently-opened parked feeds past the cap. A webview that's on
+    // screen (in a window) is never evicted, whatever its age.
+    private func evictIfNeeded() {
+        while entries.count > maxEntries {
+            let parked = entries.filter { $0.value.web.window == nil }
+            guard let oldest = parked.min(by: { $0.value.lastUsed < $1.value.lastUsed }) else { return }
+            if let e = entries.removeValue(forKey: oldest.key) { release(e) }
+        }
+    }
+
+    private func dropParked() {
+        for (key, e) in entries where e.web.window == nil {
+            entries.removeValue(forKey: key)
+            release(e)
+        }
+    }
+
+    private func release(_ e: Entry) {
+        e.web.stopLoading()
+        // The controller retains the bridge; break that so the whole page tears down.
+        e.web.configuration.userContentController.removeScriptMessageHandler(forName: "lchat")
+    }
+}
