@@ -64,7 +64,11 @@ struct ChatFeedWebView: NSViewRepresentable {
         if #available(macOS 13.3, *) { web.isInspectable = true }
         #endif
         if let start = chat.origin ?? URL(string: chat.url) {
-            web.load(URLRequest(url: start))
+            // Hard load (like a browser shift-reload): WKWebView's subresource
+            // cache can hang on to /static/*.js past the server's no-cache, so a
+            // relaunch could keep running week-old app code against a redeployed
+            // server. The assets are small; always fetch them fresh at launch.
+            web.load(URLRequest(url: start, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData))
         }
         return web
     }
