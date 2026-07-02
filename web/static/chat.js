@@ -34,16 +34,6 @@ import {
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
-import {
-  setEmitTransport,
-  runCommand,
-  isAppType,
-  foldEvent,
-  resetThread,
-  renderSurfaces,
-  renderInline as renderAppLine,
-} from "/static/apps.js";
-import "/static/apps/todo.js"; // registers the /todo mini-app (side-effect import)
 import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
