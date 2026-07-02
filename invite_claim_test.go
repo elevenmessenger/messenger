@@ -1,6 +1,62 @@
 package main
 
-import "testing"
+import (
+	"database/sql"
+	"fmt"
+	"sync/atomic"
+	"testing"
+)
+
+// A pre-existing DB with the old plaintext invites table has it dropped on open,
+// and a token that used to authenticate via it is no longer accepted.
+func TestLegacyInvitesRemovedOnOpen(t *testing.T) {
+	path := t.TempDir() + "/legacy.db"
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE invites (token TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, claimed_at INTEGER, revoked INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO invites(token, label, created_at) VALUES('legacytok', 'x', 0)`); err != nil {
+		t.Fatalf("seed legacy token: %v", err)
+	}
+	raw.Close()
+
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if _, err := db.sql.Exec("SELECT 1 FROM invites LIMIT 1"); err == nil {
+		t.Fatal("legacy invites table was not dropped on open")
+	}
+	srv := &Server{db: db}
+	if srv.tokenOK("legacytok") {
+		t.Fatal("a legacy invite token is still accepted for auth")
+	}
+}
+
+var mintSeq atomic.Int64
+
+// mintDeviceToken creates a joined member and returns a valid device (session)
+// token via the key-invite claim flow — the standard way to get an authenticated
+// caller in tests now that legacy invites are gone.
+func mintDeviceToken(t *testing.T, db *DB, label string) string {
+	t.Helper()
+	uid, err := db.createUser(label)
+	if err != nil {
+		t.Fatalf("createUser: %v", err)
+	}
+	id := fmt.Sprintf("mint-%s-%d", label, mintSeq.Add(1))
+	if err := db.createKeyInvite(id, uid, "", testClaimHash, 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+	tok, ok, err := db.claimKeyInvite(id, label, "", testClaimSecret)
+	if err != nil || !ok {
+		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
+	}
+	return tok
+}
 
 // Shared across the invite tests: a claim secret and its stored hash. Creation
 // stores testClaimHash; claiming presents testClaimSecret.

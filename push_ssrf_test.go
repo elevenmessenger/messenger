@@ -66,12 +66,9 @@ func TestGuardDialControlBlocksNonPublic(t *testing.T) {
 // register an internal/non-https push endpoint (proves the validator is wired in).
 func TestSubscribePushRejectsBadEndpoint(t *testing.T) {
 	ts, srv := newTestServer(t)
-	inv, err := srv.db.createInvite("push-test")
-	if err != nil {
-		t.Fatalf("createInvite: %v", err)
-	}
+	tok := mintDeviceToken(t, srv.db, "push-test")
 	post := func(endpoint string) int {
-		body := fmt.Sprintf(`{"token":%q,"subscription":{"endpoint":%q,"keys":{"p256dh":"p","auth":"a"}}}`, inv.Token, endpoint)
+		body := fmt.Sprintf(`{"token":%q,"subscription":{"endpoint":%q,"keys":{"p256dh":"p","auth":"a"}}}`, tok, endpoint)
 		resp, err := http.Post(ts.URL+"/api/push/subscribe", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatalf("post: %v", err)

@@ -11,9 +11,9 @@ import (
 // happens to know the endpoint.
 func TestUnsubscribePushIsOwnerScoped(t *testing.T) {
 	ts, srv := newTestServer(t)
-	a, _ := srv.db.createInvite("A")
-	b, _ := srv.db.createInvite("B")
-	if err := srv.db.addSubscription(PushSub{Endpoint: "https://e/1", Token: a.Token, P256dh: "p", Auth: "a"}); err != nil {
+	aTok := mintDeviceToken(t, srv.db, "A")
+	bTok := mintDeviceToken(t, srv.db, "B")
+	if err := srv.db.addSubscription(PushSub{Endpoint: "https://e/1", Token: aTok, P256dh: "p", Auth: "a"}); err != nil {
 		t.Fatalf("addSubscription: %v", err)
 	}
 
@@ -35,14 +35,14 @@ func TestUnsubscribePushIsOwnerScoped(t *testing.T) {
 		t.Fatalf("no-token request deleted a sub")
 	}
 	// Valid but non-owning token → accepted, but the other user's sub survives.
-	if got := post(fmt.Sprintf(`{"token":%q,"endpoint":"https://e/1"}`, b.Token)); got != http.StatusOK {
+	if got := post(fmt.Sprintf(`{"token":%q,"endpoint":"https://e/1"}`, bTok)); got != http.StatusOK {
 		t.Fatalf("non-owner: want 200, got %d", got)
 	}
 	if subCount() != 1 {
 		t.Fatalf("non-owner deleted someone else's subscription")
 	}
 	// Owner token → removed.
-	if got := post(fmt.Sprintf(`{"token":%q,"endpoint":"https://e/1"}`, a.Token)); got != http.StatusOK {
+	if got := post(fmt.Sprintf(`{"token":%q,"endpoint":"https://e/1"}`, aTok)); got != http.StatusOK {
 		t.Fatalf("owner: want 200, got %d", got)
 	}
 	if subCount() != 0 {

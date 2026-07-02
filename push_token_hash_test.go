@@ -5,26 +5,26 @@ import "testing"
 // The push/APNs tables must never retain a usable session token — only its hash.
 func TestPushTokensHashedAtRest(t *testing.T) {
 	db := newTestDB(t)
-	inv, _ := db.createInvite("x")
+	tok := mintDeviceToken(t, db, "x")
 
-	if err := db.addSubscription(PushSub{Endpoint: "https://e/1", Token: inv.Token, P256dh: "p", Auth: "a"}); err != nil {
+	if err := db.addSubscription(PushSub{Endpoint: "https://e/1", Token: tok, P256dh: "p", Auth: "a"}); err != nil {
 		t.Fatalf("addSubscription: %v", err)
 	}
-	if err := db.addAPNsToken(APNsToken{APNsToken: "apns-1", Token: inv.Token}); err != nil {
+	if err := db.addAPNsToken(APNsToken{APNsToken: "apns-1", Token: tok}); err != nil {
 		t.Fatalf("addAPNsToken: %v", err)
 	}
 
 	check := func(table, keyCol, keyVal string) {
-		var tok, th string
+		var storedTok, th string
 		if err := db.sql.QueryRow(
 			"SELECT token, COALESCE(token_hash, '') FROM "+table+" WHERE "+keyCol+" = ?", keyVal,
-		).Scan(&tok, &th); err != nil {
+		).Scan(&storedTok, &th); err != nil {
 			t.Fatalf("%s row: %v", table, err)
 		}
-		if tok != "" {
-			t.Errorf("%s retains plaintext token %q, want empty", table, tok)
+		if storedTok != "" {
+			t.Errorf("%s retains plaintext token %q, want empty", table, storedTok)
 		}
-		if th != hashToken(inv.Token) {
+		if th != hashToken(tok) {
 			t.Errorf("%s token_hash = %q, want hash of the token", table, th)
 		}
 	}
@@ -32,7 +32,7 @@ func TestPushTokensHashedAtRest(t *testing.T) {
 	check("apns_tokens", "apns_token", "apns-1")
 
 	// Delete-by-raw-token still resolves via the stored hash.
-	if err := db.deleteSubscriptionsForToken(inv.Token); err != nil {
+	if err := db.deleteSubscriptionsForToken(tok); err != nil {
 		t.Fatalf("deleteSubscriptionsForToken: %v", err)
 	}
 	if subs, _ := db.listSubscriptions(); len(subs) != 0 {

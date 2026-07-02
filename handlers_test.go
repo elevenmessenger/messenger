@@ -47,12 +47,12 @@ func adminPost(t *testing.T, url, body string) *http.Response {
 func TestAdminAuthGating(t *testing.T) {
 	ts, _ := newTestServer(t)
 
-	resp, _ := http.Post(ts.URL+"/api/admin/invites", "application/json", strings.NewReader(`{"label":"x"}`))
+	resp, _ := http.Post(ts.URL+"/api/admin/key-invites", "application/json", strings.NewReader(`{"label":"x"}`))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no auth: want 401, got %d", resp.StatusCode)
 	}
 
-	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/invites", strings.NewReader(`{}`))
+	req, _ := http.NewRequest("POST", ts.URL+"/api/admin/key-invites", strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer wrong")
 	resp, _ = http.DefaultClient.Do(req)
 	if resp.StatusCode != http.StatusUnauthorized {
@@ -85,35 +85,12 @@ func TestRenameUser(t *testing.T) {
 	}
 }
 
-func TestInviteAndMessagesFlow(t *testing.T) {
+func TestMessagesThreadScoping(t *testing.T) {
 	ts, srv := newTestServer(t)
-
-	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"Sophie"}`)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("create invite: %d", resp.StatusCode)
-	}
-	var inv struct {
-		Token string `json:"token"`
-	}
-	json.NewDecoder(resp.Body).Decode(&inv)
-	if inv.Token == "" {
-		t.Fatal("no token returned")
-	}
-
-	// Invite info exposes the label (for screen-name pre-fill).
-	resp, _ = http.Get(ts.URL + "/api/invite/" + inv.Token)
-	var info struct {
-		Ok    bool   `json:"ok"`
-		Label string `json:"label"`
-	}
-	json.NewDecoder(resp.Body).Decode(&info)
-	if !info.Ok || info.Label != "Sophie" {
-		t.Fatalf("invite info: %+v", info)
-	}
 
 	// Messages are thread-scoped: a bad token is rejected; a real member reading
 	// their own thread is allowed; a member reading a thread they're not in is not.
-	resp, _ = http.Get(ts.URL + "/api/messages?token=bogus&thread=x")
+	resp, _ := http.Get(ts.URL + "/api/messages?token=bogus&thread=x")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("messages bad token: want 403, got %d", resp.StatusCode)
 	}
@@ -401,22 +378,18 @@ func TestPostMessageAPI(t *testing.T) {
 }
 
 func TestBlobUploadDownload(t *testing.T) {
-	ts, _ := newTestServer(t)
-	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
-	var inv struct {
-		Token string `json:"token"`
-	}
-	json.NewDecoder(resp.Body).Decode(&inv)
+	ts, srv := newTestServer(t)
+	tok := mintDeviceToken(t, srv.db, "x")
 
 	payload := []byte("pretend-this-is-encrypted-bytes\x00\x01\x02")
 
 	// Upload requires a valid token.
-	resp, _ = http.Post(ts.URL+"/api/upload?token=bogus", "application/octet-stream", strings.NewReader("x"))
+	resp, _ := http.Post(ts.URL+"/api/upload?token=bogus", "application/octet-stream", strings.NewReader("x"))
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("upload bad token: want 403, got %d", resp.StatusCode)
 	}
 
-	resp, err := http.Post(ts.URL+"/api/upload?token="+inv.Token, "application/octet-stream", strings.NewReader(string(payload)))
+	resp, err := http.Post(ts.URL+"/api/upload?token="+tok, "application/octet-stream", strings.NewReader(string(payload)))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("upload: err=%v status=%d", err, resp.StatusCode)
 	}
@@ -435,7 +408,7 @@ func TestBlobUploadDownload(t *testing.T) {
 	}
 
 	// Round-trips exactly.
-	resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=" + inv.Token)
+	resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=" + tok)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("download: %d", resp.StatusCode)
 	}
@@ -445,7 +418,7 @@ func TestBlobUploadDownload(t *testing.T) {
 	}
 
 	// Unknown id is a 404.
-	resp, _ = http.Get(ts.URL + "/api/blob/nope?token=" + inv.Token)
+	resp, _ = http.Get(ts.URL + "/api/blob/nope?token=" + tok)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing blob: want 404, got %d", resp.StatusCode)
 	}

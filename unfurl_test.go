@@ -65,11 +65,7 @@ func TestUnfurlEndpoint(t *testing.T) {
 	}))
 	t.Cleanup(page.Close)
 
-	resp := adminPost(t, ts.URL+"/api/admin/invites", `{"label":"x"}`)
-	var inv struct {
-		Token string `json:"token"`
-	}
-	json.NewDecoder(resp.Body).Decode(&inv)
+	tok := mintDeviceToken(t, srv.db, "x")
 
 	// No token → 403.
 	r, _ := http.Get(ts.URL + "/api/unfurl?url=" + page.URL)
@@ -78,13 +74,13 @@ func TestUnfurlEndpoint(t *testing.T) {
 	}
 
 	// Bad URL → 400.
-	r, _ = http.Get(ts.URL + "/api/unfurl?token=" + inv.Token + "&url=notaurl")
+	r, _ = http.Get(ts.URL + "/api/unfurl?token=" + tok + "&url=notaurl")
 	if r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unfurl bad url: want 400, got %d", r.StatusCode)
 	}
 
 	// Good fetch → preview returned and cached.
-	r, _ = http.Get(ts.URL + "/api/unfurl?token=" + inv.Token + "&url=" + page.URL)
+	r, _ = http.Get(ts.URL + "/api/unfurl?token=" + tok + "&url=" + page.URL)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("unfurl: %d", r.StatusCode)
 	}
