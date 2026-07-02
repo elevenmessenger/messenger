@@ -977,7 +977,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 20px;
   font-family: inherit;
   overflow: hidden;
-  background: color-mix(in srgb, var(--panel) 80%, white 20%);
+  background: color-mix(in srgb, var(--panel) 50%, white 50%);
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
