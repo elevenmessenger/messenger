@@ -217,7 +217,8 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 		return 0
 	}
 	tokens, err := s.db.listAPNsTokens()
-	if err != nil || len(tokens) == 0 {
+	if err != nil {
+		log.Println("apns: list tokens:", err)
 		return 0
 	}
 	senderUser := ""
@@ -227,6 +228,7 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 	sem := make(chan struct{}, maxPushConcurrency)
 	var wg sync.WaitGroup
 	sent := 0
+	selected := 0
 	var mu sync.Mutex
 	for _, t := range tokens {
 		if exceptToken != "" && t.Token == exceptToken {
@@ -242,6 +244,7 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 		if recipients != nil && (!known || !recipients[uid]) {
 			continue
 		}
+		selected++
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(t APNsToken) {
@@ -261,5 +264,8 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 		}(t)
 	}
 	wg.Wait()
+	// Mirror push.go's summary line — silence here is indistinguishable from
+	// "no registered iPhones", which makes push failures undebuggable.
+	log.Printf("apns[msg]: %d token(s), %d after exclusions, %d sent", len(tokens), selected, sent)
 	return sent
 }
