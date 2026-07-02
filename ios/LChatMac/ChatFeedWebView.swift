@@ -123,21 +123,22 @@ struct ChatFeedWebView: NSViewRepresentable {
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
 
-      // Report the web feed's effective light/dark to native so the app chrome (rail,
+      // Report the web feed's appearance CHOICE to native so the app chrome (rail,
       // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
-      // 'dark', or 'light dark' (follow OS); resolve the last via matchMedia. No web
-      // change needed — we just read what the page already sets.
-      function effectiveDark() {
+      // 'dark', or 'light dark' (follow OS). Crucially we report the mode, never a
+      // resolved boolean: inside a WKWebView, prefers-color-scheme reflects
+      // NSApp.appearance — so resolving 'system' here reads back whatever native
+      // last pinned, and a forced dark could never release to the real OS setting.
+      function effectiveMode() {
         var cs = document.documentElement.style.colorScheme || '';
-        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return true;
-        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return false;
-        return matchMedia('(prefers-color-scheme: dark)').matches;
+        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return 'dark';
+        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return 'light';
+        return 'system';
       }
       function reportTheme() {
-        try { window.webkit.messageHandlers.lchatTheme.postMessage({ dark: effectiveDark() }); } catch (e) {}
+        try { window.webkit.messageHandlers.lchatTheme.postMessage({ mode: effectiveMode() }); } catch (e) {}
       }
       new MutationObserver(reportTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] });
-      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
       reportTheme();
     })();
     """
@@ -202,8 +203,8 @@ struct ChatFeedWebView: NSViewRepresentable {
             case "lchatDrag": moveWindow(message)
             case "lchatNotify": showNotification(message)
             case "lchatTheme":
-                if let body = message.body as? [String: Any], let dark = body["dark"] as? Bool {
-                    app.setAppearance(dark: dark, for: chat.id)
+                if let body = message.body as? [String: Any], let mode = body["mode"] as? String {
+                    app.setAppearance(mode: mode, for: chat.id)
                 }
             default: break
             }
