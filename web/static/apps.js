@@ -230,6 +230,42 @@ export function commandNames() {
   return [...commandOwner.keys()];
 }
 
+// ---- message actions ----------------------------------------------------
+
+// An app can contribute an action to the chat message menu (long-press on touch,
+// hover/press-hold on desktop) via a `messageAction(msg)` hook. Given a decrypted
+// message ({ text, from }), it returns { label, glyph, run(ctx) } to offer the
+// action, or null to sit this message out. Like a slash command, the action is
+// routed into the app's own personal app-thread — created on first use — so, e.g.,
+// saving a link someone posted files it into YOUR bookmarks, encrypted, without
+// the server ever learning what (or that anything) was saved.
+//
+// messageActionsFor returns the applicable actions across all apps, each already
+// bound to resolve + emit into the right app-thread and toast on success. chat.js
+// appends these to both message menus.
+export function messageActionsFor(msg) {
+  const out = [];
+  for (const app of apps) {
+    if (!app.messageAction) continue;
+    let spec = null;
+    try {
+      spec = app.messageAction(msg);
+    } catch {}
+    if (!spec || !spec.run) continue;
+    out.push({
+      label: spec.label,
+      glyph: spec.glyph,
+      run: async () => {
+        const target = resolveAppThread ? await resolveAppThread(app.name) : null;
+        if (!target) return;
+        await spec.run(makeCtx(target, app));
+        if (toastFn) toastFn(`Added to ${app.title || app.name}`);
+      },
+    });
+  }
+  return out;
+}
+
 // ---- surfaces -----------------------------------------------------------
 
 // renderInline asks the owning app for a stream line (a DOM node) representing an

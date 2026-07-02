@@ -1,12 +1,16 @@
-// The /save mini-app: a personal bookmarks list. Save a link (optionally with a
-// note) from anywhere via the slash command or the pane's add form; the app gets
-// its own sidebar thread with a full-pane view of everything saved, newest first.
-// Every bookmark is a normal encrypted event, so the server only ever sees
-// ciphertext — never a URL or note.
+// The Bookmarks mini-app: your own place to keep the links worth remembering.
+// The compelling path is saving a link *someone posted in a chat* — long-press
+// (or hover) any message that has a link and choose "Save link"; it files into
+// your bookmarks with a note of who shared it. You can also stash a link by hand
+// with /save <url> [| note] from anywhere. The app gets its own sidebar thread
+// with a full-pane view of everything saved, newest first. Every bookmark is a
+// normal encrypted event in your own self-thread, so the server only ever sees
+// ciphertext — never a URL, a note, or who you saved it from.
 //
-// Relative import (not "/static/apps.js") so the reducer is exercisable in Node
-// tests while still resolving to /static/apps.js in the browser.
+// Relative imports (not "/static/…") so the reducer + link detection are
+// exercisable in Node tests while still resolving under /static/ in the browser.
 import { defineApp } from "../apps.js";
+import { firstLink } from "../format.js";
 
 // A URL is accepted as-is when it already has an http(s) scheme; a bare domain
 // (has a dot, no spaces) gets https:// prepended; anything else is rejected.
@@ -33,15 +37,16 @@ function linkText(url) {
   }
 }
 
-// Fold bookmark events into { items: [{ id, url, note, ts }] }, newest first.
-// Adds dedupe by id (replayed/duplicate events are no-ops) and the sort makes
-// the fold independent of event arrival order.
+// Fold bookmark events into { items: [{ id, url, note, from, ts }] }, newest
+// first. `from` is who shared the link when it was saved off a chat message (""
+// when you saved it yourself). Adds dedupe by id (replayed/duplicate events are
+// no-ops) and the sort makes the fold independent of event arrival order.
 export function reduce(state, e) {
   const items = state ? state.items.map((i) => ({ ...i })) : [];
   switch (e.type) {
     case "bookmark.add":
       if (e.id && e.url && !items.some((i) => i.id === e.id)) {
-        items.push({ id: e.id, url: e.url, note: e.note || "", ts: e.ts || 0 });
+        items.push({ id: e.id, url: e.url, note: e.note || "", from: e.from || "", ts: e.ts || 0 });
         items.sort((a, b) => b.ts - a.ts);
       }
       return { items };
@@ -69,6 +74,23 @@ defineApp({
       if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note, ts: Date.now() });
     },
   },
+
+  // Offer "Save link" on any chat message that contains a link — the whole point
+  // of the app. firstLink() picks the first real http(s) link the reader sees
+  // (it skips code blocks, matching the feed's own linkifier). Saving records who
+  // posted it as the note's attribution, all encrypted into your own thread.
+  messageAction(msg) {
+    const url = firstLink(msg.text || "");
+    if (!url) return null;
+    return {
+      label: "Save link",
+      glyph: "🔖",
+      run(ctx) {
+        ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: "", from: msg.from || "", ts: Date.now() });
+      },
+    };
+  },
+
   reduce,
 
   // This app's CSS travels with it — the framework injects it once. It reads the
@@ -101,6 +123,7 @@ defineApp({
 }
 .bookmarks-link:hover { text-decoration: underline; }
 .bookmarks-note { margin-top: 2px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.bookmarks-from { margin-top: 2px; font-size: 12px; color: var(--muted); }
 .bookmarks-remove {
   flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
   font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
@@ -108,7 +131,7 @@ defineApp({
 }
 .bookmarks-item:hover .bookmarks-remove, .bookmarks-remove:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .bookmarks-remove { opacity: 1; } }
-.bookmarks-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; }
+.bookmarks-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
 `,
 
   // Personal scope: el is the full thread pane. A compact add form on top, then
@@ -154,7 +177,8 @@ defineApp({
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "bookmarks-empty";
-      empty.textContent = "Save links with /save <url>";
+      // Lead with the hero interaction (save from a chat), then the manual path.
+      empty.textContent = "Nothing saved yet. Long-press a message with a link and choose “Save link”, or add one above.";
       pane.appendChild(empty);
     } else {
       const list = document.createElement("ul");
@@ -179,6 +203,13 @@ defineApp({
           note.className = "bookmarks-note";
           note.textContent = item.note; // textContent — never innerHTML for user content
           main.appendChild(note);
+        }
+
+        if (item.from) {
+          const from = document.createElement("div");
+          from.className = "bookmarks-from";
+          from.textContent = "Shared by " + item.from; // sender name — textContent, never innerHTML
+          main.appendChild(from);
         }
 
         const rm = document.createElement("button");

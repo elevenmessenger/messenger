@@ -49,13 +49,14 @@ import {
   renderApp as renderMiniApp,
   appByName,
   personalApps,
+  messageActionsFor,
   renderInline as renderAppLine,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
 // apps run inside a chat.
 import "/static/apps/todo.js";
-import "/static/apps/countdown.js";
+import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -2211,6 +2212,20 @@ function openReactionPicker(msgId, anchor) {
     };
     pop.appendChild(del);
   }
+  // Actions mini-apps contribute (e.g. "Save link"). Each carries an emoji glyph
+  // rendered as textContent — no innerHTML for anything an app supplies.
+  for (const act of appMessageActions(msgId)) {
+    const b = document.createElement("button");
+    b.className = "picker-action";
+    b.textContent = act.glyph;
+    b.setAttribute("aria-label", act.label);
+    b.title = act.label;
+    b.onclick = () => {
+      act.run();
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
   pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
@@ -2224,14 +2239,25 @@ function openReactionPicker(msgId, anchor) {
   setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
 }
 
+// Actions mini-apps contribute for this message (e.g. Bookmarks' "Save link" on
+// any message with a link). Each: { label, glyph, run } — an emoji glyph instead
+// of an SVG icon, so the app stays self-contained. Empty unless an app opts in.
+function appMessageActions(msgId) {
+  const d = msgData[msgId];
+  if (!d || !d.data) return [];
+  return messageActionsFor({ text: d.data.text || "", from: d.data.name || "" });
+}
+
 // The actions in the mobile long-press menu, in a sensible order: Reply, Copy, then
-// your-own Edit (in-window) and Delete. Each: { label, icon, danger?, run }.
+// app actions (Save link…), then your-own Edit (in-window) and Delete. Each is
+// { label, icon | glyph, danger?, run }.
 function messageActions(msgId) {
   const d = msgData[msgId];
   if (!d) return [];
   const acts = [];
   if (d.replyMeta) acts.push({ label: "Reply", icon: ICON_REPLY, run: () => startReply(d.replyMeta) });
   if (d.data && d.data.text) acts.push({ label: "Copy", icon: ICON_COPY, run: () => copyMessageText(d.data.text) });
+  for (const a of appMessageActions(msgId)) acts.push({ label: a.label, glyph: a.glyph, run: a.run });
   if (d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS)
     acts.push({ label: "Edit", icon: ICON_EDIT, run: () => startEdit(msgId) });
   if (d.mine)
@@ -2309,7 +2335,8 @@ function openMessageSheet(msgId, wrap) {
     label.textContent = a.label;
     const icon = document.createElement("span");
     icon.className = "msg-sheet-icon";
-    icon.innerHTML = a.icon; // static in-code SVG (safe)
+    if (a.glyph) icon.textContent = a.glyph; // app action: emoji glyph (textContent)
+    else icon.innerHTML = a.icon; // static in-code SVG (safe)
     item.appendChild(label);
     item.appendChild(icon);
     item.onclick = () => {

@@ -10,11 +10,12 @@ import {
   setEmitTransport,
   setAppThreadResolver,
   setCurrentUser,
+  messageActionsFor,
 } from "../web/static/apps.js";
 import { reduce } from "../web/static/apps/todo.js"; // registers the /todo app
 import { reduce as pollReduce } from "../web/static/apps/poll.js";
-import { reduce as countdownReduce } from "../web/static/apps/countdown.js";
-import { reduce as bookmarksReduce } from "../web/static/apps/bookmarks.js";
+import { reduce as remindReduce, parseReminder } from "../web/static/apps/remind.js";
+import { reduce as bookmarksReduce } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 
 // todo is a "personal" app: its command routes to the user's app-thread. In tests
 // we stub the resolver so it lands in a known thread, and give ctx a user id.
@@ -197,24 +198,71 @@ await test("poll: create then votes tally, last-writer-wins per user", () => {
   assert.equal(Object.keys(s.polls[0].votes).length, 2);
 });
 
-await test("countdown: adds are deduped by id and removable", () => {
-  let s = countdownReduce(undefined, { type: "countdown.add", id: "c1", name: "NYE", when: 111 });
-  s = countdownReduce(s, { type: "countdown.add", id: "c1", name: "NYE", when: 111 }); // dup
-  assert.equal(s.items.length, 1);
-  s = countdownReduce(s, { type: "countdown.add", id: "c2", name: "Trip", when: 50 });
-  assert.equal(s.items[0].id, "c2", "sorted soonest-first");
-  s = countdownReduce(s, { type: "countdown.remove", id: "c1" });
-  assert.deepEqual(s.items.map((i) => i.id), ["c2"]);
+await test("remind: parseReminder handles relative, clock, and explicit times", () => {
+  // Relative: text before "in <n><unit>", when = now + offset.
+  assert.deepEqual(parseReminder("Call mom in 2h", 0), { text: "Call mom", when: 2 * 3600000 });
+  assert.deepEqual(parseReminder("stretch in 45m", 1000), { text: "stretch", when: 1000 + 45 * 60000 });
+  // Clock time: next occurrence of 9:00, always in the future, within a day.
+  const at = parseReminder("Standup at 9:00", 0);
+  assert.equal(at.text, "Standup");
+  assert.ok(at.when > 0 && at.when <= 24 * 3600000, "next 9:00 is within a day");
+  // Explicit date after "|" (local midnight → 09:00 default), text preserved.
+  const abs = parseReminder("Renew passport | 2026-08-01", 0);
+  assert.equal(abs.text, "Renew passport");
+  const d = new Date(abs.when);
+  assert.equal(d.getFullYear(), 2026);
+  assert.equal(d.getMonth(), 7); // August (0-based)
+  assert.equal(d.getDate(), 1);
 });
 
-await test("bookmarks: adds dedupe by id, newest first, removable", () => {
+await test("remind: parseReminder rejects text with no time or a bad unit", () => {
+  assert.equal(parseReminder("just a note", 0), null);
+  assert.equal(parseReminder("", 0), null);
+  assert.equal(parseReminder("do it in 3x", 0), null); // unknown unit
+  assert.equal(parseReminder("in 2h", 0), null); // no text before the time
+});
+
+await test("remind: reduce adds (soonest first), fires, and dismisses", () => {
+  let s = remindReduce(undefined, { type: "remind.add", id: "r1", text: "later", when: 300, ts: 1 });
+  s = remindReduce(s, { type: "remind.add", id: "r1", text: "later", when: 300, ts: 1 }); // dup id
+  assert.equal(s.items.length, 1);
+  s = remindReduce(s, { type: "remind.add", id: "r2", text: "sooner", when: 100, ts: 2 });
+  assert.equal(s.items[0].id, "r2", "sorted soonest-first");
+  s = remindReduce(s, { type: "remind.fire", id: "r2" });
+  assert.equal(s.items.find((i) => i.id === "r2").fired, true);
+  s = remindReduce(s, { type: "remind.done", id: "r2" });
+  assert.deepEqual(s.items.map((i) => i.id), ["r1"]);
+});
+
+await test("bookmarks: adds dedupe by id, newest first, carry `from`, removable", () => {
   let s = bookmarksReduce(undefined, { type: "bookmark.add", id: "b1", url: "https://a.com", note: "", ts: 1 });
   s = bookmarksReduce(s, { type: "bookmark.add", id: "b1", url: "https://a.com", note: "", ts: 1 }); // dup
   assert.equal(s.items.length, 1);
-  s = bookmarksReduce(s, { type: "bookmark.add", id: "b2", url: "https://b.com", note: "hi", ts: 2 });
+  s = bookmarksReduce(s, { type: "bookmark.add", id: "b2", url: "https://b.com", from: "Bob", ts: 2 });
   assert.equal(s.items[0].id, "b2", "newest first");
+  assert.equal(s.items[0].from, "Bob", "keeps who shared it");
   s = bookmarksReduce(s, { type: "bookmark.remove", id: "b1" });
   assert.deepEqual(s.items.map((i) => i.id), ["b2"]);
+});
+
+// ---- app-contributed message actions ------------------------------------
+
+await test("messageActionsFor offers Save link only on messages with a link", () => {
+  assert.deepEqual(messageActionsFor({ text: "no links here", from: "Bob" }), []);
+  const acts = messageActionsFor({ text: "look at https://x.com now", from: "Bob" });
+  assert.equal(acts.length, 1);
+  assert.equal(acts[0].label, "Save link");
+});
+
+await test("Save link routes into the bookmarks app-thread with attribution", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  const acts = messageActionsFor({ text: "read https://x.com/post today", from: "Bob" });
+  await acts[0].run(); // resolves the app-thread (stubbed → "todoThread") and emits
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "bookmark.add");
+  assert.equal(sent[0].event.url, "https://x.com/post");
+  assert.equal(sent[0].event.from, "Bob", "records who posted the link");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
