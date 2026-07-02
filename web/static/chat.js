@@ -380,6 +380,12 @@ async function boot() {
     await ensurePubkey();
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
+    // Names are encrypted under the instance key, which is only ready now — decrypt
+    // the roster and publish our own (new joiner, or migrating an old plaintext name).
+    await decryptRosterLabels();
+    await recomputeThreadNames(); // titles were cached (by loadThreads) before the key was ready
+    syncThreadKeysToSW(); // and so were the SW's notification titles
+    await publishMyLabel();
     const opened = renderApp(); // paints the shell; opens the initial thread (async)
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
@@ -545,11 +551,50 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
+  if (instanceKey) await decryptRosterLabels();
+}
+
+// People's display names arrive encrypted under the instance key (label_blob).
+// Decrypt them into .label so the synchronous rosterLabel() can read them. Bots
+// carry a plaintext .label and no blob; a not-yet-migrated person keeps whatever
+// plaintext .label they still have as a fallback.
+async function decryptRosterLabels() {
+  if (!instanceKey) return;
+  await Promise.all(
+    roster.map(async (e) => {
+      if (e.label_blob) {
+        try {
+          e.label = await decrypt(instanceKey, e.label_blob);
+        } catch {}
+      }
+    }),
+  );
+}
+
+// Publish our own display name, encrypted under the instance key — for a fresh
+// joiner, and to migrate anyone whose name is still stored in plaintext. The
+// server only ever stores the blob.
+async function publishMyLabel() {
+  if (!instanceKey || !myUserId || !session.name) return;
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (me && me.label_blob && me.label === session.name) return; // already correct
+  try {
+    const blob = await encrypt(instanceKey, session.name);
+    await fetch("/api/label", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, label_blob: blob }),
+    });
+    if (me) {
+      me.label = session.name;
+      me.label_blob = blob;
+    }
+  } catch {}
 }
 
 function rosterLabel(userId) {
   const e = roster.find((x) => x.user_id === userId);
-  return e ? e.label : "Someone";
+  return e && e.label ? e.label : "Someone";
 }
 
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
@@ -641,8 +686,7 @@ async function pollForInstanceKey(tries = 6) {
       try {
         instanceKeyB64 = await unwrapThreadKey(r.wrapped, session.userPriv);
         instanceKey = await importKey(instanceKeyB64);
-        refreshAvatars();
-        refreshProfilePhotoBtn();
+        await onInstanceKeyReady();
       } catch {}
       return;
     }
@@ -849,6 +893,40 @@ async function displayName(t) {
     }
   }
   return fallback;
+}
+
+// threadName[] is cached from the roster labels available at load time. Those
+// names are encrypted under the instance key, so a new joiner who receives the
+// key late (or anyone getting a live label update) has stale titles. Re-derive
+// them from the current roster labels.
+async function recomputeThreadNames() {
+  await Promise.all(threads.map(async (t) => (threadName[t.id] = await displayName(t))));
+}
+
+// Recompute titles and repaint everywhere a name shows — the chat list, the open
+// thread header, and the service worker's notification titles. For use after the
+// app shell exists (post-boot: the key arriving, or a live label event).
+async function refreshNamesUI() {
+  await recomputeThreadNames();
+  renderThreadList();
+  if (activeId) {
+    const el = document.getElementById("thread-title");
+    if (el) el.textContent = threadName[activeId] || "Chat";
+  }
+  syncThreadKeysToSW();
+}
+
+// The instance key just became available AFTER the app shell was up — a new
+// joiner received it late (via poll, or a holder granting it over the socket).
+// Everything gated on the key can now run: decrypt others' names, publish our
+// own (so the people we're talking to stop seeing "Someone"), and repaint.
+async function onInstanceKeyReady() {
+  if (!instanceKey) return;
+  await decryptRosterLabels();
+  await publishMyLabel();
+  await refreshNamesUI();
+  refreshAvatars();
+  refreshProfilePhotoBtn();
 }
 
 // ---- shell --------------------------------------------------------------
@@ -3026,24 +3104,39 @@ function connectWS() {
     }
     if (msg.type === "instance_key_nudge") {
       // A member lacks the instance key. If we hold it, (re-)wrap it to whoever's
-      // missing it so they can decrypt profile photos (and set their own).
+      // missing it so they can decrypt names + photos (and publish their own).
+      // Reload the roster first: the nudger is often a brand-new joiner who isn't
+      // in our cached roster yet, so without this we'd skip the very person asking.
       if (instanceKeyB64) {
         try {
+          await loadRoster();
           const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
           await grantInstanceKeyTo(ik.have || []);
+          await refreshNamesUI(); // the reload may have added the new joiner to our roster
         } catch {}
       }
       return;
     }
     if (msg.type === "instance_key_granted") {
       // A holder just wrapped the instance key to us. Pick it up live (fetch +
-      // unwrap) so an open tab stops showing "Photo syncing…" without a reload.
+      // unwrap) so an open tab recovers names + photos — and publishes our own
+      // name — without waiting for a reload.
       if (!instanceKey) {
         await setupInstanceKey();
+        await onInstanceKeyReady();
+      }
+      return;
+    }
+    if (msg.type === "label") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) {
+        e.label_blob = msg.label_blob;
         if (instanceKey) {
-          refreshAvatars();
-          refreshProfilePhotoBtn();
+          try {
+            e.label = await decrypt(instanceKey, msg.label_blob);
+          } catch {}
         }
+        await refreshNamesUI(); // a name changed — re-derive any thread titled by it
       }
       return;
     }
@@ -3960,13 +4053,17 @@ async function inviteSomeone(name) {
   const { key, b64 } = await generateKey();
   const me = roster.find((e) => e.user_id === myUserId);
   if (!me || !me.public_key) throw new Error("your account isn't loaded yet");
+  if (!instanceKey) throw new Error("still setting up — try again in a moment");
   const selfWrapped = await wrapThreadKey(b64, me.public_key);
   const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  // The invitee's name is stored encrypted under the instance key (the server never
+  // sees it); the plaintext name rides in the invite link's #fragment for pre-fill.
+  const labelBlob = await encrypt(instanceKey, name);
   const r = await (
     await fetch("/api/invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label: name, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash }),
+      body: JSON.stringify({ token: session.token, label_blob: labelBlob, id, wrapped, self_wrapped: selfWrapped, claim_hash: claimHash }),
     })
   ).json();
   if (!r.thread_id) throw new Error("invite failed");
@@ -3976,7 +4073,7 @@ async function inviteSomeone(name) {
   // Add the (keyless) invitee to our local roster now, so the pending DM titles by
   // their name straight away — without waiting for the next connections reload.
   if (r.user_id && !roster.some((e) => e.user_id === r.user_id)) {
-    roster.push({ user_id: r.user_id, label: name, public_key: "", avatar: "" });
+    roster.push({ user_id: r.user_id, label: name, label_blob: labelBlob, public_key: "", avatar: "" });
   }
   return r.thread_id;
 }
@@ -4109,8 +4206,10 @@ function updatePendingBanner(t) {
 
 // /join/<slug>#<secret> — the slug is cosmetic; the secret is the whole key.
 function inviteLink(name, T) {
-  const slug = (name || "join").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "join";
-  return `${location.origin}/join/${encodeURIComponent(slug)}#${T}`;
+  // Neutral slug: the invitee's name rides in the #fragment (never sent to the
+  // server), not the path — so opening a join link reveals no name to the server.
+  const frag = name ? `${T}~${encodeURIComponent(name)}` : T;
+  return `${location.origin}/join/join#${frag}`;
 }
 
 function selectAllText(el) {
@@ -4144,11 +4243,11 @@ async function addDevice() {
     const res = await fetch("/api/device-invites", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: session.token, label: session.name, id, wrapped, claim_hash: claimHash }),
+      body: JSON.stringify({ token: session.token, id, wrapped, claim_hash: claimHash }),
     });
     if (!res.ok) throw new Error("server");
-    const slug = (session.name || "device").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "device";
-    link = `${location.origin}/join/${encodeURIComponent(slug)}#${T}~${encodeURIComponent(session.name)}`;
+    // Neutral slug; the name rides in the #fragment (never sent to the server).
+    link = `${location.origin}/join/join#${T}~${encodeURIComponent(session.name)}`;
   } catch {
     return alert("Couldn't create a device link. Try again.");
   }
@@ -4454,7 +4553,8 @@ async function claimInvite(T, name) {
     await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label: name, wrapped: wrappedSelf, claim_secret: claimSecret }),
+      // Name is never sent to the server — published encrypted after boot.
+      body: JSON.stringify({ wrapped: wrappedSelf, claim_secret: claimSecret }),
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");

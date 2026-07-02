@@ -210,6 +210,10 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		"ALTER TABLE users ADD COLUMN public_key TEXT",
 		// Profile photo: an encrypted blob id (encrypted with the instance key).
 		"ALTER TABLE users ADD COLUMN avatar_blob TEXT",
+		// A person's display name encrypted under the instance key (server-blind).
+		// Bots keep their plaintext `label` (admin-authored); people move here so the
+		// server never holds a readable name. Set by the member who holds the key.
+		"ALTER TABLE users ADD COLUMN label_blob TEXT",
 		// Group photo: an encrypted blob id (encrypted with the thread key).
 		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
 		// User invites: the pending DM thread an invite bootstraps the joiner into
@@ -485,11 +489,13 @@ func (db *DB) listUsers() ([]User, error) {
 	return out, rows.Err()
 }
 
-// userLabel returns a user's display label (or "" if unknown).
-func (db *DB) userLabel(id string) string {
-	var l string
-	db.sql.QueryRow("SELECT label FROM users WHERE id = ?", id).Scan(&l)
-	return l
+// setUserLabelBlob stores a person's display name encrypted under the instance
+// key and clears any plaintext label, so the server never holds a readable name
+// for them. Called by the member themselves (they hold the key); bots are never
+// routed here — they keep their admin-authored plaintext label.
+func (db *DB) setUserLabelBlob(userID, blob string) error {
+	_, err := db.sql.Exec("UPDATE users SET label_blob = ?, label = '' WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
+	return err
 }
 
 func (db *DB) userExists(id string) bool {
@@ -529,7 +535,7 @@ func (db *DB) createKeyInviteWithThread(id, userID, wrapped, threadID, claimHash
 // inviter's own public key; bootstrapWrapped is it encrypted to the invite secret
 // (so the joiner can recover it). The server sees only blobs it can't open.
 // Returns the new thread id and the placeholder user id.
-func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inviterWrapped, claimHash string, expiresAt int64) (string, string, error) {
+func (db *DB) createUserInvite(inviterID, inviteID, labelBlob, bootstrapWrapped, inviterWrapped, claimHash string, expiresAt int64) (string, string, error) {
 	inviteeID, err := randToken()
 	if err != nil {
 		return "", "", err
@@ -556,7 +562,7 @@ func (db *DB) createUserInvite(inviterID, inviteID, label, bootstrapWrapped, inv
 		q    string
 		args []any
 	}{
-		{"INSERT INTO users(id, label, created_at) VALUES(?, ?, ?)", []any{inviteeID, label, now}},
+		{"INSERT INTO users(id, label_blob, created_at) VALUES(?, ?, ?)", []any{inviteeID, labelBlob, now}},
 		{"INSERT INTO threads(id, kind, name_blob, created_at) VALUES(?, 'dm', NULL, ?)", []any{threadID, now}},
 		{"INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", []any{threadID, inviterID, now}},
 		{"INSERT INTO thread_members(thread_id, user_id, created_at) VALUES(?, ?, ?)", []any{threadID, inviteeID, now}},
@@ -696,8 +702,13 @@ func (db *DB) deviceTokenUserByHash(tokenHash string) (string, bool) {
 // RosterEntry is one discoverable person: their label + ECDH public key (used to
 // wrap thread/instance keys to them) + their profile avatar blob id (if set).
 type RosterEntry struct {
-	UserID    string `json:"user_id"`
+	UserID string `json:"user_id"`
+	// Label is a plaintext name — only ever set for bots (admin-authored). For a
+	// person it's empty; their name is in LabelBlob, encrypted under the instance
+	// key, and the client decrypts it. (Un-migrated people may still have a
+	// plaintext Label until their client republishes it encrypted — see setUserLabelBlob.)
 	Label     string `json:"label"`
+	LabelBlob string `json:"label_blob,omitempty"`
 	PublicKey string `json:"public_key"`
 	Avatar    string `json:"avatar,omitempty"`
 	IsAgent   bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
@@ -950,7 +961,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -973,7 +984,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -996,7 +1007,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	for rows.Next() {
 		var e RosterEntry
 		var isAgent int
-		if err := rows.Scan(&e.UserID, &e.Label, &e.PublicKey, &e.Avatar, &isAgent, &e.Description); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0

@@ -68,7 +68,7 @@ async function start() {
       }
       // New person: pick a screen name (pre-filled with the inviter's suggestion),
       // generate a keypair, join into the DM.
-      return showForm(fragName || info.label, async (name) => {
+      return showForm(fragName, async (name) => {
         showStatus("Setting up…");
         const kp = await generateUserKeypair();
         const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
@@ -80,7 +80,7 @@ async function start() {
 
   // New person: pick a screen name (pre-filled if the inviter suggested one), then
   // generate a fresh keypair.
-  showForm(fragName || info.label, async (name) => {
+  showForm(fragName, async (name) => {
     showStatus("Setting up…");
     const kp = await generateUserKeypair();
     finish(id, name, kp.publicKey, kp.privateKey);
@@ -94,7 +94,9 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
       await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: name, wrapped: wrappedSelf, claim_secret: inviteClaimSecret }),
+        // The screen name is never sent to the server — it's published encrypted
+        // (POST /api/label) once the app loads and has the instance key.
+        body: JSON.stringify({ wrapped: wrappedSelf, claim_secret: inviteClaimSecret }),
       })
     ).json();
   } catch {

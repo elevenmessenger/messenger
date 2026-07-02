@@ -141,6 +141,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
 	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
+	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -832,6 +833,36 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// postLabel sets the caller's own display name, encrypted under the instance key
+// (a server-blind blob). This is how a person publishes their name — the server
+// never sees the plaintext. Broadcasts so every client refreshes the roster name.
+func (s *Server) postLabel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token     string `json:"token"`
+		LabelBlob string `json:"label_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || body.LabelBlob == "" || len(body.LabelBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setUserLabelBlob(uid, body.LabelBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"type": "label", "user_id": uid, "label_blob": body.LabelBlob})
+	s.hub.broadcast <- outbound{data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 // postAvatar sets the caller's profile photo (an encrypted blob id, or "" to clear).
 func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -1195,7 +1226,14 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := body.UserID
 	if userID == "" {
-		id, err := s.db.createUser(strings.TrimSpace(body.Label))
+		// A person gets no plaintext name — they publish theirs encrypted (under the
+		// instance key) after joining, and the pre-fill name rides in the invite
+		// link's #fragment. Only bots keep an admin-authored plaintext label.
+		newLabel := ""
+		if body.Agent {
+			newLabel = strings.TrimSpace(body.Label)
+		}
+		id, err := s.db.createUser(newLabel)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
@@ -1241,9 +1279,8 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// A user invite drops the joiner into a pending DM. The client uses this to
 		// (a) re-wrap the DM key to itself and (b) know an existing member can adopt.
 		resp["dm"] = ki.ThreadID != ""
-		// The name the inviter suggested, to pre-fill the joiner's screen name (they
-		// can still change it). Not secret — the id is only computable from the secret.
-		resp["label"] = s.db.userLabel(ki.UserID)
+		// The suggested pre-fill name is NOT returned here — it rides in the invite
+		// link's #fragment (never sent to the server), so the server never sees it.
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -1255,7 +1292,6 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 // thread id so the client opens it first.
 func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Label       string `json:"label"`
 		Wrapped     string `json:"wrapped"`
 		ClaimSecret string `json:"claim_secret"`
 	}
@@ -1267,7 +1303,9 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Grab the pending DM (if any) before the claim consumes the invite.
 	ki, _, _ := s.db.getKeyInvite(id)
-	tok, ok, err := s.db.claimKeyInvite(id, strings.TrimSpace(body.Label), body.Wrapped, body.ClaimSecret)
+	// No plaintext device label: the joiner's screen name is never sent to the
+	// server — they publish it encrypted (POST /api/label) after joining.
+	tok, ok, err := s.db.claimKeyInvite(id, "", body.Wrapped, body.ClaimSecret)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1368,6 +1406,13 @@ func (s *Server) renameUser(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad label")
 		return
 	}
+	// Only bots have an admin-settable plaintext name. A person's name is encrypted
+	// under the instance key and set by the member themselves (POST /api/label), so
+	// the admin can't (and shouldn't) rename people.
+	if !s.db.isAgent(r.PathValue("id")) {
+		httpError(w, http.StatusBadRequest, "people set their own name")
+		return
+	}
 	if err := s.db.setUserLabel(r.PathValue("id"), label); err == sql.ErrNoRows {
 		httpError(w, http.StatusBadRequest, "unknown user")
 		return
@@ -1397,7 +1442,6 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token     string `json:"token"`
-		Label     string `json:"label"`
 		ID        string `json:"id"`
 		Wrapped   string `json:"wrapped"`
 		ClaimHash string `json:"claim_hash"`
@@ -1417,8 +1461,9 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, ok := s.db.deviceTokenUser(body.Token)
 	if !ok {
-		// Legacy member (joined via an old #k= link) — give them a user now.
-		id, err := s.db.createUser(strings.TrimSpace(body.Label))
+		// Legacy member (joined via an old #k= link) — give them a user now. No
+		// plaintext name: they republish it encrypted (POST /api/label) on next load.
+		id, err := s.db.createUser("")
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
@@ -1442,7 +1487,7 @@ func (s *Server) createDeviceInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token       string `json:"token"`
-		Label       string `json:"label"`
+		LabelBlob   string `json:"label_blob"` // invitee's name, encrypted to the instance key by the inviter
 		ID          string `json:"id"`
 		Wrapped     string `json:"wrapped"`
 		SelfWrapped string `json:"self_wrapped"`
@@ -1499,12 +1544,11 @@ func (s *Server) postUserInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	label := strings.TrimSpace(body.Label)
-	if label == "" || len(label) > 60 || body.SelfWrapped == "" || len(body.SelfWrapped) > 4096 {
+	if body.LabelBlob == "" || len(body.LabelBlob) > 4096 || body.SelfWrapped == "" || len(body.SelfWrapped) > 4096 {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, label, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
+	threadID, inviteeID, err := s.db.createUserInvite(uid, body.ID, body.LabelBlob, body.Wrapped, body.SelfWrapped, body.ClaimHash, 0)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return

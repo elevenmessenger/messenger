@@ -140,7 +140,10 @@ async function mintInvite(label, userId, agent, config) {
   const T = randomSecret();
   const { id, claimHash } = await deriveInvite(T);
   const res = await api("POST", "/api/admin/key-invites", {
-    label,
+    // Only agents carry a server-side plaintext name (admin-authored, and shown
+    // as a bot badge). A person's suggested name is NEVER sent to the server —
+    // it rides in the link #fragment below and the joiner publishes it encrypted.
+    label: agent ? label : "",
     user_id: userId || "",
     id,
     wrapped: "",
@@ -152,8 +155,10 @@ async function mintInvite(label, userId, agent, config) {
     toast("Couldn't create invite");
     return null;
   }
-  const slug = (label || "join").trim().replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "join";
-  return { link: `${location.origin}/join/${encodeURIComponent(slug)}#${T}` };
+  // Neutral slug (the path reaches the server); a person's suggested name rides
+  // in the #fragment, which browsers never send to the server.
+  const frag = !agent && label ? `${T}~${encodeURIComponent(label)}` : T;
+  return { link: `${location.origin}/join/join#${frag}` };
 }
 
 async function loadUsers() {
@@ -174,7 +179,17 @@ function renderUsers(users) {
     box.innerHTML = `<p class="sub">No one yet. Invite the first person above.</p>`;
     return;
   }
+  // People are shown only as a count — their names are end-to-end encrypted, so
+  // neither the server nor this console ever sees them. To act on a specific
+  // person (e.g. remove them), do it from the app, where names are visible. Bots
+  // are admin-authored, so they stay named and editable below.
+  const joinedCount = users.filter((u) => !u.is_agent && u.devices > 0).length;
+  const summary = document.createElement("p");
+  summary.className = "sub";
+  summary.textContent = `${joinedCount} ${joinedCount === 1 ? "member" : "members"}`;
+  box.appendChild(summary);
   for (const u of users) {
+    if (!u.is_agent && u.devices > 0) continue; // joined people are counted, not listed
     const row = document.createElement("div");
     row.className = "invite";
 
@@ -182,7 +197,7 @@ function renderUsers(users) {
     meta.className = "meta";
     const label = document.createElement("div");
     label.className = "label";
-    label.textContent = u.label || "(no name)";
+    label.textContent = u.is_agent ? u.label || "(bot)" : "Pending invite";
     if (u.is_agent) {
       const tag = document.createElement("span");
       tag.textContent = "BOT";
@@ -223,8 +238,8 @@ function renderUsers(users) {
       reissue.className = "secondary";
       reissue.textContent = "Resend link";
       reissue.onclick = async () => {
-        const minted = await mintInvite(u.label, u.id);
-        if (minted) showInviteModal(minted.link, u.label || "Invite");
+        const minted = await mintInvite("", u.id);
+        if (minted) showInviteModal(minted.link, "Invite");
       };
       row.appendChild(reissue);
     }
@@ -243,7 +258,7 @@ function renderUsers(users) {
     remove.className = "linkish danger";
     remove.textContent = "Remove";
     remove.onclick = async () => {
-      if (!confirm(`Remove ${u.label || "this person"} from the chat? This can't be undone.`)) return;
+      if (!confirm(u.is_agent ? `Remove ${u.label || "this bot"}? This can't be undone.` : "Cancel this pending invite? This can't be undone.")) return;
       const res = await api("POST", `/api/admin/users/${encodeURIComponent(u.id)}/remove`);
       toast(res.ok ? "Removed" : "Couldn't remove");
       if (res.ok) loadUsers();

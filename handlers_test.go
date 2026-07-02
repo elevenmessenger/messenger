@@ -66,6 +66,7 @@ func TestRenameUser(t *testing.T) {
 	ts, srv := newTestServer(t)
 	uid, _ := srv.db.createUser("Claude")
 	srv.db.setUserPublicKey(uid, "pub-bot")
+	srv.db.setUserAgent(uid) // only bots have an admin-settable plaintext name now
 
 	if r, _ := http.Post(ts.URL+"/api/admin/users/"+uid+"/label", "application/json", strings.NewReader(`{"label":"Eleven"}`)); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no auth: want 401, got %d", r.StatusCode)
