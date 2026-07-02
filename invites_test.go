@@ -102,8 +102,8 @@ func TestUserInviteFreshJoin(t *testing.T) {
 	if pending == nil {
 		t.Fatal("pending invitee should appear as a connection")
 	}
-	if pending.PublicKey != "" || pending.Label != "Grandma" {
-		t.Fatalf("pending invitee should be keyless with the given label: %+v", pending)
+	if pending.PublicKey != "" || pending.LabelBlob != "Grandma" {
+		t.Fatalf("pending invitee should be keyless with the given (encrypted) label: %+v", pending)
 	}
 
 	// Fresh join: the placeholder becomes them — token minted, DM key stored.
@@ -300,7 +300,7 @@ func TestUserInviteHTTPGateAndRoster(t *testing.T) {
 	srv.db.setUserPublicKey(uid, "pub-paul")
 
 	body := func(id string) string {
-		return `{"token":"` + tok + `","label":"Grandma","id":"` + id +
+		return `{"token":"` + tok + `","label_blob":"Grandma","id":"` + id +
 			`","wrapped":"boot","self_wrapped":"self","claim_hash":"` + testClaimHash + `"}`
 	}
 
@@ -337,7 +337,7 @@ func TestUserInviteHTTPGateAndRoster(t *testing.T) {
 		if e.UserID == uid {
 			self = true
 		}
-		if e.Label == "Grandma" && e.PublicKey == "" {
+		if e.LabelBlob == "Grandma" && e.PublicKey == "" {
 			pending = true
 		}
 	}
