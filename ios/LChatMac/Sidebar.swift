@@ -88,32 +88,34 @@ private struct ServerIcon: View {
     @State private var hovered = false
 
     var body: some View {
-        Button(action: action) {
-            Text(initial)
-                .font(.title3.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(
-                    RoundedRectangle(cornerRadius: selected || hovered ? 15 : 23, style: .continuous)
-                        .fill(Color(hue: hue, saturation: 0.55, brightness: 0.78))
-                )
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .leading) {
-                    // Discord-style selection pill: flush against the rail's left edge,
-                    // rounded on the right only (not a floating capsule). Hidden when
-                    // idle, a short nub on hover, tall when selected.
-                    UnevenRoundedRectangle(bottomTrailingRadius: 3, topTrailingRadius: 3, style: .continuous)
-                        .fill(Color.primary.opacity(0.85))
-                        .frame(width: 4, height: selected ? 26 : (hovered ? 12 : 0))
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .animation(.snappy(duration: 0.18), value: selected)
-        .animation(.snappy(duration: 0.18), value: hovered)
-        .background(RailTooltipEmitter(text: tooltip, active: hovered))
+        // A plain tappable view — NOT a Button — so the rail's `.onDrag` actually
+        // starts a drag. On macOS a Button's press gesture swallows the drag, which
+        // is why drag-to-reorder didn't work while this was a Button.
+        Text(initial)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .frame(width: 46, height: 46)
+            .background(
+                RoundedRectangle(cornerRadius: selected || hovered ? 15 : 23, style: .continuous)
+                    .fill(Color(hue: hue, saturation: 0.55, brightness: 0.78))
+            )
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .leading) {
+                // Discord-style selection pill: flush against the rail's left edge,
+                // rounded on the right only (not a floating capsule). Hidden when
+                // idle, a short nub on hover, tall when selected.
+                UnevenRoundedRectangle(bottomTrailingRadius: 3, topTrailingRadius: 3, style: .continuous)
+                    .fill(Color.primary.opacity(0.85))
+                    .frame(width: 4, height: selected ? 26 : (hovered ? 12 : 0))
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .onHover { hovered = $0 }
+            .animation(.snappy(duration: 0.18), value: selected)
+            .animation(.snappy(duration: 0.18), value: hovered)
+            .background(RailTooltipEmitter(text: tooltip, active: hovered))
     }
 }
 
