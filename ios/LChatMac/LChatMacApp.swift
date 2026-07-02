@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WebKit
 import UserNotifications
 
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
@@ -90,6 +91,11 @@ final class MacAppState: ObservableObject {
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
     @Published var recent: [String] = []
+    // The selected instance's webview (set by ChatFeedWebView.updateNSView). NOT
+    // @Published — it's a routing handle, not UI state. A Finder drop can be caught
+    // by any instance's (hidden, stacked) webview, so we always inject the file into
+    // THIS one — the feed you're actually viewing — never a different chat.
+    weak var activeWebView: WKWebView?
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {
@@ -124,25 +130,20 @@ final class MacAppState: ObservableObject {
         return Double(h % 360) / 360.0
     }
 
-    // Icon initials for the rail + palette: one letter per instance, bumped to the
-    // first letters of the first two WORDS when instances collide on a first letter
-    // (lchat.run.garden → LR, lchat testing → LT); single-word names stay one letter.
+    // Icon initials for the rail + palette. Single-word names get one letter; names
+    // with two or more words get the first letters of the first two words (Campbell
+    // Family → CF, lchat.run.garden → LR). Computed per-instance, independent of the
+    // other chats and their order — so reordering the rail never changes an initial.
     func initials() -> [String: String] {
         func words(_ chat: SavedChat) -> [Substring] {
             serverName(chat).split { !($0.isLetter || $0.isNumber) }
         }
         func head(_ w: Substring?) -> String? { w?.first.map { String($0).uppercased() } }
-        var firstCount: [String: Int] = [:]
-        for chat in chats { if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 } }
         var out: [String: String] = [:]
         for chat in chats {
             let ws = words(chat)
             guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
-            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
-                out[chat.id] = first + second
-            } else {
-                out[chat.id] = first
-            }
+            out[chat.id] = ws.count >= 2 ? first + (head(ws[1]) ?? "") : first
         }
         return out
     }
@@ -182,16 +183,20 @@ final class MacAppState: ObservableObject {
     // Native appearance follows the web feed's light/dark: each webview reports its
     // effective mode (setAppearance), and the *selected* instance's mode drives the
     // whole app (rail, palette, title bar) so the chrome matches what's on screen.
-    private var appearanceDark: [String: Bool] = [:]
+    private var appearanceMode: [String: String] = [:] // "light" | "dark" | "system"
 
-    func setAppearance(dark: Bool, for id: String) {
-        appearanceDark[id] = dark
+    func setAppearance(mode: String, for id: String) {
+        appearanceMode[id] = mode
         if id == selection { applyAppearance() }
     }
 
     private func applyAppearance() {
-        guard let sel = selection, let dark = appearanceDark[sel] else { return }
-        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        guard let sel = selection, let mode = appearanceMode[sel] else { return }
+        // "system" must UNPIN (nil = follow macOS): the webview's
+        // prefers-color-scheme reads NSApp.appearance, so a pinned value here is
+        // what the page's "follow my device" resolves against — pinning dark once
+        // would make system mode stick dark forever.
+        NSApp.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)
     }
 }
 

@@ -27,6 +27,7 @@ import UserNotifications
 struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
     let app: MacAppState
+    let isActive: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
 
@@ -68,7 +69,19 @@ struct ChatFeedWebView: NSViewRepresentable {
         return web
     }
 
-    func updateNSView(_ web: WKWebView, context: Context) {}
+    func updateNSView(_ web: WKWebView, context: Context) {
+        // Track the selected instance's webview so a dropped (or picked) file is always
+        // injected into the feed you're viewing — never a hidden, stacked instance's
+        // webview (which is how drops leaked to a different chat). Keeping drop
+        // registration on the selected webview only is a first line; the routing in
+        // handleDroppedFiles is the guarantee.
+        if isActive {
+            app.activeWebView = web
+            web.registerForDraggedTypes([.fileURL])
+        } else {
+            web.unregisterDraggedTypes()
+        }
+    }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
     // user presses in the header on a non-interactive element and stream the pointer
@@ -114,21 +127,22 @@ struct ChatFeedWebView: NSViewRepresentable {
         input.dispatchEvent(new Event('change', { bubbles: true }));
       };
 
-      // Report the web feed's effective light/dark to native so the app chrome (rail,
+      // Report the web feed's appearance CHOICE to native so the app chrome (rail,
       // palette, title bar) matches. chat.js sets color-scheme on <html> to 'light',
-      // 'dark', or 'light dark' (follow OS); resolve the last via matchMedia. No web
-      // change needed — we just read what the page already sets.
-      function effectiveDark() {
+      // 'dark', or 'light dark' (follow OS). Crucially we report the mode, never a
+      // resolved boolean: inside a WKWebView, prefers-color-scheme reflects
+      // NSApp.appearance — so resolving 'system' here reads back whatever native
+      // last pinned, and a forced dark could never release to the real OS setting.
+      function effectiveMode() {
         var cs = document.documentElement.style.colorScheme || '';
-        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return true;
-        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return false;
-        return matchMedia('(prefers-color-scheme: dark)').matches;
+        if (cs.indexOf('dark') !== -1 && cs.indexOf('light') === -1) return 'dark';
+        if (cs.indexOf('light') !== -1 && cs.indexOf('dark') === -1) return 'light';
+        return 'system';
       }
       function reportTheme() {
-        try { window.webkit.messageHandlers.lchatTheme.postMessage({ dark: effectiveDark() }); } catch (e) {}
+        try { window.webkit.messageHandlers.lchatTheme.postMessage({ mode: effectiveMode() }); } catch (e) {}
       }
       new MutationObserver(reportTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] });
-      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
       reportTheme();
     })();
     """
@@ -139,12 +153,45 @@ struct ChatFeedWebView: NSViewRepresentable {
         private var didAttemptJoin = false
         weak var webView: WKWebView?
 
-        init(chat: SavedChat, app: MacAppState) { self.chat = chat; self.app = app }
+        init(chat: SavedChat, app: MacAppState) {
+            self.chat = chat
+            self.app = app
+            super.init()
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(appDidBecomeActive),
+                name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        // When Eleven regains focus, drop the caret into the selected instance's
+        // message box (chat.js's #text) so you can start typing immediately. Only the
+        // active instance reacts, and only when a composer is present.
+        @objc private func appDidBecomeActive() {
+            guard app.selection == chat.id else { return }
+            focusComposer()
+        }
+
+        // Put the caret in this instance's message box (chat.js's #text) so you can
+        // type right away — used on app re-focus and after adding a file. No-op when
+        // no composer is present.
+        func focusComposer() {
+            guard let web = app.activeWebView ?? webView else { return }
+            DispatchQueue.main.async {
+                web.window?.makeFirstResponder(web)
+                web.evaluateJavaScript(
+                    "(function(){var t=document.getElementById('text'); if (t) t.focus();})()",
+                    completionHandler: nil)
+            }
+        }
 
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
         // chat.js's file input. Base64 crosses the JS bridge safely.
         func handleDroppedFiles(_ urls: [URL]) {
-            guard let web = webView else { return }
+            // Route to the SELECTED instance's webview: whichever hidden webview's
+            // NSView caught the Finder drop, the file must land in the feed you're
+            // viewing — not a different chat.
+            guard let web = app.activeWebView ?? webView else { return }
             var items: [[String: String]] = []
             for url in urls {
                 guard let data = try? Data(contentsOf: url) else { continue }
@@ -155,6 +202,7 @@ struct ChatFeedWebView: NSViewRepresentable {
                   let json = try? JSONSerialization.data(withJSONObject: items),
                   let arg = String(data: json, encoding: .utf8) else { return }
             web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
+            focusComposer() // after a drop, focus the message box so you can add a caption
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -162,8 +210,8 @@ struct ChatFeedWebView: NSViewRepresentable {
             case "lchatDrag": moveWindow(message)
             case "lchatNotify": showNotification(message)
             case "lchatTheme":
-                if let body = message.body as? [String: Any], let dark = body["dark"] as? Bool {
-                    app.setAppearance(dark: dark, for: chat.id)
+                if let body = message.body as? [String: Any], let mode = body["mode"] as? String {
+                    app.setAppearance(mode: mode, for: chat.id)
                 }
             default: break
             }
@@ -220,8 +268,9 @@ struct ChatFeedWebView: NSViewRepresentable {
             panel.canChooseFiles = true
             panel.canChooseDirectories = parameters.allowsDirectories
             panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-            panel.begin { response in
+            panel.begin { [weak self] response in
                 completionHandler(response == .OK ? panel.urls : nil)
+                if response == .OK { self?.focusComposer() }
             }
         }
     }

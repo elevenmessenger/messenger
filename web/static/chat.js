@@ -1060,23 +1060,50 @@ function renderApp() {
   };
   const pane = document.getElementById("thread-view");
   const dropOverlay = document.getElementById("drop-overlay");
-  pane.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    if (dropOverlay) dropOverlay.classList.remove("hidden");
-  });
-  pane.addEventListener("dragleave", (e) => {
-    // Hide only when the cursor truly leaves the pane — dragleave also fires when
-    // crossing onto a child element, so check relatedTarget.
-    if (dropOverlay && !pane.contains(e.relatedTarget)) dropOverlay.classList.add("hidden");
-  });
-  pane.addEventListener("drop", (e) => {
-    e.preventDefault();
-    if (dropOverlay) dropOverlay.classList.add("hidden");
-    for (const f of e.dataTransfer.files || []) addAttachment(f);
-  });
+  // The native macOS wrapper (Eleven) intercepts Finder file-drops itself — a
+  // WKWebView doesn't hand the page the dropped files on macOS. Merely *registering*
+  // a web drop handler here makes WebKit claim the drop, bypassing the native path,
+  // so nothing uploads. Skip the web drop listeners in the native app (html.native).
+  if (!document.documentElement.classList.contains("native")) {
+    pane.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (dropOverlay) dropOverlay.classList.remove("hidden");
+    });
+    pane.addEventListener("dragleave", (e) => {
+      // Hide only when the cursor truly leaves the pane — dragleave also fires when
+      // crossing onto a child element, so check relatedTarget.
+      if (dropOverlay && !pane.contains(e.relatedTarget)) dropOverlay.classList.add("hidden");
+    });
+    pane.addEventListener("drop", (e) => {
+      e.preventDefault();
+      if (dropOverlay) dropOverlay.classList.add("hidden");
+      for (const f of e.dataTransfer.files || []) addAttachment(f);
+    });
+  }
   text.addEventListener("paste", (e) => {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
-    if (item) addAttachment(item.getAsFile());
+    if (item) {
+      addAttachment(item.getAsFile());
+      return;
+    }
+    const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
+    if (textItem) {
+      const start = text.selectionStart;
+      const beforeCursor = text.value.substring(0, start);
+      const currentLine = beforeCursor.split("\n").pop();
+      if (/^>\s*$/.test(currentLine)) {
+        e.preventDefault();
+        textItem.getAsString((pastedText) => {
+          const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
+          const end = text.selectionEnd;
+          const before = text.value.substring(0, start);
+          const after = text.value.substring(end);
+          text.value = before + blockquoted + after;
+          text.selectionStart = text.selectionEnd = start + blockquoted.length;
+          text.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      }
+    }
   });
 
   renderThreadList();
