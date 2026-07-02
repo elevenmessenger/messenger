@@ -16,3 +16,7 @@
 
 # Local, machine/operator-specific notes (server, secret locations, etc.)
 CLAUDE.local.md
+
+# Local multi-server dev harness (binary + logs; DBs already covered by *.db)
+.devservers/
+.devservers-agent/

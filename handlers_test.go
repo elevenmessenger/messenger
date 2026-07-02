@@ -85,6 +85,32 @@ func TestRenameUser(t *testing.T) {
 	}
 }
 
+func TestInstanceInfo(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	// Token-gated like every data endpoint.
+	resp, _ := http.Get(ts.URL + "/api/instance-info?token=bogus")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad token: want 403, got %d", resp.StatusCode)
+	}
+
+	if err := srv.db.setGroupName("Book Club"); err != nil {
+		t.Fatalf("setGroupName: %v", err)
+	}
+	tok, _, _ := joinedMember(t, srv, "Member")
+	resp, _ = http.Get(ts.URL + "/api/instance-info?token=" + tok)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("member: want 200, got %d", resp.StatusCode)
+	}
+	var info struct {
+		Name string `json:"name"`
+	}
+	json.NewDecoder(resp.Body).Decode(&info)
+	if info.Name != "Book Club" {
+		t.Fatalf("name: got %q, want %q", info.Name, "Book Club")
+	}
+}
+
 func TestInviteAndMessagesFlow(t *testing.T) {
 	ts, srv := newTestServer(t)
 

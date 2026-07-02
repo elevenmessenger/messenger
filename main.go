@@ -130,6 +130,7 @@ func (s *Server) handler() http.Handler {
 	// directory; threads (DMs/groups) carry server-blind, per-member wrapped keys.
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
+	mux.HandleFunc("GET /api/instance-info", s.getInstanceInfo)
 	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
@@ -203,7 +204,30 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /sw.js", s.serveSW)
 	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
 
-	return mux
+	return withCORS(mux)
+}
+
+// withCORS lets a page on any origin call the API. This is what makes a
+// multi-server client possible: a page served by one lchat instance joins and
+// reads chats hosted on another. It is safe with this auth model — every data
+// endpoint requires a bearer token carried in the URL or body (never a cookie),
+// so a cross-origin caller without the token gets nothing, and the server only
+// ever holds ciphertext anyway. Same-origin traffic is unaffected (browsers
+// ignore these headers for same-origin requests).
+func withCORS(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Max-Age", "600")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // ---- pages --------------------------------------------------------------
@@ -460,6 +484,18 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// getInstanceInfo returns display metadata about this instance — the group name
+// a client's server switcher shows. It's the same (plaintext, admin-set) name
+// already substituted into every served page; token-gated like all data
+// endpoints so strangers can't enumerate instances.
+func (s *Server) getInstanceInfo(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName()})
 }
 
 // getRoster returns the caller's connections — themselves plus everyone they

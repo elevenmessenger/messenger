@@ -276,6 +276,11 @@ const app = document.getElementById("app");
 // so a single thread's page can't reach any other thread's content.
 const embed = window.__lchatEmbed || null;
 const session = embed ? { token: embed.token, name: embed.name } : loadSession();
+// The API origin every data call and the WebSocket are addressed to. Empty means
+// this page's own origin (a relative URL) — today it is always empty, so nothing
+// changes; the in-progress multi-server client points it at another joined
+// instance to read chats hosted there.
+let base = "";
 
 // Post a message back to the native shell's "lchat" handler (no-op in a browser).
 function nativePost(msg) {
@@ -388,6 +393,8 @@ async function bootEmbed() {
     threadKeys[tid] = await importKey(embed.threadKey);
     // Fetch thread objects for kind/members/name_blob, but only the active thread
     // has a key — the others can't be unwrapped here without the private key.
+    // (Embed mode is same-origin by definition — the shell loads this page from
+    // the instance it's showing — so no base prefix here.)
     try {
       const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
       threads = r.threads || [];
@@ -462,7 +469,7 @@ function installNativeBridge() {
 // ---- data ---------------------------------------------------------------
 
 function ensurePubkey() {
-  return fetch("/api/pubkey", {
+  return fetch(`${base}/api/pubkey`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, public_key: session.userPub }),
@@ -470,7 +477,7 @@ function ensurePubkey() {
 }
 
 async function loadRoster() {
-  const r = await (await fetch(`/api/roster?token=${encodeURIComponent(session.token)}`)).json();
+  const r = await (await fetch(`${base}/api/roster?token=${encodeURIComponent(session.token)}`)).json();
   roster = r.roster || [];
   // In embed mode the shell tells us our user id up front (it can't be matched by
   // public key — the webview never holds one). Otherwise find ourselves by pubkey.
@@ -529,7 +536,7 @@ function pickerSection(title) {
 async function setupInstanceKey() {
   let r;
   try {
-    r = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+    r = await (await fetch(`${base}/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
   } catch {
     return;
   }
@@ -550,7 +557,7 @@ async function setupInstanceKey() {
     // It exists but we don't hold a copy yet. Nudge any online holder to wrap it to
     // us, then poll briefly to pick up the grant — otherwise we'd be stuck on
     // "Photo syncing…" until a holder next reboots.
-    fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+    fetch(`${base}/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
     pollForInstanceKey();
   }
 }
@@ -563,7 +570,7 @@ async function pollForInstanceKey(tries = 6) {
     if (instanceKey) return;
     let r;
     try {
-      r = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+      r = await (await fetch(`${base}/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
     } catch {
       continue;
     }
@@ -600,7 +607,7 @@ async function grantInstanceKeyTo(have) {
     }
   }
   if (grants.length) {
-    await fetch("/api/instance-key", {
+    await fetch(`${base}/api/instance-key`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, grants }),
@@ -615,7 +622,7 @@ async function avatarFor(userId) {
   if (!e || !e.avatar || !instanceKey) return null;
   try {
     const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+      await (await fetch(`${base}/api/blob/${encodeURIComponent(e.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
     );
     const url = URL.createObjectURL(new Blob([await decryptBytes(instanceKey, buf)]));
     avatarURLs[userId] = url;
@@ -634,7 +641,7 @@ async function threadAvatarFor(threadId) {
   if (!t || !t.avatar || !key) return null;
   try {
     const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+      await (await fetch(`${base}/api/blob/${encodeURIComponent(t.avatar)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
     );
     const url = URL.createObjectURL(new Blob([await decryptBytes(key, buf)]));
     avatarURLs[cacheKey] = url;
@@ -645,7 +652,7 @@ async function threadAvatarFor(threadId) {
 }
 
 async function loadThreads() {
-  const r = await (await fetch(`/api/threads?token=${encodeURIComponent(session.token)}`)).json();
+  const r = await (await fetch(`${base}/api/threads?token=${encodeURIComponent(session.token)}`)).json();
   threads = r.threads || [];
   for (const t of threads) {
     if (!threadKeys[t.id] && t.wrapped) {
@@ -696,6 +703,8 @@ async function checkForUpdate() {
   if (!APP_VERSION || updateChecking) return;
   updateChecking = true;
   try {
+    // Deliberately relative: this asks the origin that SERVED this page whether
+    // the loaded frontend is stale, regardless of which server is active.
     const r = await fetch("/api/version", { cache: "no-store" });
     if (r.ok) {
       const v = (await r.json()).version;
@@ -1360,7 +1369,7 @@ async function openThread(id) {
   // Opening a closed chat reopens it (locally + server, synced to your devices).
   if (hidden[id]) {
     hidden[id] = false;
-    fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+    fetch(`${base}/api/threads/${encodeURIComponent(id)}/hidden`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, hidden: false }),
@@ -1406,7 +1415,7 @@ async function openThread(id) {
   feed.innerHTML = "";
   try {
     const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      await fetch(`${base}/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (myOpen !== openSeq) return; // switched threads while loading — abandon this load
     // Build the history off-DOM, then attach it in one shot. Appending live (one
@@ -1466,7 +1475,7 @@ async function prebuildThread(id) {
   const cache = (feedCache[id] = newFeedCache()); // claim the slot so nothing double-builds
   try {
     const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      await fetch(`${base}/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (feedCache[id] !== cache) return; // opened for real meanwhile — let that build win
     const frag = document.createDocumentFragment();
@@ -1721,7 +1730,7 @@ async function addLinkPreview(wrap, url) {
   let pv;
   try {
     pv = await (
-      await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+      await fetch(`${base}/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
     ).json();
   } catch {
     return;
@@ -2520,7 +2529,7 @@ async function addAttachment(file) {
 // Encrypt bytes with the active thread key and upload them; returns the blob id.
 async function uploadBytes(bytes) {
   const enc = await encryptBytes(threadKeys[activeId], bytes);
-  const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+  const res = await fetch(`${base}/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
   if (!res.ok) throw new Error("upload");
   const { id } = await res.json();
   return id;
@@ -2613,7 +2622,7 @@ async function loadBlob(id, threadId = activeId, type) {
   if (!key) return null;
   try {
     const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
+      await (await fetch(`${base}/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
     );
     const plain = await decryptBytes(key, buf);
     const url = URL.createObjectURL(new Blob([plain], type ? { type } : undefined));
@@ -2780,7 +2789,7 @@ async function catchUpActiveMessages() {
   if (!id || !threadKeys[id]) return;
   try {
     const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      await fetch(`${base}/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (id !== activeId) return; // switched threads while fetching — abandon
     const feed = document.getElementById("feed");
@@ -2820,8 +2829,11 @@ async function resyncActive() {
 }
 
 function connectWS() {
-  const proto = location.protocol === "https:" ? "wss://" : "ws://";
-  ws = new WebSocket(`${proto}${location.host}/ws?token=${encodeURIComponent(session.token)}`);
+  // Connect to the active server's origin (base), which may be a different host
+  // than this page — http(s)→ws(s). With base empty this is this page's origin,
+  // exactly as before.
+  const wsBase = (base || location.origin).replace(/^http/, "ws");
+  ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(session.token)}`);
   ws.onopen = () => {
     // (Re)connected: hide the pill and (re)start the keepalive.
     if (reconnectStatusTimer) {
@@ -2855,7 +2867,7 @@ function connectWS() {
       // missing it so they can decrypt profile photos (and set their own).
       if (instanceKeyB64) {
         try {
-          const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
+          const ik = await (await fetch(`${base}/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
           await grantInstanceKeyTo(ik.have || []);
         } catch {}
       }
@@ -3176,10 +3188,10 @@ async function editGroup() {
       const { bytes } = await processImage(f, 400);
       if (bytes.length > MAX_UPLOAD) throw new Error("too big");
       const enc = await encryptBytes(threadKeys[id], bytes);
-      const up = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      const up = await fetch(`${base}/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
       if (!up.ok) throw new Error("upload");
       const { id: blobId } = await up.json();
-      const r = await fetch(`/api/threads/${encodeURIComponent(id)}/avatar`, {
+      const r = await fetch(`${base}/api/threads/${encodeURIComponent(id)}/avatar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: session.token, blob_id: blobId }),
@@ -3234,7 +3246,7 @@ async function editGroup() {
         // A blank name clears it (name_blob=""), so the group reverts to its
         // auto-generated member-name title.
         const name_blob = next ? await encrypt(threadKeys[id], { name: next }) : "";
-        const r = await fetch(`/api/threads/${encodeURIComponent(id)}/name`, {
+        const r = await fetch(`${base}/api/threads/${encodeURIComponent(id)}/name`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: session.token, name_blob }),
@@ -3326,7 +3338,7 @@ async function removeMember(uid, name, backdrop) {
   if (!t || t.kind !== "group") return;
   if (!confirm(`Remove ${name} from the group?`)) return;
   try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/remove`, {
+    const r = await fetch(`${base}/api/threads/${encodeURIComponent(id)}/remove`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, user_id: uid }),
@@ -3348,7 +3360,7 @@ async function closeChat() {
   const id = activeId;
   if (!id) return;
   hidden[id] = true;
-  fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
+  fetch(`${base}/api/threads/${encodeURIComponent(id)}/hidden`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, hidden: true }),
@@ -3368,7 +3380,7 @@ function togglePin() {
   const id = activeId;
   if (!id) return;
   pinned[id] = !pinned[id];
-  fetch(`/api/threads/${encodeURIComponent(id)}/pinned`, {
+  fetch(`${base}/api/threads/${encodeURIComponent(id)}/pinned`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, pinned: pinned[id] }),
@@ -3453,7 +3465,7 @@ function addPeople() {
       for (const uid of selected) {
         const e = roster.find((x) => x.user_id === uid);
         const wrapped = await wrapThreadKey(b64, e.public_key);
-        const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/members`, {
+        const r = await fetch(`${base}/api/threads/${encodeURIComponent(activeId)}/members`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
@@ -3482,7 +3494,7 @@ async function leaveGroup() {
   if (!t || t.kind !== "group") return;
   if (!confirm(`Leave "${threadName[activeId] || "this group"}"? You won't get new messages.`)) return;
   try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/leave`, {
+    const r = await fetch(`${base}/api/threads/${encodeURIComponent(activeId)}/leave`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token }),
@@ -3739,7 +3751,7 @@ async function createThread(otherIds, opts = {}) {
   // to its member names for display (see displayName), rather than "Group".
   if (group && opts.name) body.name_blob = await encrypt(key, { name: opts.name });
   const r = await (
-    await fetch("/api/threads", {
+    await fetch(`${base}/api/threads`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -3771,7 +3783,7 @@ async function inviteSomeone(name) {
   const selfWrapped = await wrapThreadKey(b64, me.public_key);
   const wrapped = await encrypt(wrapKey, { threadKey: b64 });
   const r = await (
-    await fetch("/api/invites", {
+    await fetch(`${base}/api/invites`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, label: name, id, wrapped, self_wrapped: selfWrapped }),
@@ -3802,7 +3814,7 @@ async function resendInvite(threadId) {
   const { id, wrapKey } = await deriveInvite(T);
   const wrapped = await encrypt(wrapKey, { threadKey: b64 });
   const r = await (
-    await fetch("/api/invites", {
+    await fetch(`${base}/api/invites`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, id, wrapped, thread_id: threadId }),
@@ -3817,7 +3829,7 @@ async function resendInvite(threadId) {
 async function cancelInvitedChat(threadId) {
   if (!confirm("Cancel this invite and remove the chat?")) return;
   try {
-    await fetch(`/api/threads/${encodeURIComponent(threadId)}/cancel-invite`, {
+    await fetch(`${base}/api/threads/${encodeURIComponent(threadId)}/cancel-invite`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token }),
@@ -3949,7 +3961,7 @@ async function addDevice() {
     const { id, wrapKey } = await deriveInvite(T);
     // Ship this user's keypair (so the new device can read every thread).
     const wrapped = await encrypt(wrapKey, { pub: session.userPub, priv: session.userPriv });
-    const res = await fetch("/api/device-invites", {
+    const res = await fetch(`${base}/api/device-invites`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token, label: session.name, id, wrapped }),
@@ -4065,7 +4077,7 @@ function editProfile() {
   // Don't just sit on "Photo syncing…": prod any online holder to wrap the key to
   // us now, then poll for it. Picks up live via refreshProfilePhotoBtn().
   if (!instanceKey) {
-    fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+    fetch(`${base}/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
     pollForInstanceKey();
   }
   const photoInput = document.createElement("input");
@@ -4142,10 +4154,10 @@ async function uploadAvatar(file) {
   const { bytes } = await processImage(file, 400);
   if (bytes.length > MAX_UPLOAD) throw new Error("too big");
   const enc = await encryptBytes(instanceKey, bytes);
-  const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+  const res = await fetch(`${base}/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
   if (!res.ok) throw new Error("upload");
   const { id } = await res.json();
-  await fetch("/api/avatar", {
+  await fetch(`${base}/api/avatar`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, blob_id: id }),
@@ -4159,7 +4171,7 @@ async function leave() {
   // — and every chat encrypted to it — for good (there's no server-side copy).
   let count = 1;
   try {
-    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+    const me = await (await fetch(`${base}/api/me?token=${encodeURIComponent(session.token)}`)).json();
     if (typeof me.device_count === "number") count = me.device_count;
   } catch {}
 
@@ -4204,7 +4216,7 @@ async function leave() {
 async function maybeNudgeBackup() {
   if (localStorage.getItem("lchat_backup_nudged")) return;
   try {
-    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+    const me = await (await fetch(`${base}/api/me?token=${encodeURIComponent(session.token)}`)).json();
     if (me && me.device_count === 1) {
       localStorage.setItem("lchat_backup_nudged", "1");
       toast("Tip: back up your account via the ⋮ menu → “Add a device / back up”, so you never lose your chats.");
@@ -4215,7 +4227,7 @@ async function maybeNudgeBackup() {
 // Revoke this device's token server-side (so it stops counting / receiving push) and
 // clear the local session.
 function doSignout() {
-  fetch("/api/device/signout", {
+  fetch(`${base}/api/device/signout`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token }),
@@ -4234,7 +4246,7 @@ function doSignout() {
 // public key, and store the session.
 async function claimInvite(T, name) {
   const { id, wrapKey } = await deriveInvite(T);
-  const info = await (await fetch(`/api/key-invite/${encodeURIComponent(id)}`)).json();
+  const info = await (await fetch(`${base}/api/key-invite/${encodeURIComponent(id)}`)).json();
   if (!info.ok) throw new Error("invite unavailable");
   let pub, priv, wrappedSelf = "";
   if (info.wrapped) {
@@ -4259,14 +4271,14 @@ async function claimInvite(T, name) {
     priv = kp.privateKey;
   }
   const claim = await (
-    await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
+    await fetch(`${base}/api/key-invite/${encodeURIComponent(id)}/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ label: name, wrapped: wrappedSelf }),
     })
   ).json();
   if (!claim.ok || !claim.token) throw new Error("claim failed");
-  await fetch("/api/pubkey", {
+  await fetch(`${base}/api/pubkey`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: claim.token, public_key: pub }),

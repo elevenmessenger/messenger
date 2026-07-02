@@ -172,7 +172,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := websocket.Accept(w, r, nil) // same-origin check is on by default
+	// Any page origin may connect — the bearer token in the query is the real
+	// gate (same reasoning as withCORS in main.go), and a page served by one
+	// instance needs live sockets to the others it has joined.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}})
 	if err != nil {
 		return
 	}
