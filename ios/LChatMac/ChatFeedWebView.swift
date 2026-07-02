@@ -277,6 +277,20 @@ struct ChatFeedWebView: NSViewRepresentable {
                 if response == .OK { self?.focusComposer() }
             }
         }
+
+        // Message links and link-preview cards render as target="_blank" anchors
+        // (chat.js), which WebKit routes here as a new-window request rather than a
+        // normal navigation. With no WKUIDelegate handling it, the click did nothing.
+        // Hand it to the OS default browser instead of ever creating a child webview.
+        func webView(_ webView: WKWebView,
+                     createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = navigationAction.request.url {
+                NSWorkspace.shared.open(url)
+            }
+            return nil
+        }
     }
 }
 
