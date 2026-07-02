@@ -12,6 +12,9 @@ export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
 export const WS_BASE = BASE.replace(/^http/, "ws");
 
 export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
+// The app's user-facing name (the product is called Eleven; lchat is the
+// project/repo name). Bots refer to the app by this.
+export const APP_NAME = process.env.LCHAT_APP_NAME || "Eleven";
 export const MODEL = process.env.LCHAT_MODEL || "claude-sonnet-5";
 // The bare-name "am I being addressed?" gate in runtime.mjs — a tiny yes/no
 // call, so it always uses the cheapest model regardless of the bot's MODEL.

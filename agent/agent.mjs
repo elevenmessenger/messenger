@@ -17,6 +17,7 @@ import { BASE, AGENT_NAME, requireBase, loadSession } from "./config.mjs";
 import { provision } from "./provision.mjs";
 import { runBot } from "./runtime.mjs";
 import { startAnnouncer } from "./announcer.mjs";
+import { CHIP_TOOLS } from "./actions.mjs";
 import { ELEVEN_NAME, ELEVEN_PERSONA, ELEVEN_DOCS, loadElevenSession, startWelcomer } from "./eleven.mjs";
 
 // Synchronous logging: async stdout to a pipe is buffered and lost if the
@@ -72,7 +73,7 @@ try {
   process.exit(1);
 }
 if (elevenSession) {
-  runBot({ name: ELEVEN_NAME, session: elevenSession, builtinPersona: ELEVEN_PERSONA, builtinDocs: ELEVEN_DOCS });
+  runBot({ name: ELEVEN_NAME, session: elevenSession, builtinPersona: ELEVEN_PERSONA, builtinDocs: ELEVEN_DOCS, tools: CHIP_TOOLS });
   startWelcomer();
 }
 

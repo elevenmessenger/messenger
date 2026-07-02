@@ -14,6 +14,7 @@ import {
   ownMessage,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
+  sanitizeActions,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -161,6 +162,29 @@ await test("ownMessage: never matches on empty identity", () => {
   assert.equal(ownMessage(null, "u1", "Paul"), false);
   assert.equal(ownMessage({ name: "" }, "u1", ""), false);
   assert.equal(ownMessage({}, "u1", "Paul"), false);
+});
+
+await test("sanitizeActions: whitelists types and validates params", () => {
+  const chips = sanitizeActions([
+    { type: "set_theme", theme: "plum" },
+    { type: "set_theme", theme: "neon" }, // not a real theme
+    { type: "set_appearance", appearance: "dark", label: "  Go dark  " },
+    { type: "delete_everything" }, // unknown type
+    { type: "open_profile" },
+    "junk",
+  ]);
+  assert.deepEqual(chips.map((c) => c.type), ["set_theme", "set_appearance", "open_profile"]);
+  assert.equal(chips[0].theme, "plum");
+  assert.equal(chips[1].label, "Go dark");
+});
+
+await test("sanitizeActions: caps the count and tolerates garbage", () => {
+  assert.deepEqual(sanitizeActions(null), []);
+  assert.deepEqual(sanitizeActions("x"), []);
+  const many = Array.from({ length: 9 }, () => ({ type: "open_theme_picker" }));
+  assert.equal(sanitizeActions(many).length, 4);
+  const longLabel = sanitizeActions([{ type: "open_profile", label: "x".repeat(99) }]);
+  assert.equal(longLabel[0].label.length, 40);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
