@@ -236,6 +236,30 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       // Tool calls become one-tap chips on the message; there's no tool_result
       // round-trip — the "result" is the member tapping (or not tapping) it.
       if (tools) actions = actionsFromToolUse(r.content);
+      // Self-heal the promised-button case. Threads full of pre-annotation chip
+      // texts still bait the model into saying "tap to switch" WITHOUT the tool
+      // call (system-prompt rules lose to 25 in-context counter-examples). The
+      // promise is detectable, so make it deterministic: ask once more with a
+      // forced tool call. Forced tool_choice requires thinking off.
+      if (tools && !actions.length && /\b(tap|button|chip)\b/i.test(text || "")) {
+        tag(`reply promised a button without a tool call — retrying forced`);
+        const r2 = await api().messages.create({
+          model,
+          max_tokens: 4096,
+          system: systemPrompt(),
+          thinking: { type: "disabled" },
+          tools,
+          tool_choice: { type: "any" },
+          messages: context.length ? context : [{ role: "user", content: "Say hello." }],
+        });
+        actions = actionsFromToolUse(r2.content);
+        const t2 = r2.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("")
+          .trim();
+        if (actions.length && t2) text = t2; // keep the original text if the retry was tool-only
+      }
       if (!text && !actions.length) tag(`empty reply dropped (stop_reason=${r.stop_reason})`);
     } catch (e) {
       console.error(`[${name}] Claude error:`, e.message);
