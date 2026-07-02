@@ -138,6 +138,9 @@ Principles that hold regardless of environment:
   land in parallel, so pushing directly to `main` causes push races and forced
   rebases. Branch per feature (e.g. `reply-to-messages`), open a PR, and
   **squash-merge** into `main` (`gh pr merge --squash --delete-branch`).
+- **Always do PR work in a git worktree**, not the main checkout. Several
+  sessions share this checkout, so editing in place trips over concurrent work;
+  a worktree keeps each PR isolated until it merges.
 - **Multiple commits per branch are fine** — they squash into one clean commit on
   `main`, so iterate freely. Within a branch, prefix commits by area: `web:`,
   `server:`, `admin:`, `sw:`, `crypto:`, `docs:`.

@@ -30,6 +30,7 @@ import {
   composerToken,
   pinnedFirst,
   ownMessage,
+  memberCountLabel,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -1394,8 +1395,14 @@ function paintThreadHeader(id) {
   const isGroup = t && t.kind === "group";
   document.getElementById("thread-title").textContent = threadName[id] || "Chat";
   const sub = document.getElementById("thread-sub");
-  const n = t ? (t.members || []).length : 0;
-  sub.textContent = isGroup ? `${n} member${n === 1 ? "" : "s"}` : "";
+  // Count people and bots separately (roster is_agent), so the subtitle reads
+  // "2 members, 3 bots" rather than lumping bots in as members.
+  const members = t ? t.members || [] : [];
+  const bots = members.filter((id) => {
+    const e = roster.find((x) => x.user_id === id);
+    return e && e.is_agent;
+  }).length;
+  sub.textContent = isGroup ? memberCountLabel(members.length - bots, bots) : "";
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
