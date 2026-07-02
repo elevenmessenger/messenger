@@ -844,18 +844,23 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-bar-cancel svg { width: 15px; height: 15px; }
 .reply-bar-cancel:hover { background: var(--bubble-them); }
 
-/* Subtle "… is typing" line, just above the composer. Transient presence only. */
+/* Subtle "… is typing" line. It renders INSIDE the feed, below the newest
+   message (chat.js appends/removes it), not in a band between feed and
+   composer: a band resized the feed as it toggled — jolting the stream — and
+   the native shells float their composer over the page bottom, which covered
+   it entirely. In-stream it scrolls with the messages, like an incoming one. */
 .typing {
-  padding: 2px 16px 6px;
+  align-self: flex-start;
+  max-width: 78%;
+  margin-top: 10px;
+  padding: 0 6px;
   font-size: 12px;
   font-style: italic;
   color: var(--muted);
-  background: var(--panel);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.typing.hidden { display: none; }
 
 /* composer autocomplete (:emoji / @mention) — sits above the composer, in flow */
 .typeahead {

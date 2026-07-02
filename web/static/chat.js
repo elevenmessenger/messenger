@@ -268,6 +268,7 @@ const typingUntil = new Map();
 let typingSweep = null;
 let typingBeat = null;
 let typingIdle = null;
+let typingEl = null; // the in-feed "X is typing…" row (created lazily by renderTyping)
 
 const app = document.getElementById("app");
 // The native shell (iOS/macOS) injects window.__lchatEmbed at documentStart with
@@ -423,7 +424,14 @@ function installNativeBridge() {
       const t = (text || "").trim();
       if (!t && !pending.length) return false;
       sendMessage(t);
+      stopTyping(); // sending means you've stopped typing (mirrors the web submit)
       return true;
+    },
+    // The native composer's keystrokes: beat "typing" to the thread while there's
+    // text, stop when it empties (mirrors the web composer's input handler).
+    typing(hasText) {
+      if (hasText) noteTyping();
+      else stopTyping();
     },
     // Stage a photo picked by the native + button (base64, standard alphabet). The
     // web composer only handles images; anything else is rejected with an error.
@@ -1732,7 +1740,10 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
   st.msgEls[m.id] = wrap;
   st.msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
   if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
-  target.appendChild(wrap);
+  // A live append lands above the in-feed typing row (someone else may still be
+  // typing) so the indicator stays glued below the newest message.
+  if (target === feed && typingEl && typingEl.parentNode === feed) feed.insertBefore(wrap, typingEl);
+  else target.appendChild(wrap);
   refreshSeparator(wrap); // centered time separator above, if the gap warrants
   refreshSenderName(wrap); // hide a repeated "them" name within a run
   if (scroll) {
@@ -3102,17 +3113,28 @@ function bumpThread(id) {
 // The name + expiry ride encrypted inside the blob; the server is a blind relay
 // (see hub.go's "typing" case) and fans it only to the thread's other members.
 
-// Paint the "X is typing…" line from the live set, keeping the latest message
-// visible as the line appears/disappears below the feed.
+// Paint the "X is typing…" line from the live set. It lives INSIDE the feed as
+// its last row (appended below the newest message) rather than in a band between
+// feed and composer: a band resized the feed as it toggled — jolting the stream —
+// and the native shells (iOS/macOS) float their composer over the page bottom,
+// which covered it entirely. In-stream it scrolls with the messages.
 function renderTyping() {
-  const typingEl = document.getElementById("typing");
-  if (!typingEl) return;
-  const feed = document.getElementById("feed");
-  const wasAtBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
   const names = [...typingUntil.keys()];
+  if (names.length === 0) {
+    if (typingEl) typingEl.remove();
+    return;
+  }
+  const feed = document.getElementById("feed");
+  if (!feed) return;
+  if (!typingEl) {
+    typingEl = document.createElement("div");
+    typingEl.className = "typing";
+    typingEl.setAttribute("aria-live", "polite");
+  }
+  const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
   typingEl.textContent = typingSummary(names); // textContent: names are untrusted
-  typingEl.classList.toggle("hidden", names.length === 0);
-  if (wasAtBottom && feed) feed.scrollTop = feed.scrollHeight;
+  feed.appendChild(typingEl); // (re-)appending keeps it below the newest message
+  if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
 }
 
 // Prune lapsed typers once a second, but only while someone's typing — the timer
