@@ -801,7 +801,9 @@ func TestAPNsSubscribe(t *testing.T) {
 		t.Fatalf("subscribe: %+v", out)
 	}
 	rows, err := s.db.listAPNsTokens()
-	if err != nil || len(rows) != 1 || rows[0].APNsToken != "abc" || !rows[0].Sandbox || rows[0].Token != claim.Token {
+	// The session token is stored hashed, never in clear (it's a live credential).
+	if err != nil || len(rows) != 1 || rows[0].APNsToken != "abc" || !rows[0].Sandbox ||
+		rows[0].Token != "" || rows[0].TokenHash != hashToken(claim.Token) {
 		t.Fatalf("stored: %v %v", rows, err)
 	}
 
