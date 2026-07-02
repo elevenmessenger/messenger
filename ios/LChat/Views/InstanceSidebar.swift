@@ -13,6 +13,7 @@ struct ServerDrawer: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Servers")
                 .font(.title2.weight(.semibold))
+                .accessibilityIdentifier("server-drawer-title") // disambiguates from the toolbar button's label in UI tests
                 .padding(.horizontal, 20)
                 .padding(.top, 18)
                 .padding(.bottom, 10)

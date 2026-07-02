@@ -92,6 +92,28 @@ final class JoinAndChatTests: XCTestCase {
         app.launch()
         let row = app.staticTexts["Paula"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "no Paula chat on this install")
+
+        // Edge-drag pulls the server drawer in under the finger; drag it back shut.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 0.1)
+        let serversTitle = app.staticTexts["server-drawer-title"].firstMatch
+        XCTAssertTrue(serversTitle.waitForExistence(timeout: 3) && serversTitle.isHittable,
+                      "drawer didn't open from edge drag")
+        shoot(app, "15-drawer-dragged")
+        // Close by dragging from the scrim (the drawer panel's scroll view owns
+        // gestures that start inside it; the scrim also closes on a plain tap).
+        let scrim = app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+        scrim.press(forDuration: 0.2, thenDragTo: edge, withVelocity: .slow, thenHoldForDuration: 0.2)
+        sleep(1)
+        shoot(app, "16-drawer-closed")
+        // Offscreen elements never leave the XCUITest tree — `exists` stays true
+        // forever; hittability is what actually flips when the drawer slides out.
+        let hidden = NSPredicate(format: "isHittable == false")
+        let closed = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: hidden, object: serversTitle)],
+                                      timeout: 3) == .completed
+        XCTAssertTrue(closed, "drawer didn't close from drag")
+
         row.tap()
         let composer = app.textViews.firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 15), "no composer")
