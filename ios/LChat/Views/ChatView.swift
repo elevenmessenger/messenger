@@ -30,6 +30,7 @@ struct ChatView: View {
     @State private var attachError: String?
     @State private var fullFrame: CGRect = .zero // the full-bleed webview, global coords
     @State private var safeFrame: CGRect = .zero // the safe region between the bars
+    @Environment(\.scenePhase) private var scenePhase
 
     let instance: SavedInstance
     let thread: Thread
@@ -105,6 +106,12 @@ struct ChatView: View {
         .onAppear {
             bridge.didAttach() // a cached feed may need re-pinning to its newest message
             if isMac { composerFocused = true }
+        }
+        // A notification tap can foreground the app with this chat already on top —
+        // no onAppear fires, but the feed was parked all the same and sits shy of
+        // the newest message until it's re-pinned.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { bridge.didAttach() }
         }
         #if targetEnvironment(macCatalyst)
         .background(MacWindowTitle(title: thread.title))
@@ -359,15 +366,14 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
 
     // Called when this thread's (possibly cached) webview lands on screen. A parked
     // page keeps receiving messages, but with rendering suspended its smooth-scroll
-    // pinning can't run — so the saved offset sits a bubble or two shy of the newest
-    // message. Re-pin unless the user had deliberately scrolled up into history.
+    // pinning can't run — so the saved offset sits shy of the newest message. The
+    // page's didAttach owns the re-pin: it re-asserts across a settle window (a
+    // one-shot scrollTop write from here got clamped by WebKit's resume-time
+    // layout) and knows whether the user had deliberately scrolled up into
+    // history (a live gap check here misreads a parked backlog as that).
     func didAttach() {
-        webView?.evaluateJavaScript("""
-        (function(){
-          var f = document.getElementById('feed');
-          if (f && f.scrollHeight - f.scrollTop - f.clientHeight < f.clientHeight) f.scrollTop = f.scrollHeight;
-        })()
-        """)
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach()")
     }
 
     // Whether the web composer currently has a photo staged. Drives the native send
