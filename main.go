@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -205,7 +207,34 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /sw.js", s.serveSW)
 	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
 
-	return mux
+	return securityHeaders(mux)
+}
+
+// securityHeaders adds defense-in-depth headers to every response. The page
+// Content-Security-Policy needs a per-request nonce, so it's set in servePage;
+// these are the static ones that apply everywhere (including the blob download,
+// where nosniff stops a mistyped blob being sniffed as HTML).
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		// Ignored by browsers over plain HTTP (e.g. local dev); applies in prod
+		// where every instance is served over TLS.
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// cspNonce returns a fresh per-response nonce for the pages' inline <script>
+// tags, so the CSP can allow exactly those and reject any injected script.
+func cspNonce() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "" // fail closed: no inline script will match an empty nonce
+	}
+	return base64.StdEncoding.EncodeToString(b[:])
 }
 
 // ---- pages --------------------------------------------------------------
@@ -229,6 +258,20 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		// A per-request nonce whitelists exactly the pages' own inline <script>
+		// blocks, so an injected inline script (the highest-value attack here — it
+		// could read the private key out of localStorage) is blocked. Third-party
+		// image/frame sources are limited to what the app actually loads (preview
+		// images over https, YouTube's no-cookie embed); everything else is 'self'.
+		nonce := cspNonce()
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; "+
+				"script-src 'self' 'nonce-"+nonce+"'; "+
+				"style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data: blob: https:; "+
+				"connect-src 'self'; "+
+				"frame-src https://www.youtube-nocookie.com; "+
+				"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// Inject the configurable group name (HTML-escaped — it's admin-set) and the
 		// build version (so the page knows which frontend it loaded — see /api/version).
@@ -237,6 +280,7 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// Whether ordinary members may invite people (gates the invite UI; the server
 		// enforces it regardless). Injected so the client needs no extra round trip.
 		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
+		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
 }
