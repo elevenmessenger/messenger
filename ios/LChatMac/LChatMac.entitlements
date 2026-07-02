@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Scaffold build: no App Sandbox, so the traditional Keychain persists the
+	     chat list under ad-hoc signing (the data-protection keychain would need a
+	     team-scoped keychain-access-group entitlement we can't mint ad-hoc). A ship
+	     build should re-enable the sandbox with a real signing identity, at which
+	     point the data-protection keychain works and this can go back on. -->
+</dict>
+</plist>

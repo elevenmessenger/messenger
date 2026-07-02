@@ -1,0 +1,176 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// The native sidebar as a Discord/Slack-style server rail: one circular icon per
+// saved instance (an initial for now; server images come later), selected icon
+// morphs to a squircle with a leading pill indicator, and a trailing "+" adds one.
+// Threads *within* an instance are still handled by the web UI — this rail is the
+// native "which instance" switch. Hovering an icon publishes its name + position
+// via RailTooltipKey, which RootView draws as an instant flyout to the right.
+struct Sidebar: View {
+    @EnvironmentObject var app: MacAppState
+    @State private var dragging: SavedChat?
+
+    var body: some View {
+        let inits = app.initials()
+        return ScrollView {
+            VStack(spacing: 10) {
+                ForEach(app.chats) { chat in
+                    ServerIcon(
+                        initial: inits[chat.id] ?? "?",
+                        hue: app.hue(for: chat.id),
+                        selected: app.selection == chat.id,
+                        tooltip: app.serverName(chat)
+                    ) { app.selection = chat.id }
+                    .opacity(dragging?.id == chat.id ? 0.5 : 1)
+                    .contextMenu {
+                        Button("Remove", role: .destructive) { app.remove(chat) }
+                    }
+                    .onDrag {
+                        dragging = chat
+                        return NSItemProvider(object: "\(chat.id)" as NSString)
+                    }
+                    .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
+                }
+                addButton
+            }
+            // Top inset clears the floating traffic-light controls (title bar hidden).
+            .padding(.top, 34)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
+            // Catch a drop that lands in the rail's gaps (not on an icon) so the drag
+            // state resets and the reordered list is saved.
+            .onDrop(of: [.text], isTargeted: nil) { _ in
+                if dragging != nil { app.persistChats(); dragging = nil }
+                return true
+            }
+        }
+        .task(id: app.chats) { await loadNames() }
+    }
+
+    private var addButton: some View {
+        Button { app.showAdd = true } label: {
+            Image(systemName: "plus")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 46, height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 23, style: .continuous)
+                        .fill(Color.secondary.opacity(0.15))
+                )
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .railTooltip("Add a chat")
+    }
+
+    // Group-name lookup for the icon initial + tooltip. /api/group is public (no
+    // token) — the instance name is server-known metadata, not E2EE content — so
+    // this works for new-format chats too (where `session` is nil), and gives the
+    // friendly name instead of the host. Falls back to the host until it loads.
+    private func loadNames() async {
+        for chat in app.chats {
+            guard let base = chat.origin else { continue }
+            let name = await LChatAPI(baseURL: base, token: chat.session?.token ?? "").groupName()
+            if !name.isEmpty { app.names[chat.id] = name }
+        }
+    }
+}
+
+// One server-rail icon. Circle by default; on hover/selection it morphs toward a
+// squircle and grows a leading pill indicator, the way Slack/Discord rails do.
+private struct ServerIcon: View {
+    let initial: String
+    let hue: Double
+    let selected: Bool
+    let tooltip: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        // A plain tappable view — NOT a Button — so the rail's `.onDrag` actually
+        // starts a drag. On macOS a Button's press gesture swallows the drag, which
+        // is why drag-to-reorder didn't work while this was a Button.
+        Text(initial)
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .frame(width: 46, height: 46)
+            .background(
+                RoundedRectangle(cornerRadius: selected || hovered ? 15 : 23, style: .continuous)
+                    .fill(Color(hue: hue, saturation: 0.55, brightness: 0.78))
+            )
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .leading) {
+                // Discord-style selection pill: flush against the rail's left edge,
+                // rounded on the right only (not a floating capsule). Hidden when
+                // idle, a short nub on hover, tall when selected.
+                UnevenRoundedRectangle(bottomTrailingRadius: 3, topTrailingRadius: 3, style: .continuous)
+                    .fill(Color.primary.opacity(0.85))
+                    .frame(width: 4, height: selected ? 26 : (hovered ? 12 : 0))
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .onHover { hovered = $0 }
+            .animation(.snappy(duration: 0.18), value: selected)
+            .animation(.snappy(duration: 0.18), value: hovered)
+            .background(RailTooltipEmitter(text: tooltip, active: hovered))
+    }
+}
+
+// Drag-to-reorder for the rail. The dragged instance is tracked in `dragging` (set
+// by onDrag); as it passes over another icon we live-reorder app.chats, and the new
+// order is persisted when the drop lands.
+private struct ServerDropDelegate: DropDelegate {
+    let item: SavedChat
+    @Binding var dragging: SavedChat?
+    let app: MacAppState
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d.id != item.id else { return }
+        withAnimation(.snappy(duration: 0.2)) { app.reorder(d, over: item) }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        app.persistChats()
+        dragging = nil
+        return true
+    }
+}
+
+// Publishes the hovered view's tooltip text + vertical midpoint (in the rail
+// coordinate space) so RootView can draw the flyout. Contributes nothing when the
+// view isn't hovered.
+private struct RailTooltipEmitter: View {
+    let text: String
+    let active: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear.preference(
+                key: RailTooltipKey.self,
+                value: active ? RailTooltipInfo(text: text, y: geo.frame(in: .named(RailTooltip.space)).midY) : nil
+            )
+        }
+    }
+}
+
+// Owns its own hover state for views (like the "+" button) that don't already
+// track one; mirrors ServerIcon's emitter otherwise.
+private struct RailTooltipHover: ViewModifier {
+    let text: String
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovered = $0 }
+            .background(RailTooltipEmitter(text: text, active: hovered))
+    }
+}
+
+private extension View {
+    func railTooltip(_ text: String) -> some View { modifier(RailTooltipHover(text: text)) }
+}

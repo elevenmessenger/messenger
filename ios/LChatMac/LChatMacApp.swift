@@ -1,0 +1,237 @@
+import SwiftUI
+import AppKit
+import UserNotifications
+
+// A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
+// and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
+// menu bar feel like a Mac app instead of an iPad app in a window.
+//
+// The message feed + composer are still the existing web client (chat.js) loaded
+// in a WKWebView (see ChatFeedWebView): reused as-is, so all rendering and — the
+// load-bearing part — all encryption stay in the one audited web layer. This is
+// the "native chrome around the web feed" spike, minus Catalyst.
+@main
+struct LChatMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var app = MacAppState()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(app)
+                .frame(minWidth: 820, minHeight: 560)
+                .onAppear { appDelegate.appState = app }
+        }
+        // Hide the title bar so the feed runs to the top; the web header is made
+        // draggable via an injected script (see ChatFeedWebView), and the top of the
+        // rail drags via the system title-bar region. No title, toolbar, or toggle.
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1160, height: 820)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Add Chat…") { app.showAdd = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            // ⌘1…⌘9 jump straight to a server, like browser/Slack tabs.
+            CommandMenu("Servers") {
+                Button("Quick Switch…") { app.showPalette = true }
+                    .keyboardShortcut("k", modifiers: .command)
+                Divider()
+                ForEach(Array(app.chats.prefix(9).enumerated()), id: \.element.id) { index, chat in
+                    Button(app.serverName(chat)) { app.selection = chat.id }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+            }
+        }
+    }
+}
+
+// Owns notification authorization + delivery. Local notifications only (no APNs /
+// no paid account): chat.js posts a decrypted preview via the `lchatNotify` bridge,
+// we display it, and a tap jumps to that instance.
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var appState: MacAppState?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    // Show the banner even when Eleven is frontmost — the web layer already dropped
+    // the one chat you're actively reading, so anything that reaches here is wanted.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    // Tapping a notification brings Eleven forward and selects the message's instance.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["instance"] as? String
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            if let id { self.appState?.selection = id }
+        }
+        completionHandler()
+    }
+}
+
+// The saved chats (each a separate lchat instance) and which one is selected.
+// Mirrors the iOS AppState, trimmed to what the Mac shell needs.
+final class MacAppState: ObservableObject {
+    @Published var chats: [SavedChat]
+    @Published var showAdd = false
+    @Published var showPalette = false
+    // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
+    @Published var names: [String: String] = [:]
+    // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
+    // keeps its own manual (drag-reorderable) order in `chats`.
+    @Published var recent: [String] = []
+
+    // Selecting a chat records it as most-recently-accessed (for the palette).
+    @Published var selection: SavedChat.ID? {
+        didSet {
+            guard let s = selection, s != oldValue else { return }
+            recent.removeAll { $0 == s }
+            recent.insert(s, at: 0)
+            MacChatsStore.saveRecent(recent)
+            applyAppearance()
+        }
+    }
+
+    init() {
+        chats = MacChatsStore.load()
+        recent = MacChatsStore.loadRecent()
+        selection = chats.first?.id // didSet doesn't fire during init
+    }
+
+    var selected: SavedChat? { chats.first { $0.id == selection } }
+
+    // The instance's display name: fetched group name, else the host from the invite
+    // URL (works for new-format links where `session` is nil).
+    func serverName(_ chat: SavedChat) -> String {
+        names[chat.id] ?? chat.origin?.host ?? "Chat"
+    }
+
+    // A stable hue per instance so its icon colour is the same across launches
+    // (String.hashValue is randomised per process, so roll a small FNV-ish hash).
+    func hue(for id: String) -> Double {
+        var h: UInt64 = 5381
+        for b in id.utf8 { h = (h &* 33) &+ UInt64(b) }
+        return Double(h % 360) / 360.0
+    }
+
+    // Icon initials for the rail + palette: one letter per instance, bumped to the
+    // first letters of the first two WORDS when instances collide on a first letter
+    // (lchat.run.garden → LR, lchat testing → LT); single-word names stay one letter.
+    func initials() -> [String: String] {
+        func words(_ chat: SavedChat) -> [Substring] {
+            serverName(chat).split { !($0.isLetter || $0.isNumber) }
+        }
+        func head(_ w: Substring?) -> String? { w?.first.map { String($0).uppercased() } }
+        var firstCount: [String: Int] = [:]
+        for chat in chats { if let h = head(words(chat).first) { firstCount[h, default: 0] += 1 } }
+        var out: [String: String] = [:]
+        for chat in chats {
+            let ws = words(chat)
+            guard let first = head(ws.first) else { out[chat.id] = "?"; continue }
+            if (firstCount[first] ?? 0) > 1, ws.count >= 2, let second = head(ws[1]) {
+                out[chat.id] = first + second
+            } else {
+                out[chat.id] = first
+            }
+        }
+        return out
+    }
+
+    // The screen name is entered in the web join flow (and editable later in the
+    // profile), so adding a chat only needs its link.
+    func add(url: String) {
+        let chat = SavedChat(url: url, name: "")
+        // De-dupe by token so re-adding an instance just re-selects it.
+        if let i = chats.firstIndex(where: { $0.token != nil && $0.token == chat.token }) {
+            selection = chats[i].id
+        } else {
+            chats.append(chat)
+            selection = chat.id
+        }
+        MacChatsStore.save(chats)
+    }
+
+    func remove(_ chat: SavedChat) {
+        chats.removeAll { $0.id == chat.id }
+        if selection == chat.id { selection = chats.first?.id }
+        MacChatsStore.save(chats)
+    }
+
+    // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
+    // at the hovered chat's slot. Call persistChats() when the drop lands.
+    func reorder(_ dragging: SavedChat, over target: SavedChat) {
+        guard dragging.id != target.id,
+              let from = chats.firstIndex(where: { $0.id == dragging.id }),
+              let to = chats.firstIndex(where: { $0.id == target.id }) else { return }
+        let item = chats.remove(at: from)
+        chats.insert(item, at: to)
+    }
+
+    func persistChats() { MacChatsStore.save(chats) }
+
+    // Native appearance follows the web feed's light/dark: each webview reports its
+    // effective mode (setAppearance), and the *selected* instance's mode drives the
+    // whole app (rail, palette, title bar) so the chrome matches what's on screen.
+    private var appearanceDark: [String: Bool] = [:]
+
+    func setAppearance(dark: Bool, for id: String) {
+        appearanceDark[id] = dark
+        if id == selection { applyAppearance() }
+    }
+
+    private func applyAppearance() {
+        guard let sel = selection, let dark = appearanceDark[sel] else { return }
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    }
+}
+
+// The Mac scaffold persists its server list to a JSON file in Application Support
+// rather than the Keychain. Ad-hoc code signing (no identity on this machine)
+// re-signs on every rebuild, which invalidates the Keychain item's ACL and makes
+// macOS re-prompt for access on each launch. A file avoids that. Acceptable
+// trade-off here: the app is non-sandboxed + ad-hoc, the real session keys already
+// live in the webview's own on-disk store, and the saved invite URLs are new-format
+// one-time secrets that are spent after joining. A ship build with a real signing
+// identity should switch back to the Keychain (ChatsStore).
+enum MacChatsStore {
+    private static var base: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("lchat", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    private static var fileURL: URL { base.appendingPathComponent("servers.json") }
+    private static var recentURL: URL { base.appendingPathComponent("recent.json") }
+
+    static func load() -> [SavedChat] {
+        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+        return (try? JSONDecoder().decode([SavedChat].self, from: data)) ?? []
+    }
+
+    static func save(_ chats: [SavedChat]) {
+        guard let data = try? JSONEncoder().encode(chats) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+    }
+
+    // Recency list for the ⌘K palette (most-recent-first chat ids). Stored beside
+    // servers.json — the ids are the same invite URLs already persisted there.
+    static func loadRecent() -> [String] {
+        guard let data = try? Data(contentsOf: recentURL) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    static func saveRecent(_ ids: [String]) {
+        guard let data = try? JSONEncoder().encode(ids) else { return }
+        try? data.write(to: recentURL, options: .atomic)
+    }
+}
