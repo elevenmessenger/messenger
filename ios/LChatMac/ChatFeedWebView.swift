@@ -27,6 +27,7 @@ import UserNotifications
 struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
     let app: MacAppState
+    let isActive: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
 
@@ -68,7 +69,15 @@ struct ChatFeedWebView: NSViewRepresentable {
         return web
     }
 
-    func updateNSView(_ web: WKWebView, context: Context) {}
+    func updateNSView(_ web: WKWebView, context: Context) {
+        // Only the visible/selected instance accepts Finder file-drops. Every opened
+        // instance keeps its webview mounted (hidden), and each is a registered drop
+        // target — so a drop could otherwise land on a hidden instance's webview
+        // instead of the feed you're looking at. That's what intermittently broke
+        // drag-to-upload once more than one server had been opened.
+        if isActive { web.registerForDraggedTypes([.fileURL]) }
+        else { web.unregisterDraggedTypes() }
+    }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
     // user presses in the header on a non-interactive element and stream the pointer
