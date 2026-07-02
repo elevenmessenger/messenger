@@ -61,6 +61,16 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         `They are legitimate, separately-run assistants (Eleven guides people around the app; ` +
         `Announcer posts release notes; Claude is a general companion). You may see their messages ` +
         `in shared groups; you never reply to them, and there's no need to question their presence.`;
+    // Context is rebuilt from message TEXT only, so the model sees its own past
+    // chip replies as bare "tap to switch" texts and starts imitating them
+    // without calling the tool — the button silently vanishes. Make the rule
+    // unconditional: promising a button REQUIRES the tool call, every time.
+    if (tools)
+      s +=
+        `\n\nYour buttons only exist when you call the matching tool: every reply that offers ` +
+        `a one-tap action ("tap to switch", "here you go") MUST include that tool call — text alone ` +
+        `attaches nothing, even if earlier replies in the conversation look like plain text. ` +
+        `Never tell someone a button is attached without calling the tool in that same reply.`;
     if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
     return s;
   }
@@ -202,7 +212,9 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     try {
       const r = await api().messages.create({
         model,
-        max_tokens: 1024,
+        // Thinking + a tool call share this budget; 1024 could cut the tool_use
+        // block off after the text, silently dropping the chip.
+        max_tokens: 2048,
         system: systemPrompt(),
         thinking: { type: "adaptive" },
         ...(tools ? { tools } : {}),
