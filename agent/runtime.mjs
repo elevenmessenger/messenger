@@ -8,7 +8,7 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
-import { BASE, WS_BASE, MODEL } from "./config.mjs";
+import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL } from "./config.mjs";
 
 const log = (m) => {
   try {
@@ -25,7 +25,7 @@ const SAFETY = (name) =>
   `You are ${name}, an AI assistant and a member of lchat — a small, private, ` +
   `end-to-end encrypted group chat; the server and its operator can't read messages, ` +
   `and that privacy is the whole point of the app. You are one participant among the people here. ` +
-  `You may be in a one-to-one DM or in a group; in a group you're brought in when someone mentions you by name. ` +
+  `You may be in a one-to-one DM or in a group; in a group you're brought in only when someone @mentions you or speaks to you directly by name. ` +
   `You can only take part in the conversation — no reminders, notifications, files, or web access — ` +
   `so never promise to do those things; if asked, say you can't yet. ` +
   `This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. ` +
@@ -107,10 +107,50 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
     }
   }
 
-  // DMs to the bot: always answer. Groups: only when @mentioned by name.
-  function wantsReply(kind, text) {
-    if (kind === "dm") return true;
-    return new RegExp(`(^|[^a-z0-9])@?${name}\\b`, "i").test(text || "");
+  // DMs to the bot: always answer. Groups are layered: an explicit @Name is a
+  // guaranteed, deterministic reply; a bare name is ambiguous — people talk
+  // *about* a bot as often as *to* it — so it only earns a reply if the
+  // classifier below agrees we're being addressed. Anything else is ignored.
+  function replyTrigger(kind, text) {
+    if (kind === "dm") return "always";
+    if (new RegExp(`(^|[^a-z0-9])@${name}\\b`, "i").test(text || "")) return "always";
+    if (new RegExp(`(^|[^a-z0-9])${name}\\b`, "i").test(text || "")) return "classify";
+    return null;
+  }
+
+  // The bare-name gate: one tiny yes/no call over the last few messages. Errs
+  // toward silence (failure or ambiguity = no reply) — @Name is the guaranteed
+  // path, so a false negative here is always recoverable by the sender.
+  async function isAddressed(threadId, key) {
+    const { messages = [] } = await get(`/api/messages?thread=${encodeURIComponent(threadId)}&limit=6`);
+    const lines = [];
+    for (const m of messages) {
+      try {
+        const p = await decrypt(key, m.blob);
+        if (p.text) lines.push(`${p.name}: ${p.text}`);
+      } catch {}
+    }
+    if (!lines.length) return false;
+    try {
+      const r = await api().messages.create({
+        model: CLASSIFIER_MODEL,
+        max_tokens: 5,
+        system:
+          `"${name}" is a chat bot in a group conversation. Given the recent messages, decide whether ` +
+          `the LAST message is addressed to ${name} and expects ${name} to reply — as opposed to merely ` +
+          `mentioning ${name} or talking about ${name}. Answer with exactly "yes" or "no".`,
+        messages: [{ role: "user", content: lines.join("\n") }],
+      });
+      return /yes/i.test(
+        r.content
+          .filter((b) => b.type === "text")
+          .map((b) => b.text)
+          .join("")
+      );
+    } catch (e) {
+      tag(`addressed-classifier: ${e.message}`);
+      return false;
+    }
   }
 
   // Build the Claude message list from recent thread history (already includes
@@ -221,7 +261,9 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "" })
     }
     if (p.name === name) return; // our own message, echoed back
     if (agentNames.has(p.name)) return; // bots never talk to bots (see loadAgents)
-    if (!wantsReply(entry.kind, p.text)) return;
+    const trigger = replyTrigger(entry.kind, p.text);
+    if (!trigger) return;
+    if (trigger === "classify" && !(await isAddressed(threadId, entry.key))) return;
     await reply(threadId, entry);
   }
 
