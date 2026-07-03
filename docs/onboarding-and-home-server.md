@@ -70,9 +70,12 @@ URL bar. Claim happens only on an explicit choice.
 
 **Signed-out server root** (e.g. visiting `chat.paulca.com` with no session) is
 currently a dead end. It becomes the same card: **Restore with passkey** /
-**Open in the app** / *"I have an invite link"*. During restore the home server
-just returns the whole blob — the instance page picks out its own entry
-client-side, so home never learns which instance prompted the sign-in.
+**Open in the app** / *"I have an invite link"*. During restore the instance
+passes its origin and an ephemeral public key; after the passkey unlocks the
+blob, the home server returns **only the entry matching that origin** (never the
+whole list), ECIES-wrapped to the ephemeral key so the credentials are never
+plaintext in the return URL. A one-time nonce ties the return to a restore the
+instance actually started. *(Implemented: phase 3b.)*
 
 **App Store round trip:** invites stay valid until claimed, so "install, come
 back, tap the link again" works today; the QR flow (shipped on iOS) covers

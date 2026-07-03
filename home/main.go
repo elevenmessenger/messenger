@@ -43,9 +43,10 @@ type Server struct {
 	sessions *sessionStore
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
-	limiter    *rateLimiter
-	page       []byte
-	enrollPage []byte
+	limiter     *rateLimiter
+	page        []byte
+	enrollPage  []byte
+	restorePage []byte
 }
 
 func main() {
@@ -86,9 +87,14 @@ func newServer(db *DB, origin string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	restorePage, err := webFS.ReadFile("web/pages/restore.html")
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
-		db:         db,
-		enrollPage: enrollPage,
+		db:          db,
+		enrollPage:  enrollPage,
+		restorePage: restorePage,
 		wa:         wa,
 		sessions:   newSessionStore(),
 		limiter:    newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
@@ -110,6 +116,9 @@ func (s *Server) handler() http.Handler {
 	// The server-entry payload rides in the URL fragment (never reaches here);
 	// this just serves the page.
 	mux.HandleFunc("GET /enroll", s.serveEnroll)
+	// The restore page: a signed-out instance opens this to sign back in from the
+	// backup. Like /enroll, the request rides in the fragment; this just serves it.
+	mux.HandleFunc("GET /restore", s.serveRestore)
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
 
 	// WebAuthn ceremonies. begin endpoints are rate-limited: they're the open,
@@ -175,6 +184,16 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.enrollPage)
+}
+
+// serveRestore serves the restore page (same CSP as the others).
+func (s *Server) serveRestore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.restorePage)
 }
 
 func noCache(next http.Handler) http.Handler {

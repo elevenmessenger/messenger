@@ -38,7 +38,7 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -326,7 +326,7 @@ const app = document.getElementById("app");
 // never handed to the webview: native unwraps the thread key and passes only it,
 // so a single thread's page can't reach any other thread's content.
 const embed = window.__lchatEmbed || null;
-const session = embed ? { token: embed.token, name: embed.name } : loadSession();
+let session = embed ? { token: embed.token, name: embed.name } : loadSession();
 
 // Post a message back to the native shell's "lchat" handler (no-op in a browser).
 function nativePost(msg) {
@@ -366,7 +366,17 @@ let wsConnected = false; // is the socket open right now? (gates the send button
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
-route();
+// If we've just returned from the home server's /restore page, adopt the
+// recovered session before routing (checkRestoreReturn writes it to storage).
+// Otherwise route straight away — the extra tick only happens on a real return.
+if (!embed && !session && location.hash.includes("lchat_restore=")) {
+  checkRestoreReturn().then((restored) => {
+    if (restored) session = loadSession();
+    route();
+  });
+} else {
+  route();
+}
 
 function route() {
   if (embed) return bootEmbed();
@@ -4730,6 +4740,13 @@ function showNoInvite() {
       showErr("This invite has been used or is no longer valid.");
     }
   };
+
+  // Returning member on a fresh browser: offer passkey restore alongside paste.
+  const restoreRow = document.getElementById("restore-row");
+  if (restoreRow && canRestore()) {
+    restoreRow.style.display = "";
+    document.getElementById("restore-btn").onclick = () => { launchRestore(); };
+  }
 }
 
 function showA2HS(done) {
