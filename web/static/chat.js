@@ -69,6 +69,7 @@ import "/static/apps/todo.js";
 import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
+import "/static/apps/board.js";
 import { setHost as setChatAppHost } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";

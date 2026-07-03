@@ -31,6 +31,7 @@ import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /t
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
+import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -39,6 +40,7 @@ const reduce = todoApp.reduce;
 const pollReduce = pollApp.reduce;
 const remindReduce = remindApp.reduce;
 const bookmarksReduce = bookmarksApp.reduce;
+const boardReduce = boardApp.reduce;
 
 // todo is a "personal" app: its command routes to the user's app-thread. In tests
 // we stub the resolver so it lands in a known thread, and give ctx a user id.
@@ -278,6 +280,67 @@ await test("poll: pollSummary reports counts and the verdict (win / tie / no vot
     "📊 Poll closed: Lunch?\n• Pizza — 1\n• Sushi — 1\nTied: Pizza & Sushi (2 votes)",
   );
   assert.equal(pollSummary({ ...base, votes: {} }), "📊 Poll closed: Lunch?\n• Pizza — 0\n• Sushi — 0\nNo votes were cast.");
+});
+
+// ---- board (shared whiteboard) -------------------------------------------
+
+await test("board: sanitizePoints filters bad entries, clamps to canvas, requires 2+", () => {
+  assert.equal(sanitizePoints("nope"), null, "not an array");
+  assert.equal(sanitizePoints([[1, 2]]), null, "fewer than 2 points");
+  assert.equal(
+    sanitizePoints([
+      [1, 2],
+      ["x", 2],
+      [3, 4],
+    ]).length,
+    2,
+    "non-numeric entries are dropped",
+  );
+  assert.deepEqual(sanitizePoints([[-5, -5], [9999, 9999]]), [
+    [0, 0],
+    [640, 320],
+  ]);
+});
+
+await test("board: open is idempotent; stroke is dropped without valid points or id", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  assert.equal(s.open, true);
+  const same = boardReduce(s, { type: "board.open" });
+  assert.equal(same, s, "re-opening returns the same state object");
+
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0]] }); // 1 point
+  assert.deepEqual(s.strokes, [], "a single-point stroke is not a line");
+  s = boardReduce(s, { type: "board.stroke", points: [[0, 0], [1, 1]] }); // no id
+  assert.deepEqual(s.strokes, [], "no id, no stroke");
+});
+
+await test("board: stroke folds with sane color/width fallbacks; add is deduped by id", () => {
+  let s = boardReduce(undefined, {
+    type: "board.stroke",
+    id: "s1",
+    points: [[0, 0], [10, 10]],
+    color: "not-a-color",
+    width: 999,
+  });
+  assert.equal(s.strokes.length, 1);
+  assert.equal(s.strokes[0].color, "#2a211b", "unknown color falls back to the default");
+  assert.equal(s.strokes[0].width, 6, "unknown width falls back to the medium brush");
+
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[5, 5], [6, 6]], color: "#c2410c" });
+  assert.equal(s.strokes.length, 1, "duplicate id is a no-op add");
+  assert.equal(s.strokes[0].color, "#2a211b", "the original stroke wins, not overwritten");
+});
+
+await test("board: clear empties strokes but leaves the panel open", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0], [1, 1]] });
+  s = boardReduce(s, { type: "board.clear" });
+  assert.deepEqual(s.strokes, []);
+  assert.equal(s.open, true, "clearing the drawing doesn't hide the panel");
+});
+
+await test("board: owned types are exactly open/stroke/clear", () => {
+  assert.deepEqual(boardApp.types, ["board.open", "board.stroke", "board.clear"]);
 });
 
 await test("remind: parseReminder handles relative, clock, and explicit times", () => {
@@ -565,6 +628,13 @@ await test("apps opt into sidebar presence: poll previews + marks unread on crea
   assert.equal(appUnread({ type: "todo.add", id: "a" }), false);
   // Unowned types are silent too.
   assert.equal(appPreview({ type: "mystery.event" }), null);
+});
+
+await test("board previews + marks unread on open; strokes stay silent", () => {
+  assert.equal(appPreview({ type: "board.open" }), "🎨 opened the whiteboard");
+  assert.equal(appUnread({ type: "board.open" }), true);
+  assert.equal(appPreview({ type: "board.stroke", id: "s1" }), null);
+  assert.equal(appUnread({ type: "board.stroke", id: "s1" }), false);
 });
 
 // ---- ephemeral events (relay-only, never folded) ---------------------------
