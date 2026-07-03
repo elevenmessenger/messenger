@@ -14,7 +14,7 @@
 //
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
 
 // ---- time parsing (pure, unit-tested) -----------------------------------
 
@@ -82,30 +82,6 @@ export function parseReminder(raw, now = Date.now()) {
   return null;
 }
 
-// ---- reducer (pure, unit-tested) ----------------------------------------
-
-// Fold reminder events into { items: [{ id, text, when, ts, fired }] }, soonest
-// first. Adds dedupe by id; `remind.fire` flags a reminder as already alerted (so
-// it's not re-notified and shows as done); `remind.done` removes it. The sort
-// keeps the fold order-independent.
-export function reduce(state, e) {
-  const items = state ? state.items.map((i) => ({ ...i })) : [];
-  switch (e.type) {
-    case "remind.add":
-      if (e.id && e.text && e.when && !items.some((i) => i.id === e.id)) {
-        items.push({ id: e.id, text: e.text, when: e.when, ts: e.ts || 0, fired: false });
-        items.sort((a, b) => a.when - b.when);
-      }
-      return { items };
-    case "remind.fire":
-      return { items: items.map((i) => (i.id === e.id ? { ...i, fired: true } : i)) };
-    case "remind.done":
-      return { items: items.filter((i) => i.id !== e.id) };
-    default:
-      return state || { items };
-  }
-}
-
 // ---- view helpers -------------------------------------------------------
 
 // A short human gap like "in 2h", "in 3d", "5m ago", or "now" for a target time
@@ -133,19 +109,32 @@ function absTime(when) {
   }
 }
 
-defineApp({
+// A reminder is { id, text, when, ts, fired }, folded soonest-first. addItem
+// dedupes by id and returns a fresh array (so the sort is always safe);
+// remind.fire flags one as already alerted (so reopening won't re-notify);
+// remind.done removes it.
+export const app = defineApp({
   name: "remind",
   title: "Reminders",
   glyph: "⏰",
   scope: "personal",
-  types: ["remind.add", "remind.fire", "remind.done"],
+  initialState: () => ({ items: [] }),
+  events: {
+    "remind.add": (s, e) => {
+      if (!e.id || !e.text || !e.when) return s;
+      const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, fired: false });
+      items.sort((a, b) => a.when - b.when);
+      return { items };
+    },
+    "remind.fire": (s, e) => ({ items: updateItem(s.items, e.id, { fired: true }) }),
+    "remind.done": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
   commands: {
     "/remind": (args, ctx) => {
       const p = parseReminder(args);
-      if (p) ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when, ts: Date.now() });
+      if (p) ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when });
     },
   },
-  reduce,
 
   styles: `
 .remind-pane { max-width: 560px; margin: 0 auto; padding: 16px; width: 100%; box-sizing: border-box; }
@@ -214,7 +203,7 @@ defineApp({
       ev.preventDefault();
       const p = parseReminder(input.value);
       if (!p) return;
-      ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when, ts: Date.now() });
+      ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when });
       input.value = "";
     };
     form.append(input, add);
@@ -285,9 +274,9 @@ defineApp({
 
     el.appendChild(pane);
 
-    // Live ticker: refresh the relative labels and fire anything now due. Cleared
-    // on the next render (el is rebuilt each time), so at most one interval runs.
-    if (el._remindTimer) clearInterval(el._remindTimer);
+    // Live ticker: refresh the relative labels and fire anything now due. Started
+    // via ctx.interval, so the framework stops it when this pane is redrawn or the
+    // thread is reset — no timer bookkeeping here.
     const fired = new Set(); // guard against re-firing within this render's lifetime
     const tick = () => {
       const now = Date.now();
@@ -309,7 +298,7 @@ defineApp({
       }
     };
     tick();
-    el._remindTimer = setInterval(tick, 1000);
+    ctx.interval(tick, 1000);
   },
 });
 

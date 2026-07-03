@@ -9,7 +9,7 @@
 //
 // Relative imports (not "/static/…") so the reducer + link detection are
 // exercisable in Node tests while still resolving under /static/ in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, addItem, removeItem } from "../apps.js";
 import { firstLink } from "../format.js";
 
 // A URL is accepted as-is when it already has an http(s) scheme; a bare domain
@@ -37,32 +37,26 @@ function linkText(url) {
   }
 }
 
-// Fold bookmark events into { items: [{ id, url, note, from, ts }] }, newest
-// first. `from` is who shared the link when it was saved off a chat message (""
-// when you saved it yourself). Adds dedupe by id (replayed/duplicate events are
-// no-ops) and the sort makes the fold independent of event arrival order.
-export function reduce(state, e) {
-  const items = state ? state.items.map((i) => ({ ...i })) : [];
-  switch (e.type) {
-    case "bookmark.add":
-      if (e.id && e.url && !items.some((i) => i.id === e.id)) {
-        items.push({ id: e.id, url: e.url, note: e.note || "", from: e.from || "", ts: e.ts || 0 });
-        items.sort((a, b) => b.ts - a.ts);
-      }
-      return { items };
-    case "bookmark.remove":
-      return { items: items.filter((i) => i.id !== e.id) };
-    default:
-      return state || { items };
-  }
-}
-
-defineApp({
+// A bookmark is { id, url, note, from, ts }. `from` is who shared the link when
+// it was saved off a chat message ("" when you saved it yourself); `ts` is the
+// transport-injected send time, so the list sorts newest-first without the emitter
+// stamping a time. addItem dedupes by id and returns a fresh array, so the sort is
+// always safe and re-folding the window on reopen never duplicates.
+export const app = defineApp({
   name: "bookmarks",
   title: "Bookmarks",
   glyph: "🔖",
   scope: "personal",
-  types: ["bookmark.add", "bookmark.remove"],
+  initialState: () => ({ items: [] }),
+  events: {
+    "bookmark.add": (s, e) => {
+      if (!e.id || !e.url) return s;
+      const items = addItem(s.items, { id: e.id, url: e.url, note: e.note || "", from: e.from || "", ts: e.ts || 0 });
+      items.sort((a, b) => b.ts - a.ts);
+      return { items };
+    },
+    "bookmark.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
   commands: {
     // /save <url> [| note] — everything before the first "|" is the url,
     // everything after is an optional note. Silently ignores invalid urls.
@@ -71,7 +65,7 @@ defineApp({
       const rawUrl = bar >= 0 ? args.slice(0, bar) : args;
       const note = bar >= 0 ? args.slice(bar + 1).trim() : "";
       const url = normalizeUrl(rawUrl);
-      if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note, ts: Date.now() });
+      if (url) ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note });
     },
   },
 
@@ -86,12 +80,10 @@ defineApp({
       label: "Save link",
       glyph: "🔖",
       run(ctx) {
-        ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: "", from: msg.from || "", ts: Date.now() });
+        ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: "", from: msg.from || "" });
       },
     };
   },
-
-  reduce,
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--link) etc.) so it follows the chosen theme.
@@ -166,7 +158,7 @@ defineApp({
       ev.preventDefault();
       const url = normalizeUrl(urlInput.value);
       if (!url) return;
-      ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: noteInput.value.trim(), ts: Date.now() });
+      ctx.emit({ type: "bookmark.add", id: ctx.id(), url, note: noteInput.value.trim() });
       urlInput.value = "";
       noteInput.value = "";
     };

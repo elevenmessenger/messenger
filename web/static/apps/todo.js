@@ -6,47 +6,32 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
 
-// Fold to-do events into { items: [{ id, text, done, by }] }. Append-only events
-// (add / done / reopen / remove), deduped by id, make the fold order-independent
-// and idempotent — the same event folded twice is a no-op.
-export function reduce(state, e) {
-  const items = state ? state.items.map((i) => ({ ...i })) : [];
-  switch (e.type) {
-    case "todo.add":
-      if (e.id && e.text && !items.some((i) => i.id === e.id)) {
-        items.push({ id: e.id, text: e.text, done: false, by: e.name || "" });
-      }
-      return { items };
-    case "todo.done":
-    case "todo.reopen": {
-      const it = items.find((i) => i.id === e.id);
-      if (it) it.done = e.type === "todo.done";
-      return { items };
-    }
-    case "todo.remove":
-      return { items: items.filter((i) => i.id !== e.id) };
-    default:
-      return state || { items };
-  }
-}
-
-export const commands = {
-  "/todo": (args, ctx) => {
-    const text = args.trim();
-    if (text) ctx.emit({ type: "todo.add", id: ctx.id(), text });
-  },
-};
-
-defineApp({
+// A to-do is { id, text, done, by }. The events map below IS the model: its keys
+// are the event types this app owns, its values fold each event into new state.
+// The collection helpers keep the fold idempotent (addItem dedupes by id) and
+// snapshot-safe (every op returns a new array) — so folding the same window twice
+// on reopen never duplicates, and two devices converge. `by` is the sender's
+// screen name, injected by the transport as `e.name`.
+export const app = defineApp({
   name: "todo",
   title: "To-do",
   glyph: "✓",
   scope: "personal",
-  types: ["todo.add", "todo.done", "todo.reopen", "todo.remove"],
-  commands,
-  reduce,
+  initialState: () => ({ items: [] }),
+  events: {
+    "todo.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, done: false, by: e.name || "" }) } : s),
+    "todo.done": (s, e) => ({ items: updateItem(s.items, e.id, { done: true }) }),
+    "todo.reopen": (s, e) => ({ items: updateItem(s.items, e.id, { done: false }) }),
+    "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
+  commands: {
+    "/todo": (args, ctx) => {
+      const text = args.trim();
+      if (text) ctx.emit({ type: "todo.add", id: ctx.id(), text });
+    },
+  },
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.

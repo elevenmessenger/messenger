@@ -5,13 +5,16 @@
 // words: the encrypted thread log IS the app's database.
 //
 // An app is four small things:
-//   - commands   it registers (`/todo …`) that emit events
-//   - event types it owns (`todo.add`) — carried as `type` inside the payload,
-//     exactly like a chat message's type, so old clients that don't know the app
-//     simply ignore them
-//   - a reducer  (state, event) → state, folded over the thread's events
-//   - a surface  where its state renders (a panel above the feed today; an
-//     optional inline line in the message stream via renderEvent)
+//   - an events map — `{ "todo.add": (state, event) => state }`. Its KEYS are the
+//     event types the app owns (`todo.add`), carried as `type` inside the payload
+//     exactly like a chat message's type (old clients that don't know the app just
+//     ignore them); its VALUES fold each event into new state. One declaration is
+//     the whole model — the owned types and the reducer are both derived from it,
+//     so there's no separate `types` array to keep in sync.
+//   - an initialState factory — `() => ({ items: [] })`, the empty state.
+//   - commands it registers (`/todo …`) that emit events.
+//   - a surface where its state renders (full-pane for a personal app, a panel
+//     above the feed for a shared one; plus an optional inline stream line).
 //
 // State is folded from the messages currently loaded for a thread (the "window"
 // the client already holds). That's enough to prove the model; a later snapshot
@@ -76,14 +79,53 @@ injectStyles(
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
 //   scope: "personal" (its own single-member app-thread, rendered full-pane) |
 //          "shared" (runs in the current chat, rendered as a panel above the feed)
-//   types, commands, reduce, render, styles (styles injected once → self-contained)
+//   events        — the fold, as { "<type>": (state, event) => state }
+//   initialState  — () => the empty state (seeded on the first event)
+//   commands, render, styles (styles injected once → self-contained)
+// The owned event types (app.types) and the reducer (app.reduce) are derived from
+// `events` — one source of truth, so a type can never drift out of sync.
 export function defineApp(spec) {
-  const app = { scope: "personal", types: [], commands: {}, ...spec };
+  const app = { scope: "personal", commands: {}, ...spec };
+  app.types = Object.keys(app.events || {});
+  app.reduce = makeReducer(app.events || {}, app.initialState);
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
   for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
   injectStyles(app.name, app.styles);
   return app;
+}
+
+// makeReducer turns an events map + initialState factory into a fold function
+// (state, event) → state. It seeds the empty state on the first event, dispatches
+// each event to its handler by type, and returns state UNCHANGED for any type the
+// app doesn't handle — so an app never writes a `default` case (the usual place a
+// fold silently goes wrong). Handlers must be pure: return new state, never mutate
+// the old (two devices fold the same events and must converge) — the collection
+// helpers below make that the easy path.
+function makeReducer(events, initialState) {
+  const seed = typeof initialState === "function" ? initialState : () => initialState || {};
+  return (state, event, meta) => {
+    const s = state === undefined ? seed() : state;
+    const handler = events[event.type];
+    return handler ? handler(s, event, meta || {}) : s;
+  };
+}
+
+// ---- collection helpers: immutable list ops for reducers ----------------
+// Most apps fold into a list of { id, … } items. These three encode the two
+// invariants a hand-written reducer keeps getting subtly wrong: every op returns
+// a NEW array (never mutate prior state), and addItem is idempotent (an item id
+// already present is a no-op — the message window is re-folded on every thread
+// reopen, so the same add MUST NOT duplicate). Build a list reducer from these
+// and it's correct by construction; sort the result freely, it's always a copy.
+export function addItem(list, item) {
+  return list.some((i) => i.id === item.id) ? list.slice() : [...list, item];
+}
+export function updateItem(list, id, patch) {
+  return list.map((i) => (i.id === id ? { ...i, ...patch } : i));
+}
+export function removeItem(list, id) {
+  return list.filter((i) => i.id !== id);
 }
 
 // appByName / personalApps let chat.js render an app by id and list the apps a
@@ -115,11 +157,40 @@ function threadStore(threadId) {
   return m;
 }
 
+// ---- render teardown: ctx.interval / ctx.onCleanup ----------------------
+// A render can start things that outlive the DOM it built — chiefly a ticker
+// (setInterval). Rather than have each app stash a timer on a node and clear it
+// by hand, the framework tracks per-(thread,app) cleanups: they run before the
+// surface is redrawn and when the thread is reset. Keyed so two apps or two
+// threads never clear each other's.
+const cleanups = new Map(); // "threadId appName" → fn[]
+function cleanupKey(threadId, appName) {
+  return threadId + " " + appName;
+}
+function addCleanup(threadId, appName, fn) {
+  const k = cleanupKey(threadId, appName);
+  let arr = cleanups.get(k);
+  if (!arr) cleanups.set(k, (arr = []));
+  arr.push(fn);
+}
+function runCleanups(threadId, appName) {
+  const fns = cleanups.get(cleanupKey(threadId, appName));
+  if (!fns) return;
+  cleanups.delete(cleanupKey(threadId, appName));
+  for (const fn of fns) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
 // resetThread drops a thread's folded state (and the folded-id set) so its window
 // can be re-folded from scratch — called before a fresh feed build (openThread).
+// It also runs any pending render cleanups for the thread (e.g. stops tickers).
 export function resetThread(threadId) {
   store.delete(threadId);
   foldedIds.delete(threadId);
+  for (const app of apps) runCleanups(threadId, app.name);
 }
 
 export function appStateFor(threadId, appName) {
@@ -177,14 +248,28 @@ function makeCtx(threadId, app) {
   return {
     threadId,
     // Emit a typed event into the thread (encrypted + sent as a normal message).
+    // The transport injects `name` (your screen name), `ts` (send time) and `uid`
+    // (your user id) onto every event, so a handler can read e.name/e.ts/e.uid
+    // without the emitter setting them.
     emit: (event) => (transport ? transport(threadId, event) : Promise.resolve(false)),
-    // A stable unique id for app entities (todo items, etc).
+    // A stable unique id for app entities (todo items, etc). Mint one per new
+    // entity in the emit; later events (done/remove) reuse that id.
     id: () => crypto.randomUUID(),
     // The current user's id — for per-user logic (whose vote, etc).
     me: currentUser,
     // Latest state: a derived read over the app's folded event log. No second
     // store — two devices folding the same events converge by construction.
     getState: () => appStateFor(threadId, app.name),
+    // Start a ticker the framework stops for you when the surface is redrawn or
+    // the thread is reset — no timer bookkeeping in the app (used by render only).
+    interval: (fn, ms) => {
+      if (typeof setInterval === "undefined") return null;
+      const id = setInterval(fn, ms);
+      addCleanup(threadId, app.name, () => clearInterval(id));
+      return id;
+    },
+    // Register any teardown to run before the next render / on thread reset.
+    onCleanup: (fn) => addCleanup(threadId, app.name, fn),
   };
 }
 
@@ -290,6 +375,7 @@ export function renderSurfaces(threadId, mount) {
       el.dataset.app = app.name;
       mount.appendChild(el);
     }
+    runCleanups(threadId, app.name);
     el.textContent = "";
     app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
   }
@@ -300,6 +386,7 @@ export function renderSurfaces(threadId, mount) {
 export function renderApp(threadId, appName, el) {
   const app = appByName(appName);
   if (!app || !app.render || !el) return;
+  runCleanups(threadId, app.name);
   el.textContent = "";
   app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
 }

@@ -11,11 +11,21 @@ import {
   setAppThreadResolver,
   setCurrentUser,
   messageActionsFor,
+  addItem,
+  updateItem,
+  removeItem,
 } from "../web/static/apps.js";
-import { reduce } from "../web/static/apps/todo.js"; // registers the /todo app
-import { reduce as pollReduce } from "../web/static/apps/poll.js";
-import { reduce as remindReduce, parseReminder } from "../web/static/apps/remind.js";
-import { reduce as bookmarksReduce } from "../web/static/apps/bookmarks.js"; // registers "Save link"
+import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
+import { app as pollApp } from "../web/static/apps/poll.js";
+import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
+import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
+
+// Each app's fold is synthesised from its `events` map by defineApp — the same
+// (state, event) → state reducer the framework folds with. Test it directly.
+const reduce = todoApp.reduce;
+const pollReduce = pollApp.reduce;
+const remindReduce = remindApp.reduce;
+const bookmarksReduce = bookmarksApp.reduce;
 
 // todo is a "personal" app: its command routes to the user's app-thread. In tests
 // we stub the resolver so it lands in a known thread, and give ctx a user id.
@@ -88,7 +98,7 @@ await test("an empty /todo emits nothing", async () => {
   assert.equal(sent.length, 0);
 });
 
-// ---- type ownership -----------------------------------------------------
+// ---- type ownership (derived from each app's events map) ----------------
 
 await test("isAppType recognises todo events, not chat", () => {
   assert.equal(isAppType("todo.add"), true);
@@ -96,6 +106,37 @@ await test("isAppType recognises todo events, not chat", () => {
   assert.equal(isAppType("chat"), false);
   assert.equal(isAppType(null), false);
   assert.equal(isAppType(undefined), false);
+});
+
+await test("an app's owned types are the keys of its events map", () => {
+  // defineApp derives app.types from Object.keys(events) — one source of truth,
+  // so a handled event can never be missing from the owned-type set.
+  assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
+  assert.deepEqual(pollApp.types, ["poll.create", "poll.vote"]);
+});
+
+// ---- collection helpers (the immutable list ops reducers build on) -------
+
+await test("addItem appends, dedupes by id, and never mutates the input", () => {
+  const a = [{ id: "1", v: 1 }];
+  const b = addItem(a, { id: "2", v: 2 });
+  assert.deepEqual(b.map((i) => i.id), ["1", "2"]);
+  assert.equal(a.length, 1, "input array untouched");
+  const c = addItem(b, { id: "2", v: 99 }); // duplicate id → no-op add
+  assert.deepEqual(c.map((i) => i.id), ["1", "2"]);
+  assert.equal(c.find((i) => i.id === "2").v, 2, "existing item wins, not overwritten");
+  assert.notEqual(c, b, "still returns a fresh array (safe to sort in place)");
+});
+
+await test("updateItem patches one item into a fresh array; removeItem drops it", () => {
+  const a = [{ id: "1", done: false }, { id: "2", done: false }];
+  const b = updateItem(a, "2", { done: true });
+  assert.equal(b.find((i) => i.id === "2").done, true);
+  assert.equal(a.find((i) => i.id === "2").done, false, "input untouched");
+  assert.notEqual(b, a);
+  const c = removeItem(b, "1");
+  assert.deepEqual(c.map((i) => i.id), ["2"]);
+  assert.equal(b.length, 2, "input untouched");
 });
 
 // ---- the reducer (pure) -------------------------------------------------

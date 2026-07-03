@@ -7,57 +7,45 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp } from "../apps.js";
+import { defineApp, addItem } from "../apps.js";
 
-// Fold poll events into { polls: [{ id, q, options, votes }] }, newest first.
-// votes maps voter uid -> option index, so a duplicate poll.create (re-fold),
-// a vote for an unknown poll, or an out-of-range choice all fold to a no-op,
-// and a user's later vote simply replaces their earlier one.
-export function reduce(state, e) {
-  const polls = state ? state.polls.map((p) => ({ ...p, votes: { ...p.votes } })) : [];
-  switch (e.type) {
-    case "poll.create": {
-      const options = Array.isArray(e.options)
-        ? e.options.filter((o) => typeof o === "string" && o.trim()).map((o) => o.trim())
-        : [];
-      if (!e.id || typeof e.q !== "string" || !e.q.trim() || options.length < 2) return { polls };
-      if (polls.some((p) => p.id === e.id)) return { polls }; // dedupe re-folded creates
-      polls.unshift({ id: e.id, q: e.q.trim(), options, votes: {} });
-      return { polls };
-    }
-    case "poll.vote": {
-      const poll = polls.find((p) => p.id === e.pollId);
-      const choice = e.choice;
-      if (poll && e.uid && Number.isInteger(choice) && choice >= 0 && choice < poll.options.length) {
-        poll.votes[e.uid] = choice; // last writer wins per uid — a changed vote moves
-      }
-      return { polls };
-    }
-    default:
-      return state || { polls };
-  }
-}
-
-export const commands = {
-  // /poll Question | Option A | Option B — no "|" means a Yes/No poll.
-  "/poll": (args, ctx) => {
-    const parts = args.split("|").map((s) => s.trim());
-    const q = parts.shift() || "";
-    const hadSeparators = args.includes("|");
-    const options = hadSeparators ? parts.filter(Boolean) : ["Yes", "No"];
-    if (!q || options.length < 2) return;
-    ctx.emit({ type: "poll.create", id: ctx.id(), q, options });
-  },
-};
-
-defineApp({
+// State is { polls: [{ id, q, options, votes }] }, where votes maps a voter's uid
+// (injected by the transport as e.uid) to their chosen option index. This is a
+// "custom fold" example: poll.create uses addItem (dedupe by id, snapshot-safe),
+// but poll.vote can't use the list helpers — it reaches into one poll's votes map,
+// so it maps to a new poll with a new votes object (never mutating the old). A
+// vote for an unknown poll or an out-of-range choice folds to a no-op; a user's
+// later vote replaces their earlier one (last-writer-wins per uid).
+export const app = defineApp({
   name: "poll",
   title: "Poll",
   glyph: "📊",
   scope: "shared",
-  types: ["poll.create", "poll.vote"],
-  commands,
-  reduce,
+  initialState: () => ({ polls: [] }),
+  events: {
+    "poll.create": (s, e) => {
+      const options = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()).map((o) => o.trim()) : [];
+      if (!e.id || typeof e.q !== "string" || !e.q.trim() || options.length < 2) return s;
+      return { polls: addItem(s.polls, { id: e.id, q: e.q.trim(), options, votes: {} }) };
+    },
+    "poll.vote": (s, e) => {
+      const poll = s.polls.find((p) => p.id === e.pollId);
+      const choice = e.choice;
+      if (!poll || !e.uid || !Number.isInteger(choice) || choice < 0 || choice >= poll.options.length) return s;
+      return { polls: s.polls.map((p) => (p.id === e.pollId ? { ...p, votes: { ...p.votes, [e.uid]: choice } } : p)) };
+    },
+  },
+  commands: {
+    // /poll Question | Option A | Option B — no "|" means a Yes/No poll.
+    "/poll": (args, ctx) => {
+      const parts = args.split("|").map((s) => s.trim());
+      const q = parts.shift() || "";
+      const hadSeparators = args.includes("|");
+      const options = hadSeparators ? parts.filter(Boolean) : ["Yes", "No"];
+      if (!q || options.length < 2) return;
+      ctx.emit({ type: "poll.create", id: ctx.id(), q, options });
+    },
+  },
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
@@ -90,7 +78,7 @@ defineApp({
     const polls = (state && state.polls) || [];
     if (!polls.length) return;
 
-    for (const poll of polls) {
+    for (const poll of [...polls].reverse()) {
       const card = document.createElement("div");
       card.className = "poll-card";
 
