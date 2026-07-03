@@ -28,7 +28,7 @@ import {
   keyedList,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
-import { app as pollApp } from "../web/static/apps/poll.js";
+import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat-as-an-app lab
@@ -125,7 +125,7 @@ await test("an app's owned types are the keys of its events map", () => {
   // defineApp derives app.types from Object.keys(events) — one source of truth,
   // so a handled event can never be missing from the owned-type set.
   assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
-  assert.deepEqual(pollApp.types, ["poll.create", "poll.vote"]);
+  assert.deepEqual(pollApp.types, ["poll.create", "poll.vote", "poll.close"]);
 });
 
 // ---- collection helpers (the immutable list ops reducers build on) -------
@@ -250,6 +250,34 @@ await test("poll: create then votes tally, last-writer-wins per user", () => {
   assert.equal(votes["b"], 1);
   s = pollReduce(s, { type: "poll.vote", pollId: "ghost", choice: 0, uid: "a" }); // unknown poll
   assert.equal(Object.keys(s.polls[0].votes).length, 2);
+});
+
+await test("poll: close is creator-only in the fold; legacy polls accept anyone", () => {
+  let s = pollReduce(undefined, { type: "poll.create", id: "p1", q: "Lunch?", options: ["Pizza", "Sushi"], uid: "alice" });
+  s = pollReduce(s, { type: "poll.vote", pollId: "p1", choice: 0, uid: "bob" });
+  // A non-creator's close folds to a no-op — the poll stays.
+  s = pollReduce(s, { type: "poll.close", pollId: "p1", uid: "bob" });
+  assert.equal(s.polls.length, 1, "only the creator may close");
+  // The creator's close removes it from the panel.
+  s = pollReduce(s, { type: "poll.close", pollId: "p1", uid: "alice" });
+  assert.deepEqual(s.polls, []);
+  // A pre-`by` poll (older event log) can be closed by anyone.
+  let legacy = pollReduce(undefined, { type: "poll.create", id: "p2", q: "Q?", options: ["a", "b"] });
+  legacy = pollReduce(legacy, { type: "poll.close", pollId: "p2", uid: "whoever" });
+  assert.deepEqual(legacy.polls, []);
+});
+
+await test("poll: pollSummary reports counts and the verdict (win / tie / no votes)", () => {
+  const base = { q: "Lunch?", options: ["Pizza", "Sushi"] };
+  assert.equal(
+    pollSummary({ ...base, votes: { a: 0, b: 0, c: 1 } }),
+    "📊 Poll closed: Lunch?\n• Pizza — 2\n• Sushi — 1\nPizza wins (3 votes)",
+  );
+  assert.equal(
+    pollSummary({ ...base, votes: { a: 0, b: 1 } }),
+    "📊 Poll closed: Lunch?\n• Pizza — 1\n• Sushi — 1\nTied: Pizza & Sushi (2 votes)",
+  );
+  assert.equal(pollSummary({ ...base, votes: {} }), "📊 Poll closed: Lunch?\n• Pizza — 0\n• Sushi — 0\nNo votes were cast.");
 });
 
 await test("remind: parseReminder handles relative, clock, and explicit times", () => {

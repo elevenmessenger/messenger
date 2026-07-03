@@ -9,13 +9,36 @@
 // tests while still resolving to /static/apps.js in the browser.
 import { defineApp, addItem } from "../apps.js";
 
-// State is { polls: [{ id, q, options, votes }] }, where votes maps a voter's uid
-// (injected by the transport as e.uid) to their chosen option index. This is a
-// "custom fold" example: poll.create uses addItem (dedupe by id, snapshot-safe),
-// but poll.vote can't use the list helpers — it reaches into one poll's votes map,
-// so it maps to a new poll with a new votes object (never mutating the old). A
-// vote for an unknown poll or an out-of-range choice folds to a no-op; a user's
-// later vote replaces their earlier one (last-writer-wins per uid).
+// pollSummary turns a finished poll into the plain-text results message that
+// gets posted back into the chat — options with their counts, then the verdict
+// (winner, tie, or no votes). Pure and exported for tests.
+export function pollSummary(poll) {
+  const counts = poll.options.map(() => 0);
+  for (const choice of Object.values(poll.votes)) counts[choice]++;
+  const total = Object.keys(poll.votes).length;
+  const lines = [`📊 Poll closed: ${poll.q}`];
+  poll.options.forEach((label, i) => lines.push(`• ${label} — ${counts[i]}`));
+  if (total === 0) {
+    lines.push("No votes were cast.");
+  } else {
+    const top = Math.max(...counts);
+    const winners = poll.options.filter((_, i) => counts[i] === top);
+    const votes = total === 1 ? "1 vote" : `${total} votes`;
+    lines.push(winners.length === 1 ? `${winners[0]} wins (${votes})` : `Tied: ${winners.join(" & ")} (${votes})`);
+  }
+  return lines.join("\n");
+}
+
+// State is { polls: [{ id, q, options, votes, by }] }, where votes maps a
+// voter's uid (injected by the transport as e.uid) to their chosen option index
+// and `by` is the creator's uid. This is a "custom fold" example: poll.create
+// uses addItem (dedupe by id, snapshot-safe), but poll.vote can't use the list
+// helpers — it reaches into one poll's votes map, so it maps to a new poll with
+// a new votes object (never mutating the old). A vote for an unknown poll or an
+// out-of-range choice folds to a no-op; a user's later vote replaces their
+// earlier one (last-writer-wins per uid). poll.close removes the poll from the
+// panel — creator-only, enforced in the fold so a stray close from someone else
+// is a no-op on every honest client (the posted summary is the durable record).
 export const app = defineApp({
   name: "poll",
   title: "Poll",
@@ -26,7 +49,7 @@ export const app = defineApp({
     "poll.create": (s, e) => {
       const options = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()).map((o) => o.trim()) : [];
       if (!e.id || typeof e.q !== "string" || !e.q.trim() || options.length < 2) return s;
-      return { polls: addItem(s.polls, { id: e.id, q: e.q.trim(), options, votes: {} }) };
+      return { polls: addItem(s.polls, { id: e.id, q: e.q.trim(), options, votes: {}, by: e.uid || "" }) };
     },
     "poll.vote": (s, e) => {
       const poll = s.polls.find((p) => p.id === e.pollId);
@@ -34,6 +57,10 @@ export const app = defineApp({
       if (!poll || !e.uid || !Number.isInteger(choice) || choice < 0 || choice >= poll.options.length) return s;
       return { polls: s.polls.map((p) => (p.id === e.pollId ? { ...p, votes: { ...p.votes, [e.uid]: choice } } : p)) };
     },
+    "poll.close": (s, e) => ({
+      // Only the creator may close (a legacy poll with no `by` accepts anyone).
+      polls: s.polls.filter((p) => !(p.id === e.pollId && (!p.by || p.by === e.uid))),
+    }),
   },
   commands: {
     // /poll Question | Option A | Option B — no "|" means a Yes/No poll.
@@ -74,7 +101,13 @@ export const app = defineApp({
 .poll-label { position: relative; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .poll-opt.mine .poll-label { font-weight: 600; }
 .poll-tally { position: relative; flex: 0 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.poll-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .poll-total { font-size: 11px; color: var(--muted); }
+.poll-close {
+  border: none; background: transparent; padding: 0; font: inherit; font-size: 11px;
+  color: var(--link); cursor: var(--ui-cursor, pointer); text-decoration: underline;
+  text-underline-offset: 2px;
+}
 `,
 
   // Panel surface: renders nothing when there are no polls, so the panel
@@ -123,10 +156,29 @@ export const app = defineApp({
       });
       card.appendChild(opts);
 
+      // Footer: the vote count, and — for the poll's creator — a small Close
+      // link. Closing removes the poll from everyone's panel (poll.close) and
+      // posts the results back into the chat as a NORMAL message, so classic
+      // and lab feeds alike keep a durable record of the outcome.
+      const foot = document.createElement("div");
+      foot.className = "poll-foot";
       const totalLine = document.createElement("div");
       totalLine.className = "poll-total";
       totalLine.textContent = total === 1 ? "1 vote" : `${total} votes`;
-      card.appendChild(totalLine);
+      foot.appendChild(totalLine);
+      if (!poll.by || poll.by === ctx.me) {
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "poll-close";
+        close.textContent = "Close poll";
+        close.onclick = () => {
+          if (!confirm("End this poll and post the results to the chat?")) return;
+          ctx.emit({ type: "poll.close", pollId: poll.id });
+          ctx.emit({ text: pollSummary(poll) }); // a plain chat message — the durable record
+        };
+        foot.appendChild(close);
+      }
+      card.appendChild(foot);
 
       el.appendChild(card);
     }
