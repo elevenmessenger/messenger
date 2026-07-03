@@ -2831,10 +2831,11 @@ setScheduleTransport({
   },
 });
 
-// The chat app's host bridge: actions that are server mechanisms rather than
-// events — reactions and unsend ride the exact WS frames the classic feed
-// sends, so the server's guarantees (author-verified delete, per-user reaction
-// dedupe) apply identically in the lab.
+// The chat app's host bridge: everything that is a server mechanism or needs
+// the keys/token rather than an event. Reactions/unsend/edit ride the exact WS
+// frames the classic feed sends (so author-verification and per-user dedupe
+// apply identically); blobs, uploads, unfurls, and history pages reuse the
+// classic machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
   react: (threadId, messageId, emoji, on) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -2844,7 +2845,97 @@ setChatAppHost({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
   },
+  // Re-encrypt the full payload (the app passes { ...orig, text }, exactly like
+  // the classic edit path) and send the classic edit frame.
+  edit: (threadId, messageId, payload) => {
+    const key = threadKeys[threadId];
+    if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+    return encrypt(key, payload).then((blob) => {
+      ws.send(JSON.stringify({ type: "edit", thread_id: threadId, message_id: messageId, blob }));
+      return true;
+    });
+  },
+  // Fetch + decrypt an attachment blob (cached object URL — same path the
+  // classic feed uses for thumbnails and downloads).
+  loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type),
+  upload: (threadId, file) => labUpload(threadId, file),
+  unfurl: async (url) => {
+    try {
+      return await (
+        await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+      ).json();
+    } catch {
+      return null;
+    }
+  },
+  loadOlder: (threadId, beforeSid) => labLoadOlder(threadId, beforeSid),
 });
+
+// labUpload stages one file for the chat lab: the same downscale / extension
+// allow-list / client-side encryption path as the classic composer, returning
+// the attachment metadata that rides inside the encrypted payload (null when
+// rejected or failed — the app shows a generic error).
+async function labUpload(threadId, file) {
+  const key = threadKeys[threadId];
+  if (!key || !file) return null;
+  const isImage = !!(file.type && file.type.startsWith("image/"));
+  if (!isImage && !fileAllowed(file.name)) return null;
+  try {
+    const post = async (bytes) => {
+      const enc = await encryptBytes(key, bytes);
+      const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      if (!res.ok) throw new Error("upload");
+      return (await res.json()).id;
+    };
+    if (isImage) {
+      const { bytes, type, w, h } = await processImage(file);
+      if (bytes.length > MAX_UPLOAD) return null;
+      const id = await post(bytes);
+      return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length > MAX_UPLOAD) return null;
+    const id = await post(bytes);
+    return { id, name: file.name || "file", type: fileMime(file.name, file.type), size: bytes.length };
+  } catch {
+    return null;
+  }
+}
+
+// labLoadOlder folds one older history page into the chat app (scroll-back
+// pagination). Messages arrive ascending; each folds with its reactions and
+// edited flag, and any mini-app events in the page fold to their own apps too.
+// Returns how many messages the page held (0 = start of history).
+async function labLoadOlder(threadId, beforeSid) {
+  const key = threadKeys[threadId];
+  if (!key) return 0;
+  let msgs = [];
+  try {
+    const r = await (
+      await fetch(
+        `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&before=${beforeSid}&limit=100`,
+      )
+    ).json();
+    msgs = r.messages || [];
+  } catch {
+    return 0;
+  }
+  for (const m of msgs) {
+    try {
+      const data = await decrypt(key, m.blob);
+      if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      else if (!data.type && (data.text || data.attachments)) {
+        foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+        if (m.reactions && m.reactions.length) {
+          foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
+        }
+        if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
+      }
+    } catch {}
+  }
+  if (threadId === activeId) renderActiveSurfaces();
+  return msgs.length;
+}
 
 // Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
 // envelope's `ephemeral` flag asks the server to relay-and-forget — no store,

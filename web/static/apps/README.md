@@ -455,13 +455,24 @@ payload every client already understands, and the host feeds the app exactly
 what the classic feed consumes:
 
 - each stored message's decrypted payload (text, attachment metadata, replyTo)
-  folds as a host event keyed by its server message id,
+  folds as a host event keyed by its server message id — history, live, and
+  scroll-back pages alike,
 - the server's reaction / edit / delete frames fold as host translations
   (`hostEvents`, so no wire payload can spoof them — the server-enforced
   authorship and dedupe rules keep applying),
 - typing rides the one wire type the app owns, as a relay-only ephemeral event,
-- actions out (react, unsend) go back through the classic WS frames via a
-  narrow host bridge (`setHost`).
+- everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
+  goes back through the classic machinery via a narrow host bridge (`setHost`)
+  — the app never touches crypto or tokens.
+
+In the lab: rich text (the same pure tokenizers as the classic feed — links,
+bold/italic/strike/code, fences, quotes), jumbo emoji, day separators and
+sender-run grouping, images (decrypted, lightbox) and file chips, YouTube
+click-to-play cards and OpenGraph unfurls, replies (quote + composer banner),
+editing (15-min window, full `{ ...orig, text }` payload rebuild), the
+six-emoji reaction picker + tappable pills, unsend, attachment sending (same
+downscale/allow-list/encrypt path), typing indicators, and scroll-back
+pagination with scroll anchoring.
 
 Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
 threads render the app full-pane instead of the classic feed. Interop is total
@@ -477,11 +488,13 @@ worth knowing when you design any app:
   machinery, not thread events.
 - **Reactions' emoji live in a plaintext server column** (pre-app mechanism);
   migrating them to encrypted fold events is a candidate follow-up.
-- **Scroll-back pagination and per-app unread/preview hooks** — not yet
-  framework capabilities; the lab folds the loaded window plus catch-up.
+- **Per-app unread/preview hooks** — the sidebar's unread dots, previews, and
+  push notifications for lab threads still ride the classic host paths (they
+  work — they're just not app-pluggable yet).
 
-Parity roadmap in the lab (render-only today, or classic-only): sending
-attachments, replying/editing from the lab composer, rich text, link previews.
+Remaining polish vs the classic feed: @mention highlighting, swipe-right quick
+reply and the long-press action sheet on touch (the lab uses a tap-to-toggle
+action strip), reply-count tallies, and ↑-to-edit.
 
 The design rule stands: **don't add app capabilities chat couldn't use**, and
 prefer generalising an existing chat mechanism (as `ephemeral` generalised the

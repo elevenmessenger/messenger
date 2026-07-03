@@ -29,7 +29,7 @@ import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /t
 import { app as pollApp } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
-import { app as chatApp } from "../web/static/apps/chat.js"; // the chat-as-an-app lab
+import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat-as-an-app lab
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -401,14 +401,44 @@ await test("chat: folds classic messages (text, attachments, replies), dedupes b
   s = reduce(s, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 }); // re-fold
   assert.equal(s.msgs.length, 1);
   assert.equal(s.msgs[0].id, "m10", "keyed by the server message id — classic identity");
-  // Attachment-only messages (a photo with no caption) still fold, with metadata.
-  s = reduce(s, { type: "chat.msg", attachments: [{ name: "cat.jpg", type: "image/jpeg", size: 1024 }], name: "Bo" }, { id: 11 });
-  assert.deepEqual(s.msgs[1].attachments, [{ name: "cat.jpg", type: "image/jpeg", size: 1024 }]);
+  // Attachment-only messages (a photo with no caption) still fold, with the RAW
+  // metadata preserved (blob id, dimensions — needed to rebuild an edit payload).
+  const att = { id: "blob1", name: "cat.jpg", type: "image/jpeg", size: 1024, w: 640, h: 480 };
+  s = reduce(s, { type: "chat.msg", attachments: [att], name: "Bo" }, { id: 11 });
+  assert.deepEqual(s.msgs[1].attachments, [att]);
+  assert.deepEqual(s.msgs[1].raw.attachments, [att], "raw payload kept for { ...orig, text } edits");
   // A reply carries its snippet through.
   s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
   assert.deepEqual(s.msgs[2].reply, { name: "Al", snippet: "hi" });
   s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
   assert.equal(s.msgs.length, 3);
+});
+
+await test("chat: a scroll-back page folded later still sorts before newer messages", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "newer", ts: 5 }, { id: 30 });
+  s = reduce(s, { type: "chat.msg", text: "older", ts: 1 }, { id: 10 }); // paged in afterwards
+  assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
+});
+
+await test("chat: viewItems derives day separators and sender runs", () => {
+  const DAY = 24 * 3600 * 1000;
+  const base = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", ts: base, rev: 0 },
+    { id: "m2", sid: 2, name: "Al", ts: base + 60 * 1000, rev: 0 }, // same run: 1 min later
+    { id: "m3", sid: 3, name: "Bo", ts: base + 2 * 60 * 1000, rev: 0 }, // new sender
+    { id: "m4", sid: 4, name: "Bo", ts: base + DAY, rev: 0 }, // next day
+  ];
+  const v = viewItems(msgs);
+  assert.ok(v[0].daySep, "first message opens a day");
+  assert.equal(v[1].daySep, null);
+  assert.equal(v[1].showName, false, "same sender within 5 min — grouped");
+  assert.equal(v[2].showName, true, "sender changed");
+  assert.ok(v[3].daySep, "calendar day changed");
+  assert.equal(v[3].showName, true, "a day break restarts the run");
+  // Grouping rides the rev, so a neighbour change re-renders the right bubble.
+  assert.notEqual(v[1].vrev, v[2].vrev);
 });
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
