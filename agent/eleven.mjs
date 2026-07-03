@@ -135,6 +135,14 @@ export async function welcomeTick() {
   // re-run after a partial failure): don't create a duplicate, post into it.
   const { threads = [] } = await get("/api/threads");
 
+  // Admin-tweakable welcome text (console → bot_configs.welcome). Falls back to
+  // the shipped template; a literal "{name}" is replaced with the member's name.
+  let welcomeTmpl = "";
+  try {
+    const cfg = await get("/api/bot-config");
+    if (cfg && cfg.welcome) welcomeTmpl = cfg.welcome;
+  } catch {}
+
   for (const person of newcomers) {
     try {
       let dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(person.user_id));
@@ -161,7 +169,8 @@ export async function welcomeTick() {
         dm = { id: r.thread_id };
       }
       const name = await memberName(person, instanceKey);
-      const blob = await encrypt(key, { name: ELEVEN_NAME, text: welcomeText(name), ts: Date.now() });
+      const text = welcomeTmpl ? welcomeTmpl.replaceAll("{name}", name || "there") : welcomeText(name);
+      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now() });
       const pr = await fetch(`${BASE}/api/messages?token=${encodeURIComponent(session.token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
