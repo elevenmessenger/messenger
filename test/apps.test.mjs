@@ -7,23 +7,29 @@ import {
   foldEvent,
   appStateFor,
   resetThread,
+  defineApp,
   setEmitTransport,
   setScheduleTransport,
+  setEphemeralTransport,
   setAppThreadResolver,
   setCurrentUser,
   setToast,
   messageActionsFor,
   notifyLive,
+  deliverEphemeral,
+  foldHostEvent,
   seedThread,
   takeSnapshot,
   addItem,
   updateItem,
   removeItem,
+  keyedList,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
+import { app as chatApp } from "../web/static/apps/chat.js"; // the chat-as-an-app lab
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -382,6 +388,201 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
   // A type no app owns stays silent too.
   notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
   assert.equal(toasts.length, 1);
+});
+
+// ---- chat as an app (the lab) --------------------------------------------
+// The chat app consumes the EXISTING protocol: classic messages fold as host
+// events keyed by server message id, and reactions/edits/deletes are host-only
+// translations of the server's own frames.
+
+await test("chat: folds classic messages (text, attachments, replies), dedupes by server id", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 });
+  s = reduce(s, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 }); // re-fold
+  assert.equal(s.msgs.length, 1);
+  assert.equal(s.msgs[0].id, "m10", "keyed by the server message id — classic identity");
+  // Attachment-only messages (a photo with no caption) still fold, with metadata.
+  s = reduce(s, { type: "chat.msg", attachments: [{ name: "cat.jpg", type: "image/jpeg", size: 1024 }], name: "Bo" }, { id: 11 });
+  assert.deepEqual(s.msgs[1].attachments, [{ name: "cat.jpg", type: "image/jpeg", size: 1024 }]);
+  // A reply carries its snippet through.
+  s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
+  assert.deepEqual(s.msgs[2].reply, { name: "Al", snippet: "hi" });
+  s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
+  assert.equal(s.msgs.length, 3);
+});
+
+await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1 }, { id: 20 });
+  const rev0 = s.msgs[0].rev;
+  s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
+  assert.ok(s.msgs[0].rev > rev0, "rev bumps so exactly this bubble re-renders");
+  s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
+  assert.equal(s.msgs[0].text, "hello again");
+  assert.equal(s.msgs[0].edited, true);
+  s = reduce(s, { type: "chat.edit", msgId: 999, text: "ghost" }); // unknown target — no-op
+  assert.equal(s.msgs.length, 1);
+  s = reduce(s, { type: "chat.delete", msgId: 20 });
+  assert.deepEqual(s.msgs, []);
+});
+
+await test("chat mutations are host-only: wire payloads can't spoof them", () => {
+  resetThread("c0");
+  // A member posting {type:"chat.delete"} as a message must fold NOTHING — the
+  // type is not wire-owned (deletes are server-verified, author-only).
+  assert.equal(foldEvent("c0", { type: "chat.delete", msgId: 1 }, { id: 2 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.react", msgId: 1, reactions: [] }, { id: 3 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 4 }), null);
+  // The host doorway reaches them.
+  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 5 });
+  assert.equal(app && app.name, "chat");
+  assert.equal(appStateFor("c0", "chat").msgs.length, 1);
+});
+
+await test("chat: opts out of snapshots — its state IS the log", () => {
+  resetThread("c1");
+  foldHostEvent("c1", "chat", { type: "chat.msg", text: "hi" }, { id: 5 });
+  assert.equal(appStateFor("c1", "chat").msgs.length, 1);
+  assert.equal(takeSnapshot("c1"), null, "chat folds never dirty the snapshot");
+  // A snapshotting app in the SAME thread still snapshots — without chat state.
+  foldEvent("c1", { type: "poll.create", id: "p", q: "Q?", options: ["a", "b"] }, { id: 6 });
+  const snap = takeSnapshot("c1");
+  assert.ok(snap.states.poll, "poll state saved");
+  assert.equal(snap.states.chat, undefined, "chat state excluded");
+});
+
+await test("another app's snapshot horizon never blocks chat folds", () => {
+  resetThread("c2");
+  // A poll snapshot covers message ids <= 100 — chat isn't in any snapshot, so
+  // a classic message at id 50 must still fold into the lab feed.
+  seedThread("c2", { poll: { polls: [] } }, 100);
+  foldHostEvent("c2", "chat", { type: "chat.msg", text: "history" }, { id: 50 });
+  assert.equal(appStateFor("c2", "chat").msgs.length, 1, "folded despite the horizon");
+});
+
+// ---- ephemeral events (relay-only, never folded) ---------------------------
+
+await test("deliverEphemeral routes to the owning app's hook; fold state untouched", () => {
+  const pings = [];
+  defineApp({
+    name: "probe",
+    title: "Probe",
+    glyph: "×",
+    scope: "system",
+    initialState: () => ({ n: 0 }),
+    events: { "probe.ping": (s) => s }, // owned via a no-op fold, like chat.typing
+    ephemeral(e, ctx) {
+      pings.push({ from: e.name, thread: ctx.threadId });
+    },
+  });
+  resetThread("e1");
+  deliverEphemeral("e1", { type: "probe.ping", name: "Al" });
+  assert.deepEqual(pings, [{ from: "Al", thread: "e1" }]);
+  deliverEphemeral("e1", { type: "unowned.type", name: "Al" }); // silently ignored
+  assert.equal(pings.length, 1);
+  assert.equal(takeSnapshot("e1"), null, "nothing folded, nothing to save");
+});
+
+await test("ctx.emitEphemeral goes through the ephemeral transport, not emit", async () => {
+  const stored = [];
+  const relayed = [];
+  setEmitTransport((tid, e) => (stored.push(e), Promise.resolve(true)));
+  setEphemeralTransport((tid, e) => (relayed.push({ tid, e }), Promise.resolve(true)));
+  // The probe app registered above owns "probe.ping"; drive its hook via a
+  // second app? No — reach ctx directly through a command on a fresh app.
+  defineApp({
+    name: "probe2",
+    title: "Probe2",
+    glyph: "×",
+    scope: "shared",
+    initialState: () => ({}),
+    events: { "probe2.beat": (s) => s },
+    commands: { "/beat": (args, ctx) => ctx.emitEphemeral({ type: "probe2.beat" }) },
+  });
+  runCommand("/beat", "chatY");
+  await tick();
+  assert.equal(stored.length, 0, "nothing persisted");
+  assert.deepEqual(relayed[0].tid, "chatY");
+  assert.equal(relayed[0].e.type, "probe2.beat");
+});
+
+// ---- keyedList (incremental list reconciliation) ---------------------------
+
+// A minimal DOM stand-in: just the surface keyedList touches (children,
+// firstChild, insertBefore, replaceWith, remove, dataset, nextSibling).
+function fakeContainer() {
+  const el = {
+    children: [],
+    get firstChild() {
+      return el.children[0] || null;
+    },
+    insertBefore(node, ref) {
+      const cur = el.children.indexOf(node);
+      if (cur !== -1) el.children.splice(cur, 1);
+      const i = ref ? el.children.indexOf(ref) : el.children.length;
+      el.children.splice(i === -1 ? el.children.length : i, 0, node);
+      node.parent = el;
+    },
+  };
+  return el;
+}
+function fakeNode(label) {
+  return {
+    label,
+    dataset: {},
+    parent: null,
+    get nextSibling() {
+      const sib = this.parent ? this.parent.children : [];
+      const i = sib.indexOf(this);
+      return i === -1 ? null : sib[i + 1] || null;
+    },
+    replaceWith(other) {
+      const sib = this.parent.children;
+      sib[sib.indexOf(this)] = other;
+      other.parent = this.parent;
+      this.parent = null;
+    },
+    remove() {
+      if (!this.parent) return;
+      const sib = this.parent.children;
+      const i = sib.indexOf(this);
+      if (i !== -1) sib.splice(i, 1);
+      this.parent = null;
+    },
+  };
+}
+
+await test("keyedList appends without rebuilding, re-renders on rev, removes gone", () => {
+  const el = fakeContainer();
+  let built = 0;
+  const draw = (items) =>
+    keyedList(el, items, {
+      key: (i) => i.id,
+      rev: (i) => i.rev || 0,
+      render: (i) => (built++, fakeNode(i.id + ":" + (i.rev || 0))),
+    });
+
+  draw([{ id: "a" }, { id: "b" }]);
+  assert.deepEqual(el.children.map((n) => n.label), ["a:0", "b:0"]);
+  assert.equal(built, 2);
+  const [nodeA, nodeB] = el.children;
+
+  // Append: existing nodes are reused untouched (scroll/focus/images survive).
+  draw([{ id: "a" }, { id: "b" }, { id: "c" }]);
+  assert.equal(el.children[0], nodeA, "a reused");
+  assert.equal(el.children[1], nodeB, "b reused");
+  assert.equal(built, 3, "only c was built");
+
+  // A rev change re-renders just that item, in place.
+  draw([{ id: "a" }, { id: "b", rev: 1 }, { id: "c" }]);
+  assert.equal(el.children[0], nodeA, "a still reused");
+  assert.equal(el.children[1].label, "b:1", "b re-rendered");
+  assert.equal(built, 4);
+
+  // Removal drops the node; order holds.
+  draw([{ id: "a" }, { id: "c" }]);
+  assert.deepEqual(el.children.map((n) => n.label), ["a:0", "c:0"]);
 });
 
 // ---- app-contributed message actions ------------------------------------

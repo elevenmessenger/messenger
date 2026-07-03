@@ -96,6 +96,11 @@ type wsIn struct {
 	Blob      string `json:"blob"`
 	MessageID int64  `json:"message_id"`
 	Emoji     string `json:"emoji"`
+	// Ephemeral asks for relay-only delivery: fan the blob out to the thread's
+	// members without storing or pushing it (presence-style traffic — typing,
+	// live cursors). The flag lives on the envelope, not the ciphertext, so the
+	// server can honour it while staying blind to the content.
+	Ephemeral bool `json:"ephemeral,omitempty"`
 }
 
 type wsOut struct {
@@ -105,6 +110,7 @@ type wsOut struct {
 	CreatedAt int64  `json:"created_at,omitempty"`
 	Blob      string `json:"blob"`
 	EditedAt  int64  `json:"edited_at,omitempty"`
+	Ephemeral bool   `json:"ephemeral,omitempty"`
 }
 
 // editWindow is how long after sending a message its author may still edit it.
@@ -251,6 +257,16 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 		case "msg":
 			if in.Blob == "" || len(in.Blob) > maxBlobBytes {
+				continue
+			}
+			// Ephemeral: relay to the thread's members and forget — no store, no
+			// push. This generalises the dedicated "typing" frame below for
+			// mini-app presence traffic (the client marks the frame; content
+			// stays opaque). Delivered with no id, so clients can't confuse it
+			// with a stored message.
+			if in.Ephemeral {
+				out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, Blob: in.Blob, Ephemeral: true})
+				s.broadcastToThread(in.ThreadID, out)
 				continue
 			}
 			m, err := s.db.insertMessage(in.ThreadID, in.Blob, userID)

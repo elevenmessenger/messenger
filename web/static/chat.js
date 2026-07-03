@@ -39,6 +39,7 @@ import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
   setScheduleTransport,
+  setEphemeralTransport,
   setStateSaver,
   setCurrentUser,
   setAppThreadResolver,
@@ -46,6 +47,8 @@ import {
   runCommand,
   isAppType,
   foldEvent,
+  foldHostEvent,
+  deliverEphemeral,
   resetThread,
   seedThread as seedAppThread,
   takeSnapshot,
@@ -59,11 +62,12 @@ import {
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
-// apps run inside a chat.
+// apps run inside a chat; system apps (the chat lab) are mounted explicitly.
 import "/static/apps/todo.js";
 import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
+import { setHost as setChatAppHost } from "/static/apps/chat.js";
 import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
@@ -1665,9 +1669,11 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
-  // A personal app-thread renders the app full-pane (no chat feed / composer).
-  if (threadApp[id]) {
-    await openAppThreadView(id, myOpen);
+  // A personal app-thread (or a chat-lab thread) renders its app full-pane
+  // (no classic feed / composer).
+  const fullPaneApp = activeAppFor(id);
+  if (fullPaneApp) {
+    await openAppThreadView(id, myOpen, fullPaneApp);
     return;
   }
   setAppThreadMode(false); // a normal chat: restore feed + composer
@@ -2825,6 +2831,35 @@ setScheduleTransport({
   },
 });
 
+// The chat app's host bridge: actions that are server mechanisms rather than
+// events — reactions and unsend ride the exact WS frames the classic feed
+// sends, so the server's guarantees (author-verified delete, per-user reaction
+// dedupe) apply identically in the lab.
+setChatAppHost({
+  react: (threadId, messageId, emoji, on) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
+  },
+  del: (threadId, messageId) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
+  },
+});
+
+// Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
+// envelope's `ephemeral` flag asks the server to relay-and-forget — no store,
+// no push, no message id. Presence traffic only.
+setEphemeralTransport((threadId, event) => {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+  const payload = { ...event, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  return encrypt(key, payload).then((blob) => {
+    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob, ephemeral: true }));
+    return true;
+  });
+});
+
 // ---- app state snapshots (thread_state) ----------------------------------
 // The fold source is the encrypted event log, but the client only holds the
 // last ~100 messages — so folded app state is periodically saved as ONE
@@ -2965,10 +3000,30 @@ function setAppThreadMode(on) {
   if (tv) tv.classList.toggle("app-mode", on);
 }
 
-// Open a personal app-thread: fold its whole (small, dedicated) event log and
-// render the app full-pane. getState() is exactly this fold — one source of
+// Chat-as-an-app lab (web/static/apps/chat.js): opt a device in with
+//   localStorage.setItem("lchat-chat-lab", "1")
+// and group/DM threads render the chat mini-app full-pane instead of the
+// classic feed. Interop is by construction — lab messages carry `text`, so
+// classic clients render them as normal bubbles, and classic messages are
+// folded into the app synthetically (they predate typed events).
+const chatLab = localStorage.getItem("lchat-chat-lab") === "1";
+function labChatApp(id) {
+  if (!chatLab || embed || threadApp[id]) return null;
+  const t = threads.find((x) => x.id === id);
+  return t && (t.kind === "group" || t.kind === "dm") ? "chat" : null;
+}
+// The app the active thread renders full-pane, if any: a personal app-thread's
+// own app, or the chat lab in an opted-in session.
+function activeAppFor(id) {
+  return threadApp[id] || labChatApp(id);
+}
+
+// Open an app full-pane: fold the thread's event log and render. Used for
+// personal app-threads (their own dedicated log) and chat-lab threads (where
+// classic, untyped messages are folded in synthetically as chat.msg — they
+// predate typed events). getState() is exactly this fold — one source of
 // truth, no separate state store.
-async function openAppThreadView(id, gen) {
+async function openAppThreadView(id, gen, appName = threadApp[id]) {
   setAppThreadMode(true);
   const pane = document.getElementById("app-pane");
   if (pane) pane.textContent = "";
@@ -2984,19 +3039,31 @@ async function openAppThreadView(id, gen) {
       try {
         const data = await decrypt(threadKeys[id], m.blob);
         if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
+        else if (appName === "chat" && !data.type && (data.text || data.attachments)) {
+          // The lab consumes the CLASSIC protocol: each stored message folds as
+          // a host event, along with its server-side trimmings (reactions,
+          // edited flag) — the same inputs the classic feed renders from.
+          foldHostEvent(id, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+          if (m.reactions && m.reactions.length) {
+            foldHostEvent(id, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
+          }
+          if (m.edited_at) foldHostEvent(id, "chat", { type: "chat.edit", msgId: m.id });
+        }
       } catch {}
     }
     if (gen !== openSeq) return;
-    renderMiniApp(id, threadApp[id], pane);
+    renderMiniApp(id, appName, pane);
   } catch (e) {
     console.error("open app-thread", e);
   }
 }
 
-// Re-draw whatever the active thread hosts: a personal app full-pane, or the
-// shared-app panel above a normal chat feed. Called after each folded event.
+// Re-draw whatever the active thread hosts: an app full-pane (personal
+// app-thread or chat lab), or the shared-app panel above a normal chat feed.
+// Called after each folded event.
 function renderActiveSurfaces() {
-  if (threadApp[activeId]) renderMiniApp(activeId, threadApp[activeId], document.getElementById("app-pane"));
+  const appName = activeAppFor(activeId);
+  if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
   else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
 
@@ -3505,12 +3572,28 @@ function connectWS() {
       return;
     }
     if (msg.type === "reaction") {
+      // Chat-lab: reactions fold into the app's state (rev-bumped, so exactly
+      // that bubble re-renders). The frame is server-computed — hostEvents keep
+      // it unspoofable by wire payloads.
+      if (labChatApp(msg.thread_id)) {
+        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
+        if (msg.thread_id === activeId) renderActiveSurfaces();
+      }
       if (msg.thread_id === activeId && msgEls[msg.message_id]) {
         renderReactions(msgEls[msg.message_id], msg.message_id, msg.reactions || []);
       }
       return;
     }
     if (msg.type === "edit") {
+      // Chat-lab: an edit (server-verified author) replaces the message text in
+      // the fold; the classic feed's in-place bubble update follows unchanged.
+      if (labChatApp(msg.thread_id) && threadKeys[msg.thread_id]) {
+        try {
+          const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
+          foldHostEvent(msg.thread_id, "chat", { type: "chat.edit", msgId: msg.id, text: nd.text || "" });
+          if (msg.thread_id === activeId) renderActiveSurfaces();
+        } catch {}
+      }
       if (msg.thread_id === activeId && msgEls[msg.id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
@@ -3529,6 +3612,12 @@ function connectWS() {
       return;
     }
     if (msg.type === "delete") {
+      // Chat-lab: a delete (server-verified author, ciphertext hard-deleted
+      // upstream) removes the message from the fold.
+      if (labChatApp(msg.thread_id)) {
+        foldHostEvent(msg.thread_id, "chat", { type: "chat.delete", msgId: msg.id });
+        if (msg.thread_id === activeId) renderActiveSurfaces();
+      }
       // Hard-deleted upstream: drop the bubble + its tracked state. (A separator
       // above it may briefly linger; harmless and gone on next thread open.)
       if (msg.thread_id === activeId && msgEls[msg.id]) {
@@ -3578,6 +3667,16 @@ function connectWS() {
       renderThreadList();
       return;
     }
+    // Relay-only presence traffic (typing, live cursors): decrypt and hand to
+    // the owning app's ephemeral hook. Never stored (the frame has no id),
+    // never folded, no unread/preview side-effects.
+    if (msg.ephemeral) {
+      try {
+        const p = await decrypt(threadKeys[tid], msg.blob);
+        if (isAppType(p.type)) deliverEphemeral(tid, p);
+      } catch {}
+      return;
+    }
     // New activity reopens a closed chat (the server clears its hidden flag too).
     hidden[tid] = false;
     // Decrypt once up front: the payload feeds the list preview, and the sender
@@ -3601,6 +3700,14 @@ function connectWS() {
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       renderThreadList();
       return;
+    }
+    // Chat-lab: a classic message (no type; text and/or attachments) also folds
+    // into the chat app so the lab feed stays live alongside classic clients.
+    // Normal handling (unread, preview, the hidden classic feed) continues
+    // unchanged below.
+    if (labChatApp(tid) && payload && !payload.type && (payload.text || payload.attachments)) {
+      foldHostEvent(tid, "chat", { ...payload, type: "chat.msg" }, { id: msg.id, ts: payload.ts });
+      if (tid === activeId) renderActiveSurfaces();
     }
     if (tid === activeId) {
       await appendMessage(tid, msg, true);

@@ -78,16 +78,30 @@ injectStyles(
 // defineApp registers a mini-app. Called at module load by each app file. Fields:
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
 //   scope: "personal" (its own single-member app-thread, rendered full-pane) |
-//          "shared" (runs in the current chat, rendered as a panel above the feed)
+//          "shared" (runs in the current chat, rendered as a panel above the feed) |
+//          "system" (mounted explicitly by the host, e.g. the chat-lab feed —
+//          never listed in the Apps menu, never given a shared panel)
 //   events        — the fold, as { "<type>": (state, event) => state }
 //   initialState  — () => the empty state (seeded on the first event)
 //   commands, render, styles (styles injected once → self-contained)
+//   snapshot: false — opt out of state snapshots (for an app whose state IS the
+//          log, like chat, where snapshotting would duplicate the whole thread)
+//   incremental: true — the framework does NOT clear the surface before render;
+//          the app reconciles its own DOM (see keyedList) so appends are cheap
+//          and scroll position survives re-renders
+//   ephemeral(event, ctx) — handler for relay-only events (ctx.emitEphemeral):
+//          never stored, never folded — presence traffic like typing
 // The owned event types (app.types) and the reducer (app.reduce) are derived from
 // `events` — one source of truth, so a type can never drift out of sync.
 export function defineApp(spec) {
   const app = { scope: "personal", commands: {}, ...spec };
+  // Wire types (events) are registered in typeOwner, so anything a member posts
+  // can reach them. hostEvents fold identically but are HOST-ONLY: never
+  // registered, so no wire payload can trigger them — for state mutations the
+  // server enforces elsewhere (chat's react/edit/delete) that a member must not
+  // be able to spoof by posting a typed message.
   app.types = Object.keys(app.events || {});
-  app.reduce = makeReducer(app.events || {}, app.initialState);
+  app.reduce = makeReducer({ ...(app.hostEvents || {}), ...(app.events || {}) }, app.initialState);
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
   for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
@@ -126,6 +140,48 @@ export function updateItem(list, id, patch) {
 }
 export function removeItem(list, id) {
   return list.filter((i) => i.id !== id);
+}
+
+// ---- keyedList: incremental DOM reconciliation for list surfaces ---------
+// Renders `items` into `el`, reusing existing DOM nodes by key: unchanged items
+// keep their exact nodes (scroll position, focus, loaded images survive), new
+// items are built, removed items leave, and an item whose `rev` changed is
+// re-rendered in place. The container must be fully managed by keyedList —
+// don't append other children to it. Pair with `incremental: true` so the
+// framework doesn't wipe the container between renders.
+//   keyedList(el, items, {
+//     key:    (item) => string   — stable identity
+//     rev:    (item) => any      — re-render the item when this changes (optional)
+//     render: (item) => Node     — build one item's DOM
+//   })
+export function keyedList(el, items, opts) {
+  const { key, render, rev = () => "" } = opts;
+  const existing = new Map();
+  for (const child of [...el.children]) {
+    if (child.dataset && child.dataset.k !== undefined) existing.set(child.dataset.k, child);
+  }
+  let cursor = null; // the last placed node; the next item belongs right after it
+  for (const item of items) {
+    const k = String(key(item));
+    const r = String(rev(item));
+    let node = existing.get(k);
+    existing.delete(k);
+    if (node && node.dataset.rev !== r) {
+      const fresh = render(item);
+      fresh.dataset.k = k;
+      fresh.dataset.rev = r;
+      node.replaceWith(fresh);
+      node = fresh;
+    } else if (!node) {
+      node = render(item);
+      node.dataset.k = k;
+      node.dataset.rev = r;
+    }
+    const want = cursor ? cursor.nextSibling : el.firstChild;
+    if (node !== want) el.insertBefore(node, want);
+    cursor = node;
+  }
+  for (const gone of existing.values()) gone.remove();
 }
 
 // appByName / personalApps let chat.js render an app by id and list the apps a
@@ -228,7 +284,11 @@ export function takeSnapshot(threadId) {
   if (!upTo) return null; // only events with real server ids can anchor a snapshot
   dirty.delete(threadId);
   const states = {};
-  for (const [app, state] of threadStore(threadId)) states[app] = state;
+  for (const [name, state] of threadStore(threadId)) {
+    const a = appByName(name);
+    if (a && a.snapshot === false) continue; // log-backed apps (chat) never snapshot
+    states[name] = state;
+  }
   return { states, upTo };
 }
 
@@ -263,22 +323,39 @@ export function appStateFor(threadId, appName) {
 // so folding MUST be idempotent — otherwise each reopen re-adds every item.
 // An event at or below the thread's snapshot horizon is already inside the seeded
 // state — it's recognised (the app is returned, so e.g. its inline line renders)
-// but not re-reduced.
+// but not re-reduced. That skip only applies to snapshotting apps: a snapshot
+// never contains a snapshot:false app's state, so its events below another
+// app's horizon must still fold.
 export function foldEvent(threadId, event, meta) {
   const app = typeOwner.get(event.type);
   if (!app || !app.reduce) return null;
+  return foldInto(threadId, app, event, meta);
+}
+
+// foldHostEvent folds a HOST-SYNTHESIZED event into a named app, reaching its
+// hostEvents handlers — the doorway chat.js uses to feed classic messages and
+// server-enforced mutations (reactions, edits, deletes) into the chat app.
+// Deliberately not reachable from wire payloads: foldEvent routes only by owned
+// wire type, so a member can't spoof these by posting a typed message.
+export function foldHostEvent(threadId, appName, event, meta) {
+  const app = appByName(appName);
+  if (!app || !app.reduce) return null;
+  return foldInto(threadId, app, event, meta);
+}
+
+function foldInto(threadId, app, event, meta) {
   const mid = meta && meta.id;
   if (mid != null) {
     let seen = foldedIds.get(threadId);
     if (!seen) foldedIds.set(threadId, (seen = new Set()));
     if (seen.has(mid)) return null; // already folded this message — skip (no dup)
     seen.add(mid);
-    if (mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
+    if (app.snapshot !== false && mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
   }
   const states = threadStore(threadId);
   const prev = states.has(app.name) ? states.get(app.name) : undefined;
   states.set(app.name, app.reduce(prev, event, meta || {}));
-  if (mid != null) {
+  if (mid != null && app.snapshot !== false) {
     maxFolded.set(threadId, Math.max(maxFolded.get(threadId) || 0, mid));
     dirty.add(threadId);
     scheduleSnapshotSave(threadId);
@@ -303,6 +380,26 @@ export function setEmitTransport(fn) {
 let schedTransport = null;
 export function setScheduleTransport(t) {
   schedTransport = t;
+}
+
+// Ephemeral transport: relay-only delivery for presence traffic (typing, live
+// cursors). The server fans the encrypted blob out to the thread's members and
+// forgets it — never stored, never pushed, never folded. Receivers dispatch it
+// to the owning app's `ephemeral(event, ctx)` hook via deliverEphemeral.
+let ephemeralTransport = null;
+export function setEphemeralTransport(fn) {
+  ephemeralTransport = fn;
+}
+
+// deliverEphemeral hands a live relay-only event to its owning app's hook.
+// Called by chat.js when an `ephemeral` frame arrives. Note: the sender gets its
+// own echo too — a hook that shouldn't react to itself checks e.uid !== ctx.me.
+export function deliverEphemeral(threadId, event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.ephemeral) return;
+  try {
+    app.ephemeral(event, makeCtx(threadId, app));
+  } catch {}
 }
 
 // chat.js injects: the current user's id (for per-user logic like "your vote"), a
@@ -346,6 +443,11 @@ function makeCtx(threadId, app) {
       schedTransport ? schedTransport.schedule(threadId, event, whenMs) : Promise.resolve(null),
     // Cancel a pending scheduled event by the id schedule() returned.
     unschedule: (sid) => (schedTransport && sid ? schedTransport.cancel(sid) : Promise.resolve(false)),
+    // Emit a relay-only event: delivered live to the thread's members (including
+    // your own echo), never stored or folded. For presence traffic — the
+    // receiving app handles it in its `ephemeral(event, ctx)` hook.
+    emitEphemeral: (event) =>
+      ephemeralTransport ? ephemeralTransport(threadId, event) : Promise.resolve(false),
     // Start a ticker the framework stops for you when the surface is redrawn or
     // the thread is reset — no timer bookkeeping in the app (used by render only).
     interval: (fn, ms) => {
@@ -500,7 +602,7 @@ export function renderSurfaces(threadId, mount) {
       mount.appendChild(el);
     }
     runCleanups(threadId, app.name);
-    el.textContent = "";
+    if (!app.incremental) el.textContent = "";
     app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
   }
 }
@@ -511,6 +613,6 @@ export function renderApp(threadId, appName, el) {
   const app = appByName(appName);
   if (!app || !app.render || !el) return;
   runCleanups(threadId, app.name);
-  el.textContent = "";
+  if (!app.incremental) el.textContent = "";
   app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
 }

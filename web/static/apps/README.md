@@ -127,12 +127,16 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
 | `notify`       |   | `(event, ctx) => {title, body} \| null`. Speak on a live event (see Voice). |
+| `ephemeral`    |   | `(event, ctx) => void`. Handle relay-only events (see Ephemeral events). |
+| `hostEvents`   |   | Like `events`, but HOST-ONLY: folded via `foldHostEvent`, never registered as wire types — a member can't trigger them by posting a typed message. For translating server-enforced mechanisms (chat's reactions/edits/deletes) into fold state. |
+| `snapshot`     |   | Set `false` to opt out of state snapshots (an app whose state IS the log). |
+| `incremental`  |   | Set `true` to keep the surface between renders and reconcile it yourself (see `keyedList`). |
 | `styles`       |   | A CSS string, injected once. |
 
 `defineApp` returns the app object (with `.types` and `.reduce` derived from
 `events` — handy in tests).
 
-### `scope`: personal vs shared
+### `scope`: personal, shared, system
 
 - **`personal`** — the app is *yours*. It gets its own single-member thread in
   the sidebar and renders **full-pane** (`el` is the whole thread view). A
@@ -142,6 +146,9 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 - **`shared`** — the app runs **in the current chat**, visible to everyone in it,
   and renders as a **panel above the feed**. A command targets the current chat.
   Use for group tools: polls. (Example: `poll.js`.)
+- **`system`** — mounted explicitly by the host, never listed in the Apps menu
+  and never given a shared panel. This is how chat-as-an-app is delivered
+  (example: `chat.js`, the lab feed); you almost certainly want the other two.
 
 ## The events map & the reducer
 
@@ -310,6 +317,44 @@ App events with neither are silent — a `todo.add` from your other device never
 buzzes anyone. (Chat messages have their own notification path; this section is
 only about app events.)
 
+## Ephemeral events — presence without a trace
+
+`ctx.emitEphemeral(event)` relays an event to the thread's connected members and
+**forgets it**: never stored, never pushed, never folded. It's for presence
+traffic — typing indicators, live cursors — where persistence would be wrong,
+not just wasteful. Receivers handle it in the app's `ephemeral(event, ctx)`
+hook; senders get their own echo (check `e.uid !== ctx.me` or filter by name).
+
+Two rules:
+
+- **Own the type.** Routing is by event type, so an ephemeral type must appear
+  in your `events` map — claim it with a no-op fold (`"chat.typing": (s) => s`).
+  That also makes it harmless if a hostile client stores one as a real message.
+- **Never touch reducer state from the hook.** Ephemeral events are allowed to
+  differ between devices (some were offline when it fired); folding one would
+  break convergence. Keep transient UI in module-level state and redraw it
+  yourself (see `chat.js`'s typing line).
+
+## Incremental surfaces — `keyedList`
+
+By default the framework wipes and rebuilds an app's surface on every state
+change — the right default for small surfaces. For long lists (a chat feed, a
+big checklist) set `incremental: true` (the framework stops wiping) and
+reconcile with `keyedList`:
+
+```js
+keyedList(listEl, state.msgs, {
+  key: (m) => m.id,          // stable identity
+  rev: (m) => m.editedAt,    // re-render an item only when this changes
+  render: (m) => buildRow(m) // build one item's DOM
+});
+```
+
+Unchanged items keep their exact DOM nodes — scroll position, focus, and loaded
+images survive; appends build only the new item. The container must be fully
+managed by `keyedList` (no other children). Build any once-only skeleton
+(composer, headers) on first render by checking whether it already exists.
+
 ## Rendering a surface
 
 `render(state, el, ctx)` is called whenever state changes. The framework clears
@@ -401,16 +446,46 @@ So "add AI to an app" = define the events, let the bot emit them. Example: a
 with `plan.suggest` events the reducer folds into the list — every suggestion
 encrypted, attributed (`e.uid` is the bot), and replayable.
 
-## Design note: chat is (almost) an app
+## Chat as an app — the lab
 
-Keep this in the back of your mind when extending the framework: a group chat
-is itself very nearly a mini-app — events (`chat` messages) folded into state
-(the message list) rendered to a surface (the feed), with reactions/edits/
-deletes as further events. We may eventually re-express chat on this framework
-rather than keeping it special-cased. In practice that means: **don't design
-app capabilities that chat couldn't use** (per-app server logic, plaintext
-metadata, surfaces that assume a panel), and prefer generalising an existing
-chat mechanism (push, unread, previews) over inventing an app-only parallel.
+`chat.js` (scope `system`) re-expresses the core chatting experience on this
+framework — and it is the EXISTING chat retooled, not a parallel one. There is
+no new wire protocol: the lab composer emits the same classic untyped `{ text }`
+payload every client already understands, and the host feeds the app exactly
+what the classic feed consumes:
+
+- each stored message's decrypted payload (text, attachment metadata, replyTo)
+  folds as a host event keyed by its server message id,
+- the server's reaction / edit / delete frames fold as host translations
+  (`hostEvents`, so no wire payload can spoof them — the server-enforced
+  authorship and dedupe rules keep applying),
+- typing rides the one wire type the app owns, as a relay-only ephemeral event,
+- actions out (react, unsend) go back through the classic WS frames via a
+  narrow host bridge (`setHost`).
+
+Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
+threads render the app full-pane instead of the classic feed. Interop is total
+by construction: lab and classic clients read and write one protocol.
+
+What stays deliberately OUTSIDE the event model — the boundaries of the fold,
+worth knowing when you design any app:
+
+- **Unsend / edit** — real deletion removes ciphertext from the server's log
+  (author-verified); an append-only fold could only tombstone. The lab renders
+  these but the *mechanism* is the server's, reached via the host bridge.
+- **Finding and inviting people** — roster, invites, key wrapping: identity
+  machinery, not thread events.
+- **Reactions' emoji live in a plaintext server column** (pre-app mechanism);
+  migrating them to encrypted fold events is a candidate follow-up.
+- **Scroll-back pagination and per-app unread/preview hooks** — not yet
+  framework capabilities; the lab folds the loaded window plus catch-up.
+
+Parity roadmap in the lab (render-only today, or classic-only): sending
+attachments, replying/editing from the lab composer, rich text, link previews.
+
+The design rule stands: **don't add app capabilities chat couldn't use**, and
+prefer generalising an existing chat mechanism (as `ephemeral` generalised the
+typing frame) over inventing an app-only parallel.
 
 ## Invariants (the things that fail silently if you skip them)
 

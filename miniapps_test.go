@@ -5,12 +5,15 @@ package main
 // sweepDueScheduled directly — the ticker only runs in main().
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func postJSON(t *testing.T, url, body string) *http.Response {
@@ -229,5 +232,68 @@ func TestThreadState(t *testing.T) {
 	}
 	if r = doReq(t, "PUT", stateURL, fmt.Sprintf(`{"token":"%s","slot":"apps","blob":"evil","version":2}`, tok2)); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("non-member write: want 403, got %d", r.StatusCode)
+	}
+}
+
+// An ephemeral msg frame is relayed to the thread's members but never stored:
+// presence traffic (typing, live cursors) must leave no trace in the log.
+func TestEphemeralRelayNotStored(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tokA, uidA, _ := joinedMember(t, srv, "Alice")
+	tokB, uidB, _ := joinedMember(t, srv, "Bob")
+	tid, err := srv.db.createThread("group", "", []ThreadMemberKey{{UserID: uidA, Wrapped: "wa"}, {UserID: uidB, Wrapped: "wb"}})
+	if err != nil {
+		t.Fatalf("createThread: %v", err)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?token="
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dial := func(tok string) *websocket.Conn {
+		c, _, err := websocket.Dial(ctx, wsURL+tok, nil)
+		if err != nil {
+			t.Fatalf("ws dial: %v", err)
+		}
+		return c
+	}
+	connA := dial(tokA)
+	defer connA.CloseNow()
+	connB := dial(tokB)
+	defer connB.CloseNow()
+	// Registration races the first send (the hub processes register/broadcast on
+	// one loop, but Dial returns before the server's register lands). A stored
+	// message round-trip on A both proves the pipe and orders B's registration.
+	if err := connA.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	if _, _, err := connA.Read(ctx); err != nil {
+		t.Fatalf("warmup read: %v", err)
+	}
+
+	// A sends an ephemeral frame; B must receive it flagged, with no id.
+	if err := connA.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"eph-blob","ephemeral":true}`)); err != nil {
+		t.Fatalf("ephemeral write: %v", err)
+	}
+	// B first drains the warmup broadcast, then gets the ephemeral frame.
+	var got wsOut
+	for i := 0; i < 3; i++ {
+		_, data, err := connB.Read(ctx)
+		if err != nil {
+			t.Fatalf("B read: %v", err)
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("B unmarshal: %v", err)
+		}
+		if got.Ephemeral {
+			break
+		}
+	}
+	if !got.Ephemeral || got.Blob != "eph-blob" || got.ID != 0 {
+		t.Fatalf("ephemeral frame: %+v", got)
+	}
+	// Only the warmup message was stored — the ephemeral one left no trace.
+	msgs, err := srv.db.messagesAfter(tid, 0, 10)
+	if err != nil || len(msgs) != 1 || msgs[0].Blob != "warmup" {
+		t.Fatalf("stored messages: %v %+v", err, msgs)
 	}
 }
