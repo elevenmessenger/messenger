@@ -730,7 +730,10 @@ async function grantInstanceKeyTo(have) {
   const haveSet = new Set(have);
   const grants = [];
   for (const e of roster) {
-    if (!haveSet.has(e.user_id)) {
+    // Keyless roster entries are pending invitees who haven't joined yet (see
+    // connections() in db.go) — nothing to wrap to until they publish a key;
+    // they're granted once they join and this runs again.
+    if (e.public_key && !haveSet.has(e.user_id)) {
       grants.push({ user_id: e.user_id, wrapped: await wrapThreadKey(instanceKeyB64, e.public_key) });
     }
   }
