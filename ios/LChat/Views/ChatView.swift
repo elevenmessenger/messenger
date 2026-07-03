@@ -414,6 +414,34 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         applyInsets()
+        applyKeyboardDismiss()
+    }
+
+    // MARK: Interactive keyboard dismissal
+    //
+    // With the keyboard up, dragging the feed down until the finger meets the
+    // keyboard should carry it away with the drag, not leave it stranded open.
+    // That's UIScrollView's `.interactive` mode — but the feed scrolls inside a
+    // nested overflow scroll view WebKit builds for `#feed` (the page body is
+    // pinned at 100%, so the webview's own scrollView never scrolls). WebKit
+    // creates that inner scroller lazily and can rebuild it, so re-apply the mode
+    // whenever the page loads, the feed re-attaches, and — the moment that counts —
+    // the keyboard is about to show.
+    func enableInteractiveKeyboardDismiss() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applyKeyboardDismiss),
+            name: UIResponder.keyboardWillShowNotification, object: nil)
+    }
+
+    @objc func applyKeyboardDismiss() {
+        // Only the on-screen feed owns the visible keyboard; skip parked webviews.
+        guard let webView, webView.window != nil else { return }
+        setInteractiveDismiss(in: webView.scrollView)
+    }
+
+    private func setInteractiveDismiss(in view: UIView) {
+        (view as? UIScrollView)?.keyboardDismissMode = .interactive
+        for sub in view.subviews { setInteractiveDismiss(in: sub) }
     }
 
     // Called when this thread's (possibly cached) webview lands on screen. A parked
@@ -427,6 +455,7 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // `force` (a notification tap) overrides that "scrolled up" hold: the message
     // you were pinged about is the newest one, so jump to it regardless.
     func didAttach(force: Bool = false) {
+        applyKeyboardDismiss() // the inner scroller now exists + is on screen
         webView?.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach(\(force))")
     }
