@@ -104,14 +104,16 @@ struct ChatView: View {
         .navigationTitle(isMac ? "" : thread.title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            bridge.didAttach() // a cached feed may need re-pinning to its newest message
+            bridge.didAttach(force: consumeNotificationScroll()) // a cached feed may need re-pinning to its newest message
             if isMac { composerFocused = true }
         }
         // A notification tap can foreground the app with this chat already on top —
         // no onAppear fires, but the feed was parked all the same and sits shy of
-        // the newest message until it's re-pinned.
+        // the newest message until it's re-pinned. Whichever of these two fires
+        // first consumes the force-scroll marker (a notification tap wants the
+        // newest message even if the feed had been scrolled up into history).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { bridge.didAttach() }
+            if phase == .active { bridge.didAttach(force: consumeNotificationScroll()) }
         }
         #if targetEnvironment(macCatalyst)
         .background(MacWindowTitle(title: thread.title))
@@ -133,6 +135,14 @@ struct ChatView: View {
                          bottom: max(0, fullFrame.maxY - safeFrame.maxY))
     }
 
+    // True (once) if this chat was opened by a notification tap — the feed should
+    // then jump to the newest message, overriding a parked "scrolled up" position.
+    private func consumeNotificationScroll() -> Bool {
+        guard PushManager.forceScrollThreadID == thread.id else { return false }
+        PushManager.forceScrollThreadID = nil
+        return true
+    }
+
     // Toggling a picker's isPresented binding directly inside a Menu action races with
     // the menu's own dismissal (the picker can fail to appear on Mac Catalyst). Defer
     // the toggle until after the menu has gone.
@@ -148,6 +158,10 @@ struct ChatView: View {
     // reply (swipe-right in the feed) shows as a glass banner above the row.
     private var composer: some View {
         VStack(spacing: 8) {
+            if bridge.editing != nil {
+                editBanner()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let replying = bridge.replying {
                 replyBanner(replying)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -159,6 +173,7 @@ struct ChatView: View {
             composerRow
         }
         .animation(.easeOut(duration: 0.18), value: bridge.replying)
+        .animation(.easeOut(duration: 0.18), value: bridge.editing)
         .animation(.easeOut(duration: 0.12), value: bridge.typeahead)
         // The cluster's blank padding consumes taps: a near-miss focuses the
         // input rather than falling through to the feed and closing the keyboard.
@@ -166,6 +181,17 @@ struct ChatView: View {
         .onTapGesture { composerFocused = true }
         .onChange(of: bridge.replying) { _, r in
             if r != nil { composerFocused = true } // mirror the web: replying focuses the input
+        }
+        // Edit mode is driven by the web layer (message menu → Edit). Prefill the
+        // native composer with the original text so it's visible + editable; clear
+        // it when edit ends (sent or cancelled, both arrive as editing == nil).
+        .onChange(of: bridge.editing) { _, e in
+            if let e {
+                text = e.text
+                composerFocused = true
+            } else {
+                text = ""
+            }
         }
         .onChange(of: text) { _, _ in
             bridge.updateTypeahead(text: text, caretUTF16: caret)
@@ -206,6 +232,32 @@ struct ChatView: View {
         text = head + item.insert + tail
         bridge.typeahead = nil
         composerFocused = true
+    }
+
+    // Mirrors replyBanner: a glass "Editing message" strip above the composer while
+    // an edit is in flight. The ✕ drops edit mode on both sides (bridge.cancelEdit).
+    private func editBanner() -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pencil")
+                .font(.footnote)
+                .foregroundStyle(Color.accentColor)
+            Text("Editing message")
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button { bridge.cancelEdit() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(.tertiaryLabel))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel edit")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .floatingGlass(in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
     }
 
     private func replyBanner(_ replying: WebBridge.Replying) -> some View {
@@ -371,9 +423,12 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // one-shot scrollTop write from here got clamped by WebKit's resume-time
     // layout) and knows whether the user had deliberately scrolled up into
     // history (a live gap check here misreads a parked backlog as that).
-    func didAttach() {
+    //
+    // `force` (a notification tap) overrides that "scrolled up" hold: the message
+    // you were pinged about is the newest one, so jump to it regardless.
+    func didAttach(force: Bool = false) {
         webView?.evaluateJavaScript(
-            "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach()")
+            "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach(\(force))")
     }
 
     // Whether the web composer currently has a photo staged. Drives the native send
@@ -398,6 +453,20 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         replying = nil
         webView?.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.cancelReply && window.lchatNative.cancelReply()")
+    }
+
+    // The edit the web layer entered (message menu → Edit). In embed mode the web
+    // composer + edit banner are hidden, so the native shell prefills its composer
+    // with the original text and shows its own "Editing" banner. A native send then
+    // hits chat.js's editing path; on success/cancel chat.js posts {editing:null}.
+    struct Editing: Equatable { let text: String }
+    @Published var editing: Editing?
+
+    // The native edit banner's ✕: clear locally, then tell chat.js to drop edit mode.
+    func cancelEdit() {
+        editing = nil
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.cancelEdit && window.lchatNative.cancelEdit()")
     }
 
     // Composer typeahead (:emoji / @mention): token detection and ranking live
@@ -499,6 +568,13 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
                 replying = nil // {replying: null} — reply cancelled or sent
             }
         }
+        if body.keys.contains("editing") {
+            if let e = body["editing"] as? [String: Any] {
+                editing = Editing(text: (e["text"] as? String) ?? "")
+            } else {
+                editing = nil // {editing: null} — edit cancelled or sent
+            }
+        }
     }
 }
 
@@ -524,12 +600,17 @@ struct ChatFeedWebView: UIViewRepresentable {
 // element falls back the same way.
 extension View {
     @ViewBuilder func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
+        #if os(iOS)
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape)
                 .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
         }
+        #else
+        self.background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
+        #endif
     }
 }
 

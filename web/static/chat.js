@@ -73,7 +73,7 @@ import "/static/apps/board.js";
 import { setHost as setChatAppHost } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -361,7 +361,7 @@ const app = document.getElementById("app");
 // never handed to the webview: native unwraps the thread key and passes only it,
 // so a single thread's page can't reach any other thread's content.
 const embed = window.__lchatEmbed || null;
-const session = embed ? { token: embed.token, name: embed.name } : loadSession();
+let session = embed ? { token: embed.token, name: embed.name } : loadSession();
 
 // Post a message back to the native shell's "lchat" handler (no-op in a browser).
 function nativePost(msg) {
@@ -402,7 +402,17 @@ let wsConnected = false; // is the socket open right now? (gates the send button
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
-route();
+// If we've just returned from the home server's /restore page, adopt the
+// recovered session before routing (checkRestoreReturn writes it to storage).
+// Otherwise route straight away — the extra tick only happens on a real return.
+if (!embed && !session && location.hash.includes("lchat_restore=")) {
+  checkRestoreReturn().then((restored) => {
+    if (restored) session = loadSession();
+    route();
+  });
+} else {
+  route();
+}
 
 function route() {
   if (embed) return bootEmbed();
@@ -551,6 +561,11 @@ function installNativeBridge() {
       if (chatAppNative) return chatAppNative.cancelReply();
       cancelReply();
     },
+    // The native edit banner's ✕ — drops edit mode (cancelEdit posts
+    // {editing: null} back so the native banner + prefilled composer clear).
+    cancelEdit() {
+      cancelEdit();
+    },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.
@@ -570,10 +585,14 @@ function installNativeBridge() {
     // shy of the newest message. Re-pin via the settle loop — a one-shot
     // scrollTop write here gets clamped by WebKit's resume-time layout —
     // unless the user had deliberately scrolled up into history.
-    didAttach() {
-      if (chatAppNative) return chatAppNative.didAttach();
+    //
+    // `force` (a notification tap) overrides that hold: the message you were
+    // pinged about is the newest one, so jump to it even if the parked feed
+    // had been scrolled up.
+    didAttach(force) {
+      if (chatAppNative) return chatAppNative.didAttach(force);
       const feed = document.getElementById("feed");
-      if (feed && feedAtBottom) pinFeedToBottom(feed, openSeq);
+      if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
 }
@@ -1641,7 +1660,7 @@ function paintHeaderAvatar(id) {
   paintAvatar(el, threadName[id] || "?", loader).then((url) => {
     if (url) {
       el.classList.add("zoomable");
-      el.onclick = () => openLightbox(url);
+      el.onclick = () => openLightbox(url, el);
     }
   });
 }
@@ -2049,7 +2068,7 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
       loadBlob(a.id, threadId).then((url) => {
         if (url) {
           img.src = url;
-          img.onclick = () => openLightbox(url);
+          img.onclick = () => openLightbox(url, img);
           if (scroll) feed.scrollTop = feed.scrollHeight;
         }
       });
@@ -2747,25 +2766,44 @@ function attachSwipeReply(el, meta) {
     startY = 0,
     dx = 0,
     mode = "", // "" undecided, "swipe", or "no" (vertical/other)
-    icon = null;
+    icon = null,
+    raf = 0;
+
+  // Write the transform once per frame (rAF-batched) using translate3d, which
+  // keeps the bubble on a GPU compositor layer — no per-move repaint of the
+  // subtree, so the drag stays smooth even in the iOS webview.
+  const render = () => {
+    raf = 0;
+    el.style.transform = "translate3d(" + dx + "px,0,0)";
+    if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(render);
+  };
 
   const cleanup = (animate) => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
     if (icon) {
       icon.remove();
       icon = null;
     }
     if (animate) {
       el.style.transition = "transform 0.18s ease";
-      el.style.transform = "translateX(0)";
+      el.style.transform = "translate3d(0,0,0)";
       const done = () => {
         el.style.transition = "";
         el.style.transform = "";
+        el.style.willChange = "";
         el.removeEventListener("transitionend", done);
       };
       el.addEventListener("transitionend", done);
     } else {
       el.style.transition = "";
       el.style.transform = "";
+      el.style.willChange = "";
     }
   };
 
@@ -2784,6 +2822,7 @@ function attachSwipeReply(el, meta) {
       if (Math.abs(ax) < 10 && Math.abs(ay) < 10) return;
       mode = ax > 0 && Math.abs(ax) > Math.abs(ay) * 1.3 ? "swipe" : "no";
       if (mode === "swipe") {
+        el.style.willChange = "transform"; // promote the bubble to its own layer for the drag
         icon = document.createElement("div");
         icon.className = "swipe-reply-icon";
         icon.innerHTML = ICON_REPLY;
@@ -2792,8 +2831,7 @@ function attachSwipeReply(el, meta) {
     }
     if (mode !== "swipe") return;
     dx = Math.max(0, Math.min(ax, MAX));
-    el.style.transform = "translateX(" + dx + "px)";
-    if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
+    schedule();
   });
   const onEnd = (e) => {
     if (e.pointerType && e.pointerType !== "touch") return;
@@ -3425,6 +3463,11 @@ function startEdit(msgId) {
   x.onclick = cancelEdit;
   banner.appendChild(x);
   banner.classList.remove("hidden");
+  // Native shell: the web composer + banner above are display:none in embed mode,
+  // so hand the original text to the native composer and let it show its own
+  // "Editing" banner (mirrors the reply bridge). A native send then hits the
+  // editing path in sendMessage just like the web composer would.
+  if (embed) nativePost({ editing: { text: d.data.text || "" } });
 }
 
 function cancelEdit() {
@@ -3439,6 +3482,7 @@ function cancelEdit() {
     text.value = "";
     text.dispatchEvent(new Event("input"));
   }
+  if (embed) nativePost({ editing: null });
 }
 
 // Unsend a message (server deletes it for everyone if we're the author).
@@ -3651,56 +3695,316 @@ function buildFileCard(a, threadId) {
   return card;
 }
 
-function openLightbox(url) {
+function openLightbox(url, source) {
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const back = document.createElement("div");
   back.className = "lightbox";
+  // The dark backing is a separate layer so we can dim it by animating *opacity*
+  // (composited on the GPU, no repaint) instead of recomputing its color per move.
+  const backdrop = document.createElement("div");
+  backdrop.className = "lightbox-backdrop";
+  backdrop.style.opacity = "0"; // faded in by the open animation
   const img = document.createElement("img");
   img.src = url;
   img.draggable = false;
+  img.style.visibility = "hidden"; // stays hidden until laid out, so the fly-in has no flash
+  back.appendChild(backdrop);
   back.appendChild(img);
+
+  let tapTimer = 0; // pending single-tap-to-close, cancelled by a 2nd tap or a drag/pinch
+  let closing = false;
   const close = () => {
+    clearTimeout(tapTimer);
     back.remove();
     document.removeEventListener("keydown", onKey);
   };
   const onKey = (e) => {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape") animateClose();
   };
-  // Tapping the backdrop (not the image) closes.
+  // Tapping empty space (not the photo) closes — unless a gesture just ran, whose
+  // synthesized click we swallow.
   back.addEventListener("click", (e) => {
-    if (e.target === back) close();
+    if (e.target === img) return;
+    if (suppressBackdropClick) {
+      suppressBackdropClick = false;
+      return;
+    }
+    animateClose();
   });
   document.addEventListener("keydown", onKey);
   document.body.appendChild(back);
 
-  // Flick-to-dismiss with momentum: drag the image and a fast flick (or a big drag)
-  // flings it off in the release direction, carrying its velocity; otherwise it
-  // springs back. A plain tap closes. Velocity is px/ms, sampled between moves.
-  let dragging = false;
-  let moved = false;
-  let startX = 0;
-  let startY = 0;
-  let x = 0;
-  let y = 0;
+  // The photo's rounding is a fixed CSS radius, but the FLIP scales it — so a naive
+  // fly-out lands on a corner radius that doesn't match the thumbnail underneath it
+  // (a message's rounded corner, or a circular avatar) and snaps at the end. We
+  // animate border-radius across the transition so the corners line up at both
+  // ends: the source's radius at the thumbnail, the CSS radius at rest. Since the
+  // transform scales the element, the CSS radius that *renders* as `r` at scale `s`
+  // is `r / s`.
+  const restRadius = parseFloat(getComputedStyle(img).borderTopLeftRadius) || 8;
+  const sourceRadius = (rect) => {
+    if (!source) return restRadius;
+    const raw = getComputedStyle(source).borderTopLeftRadius;
+    const r = raw.endsWith("%") ? (parseFloat(raw) / 100) * Math.min(rect.width, rect.height) : parseFloat(raw);
+    return r || 0;
+  };
+
+  // --- gesture state -------------------------------------------------------
+  // One transform drives everything: translate3d + rotate + scale (GPU-composited).
+  // A single finger at 1× flick-dismisses; two fingers pinch-zoom-and-rotate about
+  // their midpoint; one finger while zoomed pans; double-tap toggles zoom.
+  const MIN_SCALE = 1;
+  const MAX_SCALE = 5;
+  const TAP_MS = 280; // double-tap window / lone-tap dismiss delay
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let rot = 0; // rotation °: free during a pinch (springs upright), or a 1× drag tumble
+  let mode = ""; // "drag" (1× dismiss) | "pan" (zoomed) | "pinch"
+  let pinched = false; // did this gesture involve a pinch? if so it settles, never dismisses
+  let suppressBackdropClick = false;
+  let raf = 0;
+
+  // The image's at-rest centre in screen coords — the anchor for all zoom math and
+  // the fly-in/out target. Measured whenever we sit at the identity transform.
+  let baseCX = 0;
+  let baseCY = 0;
+  let haveBase = false;
+  const setBase = () => {
+    const r = img.getBoundingClientRect();
+    baseCX = r.left + r.width / 2;
+    baseCY = r.top + r.height / 2;
+    haveBase = true;
+  };
+  const ensureBase = () => {
+    if (scale === 1 && tx === 0 && ty === 0) setBase();
+  };
+
+  const pointers = new Map(); // pointerId -> {x, y}
+  // single-finger drag/pan tracking
+  let sx = 0;
+  let sy = 0;
+  let panStartTx = 0;
+  let panStartTy = 0;
   let lastX = 0;
   let lastY = 0;
   let lastT = 0;
   let vx = 0;
   let vy = 0;
-  img.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    moved = false;
-    startX = lastX = e.clientX;
-    startY = lastY = e.clientY;
-    lastT = e.timeStamp || performance.now();
-    vx = vy = x = y = 0;
+  let moved = false;
+  // pinch anchors (captured when the second finger lands)
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let pinchStartAngle = 0;
+  let pinchStartRot = 0;
+  let pinchVX = 0;
+  let pinchVY = 0;
+  // double-tap tracking
+  let lastTapT = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
+  const render = () => {
+    raf = 0;
+    let t = `translate3d(${tx}px, ${ty}px, 0)`;
+    if (rot) t += ` rotate(${rot}deg)`;
+    if (scale !== 1) t += ` scale(${scale})`;
+    img.style.transform = t;
+    // The backdrop only dims while dragging a 1× image toward dismissal.
+    backdrop.style.opacity =
+      mode === "drag" && !pinched ? String(Math.max(0, 1 - Math.hypot(tx, ty) / 700)) : "1";
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(render);
+  };
+
+  // Fly the photo up from the thumbnail it was opened from, then ease to rest
+  // (a FLIP / shared-element transition). Runs once the image has a size.
+  let openStarted = false;
+  const runOpenAnim = () => {
+    if (openStarted) return;
+    openStarted = true;
+    img.style.visibility = "";
+    setBase();
+    const S = source && source.getBoundingClientRect();
+    if (!haveBase || !img.clientWidth || !S || !S.width || reduceMotion) {
+      backdrop.style.transition = reduceMotion ? "" : "opacity 0.2s";
+      backdrop.style.opacity = "1"; // no thumbnail to fly from — just appear
+      return;
+    }
+    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
+    const fromX = S.left + S.width / 2 - baseCX;
+    const fromY = S.top + S.height / 2 - baseCY;
     img.style.transition = "none";
+    img.style.transform = `translate3d(${fromX}px, ${fromY}px, 0) scale(${s})`;
+    img.style.borderRadius = sourceRadius(S) / s + "px"; // match the thumbnail's rounding to start
+    void img.offsetWidth; // reflow so the changes below animate from here
+    img.style.transition = "transform 0.3s cubic-bezier(0.2,0.8,0.2,1), border-radius 0.3s ease";
+    img.style.transform = "translate3d(0,0,0)";
+    img.style.borderRadius = restRadius + "px";
+    backdrop.style.transition = "opacity 0.3s";
+    backdrop.style.opacity = "1";
+  };
+  if (img.complete && img.naturalWidth) runOpenAnim();
+  else {
+    img.addEventListener("load", runOpenAnim, { once: true });
+    img.addEventListener("error", runOpenAnim, { once: true });
+  }
+
+  // Reverse of the fly-in: shrink the photo back onto its thumbnail, then remove.
+  // Used by taps / Escape / backdrop closes; a fling instead hurls it off-screen.
+  const animateClose = () => {
+    if (closing) return;
+    closing = true;
+    clearTimeout(tapTimer);
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    const S = source && source.getBoundingClientRect();
+    if (!haveBase || !S || !S.width || reduceMotion) return close();
+    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
+    const toX = S.left + S.width / 2 - baseCX;
+    const toY = S.top + S.height / 2 - baseCY;
+    img.style.transition = "transform 0.28s cubic-bezier(0.4,0,0.2,1), border-radius 0.28s ease";
+    img.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(${s})`;
+    img.style.borderRadius = sourceRadius(S) / s + "px"; // shrink to the thumbnail's rounding, no snap
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "0";
+    setTimeout(close, 300);
+  };
+
+  // Keep the transformed image within reach of the viewport when zoomed.
+  const clampPan = () => {
+    const maxX = Math.max(0, (img.clientWidth * scale - window.innerWidth) / 2 + 20);
+    const maxY = Math.max(0, (img.clientHeight * scale - window.innerHeight) / 2 + 20);
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
+  };
+
+  // Animate to a target scale anchored at a screen point (double-tap). Zooming
+  // out always recentres.
+  const zoomTo = (target, cx, cy) => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (target <= MIN_SCALE) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+    } else {
+      const vX = (cx - baseCX - tx) / scale;
+      const vY = (cy - baseCY - ty) / scale;
+      scale = Math.min(MAX_SCALE, target);
+      tx = cx - baseCX - scale * vX;
+      ty = cy - baseCY - scale * vY;
+      clampPan();
+    }
+    rot = 0;
+    img.style.transition = "transform 0.25s cubic-bezier(0.2,0.8,0.2,1)";
+    img.style.transform = scale === 1 ? "translate3d(0,0,0)" : `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    backdrop.style.transition = "opacity 0.25s";
+    backdrop.style.opacity = "1";
+  };
+
+  // Ease back to the identity transform (1×, centred, upright).
+  const springBack = () => {
+    scale = 1;
+    tx = 0;
+    ty = 0;
+    rot = 0;
+    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
+    img.style.transform = "translate3d(0,0,0)";
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "1";
+  };
+
+  // Settle a still-zoomed image: keep the zoom, clamp into view, straighten any
+  // rotation the pinch left behind.
+  const settleZoom = () => {
+    clampPan();
+    rot = 0;
+    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
+    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "1";
+  };
+
+  img.addEventListener("pointerdown", (e) => {
     img.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    clearTimeout(tapTimer); // a new touch means this isn't a tap-and-wait dismiss
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    img.style.transition = "none";
+    backdrop.style.transition = "none";
+    ensureBase();
+    if (pointers.size >= 2) {
+      // Second finger down: start a pinch, anchoring the current midpoint + angle.
+      const [a, b] = [...pointers.values()];
+      pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      pinchStartScale = scale;
+      pinchStartAngle = Math.atan2(b.y - a.y, b.x - a.x);
+      pinchStartRot = rot;
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      pinchVX = (midX - baseCX - tx) / scale;
+      pinchVY = (midY - baseCY - ty) / scale;
+      mode = "pinch";
+      moved = true;
+      pinched = true;
+      suppressBackdropClick = true;
+    } else {
+      // First finger of a fresh gesture: pan if zoomed, else a candidate dismiss drag.
+      pinched = false;
+      sx = e.clientX;
+      sy = e.clientY;
+      panStartTx = tx;
+      panStartTy = ty;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastT = e.timeStamp || performance.now();
+      vx = vy = 0;
+      moved = false;
+      rot = 0;
+      mode = scale > 1 ? "pan" : "drag";
+    }
   });
+
   img.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    x = e.clientX - startX;
-    y = e.clientY - startY;
-    if (Math.abs(x) > 6 || Math.abs(y) > 6) moved = true;
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (mode === "pinch") {
+      const pts = [...pointers.values()];
+      if (pts.length < 2) return;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, (pinchStartScale * dist) / pinchStartDist));
+      const ang = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+      rot = pinchStartRot + (ang - pinchStartAngle) * (180 / Math.PI); // free twist
+      tx = midX - baseCX - scale * pinchVX;
+      ty = midY - baseCY - scale * pinchVY;
+      clampPan();
+      schedule();
+      return;
+    }
+    if (mode === "pan") {
+      tx = panStartTx + (e.clientX - sx);
+      ty = panStartTy + (e.clientY - sy);
+      clampPan();
+      schedule();
+      return;
+    }
+    // mode === "drag": 1× dismiss drag with velocity sampling (px/ms).
+    tx = e.clientX - sx;
+    ty = e.clientY - sy;
+    if (Math.abs(tx) > 6 || Math.abs(ty) > 6) moved = true;
     const now = e.timeStamp || performance.now();
     const dt = now - lastT;
     if (dt > 0) {
@@ -3710,22 +4014,45 @@ function openLightbox(url) {
     lastX = e.clientX;
     lastY = e.clientY;
     lastT = now;
-    // Fade the backdrop as the image is dragged away.
-    back.style.background = `rgba(0,0,0,${Math.max(0, 0.9 - Math.hypot(x, y) / 700)})`;
-    img.style.transform = `translate(${x}px, ${y}px) rotate(${x / 40}deg)`;
+    rot = tx / 40;
+    schedule();
   });
-  const release = (e) => {
-    if (!dragging) return;
-    dragging = false;
+
+  const armSuppress = () => {
+    suppressBackdropClick = true;
+    setTimeout(() => (suppressBackdropClick = false), 350);
+  };
+
+  const flingOrSettle = (e) => {
+    // A tap on the photo. A second tap within the window is a double-tap (toggle
+    // zoom); otherwise a lone tap dismisses at 1× — but only after the window
+    // elapses, so it can't fire before a double-tap is ruled out.
+    if (!moved) {
+      const now = e.timeStamp || performance.now();
+      if (now - lastTapT < TAP_MS && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 30) {
+        lastTapT = 0;
+        zoomTo(scale > 1 ? MIN_SCALE : 2.5, e.clientX, e.clientY);
+        armSuppress();
+        return;
+      }
+      lastTapT = now;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+      if (scale === 1) tapTimer = setTimeout(animateClose, TAP_MS); // lone tap → dismiss into place
+      return;
+    }
+    // Anything that involved a pinch, or ended zoomed, settles — it never dismisses,
+    // so pinching back down to 1× can't fling the photo away by accident.
+    if (pinched || mode === "pan" || scale > 1) {
+      if (scale <= 1.001) springBack();
+      else settleZoom();
+      armSuppress();
+      return;
+    }
+    // Clean 1× drag: spring back, or fling off with momentum.
     const speed = Math.hypot(vx, vy); // px/ms
-    const dist = Math.hypot(x, y);
-    if (speed < 0.55 && dist < 130) {
-      if (!moved) return close(); // a tap
-      // Not enough — spring back.
-      img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
-      img.style.transform = "translate(0,0)";
-      back.style.transition = "background 0.28s";
-      back.style.background = "";
+    if (speed < 0.55 && Math.hypot(tx, ty) < 130) {
+      springBack();
       return;
     }
     // Fling: continue in the release direction (fall back to the drag direction if it
@@ -3733,23 +4060,50 @@ function openLightbox(url) {
     let dx = vx;
     let dy = vy;
     if (speed < 0.05) {
-      dx = x;
-      dy = y;
+      dx = tx;
+      dy = ty;
     }
     const norm = Math.hypot(dx, dy) || 1;
     const reach = Math.max(window.innerWidth, window.innerHeight) * 1.25;
-    const tx = x + (dx / norm) * reach;
-    const ty = y + (dy / norm) * reach;
-    const spin = Math.max(-65, Math.min(65, tx / 20)); // tumbles more as it leaves
+    const fx = tx + (dx / norm) * reach;
+    const fy = ty + (dy / norm) * reach;
+    const spin = Math.max(-65, Math.min(65, fx / 20)); // tumbles more as it leaves
+    closing = true;
     img.style.transition = "transform 0.5s cubic-bezier(0.25,0.8,0.35,1)";
-    img.style.transform = `translate(${tx}px, ${ty}px) rotate(${spin}deg)`;
-    back.style.transition = "opacity 0.45s, background 0.45s";
-    back.style.background = "rgba(0,0,0,0)";
-    back.style.opacity = "0";
+    img.style.transform = `translate3d(${fx}px, ${fy}px, 0) rotate(${spin}deg)`;
+    backdrop.style.transition = "opacity 0.45s";
+    backdrop.style.opacity = "0";
     setTimeout(close, 480);
   };
-  img.addEventListener("pointerup", release);
-  img.addEventListener("pointercancel", release);
+
+  const onUp = (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    img.releasePointerCapture?.(e.pointerId);
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (pointers.size === 1) {
+      // Dropped from a pinch to one finger — hand off to pan/drag without a jump.
+      const [rp] = [...pointers.values()];
+      sx = rp.x;
+      sy = rp.y;
+      panStartTx = tx;
+      panStartTy = ty;
+      lastX = rp.x;
+      lastY = rp.y;
+      lastT = e.timeStamp || performance.now();
+      vx = vy = 0;
+      moved = true; // came from a pinch; not a tap
+      mode = scale > 1 ? "pan" : "drag";
+      return;
+    }
+    if (pointers.size >= 1) return;
+    flingOrSettle(e);
+  };
+  img.addEventListener("pointerup", onUp);
+  img.addEventListener("pointercancel", onUp);
 }
 
 // ---- websocket ----------------------------------------------------------
@@ -4112,11 +4466,15 @@ function bumpThread(id) {
 // The name + expiry ride encrypted inside the blob; the server is a blind relay
 // (see hub.go's "typing" case) and fans it only to the thread's other members.
 
-// Paint the "X is typing…" line from the live set. It lives INSIDE the feed as
+// Paint the typing indicator from the live set. It lives INSIDE the feed as
 // its last row (appended below the newest message) rather than in a band between
 // feed and composer: a band resized the feed as it toggled — jolting the stream —
 // and the native shells (iOS/macOS) float their composer over the page bottom,
 // which covered it entirely. In-stream it scrolls with the messages.
+//
+// DMs get an iMessage-style incoming bubble with pulsing dots — the typer can
+// only be the one other person, so a name adds nothing. Groups keep the named
+// "X is typing…" line, where knowing who matters.
 function renderTyping() {
   const names = [...typingUntil.keys()];
   if (names.length === 0) {
@@ -4127,11 +4485,32 @@ function renderTyping() {
   if (!feed) return;
   if (!typingEl) {
     typingEl = document.createElement("div");
-    typingEl.className = "typing";
     typingEl.setAttribute("aria-live", "polite");
   }
+  const dm = (threads.find((x) => x.id === activeId) || {}).kind === "dm";
+  const label = typingSummary(names);
+  // Only rebuild the contents on a real change — recreating the dots on every
+  // ~10s beat would visibly restart their animation.
+  if (typingEl.dataset.mode !== (dm ? "bubble" : "text") || typingEl.dataset.label !== label) {
+    typingEl.dataset.mode = dm ? "bubble" : "text";
+    typingEl.dataset.label = label;
+    typingEl.className = dm ? "typing typing-bubble" : "typing";
+    typingEl.textContent = ""; // textContent: names are untrusted
+    if (dm) {
+      for (let i = 0; i < 3; i++) {
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        typingEl.appendChild(dot);
+      }
+      const sr = document.createElement("span"); // dots say nothing to a screen reader
+      sr.className = "sr-only";
+      sr.textContent = label;
+      typingEl.appendChild(sr);
+    } else {
+      typingEl.textContent = label;
+    }
+  }
   const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  typingEl.textContent = typingSummary(names); // textContent: names are untrusted
   feed.appendChild(typingEl); // (re-)appending keeps it below the newest message
   if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
 }
@@ -5481,6 +5860,13 @@ function showNoInvite() {
       showErr("This invite has been used or is no longer valid.");
     }
   };
+
+  // Returning member on a fresh browser: offer passkey restore alongside paste.
+  const restoreRow = document.getElementById("restore-row");
+  if (restoreRow && canRestore()) {
+    restoreRow.style.display = "";
+    document.getElementById("restore-btn").onclick = () => { launchRestore(); };
+  }
 }
 
 function showA2HS(done) {

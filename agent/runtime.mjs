@@ -213,7 +213,22 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
   }
 
   async function reply(threadId, entry) {
-    sendTyping(threadId, entry.key); // best-effort "…is typing" hint
+    // Best-effort "…is typing" hint, re-beaten for the whole generation: a
+    // single beat's 15s expiry lapses under a long thinking run, so members
+    // watched the indicator die well before the reply landed.
+    sendTyping(threadId, entry.key);
+    const beat = setInterval(() => sendTyping(threadId, entry.key), 10_000);
+    try {
+      await replyInner(threadId, entry);
+    } finally {
+      clearInterval(beat);
+      // An errored/empty run sends no message (the guaranteed clear signal) —
+      // stop the indicator explicitly rather than leaving it to lapse.
+      sendTyping(threadId, entry.key, 0);
+    }
+  }
+
+  async function replyInner(threadId, entry) {
     const context = await buildContext(threadId, entry.key);
     let text;
     let actions = [];
@@ -271,10 +286,11 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, payload) });
   }
 
-  async function sendTyping(threadId, key) {
+  async function sendTyping(threadId, key, expiry = 15) {
     try {
-      // Same shape chat.js emits (see hub.go's "typing" relay).
-      send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name, expiry: 15 }) });
+      // Same shape chat.js emits (see hub.go's "typing" relay). expiry 0 is the
+      // explicit "stopped typing" signal.
+      send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name, expiry }) });
     } catch {}
   }
 

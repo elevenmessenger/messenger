@@ -1,6 +1,6 @@
 // Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
 import assert from "node:assert/strict";
-import { backupBannerState, parseReturnNonce } from "../web/static/backup.js";
+import { backupBannerState, parseReturnNonce, parseRestoreReturn } from "../web/static/backup.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -54,6 +54,25 @@ await test("no marker → empty", () => {
   assert.equal(parseReturnNonce("#something-else"), "");
   assert.equal(parseReturnNonce(""), "");
   assert.equal(parseReturnNonce("#lchat_backupZZZ=nope"), "");
+});
+
+// parseRestoreReturn: pull { nonce, wrapped } out of the /restore return fragment.
+function b64url(s) {
+  return Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+await test("restore return parses nonce + wrapped", () => {
+  const h = "#lchat_restore=" + b64url(JSON.stringify({ nonce: "n1", wrapped: "w1" }));
+  assert.deepEqual(parseRestoreReturn(h), { nonce: "n1", wrapped: "w1" });
+});
+await test("restore return: no marker → null", () => {
+  assert.equal(parseRestoreReturn("#something"), null);
+  assert.equal(parseRestoreReturn(""), null);
+});
+await test("restore return: malformed base64 → null", () => {
+  assert.equal(parseRestoreReturn("#lchat_restore=%%%"), null);
+});
+await test("restore return: valid base64 but missing fields → null", () => {
+  assert.equal(parseRestoreReturn("#lchat_restore=" + b64url(JSON.stringify({ nonce: "n" }))), null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
