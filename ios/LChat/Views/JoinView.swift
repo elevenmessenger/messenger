@@ -28,6 +28,11 @@ struct AddInstanceView: View {
     @State private var showScanner = false
     #endif
 
+    // A link handed to us by the OS (custom scheme / universal link) — seeded into
+    // the paste field on appear so it runs the exact same validate/debounce/start
+    // path as a manual paste.
+    var initialLink: String = ""
+
     // Called after the new chat is added, so the caller can select it (and show
     // its threads straight away).
     var onAdded: (SavedInstance) -> Void = { _ in }
@@ -49,6 +54,11 @@ struct AddInstanceView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
             }
+        }
+        // Assigning fires the field's onChange, so an OS-opened link takes the
+        // same debounce → start() route as a paste (no second code path).
+        .onAppear {
+            if link.isEmpty, !initialLink.isEmpty { link = initialLink }
         }
     }
 
@@ -161,24 +171,8 @@ struct JoinedIdentity {
     let userPriv: String
 }
 
-// Validate a new-format `/join/<slug>#<T>` link and reduce it to (origin, joinURL).
-// Legacy `#k=` links are rejected — this client targets only the keypair model.
-func parseJoinLink(_ raw: String) -> (origin: String, joinURL: URL)? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let c = URLComponents(string: trimmed),
-          let scheme = c.scheme, let host = c.host,
-          scheme == "http" || scheme == "https",
-          c.path.contains("/join/"),
-          let frag = c.fragment, !frag.isEmpty, !frag.contains("k="),
-          let joinURL = URL(string: trimmed)
-    else { return nil }
-    var o = URLComponents()
-    o.scheme = scheme
-    o.host = host
-    o.port = c.port
-    guard let origin = o.url else { return nil }
-    return (origin.absoluteString, joinURL)
-}
+// parseJoinLink (validation + origin extraction) lives in InviteLink.swift,
+// shared with the Mac target and the standalone parser test.
 
 // Hosts join.js with window.__lchatEmbed set, so it posts the resolved identity back
 // on the "lchat" handler instead of navigating to "/".

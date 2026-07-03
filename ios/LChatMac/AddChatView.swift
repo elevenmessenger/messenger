@@ -62,21 +62,23 @@ struct AddChatView: View {
     private func md(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s)) ?? AttributedString(s)
     }
+}
 
-    // A valid invite link for either format: https(s)://host/join/<token>#<secret>.
-    // (Legacy links carry `#k=<key>`; new-format ones a one-time secret — we accept
-    // both, so this can't rely on parseInvite, which only matches legacy `#k=`.)
-    private func isValidInvite(_ raw: String) -> Bool {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let c = URLComponents(string: s),
-              let scheme = c.scheme, scheme == "http" || scheme == "https",
-              let host = c.host, !host.isEmpty,
-              let frag = c.fragment, !frag.isEmpty
-        else { return false }
-        let segments = c.path.split(separator: "/").map(String.init)
-        guard let j = segments.firstIndex(of: "join"), j + 1 < segments.count,
-              !segments[j + 1].isEmpty
-        else { return false }
-        return true
-    }
+// A valid invite link for either format: https(s)://host/join/<token>#<secret>.
+// The secret may carry the "e1." app-hint prefix or not (older links) — both pass.
+// (Legacy links carry `#k=<key>`; new-format ones a one-time secret — we accept
+// both, so this can't rely on parseInvite, which only matches legacy `#k=`.)
+// File-scope so the app's onOpenURL handler validates with the same logic.
+func isValidInvite(_ raw: String) -> Bool {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let c = URLComponents(string: s),
+          let scheme = c.scheme, scheme == "http" || scheme == "https",
+          let host = c.host, !host.isEmpty,
+          let frag = c.fragment, !frag.isEmpty
+    else { return false }
+    let segments = c.path.split(separator: "/").map(String.init)
+    guard let j = segments.firstIndex(of: "join"), j + 1 < segments.count,
+          !segments[j + 1].isEmpty
+    else { return false }
+    return true
 }
