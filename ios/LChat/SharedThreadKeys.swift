@@ -23,7 +23,7 @@ enum SharedThreadKeys {
     private static let service = "com.lchat.client.threadkeys"
     // TeamID prefix + shared suffix; only valid with the keychain-sharing
     // entitlement (paid signing). See the go-live notes in ios/README.md.
-    private static let accessGroup = "5ANZE82673.com.rushedsunlight.eleven.shared"
+    private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
     static func save(threadID: String, entry: Entry) {
         guard let data = try? JSONEncoder().encode(entry) else { return }
