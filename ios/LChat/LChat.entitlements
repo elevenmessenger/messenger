@@ -8,9 +8,11 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<key>aps-environment</key>
+	<string>development</string>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)com.rushedsunlight.eleven.shared</string>
+		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
 	</array>
 </dict>
 </plist>
