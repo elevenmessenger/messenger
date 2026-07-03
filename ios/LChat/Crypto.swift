@@ -122,6 +122,17 @@ struct GroupKey {
         return try encrypt(data).base64urlEncodedString()
     }
 
+    /// Decrypts a base64url blob whose plaintext is a bare JSON string — how the
+    /// web encrypts screen names (`encrypt(instanceKey, name)` → JSON.stringify).
+    /// Uses .fragmentsAllowed so a top-level `"Name"` decodes reliably.
+    func decryptString(blob: String) throws -> String {
+        let data = try decrypt(base64urlBlob: blob)
+        guard let s = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) as? String else {
+            throw CryptoError.badBlob
+        }
+        return s
+    }
+
     // MARK: Binary payloads (attachments)
 
     /// Decrypts raw `iv||ct||tag` bytes (attachment downloads are octet-stream,

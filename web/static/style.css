@@ -1412,7 +1412,15 @@ html.native .thread-head {
    vars default to 0, so a shell that doesn't inject them gets the plain layout. */
 .native-embed #feed {
   padding-top: calc(18px + var(--native-top-inset, 0px));
-  padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
+  /* Bottom clearance is a real in-flow spacer (::after), NOT padding: WebKit drops
+     a scroll container's trailing padding at the scroll end, so padding-bottom here
+     let the last message slip under the floating composer once a chat scrolled. */
+  padding-bottom: 0;
+}
+.native-embed #feed::after {
+  content: "";
+  flex: none;
+  height: calc(18px + var(--native-bottom-inset, 0px));
 }
 /* Keep the attachment preview visible: it's how a staged photo shows up just above
    the native composer (drag-drop or the native + button stage into it). The composer

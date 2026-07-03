@@ -49,7 +49,8 @@ struct ServerThread: Codable {
 
 struct RosterEntry: Codable, Equatable {
     let user_id: String
-    let label: String
+    var label: String           // display name; decrypted from label_blob when present
+    var label_blob: String?     // name encrypted under the instance key (server blanks `label` once set this way)
     let public_key: String
     var avatar: String?
     var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
