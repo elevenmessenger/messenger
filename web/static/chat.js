@@ -49,6 +49,8 @@ import {
   foldEvent,
   foldHostEvent,
   deliverEphemeral,
+  appPreview,
+  appUnread,
   resetThread,
   seedThread as seedAppThread,
   takeSnapshot,
@@ -504,9 +506,11 @@ async function bootEmbed() {
 function installNativeBridge() {
   window.lchatNative = {
     // Returns whether the text was accepted (socket open + something to send), so
-    // the native field knows whether to clear itself.
+    // the native field knows whether to clear itself. When the chat lab drives
+    // this thread, the app's composer handlers take over (same contract).
     sendText(text) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      if (labNative) return labNative.sendText(text);
       const t = (text || "").trim();
       if (!t && !pending.length) return false;
       sendMessage(t);
@@ -516,6 +520,7 @@ function installNativeBridge() {
     // The native composer's keystrokes: beat "typing" to the thread while there's
     // text, stop when it empties (mirrors the web composer's input handler).
     typing(hasText) {
+      if (labNative) return labNative.typing(hasText);
       if (hasText) noteTyping();
       else stopTyping();
     },
@@ -530,7 +535,9 @@ function installNativeBridge() {
         const bin = atob(att.b64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        addAttachment(new File([bytes], att.name || "photo.jpg", { type: att.type }));
+        const file = new File([bytes], att.name || "photo.jpg", { type: att.type });
+        if (labNative) labNative.stage(file);
+        else addAttachment(file);
       } catch {
         nativePost({ error: "Couldn't attach that photo." });
       }
@@ -538,6 +545,7 @@ function installNativeBridge() {
     // The native reply banner's ✕ — clears the staged reply on both sides
     // (cancelReply posts {replying: null} back).
     cancelReply() {
+      if (labNative) return labNative.cancelReply();
       cancelReply();
     },
     // Composer typeahead for the native input: same token detection + ranking
@@ -560,6 +568,7 @@ function installNativeBridge() {
     // scrollTop write here gets clamped by WebKit's resume-time layout —
     // unless the user had deliberately scrolled up into history.
     didAttach() {
+      if (labNative) return labNative.didAttach();
       const feed = document.getElementById("feed");
       if (feed && feedAtBottom) pinFeedToBottom(feed, openSeq);
     },
@@ -1016,6 +1025,18 @@ function renderApp() {
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
+
+  // Chat-lab opt-in: flips the per-device flag and reloads (openThread decides
+  // classic vs app per thread from it). The label reflects the current state.
+  const labItem = document.getElementById("menu-chatlab");
+  if (labItem) {
+    labItem.textContent = chatLab ? "Back to classic chat" : "Try the new chat (beta)";
+    labItem.onclick = () => {
+      if (chatLab) localStorage.removeItem("lchat-chat-lab");
+      else localStorage.setItem("lchat-chat-lab", "1");
+      location.reload();
+    };
+  }
 
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
   const notif = document.getElementById("menu-notif");
@@ -2885,7 +2906,24 @@ setChatAppHost({
   },
   isAgent: (name) => roster.some((e) => e.is_agent && e.label === name),
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY },
+  // Typeahead: the classic candidate ranking (emoji + roster mentions) and the
+  // classic avatar element for mention rows — one source, identical results.
+  typeaheadItems: (tok) => typeaheadItems(tok),
+  taAvatar: (name, userId) => avatarEl(name, () => avatarFor(userId)),
+  // Native shell (iOS/macOS webview) integration: whether we're embedded, the
+  // channel back to the shell (reply banner / staged / error state), and the
+  // registration point for the app's composer handlers — installNativeBridge
+  // routes window.lchatNative through these when the lab is active.
+  embed: !!embed,
+  native: (msg) => nativePost(msg),
+  registerNative: (handlers) => {
+    labNative = handlers;
+  },
 });
+
+// The lab app's native-composer handlers (registered via the bridge when the
+// app mounts in an embedded webview); null while classic drives.
+let labNative = null;
 
 // labUpload stages one file for the chat lab: the same downscale / extension
 // allow-list / client-side encryption path as the classic composer, returning
@@ -3109,13 +3147,15 @@ function setAppThreadMode(on) {
 
 // Chat-as-an-app lab (web/static/apps/chat.js): opt a device in with
 //   localStorage.setItem("lchat-chat-lab", "1")
-// and group/DM threads render the chat mini-app full-pane instead of the
-// classic feed. Interop is by construction — lab messages carry `text`, so
-// classic clients render them as normal bubbles, and classic messages are
-// folded into the app synthetically (they predate typed events).
-const chatLab = localStorage.getItem("lchat-chat-lab") === "1";
+// (or the Settings toggle), and group/DM threads render the chat mini-app
+// full-pane instead of the classic feed. The native shell opts its webview in
+// by setting chatLab on the injected __lchatEmbed config. Interop is by
+// construction — lab messages carry `text`, so classic clients render them as
+// normal bubbles, and classic messages are folded into the app synthetically
+// (they predate typed events).
+const chatLab = embed ? !!embed.chatLab : localStorage.getItem("lchat-chat-lab") === "1";
 function labChatApp(id) {
-  if (!chatLab || embed || threadApp[id]) return null;
+  if (!chatLab || threadApp[id]) return null;
   const t = threads.find((x) => x.id === id);
   return t && (t.kind === "group" || t.kind === "dm") ? "chat" : null;
 }
@@ -3795,14 +3835,21 @@ function connectWS() {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
     // A mini-app event, not a chat message: fold it (so the app's state stays
-    // current) but never mark unread or preview it — it's not a message. The
-    // app itself decides whether to speak, via its notify hook (a live event —
-    // possibly a scheduled one the server just delivered — may toast/alert no
-    // matter which thread is open; history refolds never do).
+    // current), then let the OWNING APP decide its presence — its notify hook
+    // may toast/alert (a live event, possibly a scheduled one the server just
+    // delivered, no matter which thread is open; history refolds never do),
+    // its preview hook may retitle the sidebar line, and its unread hook may
+    // light the dot. Apps that opt out of all three stay silent, the old
+    // hardcoded behaviour.
     if (payload && isAppType(payload.type)) {
       if (tid === activeId) await appendMessage(tid, msg, true);
       else foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
       notifyLive(tid, payload);
+      const pv = appPreview(payload);
+      if (pv) threadPreview[tid] = pv;
+      if (tid !== activeId && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) {
+        unread[tid] = true;
+      }
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       renderThreadList();

@@ -17,6 +17,8 @@ import {
   messageActionsFor,
   notifyLive,
   deliverEphemeral,
+  appPreview,
+  appUnread,
   foldHostEvent,
   seedThread,
   takeSnapshot,
@@ -496,6 +498,21 @@ await test("another app's snapshot horizon never blocks chat folds", () => {
   seedThread("c2", { poll: { polls: [] } }, 100);
   foldHostEvent("c2", "chat", { type: "chat.msg", text: "history" }, { id: 50 });
   assert.equal(appStateFor("c2", "chat").msgs.length, 1, "folded despite the horizon");
+});
+
+// ---- sidebar presence hooks (preview / unread) -----------------------------
+
+await test("apps opt into sidebar presence: poll previews + marks unread on create", () => {
+  assert.equal(appPreview({ type: "poll.create", q: "Lunch?", options: ["a", "b"] }), "📊 Lunch?");
+  assert.equal(appUnread({ type: "poll.create", q: "Lunch?" }), true);
+  // Votes stay silent — the tally updates live anyway.
+  assert.equal(appPreview({ type: "poll.vote", pollId: "p", choice: 0 }), null);
+  assert.equal(appUnread({ type: "poll.vote", pollId: "p" }), false);
+  // Apps without the hooks keep the old behaviour: silent in the sidebar.
+  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk" }), null);
+  assert.equal(appUnread({ type: "todo.add", id: "a" }), false);
+  // Unowned types are silent too.
+  assert.equal(appPreview({ type: "mystery.event" }), null);
 });
 
 // ---- ephemeral events (relay-only, never folded) ---------------------------

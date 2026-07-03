@@ -476,9 +476,11 @@ id-based `#feed` rule). In the lab: rich text (same tokenizers), @mentions
 with the member menu, jumbo emoji, time separators and sender runs, images
 (box reserved pre-decrypt, lightbox) and file chips, YouTube cards and
 unfurls, replies (quote + banner + tallies + swipe-right on touch), editing
-(15-min window, ↑-to-edit, full payload rebuild), reactions (hover icon,
-press-hold / double-tap picker, chips), unsend, attachment sending,
-paste/drop, typing rows in-feed, slash commands, and scroll-back pagination.
+(15-min window, ↑-to-edit, ↓-to-cancel, full payload rebuild), reactions
+(hover icon, press-hold / double-tap picker, chips), unsend, attachment
+sending, paste/drop, typing rows in-feed, slash commands, the :emoji/@mention
+composer typeahead (same ranking as classic — one shared function), and
+scroll-back pagination.
 
 Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
 threads render the app full-pane instead of the classic feed. Interop is total
@@ -494,13 +496,36 @@ worth knowing when you design any app:
   machinery, not thread events.
 - **Reactions' emoji live in a plaintext server column** (pre-app mechanism);
   migrating them to encrypted fold events is a candidate follow-up.
-- **Per-app unread/preview hooks** — the sidebar's unread dots, previews, and
-  push notifications for lab threads still ride the classic host paths (they
-  work — they're just not app-pluggable yet).
-
 The one classic behaviour the lab intentionally restyles: the touch action
 sheet. Classic uses a full-screen long-press menu; the lab's long-press opens
-the inline action strip instead — same actions, lighter chrome.
+the compact emoji picker (same actions) instead.
+
+### Sidebar presence hooks
+
+An app decides how its events appear in the chat list: `preview(event)`
+returns the sidebar preview line, `unread(event)` says whether a live event
+lights the thread's unread dot. Both default to silent (the old behaviour);
+poll opts in — a new poll previews as `📊 <question>` and marks unread, while
+votes stay quiet. Push wording for app events is the `notice` field (Voice).
+
+### Embedded (native shell) mode
+
+The iOS/macOS shell renders one thread per webview and draws its own composer,
+speaking a small contract: `window.lchatNative` inbound (sendText / typing /
+stageAttachment / cancelReply / typeahead / didAttach) and `nativePost`
+outbound ({replying}, {staged}, {error}). The chat app implements the same
+contract: when the shell opts in (`chatLab: true` on the injected
+`__lchatEmbed` config), the host routes `window.lchatNative` to the app's
+composer handlers, the app hides its own composer chrome, and reply banners /
+staged state / errors post back to the shell. Enabling it in the native app is
+a one-line config change on the Swift side.
+
+### Opting in
+
+Per device: the ⋮ menu → “Try the new chat (beta)” (or
+`localStorage.setItem("lchat-chat-lab", "1")`); the same menu item switches
+back. Flipping the DEFAULT (and then deleting the classic feed path) is the
+final step, gated on live validation on real devices.
 
 The design rule stands: **don't add app capabilities chat couldn't use**, and
 prefer generalising an existing chat mechanism (as `ephemeral` generalised the

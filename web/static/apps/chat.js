@@ -25,7 +25,7 @@
 import { defineApp, keyedList, runCommand, messageActionsFor } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend } from "../ui.js";
+import { fileIcon, shouldSend, composerToken } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -227,6 +227,14 @@ export const app = defineApp({
 #app-pane:has(> .chatapp-root) { padding: 0; gap: 0; }
 .chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; }
 .chatapp-item { display: contents; }
+/* Embedded in the native shell: the shell draws its own composer + banners, so
+   the app shows only the feed (mirrors the classic .native-embed layout). */
+.chatapp-root.embed > .composer,
+.chatapp-root.embed > .composer-float,
+.chatapp-root.embed > .typeahead,
+.chatapp-root.embed > .composer-reply,
+.chatapp-root.embed > .composer-edit,
+.chatapp-root.embed > .chatapp-lab { display: none; }
 .chatapp-feed {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding: 18px; display: flex; flex-direction: column; gap: 4px;
@@ -249,6 +257,13 @@ export const app = defineApp({
     const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
 
     const msgs = (state && state.msgs) || [];
+    // A sender's message arriving means they've stopped typing — clear their
+    // row immediately rather than waiting out the beat expiry (classic rule).
+    const last = msgs[msgs.length - 1];
+    if (last && last.name && Date.now() - last.ts < 10000) {
+      const tm = typing.get(ctx.threadId);
+      if (tm) tm.delete(last.name);
+    }
     keyedList(feed, viewItems(msgs), {
       key: (m) => m.id,
       rev: (m) => m.vrev,
@@ -931,6 +946,10 @@ function buildSkeleton(el, ctx) {
   preview.className = "composer-preview hidden";
   float.appendChild(preview);
 
+  const taBox = document.createElement("div");
+  taBox.className = "typeahead hidden";
+  taBox.setAttribute("role", "listbox");
+
   const replyBanner = document.createElement("div");
   replyBanner.className = "composer-reply hidden";
   const editBanner = document.createElement("div");
@@ -969,7 +988,7 @@ function buildSkeleton(el, ctx) {
   badge.className = "chatapp-lab";
   badge.textContent = "chat-as-an-app lab · classic feed still available";
 
-  root.append(feed, float, replyBanner, editBanner, compose, badge);
+  root.append(feed, float, taBox, replyBanner, editBanner, compose, badge);
   el.appendChild(root);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
@@ -1017,9 +1036,13 @@ function buildSkeleton(el, ctx) {
       replyBanner.classList.remove("hidden");
     }
   };
+  const inEmbed = !!(host && host.embed);
+  if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
+
   const cancelReply = () => {
     replyTo = null;
     refreshBanners();
+    if (inEmbed) host.native({ replying: null });
   };
   const cancelEdit = () => {
     editing = null;
@@ -1029,6 +1052,7 @@ function buildSkeleton(el, ctx) {
   // Staged attachments as classic .preview-chip tiles: a spinner while
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
+    if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {
@@ -1082,7 +1106,10 @@ function buildSkeleton(el, ctx) {
       editing = null;
       replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
       refreshBanners();
-      input.focus();
+      // Embedded: the native shell draws the reply banner and focuses its own
+      // composer (this one is hidden).
+      if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
+      else input.focus();
     },
     startEdit(m) {
       replyTo = null;
@@ -1090,7 +1117,7 @@ function buildSkeleton(el, ctx) {
       input.value = m.text;
       input.dispatchEvent(new Event("input")); // resize + reveal send
       refreshBanners();
-      input.focus();
+      if (!inEmbed) input.focus();
     },
   });
 
@@ -1107,7 +1134,10 @@ function buildSkeleton(el, ctx) {
       if (att) entry.att = att;
       else {
         pending = pending.filter((q) => q !== entry);
-        alert("Couldn't add that file.");
+        // alert() would freeze an embedded webview (modal blocks the native
+        // message channel) — route the error to the shell instead.
+        if (inEmbed) host.native({ error: "Couldn't add that file." });
+        else alert("Couldn't add that file.");
       }
       refreshStaged();
       refreshSend();
@@ -1137,20 +1167,115 @@ function buildSkeleton(el, ctx) {
     }
   });
 
+  // ---- :emoji / @mention typeahead — the classic menu, verbatim ----
+  // composerToken (pure) detects the in-progress token at the caret; the host
+  // ranks the candidates (host.typeaheadItems — the same function that feeds
+  // the classic menu and the native strip, so all three rank identically).
+  let typeahead = null; // { kind, start, items, index } or null
+  const closeTypeahead = () => {
+    typeahead = null;
+    taBox.classList.add("hidden");
+    taBox.innerHTML = "";
+  };
+  const acceptTypeahead = () => {
+    if (!typeahead) return;
+    const it = typeahead.items[typeahead.index];
+    const caret = input.selectionStart;
+    const before = input.value.slice(0, typeahead.start);
+    const after = input.value.slice(caret);
+    input.value = before + it.insert + after;
+    const pos = before.length + it.insert.length;
+    input.setSelectionRange(pos, pos);
+    closeTypeahead();
+    input.dispatchEvent(new Event("input")); // resize + send-visibility + re-check token
+    input.focus();
+  };
+  const renderTa = () => {
+    if (!typeahead) return;
+    taBox.innerHTML = "";
+    typeahead.items.forEach((it, i) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "ta-item" + (i === typeahead.index ? " active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === typeahead.index));
+      if (typeahead.kind === "emoji") {
+        const g = document.createElement("span");
+        g.className = "ta-emoji";
+        g.textContent = it.glyph;
+        const c = document.createElement("span");
+        c.className = "ta-code";
+        c.textContent = ":" + it.code + ":";
+        row.append(g, c);
+      } else {
+        if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.name;
+        row.appendChild(n);
+      }
+      // pointerdown fires before the textarea blurs, so the tap isn't lost.
+      row.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        typeahead.index = i;
+        acceptTypeahead();
+      });
+      taBox.appendChild(row);
+    });
+    taBox.classList.remove("hidden");
+  };
+  const moveTypeahead = (dir) => {
+    if (!typeahead) return;
+    const n = typeahead.items.length;
+    typeahead.index = (typeahead.index + dir + n) % n;
+    renderTa();
+    taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
+  };
+  const updateTypeahead = () => {
+    const tok = composerToken(input.value, input.selectionStart);
+    if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
+    const items = host.typeaheadItems(tok);
+    if (!items.length) return closeTypeahead();
+    typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
+    renderTa();
+  };
+
   // Auto-grow + send-button reveal + throttled typing beats (8s expiry, like
-  // the classic composer; receivers expire them on their own).
+  // the classic composer; receivers expire them on their own; an explicit
+  // expiry-0 beat clears immediately — used when the field empties).
   let lastBeat = 0;
+  const beatTyping = () => {
+    const now = Date.now();
+    if (now - lastBeat > 4000) {
+      lastBeat = now;
+      ctx.emitEphemeral({ type: "chat.typing", expiry: 8 });
+    }
+  };
+  const stopTypingBeat = () => {
+    lastBeat = 0;
+    ctx.emitEphemeral({ type: "chat.typing", expiry: 0 });
+  };
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
     refreshSend();
-    const now = Date.now();
-    if (input.value && now - lastBeat > 4000) {
-      lastBeat = now;
-      ctx.emitEphemeral({ type: "chat.typing", expiry: 8 });
-    }
+    updateTypeahead();
+    if (input.value) beatTyping();
   });
+  // Caret moves (click / arrows) can enter or leave a token too — re-check.
+  input.addEventListener("keyup", (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
+  });
+  input.addEventListener("click", updateTypeahead);
+  input.addEventListener("blur", () => setTimeout(closeTypeahead, 100));
   input.onkeydown = (e) => {
+    // The typeahead grabs the nav keys first when it's open (classic order).
+    if (typeahead) {
+      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
+      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
+      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
+      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
+    }
     // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
     if (shouldSend(e, coarse)) {
       e.preventDefault();
@@ -1175,6 +1300,17 @@ function buildSkeleton(el, ctx) {
       if (mine) {
         e.preventDefault();
         composers.get(ctx.threadId).startEdit(mine);
+      }
+    }
+    // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
+    // below the cursor to navigate to (the classic rule).
+    if (e.key === "ArrowDown" && editing) {
+      const afterCursor = input.value.slice(input.selectionEnd);
+      if (input.value === editing.text && !afterCursor.includes("\n")) {
+        e.preventDefault();
+        input.value = "";
+        cancelEdit();
+        refreshSend();
       }
     }
   };
@@ -1229,6 +1365,34 @@ function buildSkeleton(el, ctx) {
     feed.scrollTop += feed.scrollHeight - prevHeight;
     loadingOlder = false;
   });
+
+  // Embedded: the native composer drives THIS composer through the shell's
+  // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
+  // typing beats, staged photos, and reply cancels all land in the same code
+  // paths the hidden web composer uses, so behaviour can't fork.
+  if (inEmbed && host.registerNative) {
+    host.registerNative({
+      sendText(text) {
+        if (pending.some((p) => !p.att)) return false; // still uploading
+        input.value = text || "";
+        if (!input.value.trim() && !pending.length) return false;
+        compose.requestSubmit();
+        stopTypingBeat();
+        return true;
+      },
+      typing(hasText) {
+        if (hasText) beatTyping();
+        else stopTypingBeat();
+      },
+      stage(file) {
+        stageFiles([file]);
+      },
+      cancelReply,
+      didAttach() {
+        feed.scrollTop = feed.scrollHeight;
+      },
+    });
+  }
 
   return root;
 }

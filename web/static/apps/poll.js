@@ -47,6 +47,11 @@ export const app = defineApp({
     },
   },
 
+  // Sidebar presence: a new poll is worth surfacing — preview the question and
+  // light the unread dot (votes stay silent; the tally updates live anyway).
+  preview: (e) => (e.type === "poll.create" && e.q ? `📊 ${e.q}` : null),
+  unread: (e) => e.type === "poll.create",
+
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
   styles: `

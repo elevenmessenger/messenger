@@ -543,6 +543,35 @@ export function messageActionsFor(msg) {
   return out;
 }
 
+// ---- sidebar presence: previews + unread dots -----------------------------
+
+// An app decides how its events appear in the chat list: `preview(event)`
+// returns the sidebar preview line (or null to leave the existing preview),
+// and `unread(event)` says whether a live event should light the thread's
+// unread dot. Defaults preserve the old behaviour — app events are silent in
+// the sidebar — so an app opts IN to presence (e.g. poll shows "📊 <question>"
+// and marks unread when someone starts a poll). This removes the host's
+// hardcoded "app events never preview/unread" special case: the app decides.
+export function appPreview(event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.preview) return null;
+  try {
+    return app.preview(event) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function appUnread(event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.unread) return false;
+  try {
+    return !!app.unread(event);
+  } catch {
+    return false;
+  }
+}
+
 // ---- spontaneous app → user communication --------------------------------
 
 // notifyLive gives an app a voice when one of its events arrives LIVE (over the
