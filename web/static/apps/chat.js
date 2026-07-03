@@ -22,7 +22,7 @@
 //
 // Enabled per-device via localStorage "lchat-chat-lab" = "1" (see chat.js):
 // lab group/DM threads render this app full-pane instead of the classic feed.
-import { defineApp, keyedList, runCommand, messageActionsFor } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken } from "../ui.js";
@@ -253,6 +253,11 @@ export const app = defineApp({
     if (!root) {
       root = buildSkeleton(el, ctx);
     }
+    // Chat hosts its sibling SHARED apps (poll, …), exactly like the classic
+    // feed's panel above the messages: same .app-surface mount, same framework
+    // renderer, so /poll in a lab thread shows the same card in the same place.
+    renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
+
     const feed = root.querySelector(".chatapp-feed");
     const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
 
@@ -937,6 +942,11 @@ function buildSkeleton(el, ctx) {
   const root = document.createElement("div");
   root.className = "chatapp-root";
 
+  // The shared-app panel (poll etc.) sits pinned above the feed, mirroring the
+  // classic #app-surface position; render() fills it via renderSurfaces.
+  const surface = document.createElement("div");
+  surface.className = "app-surface";
+
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for classic descendant rules; .chatapp-feed mirrors #feed's layout
 
@@ -988,7 +998,7 @@ function buildSkeleton(el, ctx) {
   badge.className = "chatapp-lab";
   badge.textContent = "chat-as-an-app lab · classic feed still available";
 
-  root.append(feed, float, taBox, replyBanner, editBanner, compose, badge);
+  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose, badge);
   el.appendChild(root);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
