@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -297,5 +298,76 @@ func TestAdminEditBotConfig(t *testing.T) {
 	bc, ok, _ := srv.db.botConfig(bot)
 	if !ok || bc.SystemPrompt != "be brief" {
 		t.Fatalf("sidecar view: ok=%v %+v", ok, bc)
+	}
+}
+
+// A sidecar self-declares its identity's kind ("ai"/"bot") with its OWN device
+// token; it surfaces on the admin users list to drive the AI/BOT badge. The
+// endpoint accepts only an agent's own valid token and the two known kinds, and
+// kind never clobbers (nor is clobbered by) the admin config write — both are
+// narrow upserts. Welcome text round-trips to the sidecar-facing config.
+func TestBotKindDeclareAndWelcome(t *testing.T) {
+	ts, srv := newTestServer(t)
+	uid, _ := srv.db.createUser("Eleven")
+	srv.db.createKeyInvite("inv-k", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("inv-k", "Eleven", "", testClaimSecret)
+	srv.db.setUserPublicKey(uid, "pub-eleven")
+	srv.db.setUserAgent(uid)
+
+	declare := func(token, kind string) int {
+		r, _ := http.Post(ts.URL+"/api/bot-config", "application/json",
+			strings.NewReader(`{"token":"`+token+`","kind":"`+kind+`"}`))
+		return r.StatusCode
+	}
+	kindOf := func(id string) string {
+		users, _ := srv.db.listUsers()
+		for _, u := range users {
+			if u.ID == id {
+				return u.Kind
+			}
+		}
+		return "?"
+	}
+
+	// Default before any declare: an agent row reads as "ai".
+	if k := kindOf(uid); k != "ai" {
+		t.Fatalf("default agent kind: want ai, got %q", k)
+	}
+	// Declare bot (Eleven running commands-only) → badge flips to BOT.
+	if s := declare(tok, "bot"); s != http.StatusOK || kindOf(uid) != "bot" {
+		t.Fatalf("declare bot: status/kind = %d/%q", s, kindOf(uid))
+	}
+	// Re-declare ai (its model brain came online) → badge flips back.
+	if s := declare(tok, "ai"); s != http.StatusOK || kindOf(uid) != "ai" {
+		t.Fatalf("re-declare ai: status/kind = %d/%q", s, kindOf(uid))
+	}
+
+	// Guards: unknown kind, a non-agent's token, and a bogus token are all refused.
+	if s := declare(tok, "watcher"); s != http.StatusBadRequest {
+		t.Fatalf("bad kind: want 400, got %d", s)
+	}
+	person, _ := srv.db.createUser("Paul")
+	srv.db.createKeyInvite("inv-p", person, "", testClaimHash, 0)
+	ptok, _, _ := srv.db.claimKeyInvite("inv-p", "Paul", "", testClaimSecret)
+	if s := declare(ptok, "bot"); s != http.StatusBadRequest {
+		t.Fatalf("non-agent declare: want 400, got %d", s)
+	}
+	if s := declare("nope", "bot"); s != http.StatusForbidden {
+		t.Fatalf("bogus token: want 403, got %d", s)
+	}
+
+	// kind and the admin config write don't clobber each other (narrow upserts),
+	// and the admin-set welcome reaches the sidecar-facing config.
+	declare(tok, "bot")
+	if r := adminPost(t, ts.URL+"/api/admin/bots/"+uid+"/config",
+		`{"system_prompt":"be brief","welcome":"Hi {name}, welcome aboard!"}`); r.StatusCode != http.StatusOK {
+		t.Fatalf("admin edit: %d", r.StatusCode)
+	}
+	if k := kindOf(uid); k != "bot" {
+		t.Fatalf("admin edit clobbered kind: got %q", k)
+	}
+	bc, ok, _ := srv.db.botConfig(uid)
+	if !ok || bc.Welcome != "Hi {name}, welcome aboard!" {
+		t.Fatalf("welcome round-trip: ok=%v %+v", ok, bc)
 	}
 }
