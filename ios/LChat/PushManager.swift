@@ -21,6 +21,12 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // appear, so the tap routes whether it arrives before or after the view is up.
     @Published var pendingThreadID: String?
 
+    // Bumped whenever a push lands while the app is open, for a thread other than
+    // the one on-screen. RootView watches it and re-fetches the active thread list,
+    // so a chat someone *just* started with us (or a message in another chat) shows
+    // up live instead of only after a pull-to-refresh or relaunch.
+    @Published var inboxPing = 0
+
     // A thread that should jump straight to its newest message the next time it
     // appears — set on a notification tap, so "you have a new message" always lands
     // on that message even if the parked feed had been scrolled up into history.
@@ -96,6 +102,10 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
             completionHandler([])
             return
         }
+        // A push for a chat we're not reading — the list may be stale (a brand-new
+        // chat isn't in it at all). Nudge RootView to re-fetch. (UN callbacks run on
+        // the main thread, so touching @Published here is safe.)
+        inboxPing &+= 1
         completionHandler([.banner, .sound])
     }
 
