@@ -171,8 +171,20 @@ export const app = defineApp({
         close.type = "button";
         close.className = "poll-close";
         close.textContent = "Close poll";
+        // Two-step inline confirm instead of confirm(): embedded webviews (the
+        // Mac shell) have no confirm panel — the dialog silently answers false
+        // and the click looks dead. The link itself asks: first click arms it,
+        // a second click within a few seconds posts the results.
         close.onclick = () => {
-          if (!confirm("End this poll and post the results to the chat?")) return;
+          if (!close.dataset.armed) {
+            close.dataset.armed = "1";
+            close.textContent = "Post results & close?";
+            setTimeout(() => {
+              delete close.dataset.armed;
+              if (close.isConnected) close.textContent = "Close poll";
+            }, 4000);
+            return;
+          }
           ctx.emit({ type: "poll.close", pollId: poll.id });
           ctx.emit({ text: pollSummary(poll) }); // a plain chat message — the durable record
         };

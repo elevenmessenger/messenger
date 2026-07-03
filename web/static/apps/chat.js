@@ -80,6 +80,15 @@ const composers = new Map(); // threadId → { startReply(item), startEdit(item)
 // Unfurl results cached by URL so a bubble re-render doesn't refetch.
 const unfurls = new Map(); // url → Promise<preview | null>
 
+// One document-level hotkey listener, dispatching to the most recent mount's
+// handler (replaced on each open, so a torn-down pane never leaks listeners).
+let hotkeys = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (hotkeys) hotkeys(e);
+  });
+}
+
 // ---- time helpers (the original feed's exact rules) -------------------------
 
 function formatTime(ms) {
@@ -232,10 +241,16 @@ export const app = defineApp({
 /* Embedded in the native shell: the shell draws its own composer + banners, so
    the app shows only the feed (mirrors the original .native-embed layout). */
 .chatapp-root.embed > .composer,
-.chatapp-root.embed > .composer-float,
 .chatapp-root.embed > .typeahead,
 .chatapp-root.embed > .composer-reply,
 .chatapp-root.embed > .composer-edit { display: none; }
+/* Embedded: keep the attachment preview visible (a staged photo shows just above
+   the native composer) and give the feed the native safe-area insets — mirrors
+   the original feed's .native-embed rules. */
+.native-embed .chatapp-feed {
+  padding-top: calc(18px + var(--native-top-inset, 0px));
+  padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
+}
 .chatapp-feed {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding: 18px; display: flex; flex-direction: column; gap: 4px;
@@ -623,13 +638,32 @@ function openMessagePicker(m, ctx, anchor) {
   const r = anchor.getBoundingClientRect();
   pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
   pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const teardown = () => {
+    pop.remove();
+    document.removeEventListener("pointerdown", close, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
   const close = (e) => {
-    if (!pop.contains(e.target)) {
-      pop.remove();
-      document.removeEventListener("pointerdown", close, true);
+    if (!pop.contains(e.target)) teardown();
+  };
+  // Keyboard: Escape dismisses; 1–6 toggles that reaction (mirrors the original
+  // feed's cmd-T flow, where the menu opens from the keyboard).
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      teardown();
+      return;
+    }
+    const num = parseInt(e.key, 10);
+    if (num >= 1 && num <= REACTIONS.length) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      toggleReaction(m.sid, REACTIONS[num - 1], ctx);
+      teardown();
     }
   };
   document.addEventListener("pointerdown", close, true);
+  document.addEventListener("keydown", onKey, true);
 }
 
 // Desktop press-and-hold on the bubble opens the picker (the hover strip is
@@ -1424,6 +1458,43 @@ function buildSkeleton(el, ctx) {
     feed.scrollTop += feed.scrollHeight - prevHeight;
     loadingOlder = false;
   });
+
+  // Keyboard shortcuts, mirroring the original feed: with an empty composer,
+  // cmd/ctrl-T opens the message menu on the latest message from someone else
+  // (number keys then toggle reactions, Escape dismisses — openMessagePicker)
+  // and cmd/ctrl-R starts a reply to the latest message. Escape also cancels
+  // an armed reply/edit even when the composer isn't focused.
+  const latest = (othersOnly) => {
+    const msgs = (ctx.getState() || {}).msgs || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (othersOnly && msgs[i].uid && msgs[i].uid === ctx.me) continue;
+      return msgs[i];
+    }
+    return null;
+  };
+  hotkeys = (e) => {
+    if (!root.isConnected) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !input.value) {
+      e.preventDefault();
+      const m = latest(true);
+      if (m) openMessagePicker(m, ctx, feed.querySelector(`.msg[data-id="${m.sid}"]`) || feed);
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !input.value) {
+      e.preventDefault();
+      const m = latest(false);
+      if (m) composers.get(ctx.threadId).startReply(m);
+    }
+    if (e.key === "Escape" && document.activeElement !== input && (replyTo || editing) && !document.querySelector(".emoji-picker")) {
+      e.preventDefault();
+      const wasEditing = !!editing;
+      cancelReply();
+      cancelEdit();
+      if (wasEditing) {
+        input.value = "";
+        refreshSend();
+      }
+    }
+  };
 
   // Desktop opens ready to type, like the original feed.
   if (!coarse && !inEmbed) input.focus();

@@ -226,9 +226,9 @@ function threadStore(threadId) {
 // by hand, the framework tracks per-(thread,app) cleanups: they run before the
 // surface is redrawn and when the thread is reset. Keyed so two apps or two
 // threads never clear each other's.
-const cleanups = new Map(); // "threadId appName" → fn[]
+const cleanups = new Map(); // "threadId appName" → fn[]
 function cleanupKey(threadId, appName) {
-  return threadId + " " + appName;
+  return threadId + " " + appName;
 }
 function addCleanup(threadId, appName, fn) {
   const k = cleanupKey(threadId, appName);

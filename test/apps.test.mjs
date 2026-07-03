@@ -407,17 +407,41 @@ await test("a failed schedule still records the reminder, sid-less (client fallb
 // ---- spontaneous app → user communication ---------------------------------
 
 await test("notifyLive toasts an event's own notice (no hook needed)", () => {
+  // A hook-less app: the notice riding the event speaks by itself.
+  defineApp({
+    name: "notix",
+    title: "Notix",
+    glyph: "×",
+    scope: "system",
+    initialState: () => ({}),
+    events: { "notix.ping": (s) => s },
+  });
   const toasts = [];
   setToast((m) => toasts.push(m));
   resetThread("n1");
-  notifyLive("n1", { type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mom" } });
+  notifyLive("n1", { type: "notix.ping", notice: { title: "⏰ Reminder", body: "Call mom" } });
   assert.deepEqual(toasts, ["⏰ Reminder — Call mom"]);
-  // An event with no notice (and remind has no notify hook) stays silent.
-  notifyLive("n1", { type: "remind.fire", id: "r2" });
+  // An event with no notice (and no notify hook) stays silent.
+  notifyLive("n1", { type: "notix.ping" });
   assert.equal(toasts.length, 1);
   // A type no app owns stays silent too.
   notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
   assert.equal(toasts.length, 1);
+});
+
+await test("remind: notify prefers the folded item, falls back to the event's notice", () => {
+  const toasts = [];
+  setToast((m) => toasts.push(m));
+  resetThread("nr");
+  foldEvent("nr", { type: "remind.add", id: "r1", text: "Call mom", when: 99 }, { id: 70 });
+  notifyLive("nr", { type: "remind.fire", id: "r1" });
+  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"], "wording from the folded item");
+  // Not folded on this device (fresh open / race): the event's own notice speaks.
+  notifyLive("nr", { type: "remind.fire", id: "ghost", notice: { title: "⏰ Reminder", body: "From the notice" } });
+  assert.equal(toasts[1], "⏰ Reminder — From the notice");
+  // No item AND no notice → silence, not a crash.
+  notifyLive("nr", { type: "remind.fire", id: "ghost2" });
+  assert.equal(toasts.length, 2);
 });
 
 // ---- chat as an app (the lab) --------------------------------------------

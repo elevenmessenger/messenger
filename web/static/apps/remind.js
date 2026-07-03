@@ -165,13 +165,17 @@ export const app = defineApp({
 
   notify(e, ctx) {
     if (e.type !== "remind.fire") return null;
-    const item = ctx.getState().items.find((x) => x.id === e.id);
-    if (!item) return null;
-    return { title: "⏰ Reminder", body: item.text };
+    const state = ctx.getState();
+    const item = state && state.items ? state.items.find((x) => x.id === e.id) : null;
+    if (item) return { title: "⏰ Reminder", body: item.text };
+    // Not folded on this device yet (fresh open, delivery race) — the scheduled
+    // event carries its own notice, so the alert still speaks.
+    return e.notice && e.notice.title ? e.notice : null;
   },
 
   preview(e) {
-    if (e.type === "remind.fire") return "⏰ " + (e.body || "Reminder fired");
+    // The reminder text rides in the scheduled event's encrypted notice.
+    if (e.type === "remind.fire") return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
     return null;
   },
 
