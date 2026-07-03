@@ -12,8 +12,19 @@ import UserNotifications
 // Note: receiving real pushes needs the aps-environment entitlement (paid team,
 // see ios/README.md go-live notes); registration silently no-ops without it.
 final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    static let openThread = Notification.Name("lchat.openThread")
     private static let tokenKey = "lchat.apnsToken" // last token, for re-subscribing new instances
+
+    // A tapped notification's thread id, awaiting routing to its chat. Published —
+    // NOT an ephemeral NotificationCenter post — so a COLD-LAUNCH tap survives: the
+    // OS can deliver the tap before SwiftUI has subscribed, which would drop a post.
+    // RootView both reacts to changes and drains any value already waiting on first
+    // appear, so the tap routes whether it arrives before or after the view is up.
+    @Published var pendingThreadID: String?
+
+    // A thread that should jump straight to its newest message the next time it
+    // appears — set on a notification tap, so "you have a new message" always lands
+    // on that message even if the parked feed had been scrolled up into history.
+    static var forceScrollThreadID: String?
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -92,7 +103,12 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if let thread = response.notification.request.content.userInfo["thread"] as? String {
-            NotificationCenter.default.post(name: Self.openThread, object: thread)
+            // Tapping a notification means "show me that message": mark the thread
+            // so its feed jumps to the newest message, then hand it to RootView to
+            // route to the right instance + chat. (UN delegate callbacks are on the
+            // main thread, so touching @Published / this static here is safe.)
+            Self.forceScrollThreadID = thread
+            pendingThreadID = thread
         }
         completionHandler()
     }

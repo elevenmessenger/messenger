@@ -104,14 +104,16 @@ struct ChatView: View {
         .navigationTitle(isMac ? "" : thread.title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            bridge.didAttach() // a cached feed may need re-pinning to its newest message
+            bridge.didAttach(force: consumeNotificationScroll()) // a cached feed may need re-pinning to its newest message
             if isMac { composerFocused = true }
         }
         // A notification tap can foreground the app with this chat already on top —
         // no onAppear fires, but the feed was parked all the same and sits shy of
-        // the newest message until it's re-pinned.
+        // the newest message until it's re-pinned. Whichever of these two fires
+        // first consumes the force-scroll marker (a notification tap wants the
+        // newest message even if the feed had been scrolled up into history).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { bridge.didAttach() }
+            if phase == .active { bridge.didAttach(force: consumeNotificationScroll()) }
         }
         #if targetEnvironment(macCatalyst)
         .background(MacWindowTitle(title: thread.title))
@@ -131,6 +133,14 @@ struct ChatView: View {
         guard fullFrame != .zero, safeFrame != .zero else { return }
         bridge.setInsets(top: max(0, safeFrame.minY - fullFrame.minY),
                          bottom: max(0, fullFrame.maxY - safeFrame.maxY))
+    }
+
+    // True (once) if this chat was opened by a notification tap — the feed should
+    // then jump to the newest message, overriding a parked "scrolled up" position.
+    private func consumeNotificationScroll() -> Bool {
+        guard PushManager.forceScrollThreadID == thread.id else { return false }
+        PushManager.forceScrollThreadID = nil
+        return true
     }
 
     // Toggling a picker's isPresented binding directly inside a Menu action races with
@@ -371,9 +381,12 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // one-shot scrollTop write from here got clamped by WebKit's resume-time
     // layout) and knows whether the user had deliberately scrolled up into
     // history (a live gap check here misreads a parked backlog as that).
-    func didAttach() {
+    //
+    // `force` (a notification tap) overrides that "scrolled up" hold: the message
+    // you were pinged about is the newest one, so jump to it regardless.
+    func didAttach(force: Bool = false) {
         webView?.evaluateJavaScript(
-            "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach()")
+            "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach(\(force))")
     }
 
     // Whether the web composer currently has a photo staged. Drives the native send

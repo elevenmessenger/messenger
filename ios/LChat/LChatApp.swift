@@ -125,20 +125,29 @@ struct RootView: View {
             // Someone with chats wants to hear about them (no-op without the
             // push entitlement; asks permission the first time).
             if !app.instances.isEmpty { push.enablePush() }
+            // A cold-launch notification tap is already waiting here (delivered
+            // before this view could subscribe) — route it now.
+            routeNotificationTap()
         }
-        // A tapped notification lands in its chat: the shared key store knows
-        // which instance the thread belongs to.
-        .onReceive(NotificationCenter.default.publisher(for: PushManager.openThread)) { note in
-            guard let threadID = note.object as? String else { return }
-            if let entry = SharedThreadKeys.lookup(threadID: threadID),
-               let inst = app.instances.first(where: { $0.origin == entry.origin }) {
-                if nav.instanceID != inst.id {
-                    path = []
-                    nav.selectInstance(inst)
-                }
-                if path.last != threadID { path.append(threadID) }
-            }
+        // A tap that arrives while we're already up: the published id changes and
+        // this fires. (onAppear covers the cold-launch case where it was set first.)
+        .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
+    }
+
+    // A tapped notification lands in its chat: the shared key store knows which
+    // instance the thread belongs to, so we switch servers if needed and push the
+    // chat. Idempotent — clears the pending id so re-firing (incl. our own nil-out)
+    // is a no-op.
+    private func routeNotificationTap() {
+        guard let threadID = push.pendingThreadID else { return }
+        push.pendingThreadID = nil
+        guard let entry = SharedThreadKeys.lookup(threadID: threadID),
+              let inst = app.instances.first(where: { $0.origin == entry.origin }) else { return }
+        if nav.instanceID != inst.id {
+            path = []
+            nav.selectInstance(inst)
         }
+        if path.last != threadID { path.append(threadID) }
     }
 
     private func select(_ inst: SavedInstance) {

@@ -527,9 +527,13 @@ function installNativeBridge() {
     // shy of the newest message. Re-pin via the settle loop — a one-shot
     // scrollTop write here gets clamped by WebKit's resume-time layout —
     // unless the user had deliberately scrolled up into history.
-    didAttach() {
+    //
+    // `force` (a notification tap) overrides that hold: the message you were
+    // pinged about is the newest one, so jump to it even if the parked feed
+    // had been scrolled up.
+    didAttach(force) {
       const feed = document.getElementById("feed");
-      if (feed && feedAtBottom) pinFeedToBottom(feed, openSeq);
+      if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
 }
