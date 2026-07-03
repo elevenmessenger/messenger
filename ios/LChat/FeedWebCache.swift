@@ -100,6 +100,7 @@ final class FeedWebCache {
         let web = WKWebView(frame: .zero, configuration: cfg)
         bridge.webView = web
         web.navigationDelegate = bridge
+        web.uiDelegate = bridge // opens target="_blank" message links in the system browser
         // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
         // add its own on top when the webview runs full-bleed.
         web.scrollView.contentInsetAdjustmentBehavior = .never
