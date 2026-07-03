@@ -1120,6 +1120,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .card.onboard .row { justify-content: center; }
 .card.onboard p { margin-bottom: 14px; }
 .onboard-icon { font-size: 46px; line-height: 1; margin-bottom: 10px; }
+/* the browser-only caveat on the welcome card: present but quiet */
+.welcome-caveat { font-size: 13px; margin: 12px 0 0; }
 .steps {
   text-align: left;
   color: var(--muted);
@@ -1190,6 +1192,33 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .conn-status.hidden { display: none; }
 .sidebar { width: 320px; flex: none; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); min-height: 0; }
+/* Inline passkey-backup nudge: sits in the sidebar between the search box and the
+   chat list, occupying its own layout band (never a floating toast). A subtle
+   accent tint sets it apart without shouting. Contents are built in backup.js. */
+.backup-banner {
+  flex: none;
+  margin: 8px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.backup-banner.hidden { display: none; }
+.backup-banner-title { font-weight: 700; font-size: 14px; color: var(--ink); }
+.backup-banner-body { font-size: 13px; line-height: 1.4; color: var(--muted); }
+.backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
+/* Full-width + left-aligned so the escalated "I can lose access…" label wraps
+   inside the banner instead of overflowing its right edge. */
+.backup-banner-dismiss {
+  align-self: stretch;
+  text-align: left;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* Both headers share a height so the thread pane's header lines up with the
    sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
    header flows straight into the chat list (with the search field below it). */

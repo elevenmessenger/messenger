@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eleven backup</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: Canvas; color: CanvasText;
+    display: flex; justify-content: center;
+  }
+  main { width: 100%; max-width: 30rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
+  .sub { margin: 0 0 1.5rem; opacity: .7; font-size: .95rem; }
+  section {
+    border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+    border-radius: 12px; padding: 16px; margin-bottom: 16px;
+  }
+  section h2 { font-size: 1.05rem; margin: 0 0 .35rem; }
+  section p { margin: .25rem 0 .75rem; font-size: .9rem; opacity: .75; }
+  button {
+    font: inherit; padding: .5rem 1rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+    background: color-mix(in srgb, CanvasText 6%, Canvas); color: inherit;
+  }
+  button.primary { background: #4457ff; border-color: #4457ff; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  /* All status/errors are inline, occupying layout space — never a floating
+     toast (product-wide rule). */
+  .status { margin: .75rem 0 0; font-size: .9rem; min-height: 0; }
+  .status.error { color: #d33; }
+  .status.ok { color: #2a8a4a; }
+  .status:empty { display: none; }
+  ul.servers { list-style: none; margin: .75rem 0 0; padding: 0; }
+  ul.servers li {
+    display: flex; align-items: baseline; gap: .5rem; padding: .4rem 0;
+    border-top: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+  }
+  ul.servers li .name { font-weight: 600; }
+  ul.servers li .url { opacity: .65; font-size: .85rem; overflow-wrap: anywhere; }
+  ul.devices { list-style: none; margin: .75rem 0 0; padding: 0; }
+  ul.devices li {
+    display: flex; align-items: center; gap: .75rem; padding: .4rem 0;
+    border-top: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+    font-size: .9rem;
+  }
+  ul.devices li .meta { flex: 1; }
+  ul.devices li .meta small { display: block; opacity: .6; }
+  .addform { display: flex; gap: .5rem; margin-top: .75rem; flex-wrap: wrap; }
+  .addform input {
+    font: inherit; flex: 1; min-width: 8rem; padding: .45rem .6rem;
+    border-radius: 8px; border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+    background: Canvas; color: inherit;
+  }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Eleven backup</h1>
+  <p class="sub">A passkey-protected, encrypted backup of your chat servers.
+    This server can't read it — only your passkeys can unlock it.</p>
+
+  <section id="create-section">
+    <h2>Create a backup passkey</h2>
+    <p>Saves a passkey on this device and starts an empty, encrypted backup.
+       Use it later to restore your chats on a new device.</p>
+    <button id="create" class="primary">Create a backup passkey</button>
+    <p class="status" id="create-status"></p>
+  </section>
+
+  <section id="restore-section">
+    <h2>Restore</h2>
+    <p>Unlock your backup with a passkey and see the chat servers in it.</p>
+    <button id="restore" class="primary">Restore with passkey</button>
+    <p class="status" id="restore-status"></p>
+    <div id="vault" class="hidden">
+      <ul class="servers" id="server-list"></ul>
+      <form class="addform" id="add-form">
+        <input id="add-name" placeholder="Name" autocomplete="off">
+        <input id="add-url" placeholder="https://family.luan.chat" autocomplete="off" required>
+        <button type="submit">Add</button>
+      </form>
+      <p class="status" id="vault-status"></p>
+    </div>
+  </section>
+
+  <section id="devices-section">
+    <h2>Devices</h2>
+    <p>Devices that can read and update this backup. Revoking one requires a
+       fresh passkey check.</p>
+    <button id="devices">Show devices</button>
+    <ul class="devices hidden" id="device-list"></ul>
+    <p class="status" id="devices-status"></p>
+  </section>
+</main>
+<script type="module" src="/static/home.js"></script>
+</body>
+</html>

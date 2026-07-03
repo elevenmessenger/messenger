@@ -45,9 +45,16 @@ type Server struct {
 	pages     map[string][]byte
 	changelog []ChangelogEntry
 	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
-	vapidPub  string
-	vapidPriv string
-	apns      *apnsClient // nil unless LCHAT_APNS_* env is configured
+	// Where the welcome page's "Get the app" button points (TestFlight / App
+	// Store link). Empty hides the button — set LCHAT_APP_STORE_URL per instance.
+	appStoreURL string
+	// The home server that hosts passkey backup enrolment. The chat page opens
+	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
+	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
+	homeOrigin string
+	vapidPub   string
+	vapidPriv  string
+	apns       *apnsClient // nil unless LCHAT_APNS_* env is configured
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -62,7 +69,13 @@ func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
+	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
 	flag.Parse()
+
+	if *resetDB {
+		_ = os.Remove(*dbPath)
+		log.Printf("database reset: %s deleted", *dbPath)
+	}
 
 	db, err := openDB(*dbPath)
 	if err != nil {
@@ -92,7 +105,14 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion()}
+	// TrimSpace guards against env-injection paths that add surrounding whitespace;
+	// fall back to the shared home server when unset.
+	homeOrigin := strings.TrimSpace(os.Getenv("LCHAT_HOME_ORIGIN"))
+	if homeOrigin == "" {
+		homeOrigin = defaultHomeOrigin
+	}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
+		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -212,6 +232,10 @@ func (s *Server) handler() http.Handler {
 	// PWA: the service worker must be served from the root scope; manifest for install
 	mux.HandleFunc("GET /sw.js", s.serveSW)
 	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
+	// Universal links: lets invite links on this instance's domain open straight
+	// into the iOS app when it's installed (every instance is its own domain, and
+	// every instance is this same binary, so each serves its own association file).
+	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveAASA)
 
 	return securityHeaders(mux)
 }
@@ -286,9 +310,30 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// Whether ordinary members may invite people (gates the invite UI; the server
 		// enforces it regardless). Injected so the client needs no extra round trip.
 		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
+		// The welcome page's "Get the app" destination; empty hides the button.
+		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
+		// The home server the chat page enrols into for passkey backup.
+		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
+}
+
+// The home server that hosts passkey backup enrolment when LCHAT_HOME_ORIGIN is
+// unset. See the enrolment cross-origin contract (web/static/backup.js).
+const defaultHomeOrigin = "https://home.elevenmessenger.com"
+
+// The iOS app this deployment's instances associate with (team + bundle id) —
+// public by definition (it ships in every AASA file and in the app itself).
+const appleAppID = "J5NDF5PCD8.com.elevenmessenger.messenger"
+
+// serveAASA answers Apple's app-site-association probe. Apple's CDN fetches it
+// when the app installs/updates; matching /join/* links then open in the app
+// instead of Safari, with the URL (fragment included) handed to the app. Public,
+// unauthenticated, and identical on every instance by design.
+func serveAASA(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q],"components":[{"/":"/join/*"}]}]}}`, appleAppID)
 }
 
 // frontendVersion is a short hash of the embedded frontend (web/), computed once at
@@ -1205,7 +1250,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Label   string `json:"label"`
+		Label     string `json:"label"`
 		UserID    string `json:"user_id"`
 		ID        string `json:"id"`
 		Wrapped   string `json:"wrapped"`
@@ -1649,7 +1694,6 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	httpError(w, http.StatusUnauthorized, "admin auth required")
 	return false
 }
-
 
 // ---- push notifications -------------------------------------------------
 

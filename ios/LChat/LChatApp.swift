@@ -79,6 +79,9 @@ struct RootView: View {
     // mid-flight with hit-testing disabled, wedging the whole screen.
     @GestureState private var drawerDrag: CGFloat?
     @State private var showAdd = false
+    // An invite link the OS opened us with (custom scheme or universal link),
+    // waiting to pre-fill the add sheet.
+    @State private var pendingAddLink = ""
 
     private let drawerWidth: CGFloat = 300
 
@@ -101,8 +104,21 @@ struct RootView: View {
         }
         .overlay { drawer }
         .simultaneousGesture(drawerDragGesture)
-        .sheet(isPresented: $showAdd) {
-            AddInstanceView(onAdded: select)
+        .sheet(isPresented: $showAdd, onDismiss: { pendingAddLink = "" }) {
+            AddInstanceView(initialLink: pendingAddLink, onAdded: select)
+                // Keyed on the link: a fresh OS-opened link rebuilds (and
+                // re-seeds) the sheet even if it was already up.
+                .id(pendingAddLink)
+        }
+        // The OS hands us invite links two ways: the welcome page's
+        // elevenmessenger://add?url=<link> and universal links (the raw https
+        // invite). Either routes into the add sheet pre-filled, which runs the
+        // normal validate → JoinWebView flow.
+        .onOpenURL { url in
+            guard let raw = inviteLink(fromOpenedURL: url), parseJoinLink(raw) != nil else { return }
+            pendingAddLink = raw
+            showServers = false
+            showAdd = true
         }
         .onAppear {
             if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
