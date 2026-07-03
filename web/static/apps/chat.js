@@ -1115,6 +1115,7 @@ function buildSkeleton(el, ctx) {
   const cancelEdit = () => {
     editing = null;
     refreshBanners();
+    if (inEmbed) host.native({ editing: null });
   };
 
   // Staged attachments as original .preview-chip tiles: a spinner while
@@ -1185,6 +1186,7 @@ function buildSkeleton(el, ctx) {
       input.value = m.text;
       input.dispatchEvent(new Event("input")); // resize + reveal send
       refreshBanners();
+      if (inEmbed) host.native({ editing: { text: m.text } });
       if (!inEmbed) input.focus();
     },
   });
@@ -1521,6 +1523,9 @@ function buildSkeleton(el, ctx) {
         stageFiles([file]);
       },
       cancelReply,
+      cancelEdit() {
+        cancelEdit();
+      },
       didAttach() {
         feed.scrollTop = feed.scrollHeight;
       },

@@ -564,6 +564,7 @@ function installNativeBridge() {
     // The native edit banner's ✕ — drops edit mode (cancelEdit posts
     // {editing: null} back so the native banner + prefilled composer clear).
     cancelEdit() {
+      if (chatAppNative) return chatAppNative.cancelEdit();
       cancelEdit();
     },
     // Composer typeahead for the native input: same token detection + ranking
