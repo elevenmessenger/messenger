@@ -71,6 +71,7 @@ final class NavModel: ObservableObject {
 struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject private var push: PushManager
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var nav = NavModel()
     @State private var path: [String] = [] // pushed thread ids
     @State private var showServers = false
@@ -132,6 +133,20 @@ struct RootView: View {
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
+        // Coming back to the app re-fetches the active server's chats, so a chat
+        // started with us while we were away (thread creation sends no push) is
+        // there when we look. The `.task(id:)` in ThreadListView only fires on first
+        // appear / server switch, so foregrounding otherwise never refreshed.
+        .onChange(of: scenePhase) { _, phase in refreshInbox(when: phase == .active) }
+        // A push landing while we're open (see PushManager.inboxPing) refreshes live.
+        .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
+    }
+
+    // Re-fetch the active server's thread list, unless one is already in flight (the
+    // cold-launch `.task` load, a pull-to-refresh, or an overlapping trigger).
+    private func refreshInbox(when: Bool) {
+        guard when, let store = nav.store, !store.loading else { return }
+        Task { await store.refresh() }
     }
 
     // A tapped notification lands in its chat: the shared key store knows which
