@@ -1,0 +1,1 @@
+In the iOS app, you can now swipe the keyboard away: with it open, drag the messages downward and the keyboard slides out with your finger as you reach it — the way Messages does it — instead of staying stuck open.
