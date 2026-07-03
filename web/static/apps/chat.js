@@ -90,17 +90,23 @@ function dayLabel(ts) {
 }
 
 // viewItems derives the render list from folded messages: a day-separator
-// label when the calendar day changes, and whether to show the sender's name
-// (start of a sender run — name changes or >5 min since their previous). Pure
-// and exported for tests; the composite rev makes keyedList re-render a bubble
-// when its OWN content changes or its neighbours change its grouping.
+// label when the calendar day changes, whether to show the sender's name
+// (start of a sender run — name changes or >5 min since their previous), and
+// each message's reply tally (how many later messages quote it). Pure and
+// exported for tests; the composite rev makes keyedList re-render a bubble
+// when its OWN content changes or its neighbours change its grouping/tally.
 export function viewItems(msgs) {
+  const replyCounts = new Map(); // parent sid → replies
+  for (const m of msgs) {
+    if (m.reply && m.reply.id) replyCounts.set(m.reply.id, (replyCounts.get(m.reply.id) || 0) + 1);
+  }
   const out = [];
   let prev = null;
   for (const m of msgs) {
     const daySep = !prev || dayLabel(prev.ts) !== dayLabel(m.ts) ? dayLabel(m.ts) : null;
     const showName = !!daySep || !prev || prev.name !== m.name || m.ts - prev.ts > 5 * 60 * 1000;
-    out.push({ ...m, daySep, showName, vrev: `${m.rev}|${daySep || ""}|${showName ? 1 : 0}` });
+    const replyCount = replyCounts.get(m.sid) || 0;
+    out.push({ ...m, daySep, showName, replyCount, vrev: `${m.rev}|${daySep || ""}|${showName ? 1 : 0}|${replyCount}` });
     prev = m;
   }
   return out;
@@ -151,7 +157,7 @@ export const app = defineApp({
           uid: e.uid || "",
           ts: raw.ts,
           attachments: raw.attachments || [],
-          reply: e.replyTo ? { name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
+          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
           reactions: [],
           edited: false,
           raw,
@@ -246,6 +252,10 @@ export const app = defineApp({
 .chatapp-meta { display: flex; align-items: center; gap: 6px; margin: 1px 10px 0; }
 .chatapp-time { font-size: 10.5px; color: var(--muted); }
 .chatapp-edited { font-size: 10.5px; color: var(--muted); font-style: italic; }
+.chatapp-tally { font-size: 10.5px; color: var(--muted); }
+.chatapp-mention { font-weight: 600; color: var(--accent); }
+.chatapp-msg.mine .chatapp-mention { color: var(--accent-ink); text-decoration: underline; }
+.chatapp-mention[role="button"] { cursor: var(--ui-cursor, pointer); }
 .chatapp-acts { display: none; gap: 2px; margin: 2px 6px 0; }
 .chatapp-msg:hover .chatapp-acts, .chatapp-msg.acts-open .chatapp-acts { display: flex; }
 .chatapp-act {
@@ -444,17 +454,57 @@ function renderItem(m, ctx) {
     ed.textContent = "edited";
     meta.appendChild(ed);
   }
+  if (m.replyCount) {
+    const rc = document.createElement("span");
+    rc.className = "chatapp-tally";
+    rc.textContent = `↩ ${m.replyCount} ${m.replyCount === 1 ? "reply" : "replies"}`;
+    meta.appendChild(rc);
+  }
   wrap.appendChild(meta);
 
   wrap.appendChild(buildActions(m, mine, wrap, ctx));
 
-  // Touch has no hover: tapping the bubble toggles the action strip (the
-  // classic long-press menu's cheap cousin).
   if (coarse) {
+    // Touch has no hover: a tap toggles the action strip, a long-press opens
+    // it directly (the classic long-press menu's equivalent), and swiping the
+    // message right starts a quick reply — same gesture as the classic feed.
+    let pressTimer = 0;
+    let startX = 0;
+    let startY = 0;
+    let swiping = false;
     wrap.addEventListener("click", (e) => {
       if (e.target.closest("a, button, img, iframe")) return;
       wrap.classList.toggle("acts-open");
     });
+    wrap.addEventListener("pointerdown", (e) => {
+      startX = e.clientX;
+      startY = e.clientY;
+      swiping = false;
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(() => wrap.classList.add("acts-open"), 450);
+    });
+    wrap.addEventListener("pointermove", (e) => {
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) clearTimeout(pressTimer);
+      if (dx > 12 && Math.abs(dy) < 30) {
+        swiping = true;
+        wrap.style.transform = `translateX(${Math.min(dx, 64)}px)`;
+      }
+    });
+    const endSwipe = (e) => {
+      clearTimeout(pressTimer);
+      if (!swiping) return;
+      const dx = e.clientX - startX;
+      wrap.style.transform = "";
+      swiping = false;
+      if (dx > 48) {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startReply(m);
+      }
+    };
+    wrap.addEventListener("pointerup", endSwipe);
+    wrap.addEventListener("pointercancel", endSwipe);
   }
 
   item.appendChild(wrap);
@@ -462,9 +512,48 @@ function renderItem(m, ctx) {
 }
 
 // Rich text exactly like the classic feed: block structure first (``` fences,
-// > quotes), then inline links/marks. Built from the same pure tokenizers, so
-// the two feeds can't drift; textContent everywhere.
+// > quotes), then inline links/marks, then @mentions inside the plain runs.
+// Built from the same pure tokenizers, so the two feeds can't drift;
+// textContent everywhere.
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 function renderRichText(el, text) {
+  // Mention pattern from the roster's (decrypted) labels, via the host —
+  // longest-first so "@Al B" wins over "@Al". Rebuilt per message; cheap.
+  const labels = host && host.mentionNames ? host.mentionNames() : [];
+  const mentionRe = labels.length
+    ? new RegExp("@(?:" + labels.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|") + ")(?![\\w])", "g")
+    : null;
+  const plain = (target, t) => {
+    if (!mentionRe) {
+      target.appendChild(document.createTextNode(t));
+      return;
+    }
+    mentionRe.lastIndex = 0;
+    let last = 0;
+    let m;
+    while ((m = mentionRe.exec(t))) {
+      const prevCh = t[m.index - 1];
+      if (prevCh !== undefined && /[\w@.]/.test(prevCh)) continue; // mid-word / email → not a mention
+      if (m.index > last) target.appendChild(document.createTextNode(t.slice(last, m.index)));
+      const span = document.createElement("span");
+      span.className = "chatapp-mention";
+      span.textContent = m[0];
+      const label = m[0].slice(1);
+      if (host && host.mention) {
+        span.setAttribute("role", "button");
+        span.tabIndex = 0;
+        span.onclick = (e) => {
+          e.stopPropagation();
+          host.mention(label, span);
+        };
+      }
+      target.appendChild(span);
+      last = m.index + m[0].length;
+    }
+    if (last < t.length) target.appendChild(document.createTextNode(t.slice(last)));
+  };
   const inline = (target, t) => {
     for (const tok of richTokens(t)) {
       if (tok.href) {
@@ -479,7 +568,7 @@ function renderRichText(el, text) {
         w.textContent = tok.text;
         target.appendChild(w);
       } else {
-        target.appendChild(document.createTextNode(tok.text));
+        plain(target, tok.text);
       }
     }
   };
@@ -864,8 +953,21 @@ function buildSkeleton(el, ctx) {
   };
   input.onkeydown = (e) => {
     if (e.key === "Escape" && (editing || replyTo)) {
+      const wasEditing = !!editing;
       cancelCompose();
-      if (editing == null) input.value = "";
+      if (wasEditing) input.value = "";
+    }
+    // ↑ on an empty composer edits your latest still-editable message,
+    // mirroring the classic feed.
+    if (e.key === "ArrowUp" && !input.value && !editing) {
+      const state = ctx.getState();
+      const mine = ((state && state.msgs) || [])
+        .filter((m) => m.uid && m.uid === ctx.me && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
+        .pop();
+      if (mine) {
+        e.preventDefault();
+        composers.get(ctx.threadId).startEdit(mine);
+      }
     }
   };
 

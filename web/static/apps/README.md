@@ -466,12 +466,14 @@ what the classic feed consumes:
   — the app never touches crypto or tokens.
 
 In the lab: rich text (the same pure tokenizers as the classic feed — links,
-bold/italic/strike/code, fences, quotes), jumbo emoji, day separators and
-sender-run grouping, images (decrypted, lightbox) and file chips, YouTube
-click-to-play cards and OpenGraph unfurls, replies (quote + composer banner),
-editing (15-min window, full `{ ...orig, text }` payload rebuild), the
-six-emoji reaction picker + tappable pills, unsend, attachment sending (same
-downscale/allow-list/encrypt path), typing indicators, and scroll-back
+bold/italic/strike/code, fences, quotes), @mention highlighting with the
+member menu, jumbo emoji, day separators and sender-run grouping, images
+(decrypted, lightbox) and file chips, YouTube click-to-play cards and
+OpenGraph unfurls, replies (quote + composer banner + tallies + swipe-right
+quick reply on touch), editing (15-min window, ↑-to-edit, full
+`{ ...orig, text }` payload rebuild), the six-emoji reaction picker + tappable
+pills, unsend, attachment sending (same downscale/allow-list/encrypt path),
+typing indicators, long-press/tap action strip on touch, and scroll-back
 pagination with scroll anchoring.
 
 Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
@@ -492,9 +494,9 @@ worth knowing when you design any app:
   push notifications for lab threads still ride the classic host paths (they
   work — they're just not app-pluggable yet).
 
-Remaining polish vs the classic feed: @mention highlighting, swipe-right quick
-reply and the long-press action sheet on touch (the lab uses a tap-to-toggle
-action strip), reply-count tallies, and ↑-to-edit.
+The one classic behaviour the lab intentionally restyles: the touch action
+sheet. Classic uses a full-screen long-press menu; the lab's long-press opens
+the inline action strip instead — same actions, lighter chrome.
 
 The design rule stands: **don't add app capabilities chat couldn't use**, and
 prefer generalising an existing chat mechanism (as `ephemeral` generalised the

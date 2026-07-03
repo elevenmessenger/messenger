@@ -2869,6 +2869,13 @@ setChatAppHost({
     }
   },
   loadOlder: (threadId, beforeSid) => labLoadOlder(threadId, beforeSid),
+  // Mentions: the roster's (client-decrypted) display names, and the classic
+  // tap-a-mention member menu (Message them …).
+  mentionNames: () => roster.map((e) => e.label).filter(Boolean),
+  mention: (label, anchor) => {
+    const entry = roster.find((e) => e.label === label);
+    if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
+  },
 });
 
 // labUpload stages one file for the chat lab: the same downscale / extension

@@ -407,9 +407,13 @@ await test("chat: folds classic messages (text, attachments, replies), dedupes b
   s = reduce(s, { type: "chat.msg", attachments: [att], name: "Bo" }, { id: 11 });
   assert.deepEqual(s.msgs[1].attachments, [att]);
   assert.deepEqual(s.msgs[1].raw.attachments, [att], "raw payload kept for { ...orig, text } edits");
-  // A reply carries its snippet through.
+  // A reply carries its parent link + snippet through (the id feeds tallies).
   s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
-  assert.deepEqual(s.msgs[2].reply, { name: "Al", snippet: "hi" });
+  assert.deepEqual(s.msgs[2].reply, { id: 10, name: "Al", snippet: "hi" });
+  // The parent's viewItems row tallies it, and the tally rides the rev.
+  const v = viewItems(s.msgs);
+  assert.equal(v[0].replyCount, 1, "parent shows one reply");
+  assert.ok(v[0].vrev.endsWith("|1"), "tally changes re-render the parent");
   s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
   assert.equal(s.msgs.length, 3);
 });
