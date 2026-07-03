@@ -36,6 +36,7 @@ import {
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import {
   needsHomeScreen,
@@ -4306,8 +4307,7 @@ function updatePendingBanner(t) {
 function inviteLink(name, T) {
   // Neutral slug: the invitee's name rides in the #fragment (never sent to the
   // server), not the path — so opening a join link reveals no name to the server.
-  const frag = name ? `${T}~${encodeURIComponent(name)}` : T;
-  return `${location.origin}/join/join#${frag}`;
+  return `${location.origin}/join/join#${buildInviteFragment(T, name)}`;
 }
 
 function selectAllText(el) {
@@ -4345,7 +4345,7 @@ async function addDevice() {
     });
     if (!res.ok) throw new Error("server");
     // Neutral slug; the name rides in the #fragment (never sent to the server).
-    link = `${location.origin}/join/join#${T}~${encodeURIComponent(session.name)}`;
+    link = `${location.origin}/join/join#${buildInviteFragment(T, session.name)}`;
   } catch {
     return alert("Couldn't create a device link. Try again.");
   }
@@ -4671,14 +4671,7 @@ function parseLink(text) {
     const u = new URL(text.trim());
     const frag = u.hash.slice(1);
     if (!frag) return null;
-    const i = frag.indexOf("~");
-    const T = i < 0 ? frag : frag.slice(0, i);
-    let name = "";
-    if (i >= 0) {
-      try {
-        name = decodeURIComponent(frag.slice(i + 1));
-      } catch {}
-    }
+    const { T, name } = parseInviteFragment(frag);
     const slug = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
     return { T, name, slug };
   } catch {

@@ -794,3 +794,64 @@ func TestAPNsSubscribe(t *testing.T) {
 		t.Fatalf("not removed: %v", rows)
 	}
 }
+
+// The AASA file must be public (Apple's CDN fetches it anonymously) and name the
+// app over the /join/* pattern, so invite links open in the installed iOS app.
+func TestAppleAppSiteAssociation(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/.well-known/apple-app-site-association")
+	if err != nil {
+		t.Fatalf("get aasa: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("aasa status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("aasa content-type = %q", ct)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	var doc struct {
+		Applinks struct {
+			Details []struct {
+				AppIDs     []string            `json:"appIDs"`
+				Components []map[string]string `json:"components"`
+			} `json:"details"`
+		} `json:"applinks"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("aasa not valid JSON: %v\n%s", err, b)
+	}
+	if len(doc.Applinks.Details) != 1 || len(doc.Applinks.Details[0].AppIDs) != 1 {
+		t.Fatalf("aasa shape wrong: %s", b)
+	}
+	if got := doc.Applinks.Details[0].AppIDs[0]; got != appleAppID {
+		t.Fatalf("aasa appID = %q, want %q", got, appleAppID)
+	}
+	if got := doc.Applinks.Details[0].Components[0]["/"]; got != "/join/*" {
+		t.Fatalf("aasa join pattern = %q", got)
+	}
+}
+
+// The welcome page's "Get the app" URL is injected per instance; unset config
+// must substitute to empty (the page hides the button) — and the placeholder
+// must never leak to the client.
+func TestJoinPageAppStoreURL(t *testing.T) {
+	ts, s := newTestServer(t)
+	get := func() string {
+		resp, err := http.Get(ts.URL + "/join/join")
+		if err != nil {
+			t.Fatalf("get join: %v", err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if body := get(); strings.Contains(body, "__APP_STORE_URL__") {
+		t.Fatal("join page leaks the __APP_STORE_URL__ placeholder")
+	}
+	s.appStoreURL = "https://testflight.apple.com/join/xyz"
+	if body := get(); !strings.Contains(body, `data-store-url="https://testflight.apple.com/join/xyz"`) {
+		t.Fatal("join page missing configured app store URL")
+	}
+}

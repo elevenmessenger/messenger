@@ -41,6 +41,12 @@ targets:
         CFBundleDisplayName: Eleven
         NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
         UILaunchScreen: {}
+        # The welcome page's "Open the app" button fires
+        # elevenmessenger://add?url=<invite link> (see web/pages/join.html).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.elevenmessenger.messenger
+            CFBundleURLSchemes:
+              - elevenmessenger
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
@@ -65,6 +71,7 @@ targets:
       - path: LChatMac
       - path: LChat/Models.swift
       - path: LChat/LChatAPI.swift
+      - path: LChat/InviteLink.swift
     settings:
       base:
         PRODUCT_NAME: Eleven
@@ -78,6 +85,13 @@ targets:
         CFBundleDisplayName: Eleven
         CFBundleName: Eleven
         LSApplicationCategoryType: public.app-category.social-networking
+        # Same custom scheme as the iOS app, so the welcome page's "Open the app"
+        # button works on the Mac too. (No associated domains here — the Mac app
+        # is ad-hoc signed, so universal links can't validate.)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.elevenmessenger.messenger
+            CFBundleURLSchemes:
+              - elevenmessenger
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
   # Notification service extension: decrypts pushed ciphertext on-device (the

@@ -10,6 +10,12 @@
 	<true/>
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- Universal links: tapping an https invite link on any instance subdomain
+	     opens the app directly (delivered to onOpenURL, fragment included). -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:*.luan.chat</string>
+	</array>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
