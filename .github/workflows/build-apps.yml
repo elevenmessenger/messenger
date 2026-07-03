@@ -32,7 +32,9 @@ jobs:
         run: |
           xcodebuild -project LChat.xcodeproj -scheme LChatMac \
             -destination 'generic/platform=macOS' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath build \
+            CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY='-' \
             GCC_PREPROCESSOR_DEFINITIONS='GIT_SHA="${{ github.sha }}"' \
             build
 
