@@ -147,6 +147,9 @@ export function isAppType(type) {
 
 const store = new Map();
 const foldedIds = new Map(); // threadId → Set(server message id) already folded
+const seededUpTo = new Map(); // threadId → snapshot horizon (see seedThread)
+const maxFolded = new Map(); // threadId → highest server message id folded
+const dirty = new Set(); // threads with folded state newer than the last snapshot
 
 function threadStore(threadId) {
   let m = store.get(threadId);
@@ -190,7 +193,62 @@ function runCleanups(threadId, appName) {
 export function resetThread(threadId) {
   store.delete(threadId);
   foldedIds.delete(threadId);
+  seededUpTo.delete(threadId);
+  maxFolded.delete(threadId);
+  dirty.delete(threadId);
   for (const app of apps) runCleanups(threadId, app.name);
+}
+
+// ---- state snapshots: fold state that outlives the message window --------
+// The fold's source of truth is the encrypted event log, but the client only
+// holds a window of it (the last ~100 messages). A snapshot is the folded state
+// as of message id `upTo`, saved encrypted to the server (thread_state) and
+// loaded on open: seed the snapshot, then fold only events NEWER than upTo.
+// Because folds are pure and deterministic, snapshot + newer events ≡ folding
+// the whole history — nothing is lost when old events fall out of the window.
+
+// seedThread installs a loaded snapshot: per-app states plus the horizon it
+// covers. Events with meta.id <= upTo are already inside it, so foldEvent skips
+// re-reducing them. Idempotent: a thread that already has state keeps it (a
+// re-seed can only be the same or older snapshot).
+export function seedThread(threadId, states, upTo) {
+  if (store.has(threadId)) return;
+  const m = new Map();
+  for (const [app, state] of Object.entries(states || {})) m.set(app, state);
+  store.set(threadId, m);
+  seededUpTo.set(threadId, upTo || 0);
+}
+
+// takeSnapshot returns { states, upTo } when the thread has folded anything new
+// since the last snapshot/seed, else null. Taking it marks the thread clean; the
+// caller is expected to save it (a failed save just means the next fold re-dirties).
+export function takeSnapshot(threadId) {
+  if (!dirty.has(threadId)) return null;
+  const upTo = Math.max(maxFolded.get(threadId) || 0, seededUpTo.get(threadId) || 0);
+  if (!upTo) return null; // only events with real server ids can anchor a snapshot
+  dirty.delete(threadId);
+  const states = {};
+  for (const [app, state] of threadStore(threadId)) states[app] = state;
+  return { states, upTo };
+}
+
+// After a fold changes state, tell the host (chat.js) so it can persist a fresh
+// snapshot. Debounced per thread: bursts of events (catch-up) save once.
+let stateSaver = null; // (threadId) => void — host loads takeSnapshot itself
+export function setStateSaver(fn) {
+  stateSaver = fn;
+}
+const saveTimers = new Map();
+function scheduleSnapshotSave(threadId) {
+  if (!stateSaver || typeof setTimeout === "undefined") return;
+  clearTimeout(saveTimers.get(threadId));
+  saveTimers.set(
+    threadId,
+    setTimeout(() => {
+      saveTimers.delete(threadId);
+      stateSaver(threadId);
+    }, 3000),
+  );
 }
 
 export function appStateFor(threadId, appName) {
@@ -203,6 +261,9 @@ export function appStateFor(threadId, appName) {
 // message was already folded. Dedup is keyed on the unique server message id
 // (meta.id): the message window gets re-read on every thread re-open (catch-up),
 // so folding MUST be idempotent — otherwise each reopen re-adds every item.
+// An event at or below the thread's snapshot horizon is already inside the seeded
+// state — it's recognised (the app is returned, so e.g. its inline line renders)
+// but not re-reduced.
 export function foldEvent(threadId, event, meta) {
   const app = typeOwner.get(event.type);
   if (!app || !app.reduce) return null;
@@ -212,10 +273,16 @@ export function foldEvent(threadId, event, meta) {
     if (!seen) foldedIds.set(threadId, (seen = new Set()));
     if (seen.has(mid)) return null; // already folded this message — skip (no dup)
     seen.add(mid);
+    if (mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
   }
   const states = threadStore(threadId);
   const prev = states.has(app.name) ? states.get(app.name) : undefined;
   states.set(app.name, app.reduce(prev, event, meta || {}));
+  if (mid != null) {
+    maxFolded.set(threadId, Math.max(maxFolded.get(threadId) || 0, mid));
+    dirty.add(threadId);
+    scheduleSnapshotSave(threadId);
+  }
   return app;
 }
 
@@ -226,6 +293,16 @@ export function foldEvent(threadId, event, meta) {
 let transport = null;
 export function setEmitTransport(fn) {
   transport = fn;
+}
+
+// Scheduling: the server holds an encrypted "future message" and delivers it
+// into the thread at the due time — it arrives exactly like any other event
+// (folded, notified, pushed to closed apps), the server knowing only (thread,
+// time). chat.js injects { schedule(threadId, event, whenMs) → Promise<sid>,
+// cancel(sid) → Promise<boolean> } since it owns the keys and the token.
+let schedTransport = null;
+export function setScheduleTransport(t) {
+  schedTransport = t;
 }
 
 // chat.js injects: the current user's id (for per-user logic like "your vote"), a
@@ -260,6 +337,15 @@ function makeCtx(threadId, app) {
     // Latest state: a derived read over the app's folded event log. No second
     // store — two devices folding the same events converge by construction.
     getState: () => appStateFor(threadId, app.name),
+    // Schedule an event for future delivery BY THE SERVER: at `whenMs` (epoch
+    // ms) the event arrives in this thread like any other — folded everywhere,
+    // notified via the app's notify hook, pushed to closed apps (give the event
+    // a `notice: {title, body}` for that). Returns a schedule id to cancel with,
+    // or null. Store the id in an emitted event so ANY device can cancel it.
+    schedule: (event, whenMs) =>
+      schedTransport ? schedTransport.schedule(threadId, event, whenMs) : Promise.resolve(null),
+    // Cancel a pending scheduled event by the id schedule() returned.
+    unschedule: (sid) => (schedTransport && sid ? schedTransport.cancel(sid) : Promise.resolve(false)),
     // Start a ticker the framework stops for you when the surface is redrawn or
     // the thread is reset — no timer bookkeeping in the app (used by render only).
     interval: (fn, ms) => {
@@ -349,6 +435,44 @@ export function messageActionsFor(msg) {
     });
   }
   return out;
+}
+
+// ---- spontaneous app → user communication --------------------------------
+
+// notifyLive gives an app a voice when one of its events arrives LIVE (over the
+// WebSocket — including a scheduled event the server just delivered), no matter
+// which thread the user is looking at. Two ways to speak:
+//   - the event carries a `notice: { title, body }` (encrypted like the rest of
+//     the payload) — the ONE field that alerts everywhere: the service worker
+//     shows it when the app is closed, this shows it when the app is open;
+//   - or the app defines a `notify(event, ctx)` hook returning { title, body }
+//     (or null for silence) — for wording that depends on current state.
+// The framework shows a toast (in-app) plus a system notification when permitted
+// and the page is hidden. Never called during history refolds: replaying the
+// past must not re-alert it.
+export function notifyLive(threadId, event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app) return;
+  let spec = null;
+  if (app.notify) {
+    try {
+      spec = app.notify(event, makeCtx(threadId, app));
+    } catch {}
+  } else if (event.notice && event.notice.title) {
+    spec = event.notice;
+  }
+  if (!spec || !spec.title) return;
+  if (toastFn) toastFn(spec.body ? `${spec.title} — ${spec.body}` : spec.title);
+  try {
+    if (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted" &&
+      typeof document !== "undefined" &&
+      document.visibilityState !== "visible"
+    ) {
+      new Notification(spec.title, { body: spec.body || "", tag: "lchat-app-" + app.name });
+    }
+  } catch {}
 }
 
 // ---- surfaces -----------------------------------------------------------

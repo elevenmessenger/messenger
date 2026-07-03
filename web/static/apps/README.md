@@ -25,6 +25,20 @@ An app is four small things:
 Everything ships in **one file** under `web/static/apps/`, including the app's
 CSS. No build step; these are plain ES modules.
 
+On top of that model the framework gives every app three capabilities for free
+(details in their own sections below):
+
+- **Time** — `ctx.schedule(event, when)` has the *server* deliver an event into
+  the thread later, so things happen when no client is open (reminders that
+  actually fire). The server holds only ciphertext and a timestamp.
+- **Memory** — folded state is snapshotted (encrypted) to the server and
+  re-seeded on open, so an app's state survives beyond the loaded message
+  window. 1,000 todos work as well as 10. Apps do nothing to opt in.
+- **Voice** — an event can carry a `notice` (or the app a `notify` hook) to
+  alert the user the moment it arrives: a toast in the open app, a system
+  notification when hidden, a push notification when closed. All wording stays
+  encrypted end-to-end.
+
 ## A complete app
 
 This is a real, working app — copy it, rename it, and change the guts. It's a
@@ -112,6 +126,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
+| `notify`       |   | `(event, ctx) => {title, body} \| null`. Speak on a live event (see Voice). |
 | `styles`       |   | A CSS string, injected once. |
 
 `defineApp` returns the app object (with `.types` and `.reduce` derived from
@@ -200,19 +215,100 @@ server.
 
 ## `ctx` — what a handler and a render get
 
-| member                | in            | what it does |
-| --------------------- | ------------- | ------------ |
-| `ctx.emit(event)`     | anywhere      | Emit a typed event (encrypted + sent). Returns `Promise<boolean>`. |
-| `ctx.id()`            | anywhere      | A fresh unique id for a new entity. |
-| `ctx.me`              | anywhere      | The current user's id. |
-| `ctx.getState()`      | anywhere      | The app's latest folded state for this thread. |
-| `ctx.threadId`        | anywhere      | The thread the app is acting in. |
-| `ctx.interval(fn,ms)` | render only   | A ticker the framework stops for you on redraw / reset. |
-| `ctx.onCleanup(fn)`   | render only   | Run `fn` before the next redraw or on thread reset. |
+| member                       | in            | what it does |
+| ---------------------------- | ------------- | ------------ |
+| `ctx.emit(event)`            | anywhere      | Emit a typed event (encrypted + sent). Returns `Promise<boolean>`. |
+| `ctx.schedule(event, when)`  | anywhere      | Have the **server** deliver `event` into the thread at `when` (epoch ms). Returns `Promise<sid \| null>`. |
+| `ctx.unschedule(sid)`        | anywhere      | Cancel a pending scheduled event. |
+| `ctx.id()`                   | anywhere      | A fresh unique id for a new entity. |
+| `ctx.me`                     | anywhere      | The current user's id. |
+| `ctx.getState()`             | anywhere      | The app's latest folded state for this thread. |
+| `ctx.threadId`               | anywhere      | The thread the app is acting in. |
+| `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
+| `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
 
-`ctx.interval` is how `remind.js` keeps its relative labels live and fires due
-reminders without leaking a timer — never call `setInterval` directly in a
-render, or you'll leak one per redraw.
+`ctx.interval` is how `remind.js` keeps its relative labels live without leaking
+a timer — never call `setInterval` directly in a render, or you'll leak one per
+redraw.
+
+## Time — scheduled events
+
+`ctx.schedule(event, whenMs)` is `ctx.emit` shifted into the future, executed by
+the server: the event is encrypted **now**, the server holds the ciphertext, and
+at the due moment it lands in the thread's message log and fans out exactly like
+a posted message — every device folds it, closed apps get a push, open apps can
+toast it. The server learns only *(thread, time)*, never what was scheduled.
+
+```js
+// Schedule first — the sid is part of the reminder's record.
+const id = ctx.id();
+const sid = await ctx.schedule(
+  { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+  whenMs,
+);
+ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });
+```
+
+Rules of thumb (all visible in `remind.js`, the reference implementation):
+
+- **Store the returned `sid` inside an emitted event.** It's how *any* device —
+  not just the one that scheduled — can later `ctx.unschedule(sid)`.
+- **Give a scheduled event a `notice`** (see Voice) — it's usually the whole
+  point of scheduling one.
+- **Handle `sid === null`** (offline / error): degrade gracefully (remind falls
+  back to a best-effort client-side ticker for sid-less items).
+- **The scheduled event is still just an event.** Its fold handler must be
+  idempotent like any other — a cancel can race a delivery, so e.g. a
+  `remind.fire` folding onto an already-removed id must be a no-op (it is, with
+  `updateItem`).
+- Cancelling an id that already fired succeeds quietly; that race is expected.
+
+## Memory — snapshots (automatic)
+
+The client only holds a window of a thread's messages (~100), but folded app
+state is **snapshotted automatically**: after new events fold, the framework
+saves `{ states, upTo }` — encrypted under the thread key — to the server
+(`thread_state`, versioned against concurrent writers), and re-seeds it when the
+thread opens, folding only events newer than `upTo` on top.
+
+You get this for free. It works *because* of the reducer rules: folds are pure
+and deterministic, so `snapshot + newer events ≡ folding all of history`. What
+it means for you:
+
+- **Don't bound your state by the window.** A 1,000-item todo list is fine.
+- **State is durable, so treat it with respect**: never put anything in reducer
+  state you wouldn't put in an event (it's all encrypted, but it's persisted).
+  Credentials for a third-party service an app talks to can live here — the
+  server sees only ciphertext — but prefer an event (`service.connect`) so all
+  devices learn them through the normal fold.
+- **Schema-evolve defensively.** A snapshot written by an old version of your
+  app will be seeded into a new version. Reducers and render must tolerate
+  missing fields (`e.note || ""` — the same rule as for old events).
+
+## Voice — talking to the user
+
+Apps can speak the moment something happens, wherever the user is:
+
+1. **`notice` on an event** — the simple, usual way. Any event (typically a
+   scheduled one) may carry `notice: { title, body }`. When it arrives live, the
+   framework toasts it in-app and raises a system notification if the page is
+   hidden; when the app is **closed**, the service worker decrypts the push and
+   shows the same notice. One field, every situation, end-to-end encrypted.
+
+2. **A `notify(event, ctx)` hook** — for wording that depends on state. Called
+   only for **live** events (never during history refolds — replaying the past
+   must not re-alert it). Return `{ title, body }` or `null` for silence:
+
+   ```js
+   notify(e, ctx) {
+     if (e.type !== "poll.create" || e.uid === ctx.me) return null;
+     return { title: "📊 New poll", body: e.q };
+   },
+   ```
+
+App events with neither are silent — a `todo.add` from your other device never
+buzzes anyone. (Chat messages have their own notification path; this section is
+only about app events.)
 
 ## Rendering a surface
 
@@ -258,6 +354,64 @@ Return a DOM node to show an inline line in the message feed for one of your
 events (e.g. "Poll created"), or `null` to keep it silent. Most apps return
 nothing and render only in their surface.
 
+## What the server provides (and what it can see)
+
+Everything an app touches goes through `ctx` — you never call these endpoints
+yourself — but knowing the surface keeps the trust model clear. In every row the
+blob is encrypted client-side under the thread key; the server can never open it.
+
+| capability     | endpoint(s)                              | server learns |
+| -------------- | ---------------------------------------- | ------------- |
+| Event log      | `POST /api/messages`, `GET /api/messages`, WS `msg` | thread, time, size |
+| Scheduling     | `POST/GET /api/schedule`, `DELETE /api/schedule/{id}` | thread, delivery time |
+| State snapshots| `GET/PUT /api/threads/{id}/state`        | thread, size, write times |
+| Attachments    | `POST /api/upload`, `GET /api/blob/{id}` | size |
+| Push fan-out   | (server-initiated)                       | who is subscribed |
+
+All endpoints are token-gated and thread-membership-gated. Server code lives in
+`miniapps.go` (scheduling + state), `hub.go` (fan-out), `push.go` (Web Push).
+
+The app UI itself is client-side ES modules under `web/static/` (this folder),
+embedded in the binary via `go:embed` — as are the HTML pages in `web/pages/`
+(served with the group name substituted). There is currently no per-app
+server-rendered HTML; an app IS its module. (If an app ever needs a public,
+unauthenticated page, that's a new, deliberate surface — design it with the
+same rule: the server serves only what it's allowed to see.)
+
+## Mixing deterministic and LLM behaviour
+
+An app's deterministic core is the reducer + commands: same events in, same
+state out, unit-testable in Node. When you want judgment, language, or agency,
+you don't bolt an API call into the app — you **invite a bot into the thread**.
+
+Bots (see `docs/bots.md`) are ordinary members with keys: a bot in a thread
+decrypts its events like any member, and its sidecar can emit app events back
+through the same `POST /api/messages` doorway (`lchat-post` encrypts in the
+sidecar's trust domain). That composes with everything above, with no new
+machinery:
+
+- the bot **reads** your app's events as they happen (they're just messages),
+- the bot **writes** events your reducer already understands — to your fold,
+  an LLM's contribution is indistinguishable from a human's,
+- your reducer stays the deterministic arbiter: it validates every event the
+  same way regardless of who emitted it (it already must — see Invariants).
+
+So "add AI to an app" = define the events, let the bot emit them. Example: a
+`/plan dinner party` app where a bot member watches `plan.create` and responds
+with `plan.suggest` events the reducer folds into the list — every suggestion
+encrypted, attributed (`e.uid` is the bot), and replayable.
+
+## Design note: chat is (almost) an app
+
+Keep this in the back of your mind when extending the framework: a group chat
+is itself very nearly a mini-app — events (`chat` messages) folded into state
+(the message list) rendered to a surface (the feed), with reactions/edits/
+deletes as further events. We may eventually re-express chat on this framework
+rather than keeping it special-cased. In practice that means: **don't design
+app capabilities that chat couldn't use** (per-app server logic, plaintext
+metadata, surfaces that assume a panel), and prefer generalising an existing
+chat mechanism (push, unread, previews) over inventing an app-only parallel.
+
 ## Invariants (the things that fail silently if you skip them)
 
 1. **Idempotent fold.** The message window is re-folded from scratch on every
@@ -267,13 +421,21 @@ nothing and render only in their surface.
    but that doesn't cover a genuinely duplicated emit — dedupe on your entity id.)
 2. **Pure, immutable reducers.** Never mutate prior state. The collection helpers
    return fresh arrays; if you go custom, spread (`{ ...obj }`, `[...arr]`).
+   This is also what makes snapshots (Memory, above) correct.
 3. **Don't set `name` / `ts` / `uid` on emit** — the transport injects them.
    Setting `ts: Date.now()` is dead code (the transport overwrites it).
 4. **Namespace event types** with your app `name`; they're globally unique.
 5. **Never `innerHTML` user content** — `textContent` / DOM nodes only.
 6. **Shared apps render nothing when empty** so their panel collapses.
-7. **You never touch the server or keys.** If you find yourself wanting to store
-   or fetch state, you've taken a wrong turn: emit an event and fold it.
+7. **You never touch the server or keys.** State persistence, scheduling, and
+   notifications all flow through `ctx` — if you find yourself reaching for
+   `fetch` or a key, you've taken a wrong turn.
+8. **Validate events in the reducer, not at the emitter.** Anything a thread
+   member (person, other device, bot) can send is a legal input to your fold —
+   malformed or hostile events must fold to a no-op, never a crash or a lie.
+9. **A scheduled event will arrive later, into different state.** Fold handlers
+   for scheduled types must tolerate their target being gone (dismissed while
+   the delivery was in flight).
 
 ## Testing
 
@@ -297,4 +459,3 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
 - [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
 - [ ] No trailing whitespace; user content rendered with `textContent`.
-```

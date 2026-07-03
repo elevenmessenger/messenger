@@ -6,11 +6,15 @@
 // it lives as a normal encrypted event — the server sees ciphertext, never the
 // text or the time.
 //
-// Firing is best-effort and client-side: while the Reminders app is open, due
-// reminders raise a browser notification (if you've allowed them) and are marked
-// as fired. A reminder set and never re-opened won't alert on its own — reliable
-// firing when the app is closed needs a server-scheduled nudge, which is a
-// deliberately separate decision (it would let the server see *when*, not what).
+// Firing is server-scheduled (ctx.schedule): the due `remind.fire` event is
+// encrypted NOW and held by the server, which delivers it into the thread at
+// the right moment — so it alerts reliably on every device, closed or open (the
+// service worker shows the event's encrypted `notice`; a live client toasts it).
+// The server learns only (thread, time), never the text — the accepted timing
+// trade-off of real alerts. Dismissing an unfired reminder cancels its schedule
+// via the sid recorded on remind.add, from any device. If scheduling failed
+// (offline), the reminder has no sid and the render ticker fires it best-effort
+// client-side, like the earliest version of this app.
 //
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
@@ -109,10 +113,33 @@ function absTime(when) {
   }
 }
 
-// A reminder is { id, text, when, ts, fired }, folded soonest-first. addItem
-// dedupes by id and returns a fresh array (so the sort is always safe);
+// addReminder is the one write path (command + form): schedule the future
+// remind.fire FIRST — its encrypted notice is what alerts every device, even
+// with the app closed — then record the reminder (with the schedule id, so any
+// device can cancel it). A failed schedule (offline) still records the
+// reminder, sid-less; the render ticker fires those best-effort.
+async function addReminder(ctx, text, when) {
+  const id = ctx.id();
+  const sid = await ctx.schedule(
+    { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+    when,
+  );
+  ctx.emit({ type: "remind.add", id, text, when, sid: sid || "" });
+}
+
+// dismiss removes a reminder; an unfired one also cancels its server schedule
+// (sid) so the alert never arrives. Cancel-then-emit: if the cancel races the
+// delivery, the late remind.fire folds onto a removed id — a no-op.
+function dismiss(ctx, item) {
+  if (!item.fired && item.sid) ctx.unschedule(item.sid);
+  ctx.emit({ type: "remind.done", id: item.id });
+}
+
+// A reminder is { id, text, when, ts, sid, fired }, folded soonest-first.
+// addItem dedupes by id and returns a fresh array (so the sort is always safe);
 // remind.fire flags one as already alerted (so reopening won't re-notify);
-// remind.done removes it.
+// remind.done removes it. `sid` is the server schedule id ("" when scheduling
+// failed and the client owns best-effort firing).
 export const app = defineApp({
   name: "remind",
   title: "Reminders",
@@ -122,7 +149,7 @@ export const app = defineApp({
   events: {
     "remind.add": (s, e) => {
       if (!e.id || !e.text || !e.when) return s;
-      const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, fired: false });
+      const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, sid: e.sid || "", fired: false });
       items.sort((a, b) => a.when - b.when);
       return { items };
     },
@@ -132,7 +159,7 @@ export const app = defineApp({
   commands: {
     "/remind": (args, ctx) => {
       const p = parseReminder(args);
-      if (p) ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when });
+      if (p) addReminder(ctx, p.text, p.when);
     },
   },
 
@@ -203,7 +230,7 @@ export const app = defineApp({
       ev.preventDefault();
       const p = parseReminder(input.value);
       if (!p) return;
-      ctx.emit({ type: "remind.add", id: ctx.id(), text: p.text, when: p.when });
+      addReminder(ctx, p.text, p.when);
       input.value = "";
     };
     form.append(input, add);
@@ -264,7 +291,7 @@ export const app = defineApp({
         rm.className = "remind-remove";
         rm.setAttribute("aria-label", "Remove reminder");
         rm.textContent = "×";
-        rm.onclick = () => ctx.emit({ type: "remind.done", id: item.id });
+        rm.onclick = () => dismiss(ctx, item);
 
         li.append(main, rm);
         list.appendChild(li);
@@ -274,9 +301,10 @@ export const app = defineApp({
 
     el.appendChild(pane);
 
-    // Live ticker: refresh the relative labels and fire anything now due. Started
-    // via ctx.interval, so the framework stops it when this pane is redrawn or the
-    // thread is reset — no timer bookkeeping here.
+    // Live ticker: refresh the relative labels. Firing is the server's job now
+    // (the scheduled remind.fire arrives like any event); the ticker only
+    // client-fires the sid-less stragglers whose scheduling failed. Started via
+    // ctx.interval, so the framework stops it on redraw / thread reset.
     const fired = new Set(); // guard against re-firing within this render's lifetime
     const tick = () => {
       const now = Date.now();
@@ -293,7 +321,7 @@ export const app = defineApp({
         if (due && !isFired && !fired.has(id)) {
           fired.add(id);
           const it = items.find((x) => x.id === id);
-          if (it) fire(it, ctx);
+          if (it && !it.sid) fire(it, ctx); // no server schedule — client fallback
         }
       }
     };
@@ -302,8 +330,9 @@ export const app = defineApp({
   },
 });
 
-// fire raises a best-effort notification for a due reminder and records that it
-// fired (idempotent — reduce flags it, so reopening won't alert again).
+// fire is the offline fallback: a best-effort local notification for a due
+// reminder that has no server schedule, recording that it fired (idempotent —
+// reduce flags it, so reopening won't alert again).
 function fire(item, ctx) {
   try {
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {

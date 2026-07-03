@@ -8,9 +8,14 @@ import {
   appStateFor,
   resetThread,
   setEmitTransport,
+  setScheduleTransport,
   setAppThreadResolver,
   setCurrentUser,
+  setToast,
   messageActionsFor,
+  notifyLive,
+  seedThread,
+  takeSnapshot,
   addItem,
   updateItem,
   removeItem,
@@ -284,6 +289,99 @@ await test("bookmarks: adds dedupe by id, newest first, carry `from`, removable"
   assert.equal(s.items[0].from, "Bob", "keeps who shared it");
   s = bookmarksReduce(s, { type: "bookmark.remove", id: "b1" });
   assert.deepEqual(s.items.map((i) => i.id), ["b2"]);
+});
+
+// ---- snapshots: state that outlives the message window -------------------
+
+await test("seedThread + foldEvent: snapshot state, skip covered ids, fold newer", () => {
+  resetThread("s1");
+  // Seed a snapshot covering message ids <= 100 with one existing item.
+  seedThread("s1", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old"]);
+  // An event AT or BELOW the horizon is recognised (returns the app — its inline
+  // line may render) but not re-reduced: the snapshot already contains it.
+  const covered = foldEvent("s1", { type: "todo.add", id: "old", text: "from snapshot" }, { id: 100 });
+  assert.equal(covered && covered.name, "todo");
+  assert.equal(appStateFor("s1", "todo").items.length, 1, "covered event not re-folded");
+  // An event past the horizon folds normally on top of the seeded state.
+  foldEvent("s1", { type: "todo.add", id: "new", text: "after snapshot" }, { id: 101 });
+  assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old", "new"]);
+});
+
+await test("seedThread is a no-op once the thread has live state", () => {
+  resetThread("s2");
+  foldEvent("s2", { type: "todo.add", id: "a", text: "live" }, { id: 5 });
+  seedThread("s2", { todo: { items: [] } }, 99); // must not clobber the live fold
+  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), ["a"]);
+});
+
+await test("takeSnapshot returns new state once, anchored at the highest folded id", () => {
+  resetThread("s3");
+  assert.equal(takeSnapshot("s3"), null, "nothing folded → nothing to save");
+  foldEvent("s3", { type: "todo.add", id: "a", text: "apples" }, { id: 7 });
+  foldEvent("s3", { type: "todo.add", id: "b", text: "bread" }, { id: 9 });
+  const snap = takeSnapshot("s3");
+  assert.equal(snap.upTo, 9);
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["a", "b"]);
+  assert.equal(takeSnapshot("s3"), null, "clean after taking — no re-save loop");
+  foldEvent("s3", { type: "todo.done", id: "a" }, { id: 10 });
+  const snap2 = takeSnapshot("s3");
+  assert.equal(snap2.upTo, 10, "re-dirtied by the next fold");
+});
+
+// ---- scheduling: ctx.schedule / ctx.unschedule ----------------------------
+
+await test("/remind schedules a server-delivered fire, then records the sid", async () => {
+  const sent = [];
+  const scheduled = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  setScheduleTransport({
+    schedule: async (threadId, event, whenMs) => {
+      scheduled.push({ threadId, event, whenMs });
+      return "sid-1";
+    },
+    cancel: async () => true,
+  });
+  assert.equal(runCommand("/remind Call mom in 2h", "chatX"), true);
+  await tick();
+  // The future remind.fire went to the scheduler, carrying its own notice
+  // (what the service worker shows when the app is closed).
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].threadId, "todoThread"); // the resolved app-thread
+  assert.equal(scheduled[0].event.type, "remind.fire");
+  assert.equal(scheduled[0].event.notice.title, "⏰ Reminder");
+  assert.equal(scheduled[0].event.notice.body, "Call mom");
+  // The recorded reminder carries the schedule id, so ANY device can cancel it.
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "remind.add");
+  assert.equal(sent[0].event.sid, "sid-1");
+  assert.equal(sent[0].event.id, scheduled[0].event.id, "fire targets the same reminder id");
+});
+
+await test("a failed schedule still records the reminder, sid-less (client fallback)", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  setScheduleTransport({ schedule: async () => null, cancel: async () => false });
+  runCommand("/remind stretch in 5m", "chatX");
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sid, "", "no sid — the render ticker owns firing");
+});
+
+// ---- spontaneous app → user communication ---------------------------------
+
+await test("notifyLive toasts an event's own notice (no hook needed)", () => {
+  const toasts = [];
+  setToast((m) => toasts.push(m));
+  resetThread("n1");
+  notifyLive("n1", { type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mom" } });
+  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"]);
+  // An event with no notice (and remind has no notify hook) stays silent.
+  notifyLive("n1", { type: "remind.fire", id: "r2" });
+  assert.equal(toasts.length, 1);
+  // A type no app owns stays silent too.
+  notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
+  assert.equal(toasts.length, 1);
 });
 
 // ---- app-contributed message actions ------------------------------------

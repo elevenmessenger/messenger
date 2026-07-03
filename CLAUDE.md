@@ -47,6 +47,11 @@ in, so deploy is one file (no cgo).
   safe.
 - `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` / `react` /
   `unreact`; ignores unknown types (e.g. the client keepalive `ping`).
+- `miniapps.go` — the mini-app server surface: scheduled "future messages"
+  (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
+  and per-thread encrypted state snapshots with optimistic versioning.
+  **Authoring guide: `web/static/apps/README.md`** — read it before writing or
+  changing a mini-app.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
@@ -60,6 +65,8 @@ Frontend module layout:
   link previews).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
+  self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.
 - `admin.js` — admin console (invites, group name, encryption key).
 

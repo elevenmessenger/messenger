@@ -38,6 +38,8 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
+  setScheduleTransport,
+  setStateSaver,
   setCurrentUser,
   setAppThreadResolver,
   setToast,
@@ -45,6 +47,9 @@ import {
   isAppType,
   foldEvent,
   resetThread,
+  seedThread as seedAppThread,
+  takeSnapshot,
+  notifyLive,
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
@@ -1712,6 +1717,8 @@ async function openThread(id) {
     // paints mid-build, so the feed appears complete, already at the latest message.
     const frag = document.createDocumentFragment();
     resetThread(id); // fold this thread's app state fresh from the loaded window
+    await seedAppState(id); // snapshot + catch-up first, so state predates the window
+    if (myOpen !== openSeq) return; // switched threads while seeding — abandon
     for (const m of r.messages || []) await appendMessage(id, m, false, frag, cache);
     if (myOpen !== openSeq) return; // switched away mid-build — don't attach a stale feed
     feed.appendChild(frag);
@@ -1763,6 +1770,7 @@ const PREBUILD_MAX = 10; // cap on chats warmed on load (a safety net over "visi
 async function prebuildThread(id) {
   if (id === activeId || feedCache[id] || !threadKeys[id]) return;
   const cache = (feedCache[id] = newFeedCache()); // claim the slot so nothing double-builds
+  await seedAppState(id); // app state from snapshot + catch-up (fold-only, no DOM)
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -2778,6 +2786,134 @@ setEmitTransport((threadId, event) => {
   });
 });
 
+// Scheduling transport (ctx.schedule / ctx.unschedule): encrypt the event NOW —
+// the server holds only ciphertext + (thread, time) — and let it deliver the
+// blob into the thread at the due moment, where it arrives as a normal message.
+setScheduleTransport({
+  schedule: async (threadId, event, whenMs) => {
+    const key = threadKeys[threadId];
+    if (!key) return null;
+    const payload = { ...event, name: session.name, ts: Date.now() };
+    if (myUserId) payload.uid = myUserId;
+    const blob = await encrypt(key, payload);
+    try {
+      const r = await fetch("/api/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: session.token,
+          thread_id: threadId,
+          deliver_at: Math.floor(whenMs / 1000),
+          blob,
+        }),
+      });
+      if (!r.ok) return null;
+      return (await r.json()).id || null;
+    } catch {
+      return null;
+    }
+  },
+  cancel: async (sid) => {
+    try {
+      const r = await fetch(`/api/schedule/${encodeURIComponent(sid)}?token=${encodeURIComponent(session.token)}`, {
+        method: "DELETE",
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+});
+
+// ---- app state snapshots (thread_state) ----------------------------------
+// The fold source is the encrypted event log, but the client only holds the
+// last ~100 messages — so folded app state is periodically saved as ONE
+// encrypted blob per thread (slot "apps": { states, upTo }) and re-seeded on
+// open. Version-checked writes stop two devices clobbering each other; on a
+// conflict we just drop ours (the winner's snapshot + a refold converge).
+
+const appStateVersion = {}; // threadId → last seen thread_state version
+
+async function loadAppSnapshot(threadId) {
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const r = await fetch(
+      `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=apps`,
+    );
+    if (!r.ok) return null;
+    const { blob, version } = await r.json();
+    appStateVersion[threadId] = version || 0;
+    if (!blob) return null;
+    return await decrypt(key, blob);
+  } catch {
+    return null;
+  }
+}
+
+// seedAppState loads a thread's snapshot and folds forward from its horizon, so
+// app state covers the FULL history even when the feed window doesn't. Fold-only
+// (no DOM): the feed build that follows re-reads recent messages, and foldEvent's
+// per-message-id dedup makes the overlap harmless. Called on each fresh fold
+// build (right after resetThread); seedThread itself is a no-op if the thread
+// already has live folded state.
+async function seedAppState(threadId) {
+  if (!threadKeys[threadId]) return;
+  const snap = await loadAppSnapshot(threadId);
+  if (!snap || !snap.states) return;
+  seedAppThread(threadId, snap.states, snap.upTo || 0);
+  // Catch up: fold events the snapshot doesn't cover. Pages of 200, bounded —
+  // a thread that somehow accrued more unfolded pages just waits for next open.
+  let after = snap.upTo || 0;
+  for (let page = 0; page < 20; page++) {
+    let msgs = [];
+    try {
+      const r = await (
+        await fetch(
+          `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&after=${after}&limit=200`,
+        )
+      ).json();
+      msgs = r.messages || [];
+    } catch {
+      return;
+    }
+    for (const m of msgs) {
+      after = Math.max(after, m.id);
+      try {
+        const data = await decrypt(threadKeys[threadId], m.blob);
+        if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      } catch {}
+    }
+    if (msgs.length < 200) break;
+  }
+}
+
+// Persist a fresh snapshot when folds made new state (debounced by apps.js).
+setStateSaver(async (threadId) => {
+  const key = threadKeys[threadId];
+  if (!key) return;
+  const snap = takeSnapshot(threadId);
+  if (!snap) return;
+  try {
+    const blob = await encrypt(key, snap);
+    const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, slot: "apps", blob, version: appStateVersion[threadId] || 0 }),
+    });
+    if (r.ok) {
+      appStateVersion[threadId] = (await r.json()).version || 0;
+    } else if (r.status === 409) {
+      // Another device saved first. Refresh our version so the NEXT save (after
+      // future folds) wins; their snapshot + our refold converge regardless.
+      const g = await fetch(
+        `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=apps`,
+      );
+      if (g.ok) appStateVersion[threadId] = (await g.json()).version || 0;
+    }
+  } catch {}
+});
+
 // A personal-app command typed in a normal chat files into that app's own thread
 // (not the chat), so confirm with a toast — otherwise it looks like the message
 // vanished.
@@ -2837,6 +2973,8 @@ async function openAppThreadView(id, gen) {
   const pane = document.getElementById("app-pane");
   if (pane) pane.textContent = "";
   resetThread(id);
+  await seedAppState(id); // snapshot + catch-up: full history, not just the window
+  if (gen !== openSeq) return;
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
@@ -3451,10 +3589,14 @@ function connectWS() {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
     // A mini-app event, not a chat message: fold it (so the app's state stays
-    // current) but never mark unread, preview, or notify — it's not a message.
+    // current) but never mark unread or preview it — it's not a message. The
+    // app itself decides whether to speak, via its notify hook (a live event —
+    // possibly a scheduled one the server just delivered — may toast/alert no
+    // matter which thread is open; history refolds never do).
     if (payload && isAppType(payload.type)) {
       if (tid === activeId) await appendMessage(tid, msg, true);
       else foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+      notifyLive(tid, payload);
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
       renderThreadList();
