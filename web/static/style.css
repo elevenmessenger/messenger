@@ -976,7 +976,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      (see the pointer:coarse rule), which desktop never picks up. */
   padding: 12px 16px;
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  border-top: 1px solid var(--border);
   background: var(--panel);
 }
 /* Touch: 12px of breathing room ABOVE the Home indicator / swipe bar (the inset),
@@ -1017,7 +1016,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 20px;
   font-family: inherit;
   overflow: hidden;
-  background: color-mix(in srgb, var(--panel) 50%, white 50%);
+  /* Light: lift the field a touch above the panel. Dark: no fill — mixing the
+     dark panel toward white read as a bright grey slab, so blend into the band. */
+  background: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
