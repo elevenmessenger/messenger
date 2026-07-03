@@ -1159,7 +1159,14 @@ function renderApp() {
     const feed = document.getElementById("feed");
     if (!feed) return null;
     const messages = feed.querySelectorAll(".msg");
-    return messages.length ? { id: messages[messages.length - 1].dataset.id, el: messages[messages.length - 1] } : null;
+    // Find the latest message not sent by the current user
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msgId = messages[i].dataset.id;
+      if (msgId && !msgData[msgId]?.mine) {
+        return { id: msgId, el: messages[i] };
+      }
+    }
+    return null;
   }
 
   function attachReactionSheetKeyHandler(msgId, wrap) {
