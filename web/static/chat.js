@@ -606,7 +606,7 @@ function agentTag(muted) {
   t.textContent = "BOT";
   t.title = "This is an agent (bot), not a person";
   t.style.cssText =
-    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;" +
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;transform:translateY(-1px);" +
     (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
   return t;
 }
@@ -1150,6 +1150,60 @@ function renderApp() {
     closeTypeahead();
     if (isCoarse) text.focus(); // keep the on-screen keyboard up after sending
   };
+
+  // Keyboard shortcuts: cmd-T opens message menu, cmd-R starts quick reply.
+  // When the menu is open, number keys trigger reactions or actions.
+  let reactionSheetKeyListener = null;
+
+  function getLatestMessage() {
+    const feed = document.getElementById("feed");
+    if (!feed) return null;
+    const messages = feed.querySelectorAll(".msg");
+    return messages.length ? { id: messages[messages.length - 1].dataset.id, el: messages[messages.length - 1] } : null;
+  }
+
+  function attachReactionSheetKeyHandler(msgId, wrap) {
+    if (reactionSheetKeyListener) {
+      document.removeEventListener("keydown", reactionSheetKeyListener);
+      reactionSheetKeyListener = null;
+    }
+    reactionSheetKeyListener = (e) => {
+      if (!/^\d$/.test(e.key)) return;
+      const num = parseInt(e.key, 10);
+      // 1-6: reactions
+      if (num >= 1 && num <= REACTIONS.length) {
+        e.preventDefault();
+        const emoji = REACTIONS[num - 1];
+        toggleReaction(msgId, emoji);
+        // Close the message sheet and remove the listener
+        document.querySelector(".msg-sheet")?.remove();
+        wrap.style.visibility = "";
+        document.removeEventListener("keydown", reactionSheetKeyListener);
+        reactionSheetKeyListener = null;
+      }
+    };
+    document.addEventListener("keydown", reactionSheetKeyListener);
+  }
+
+  document.addEventListener("keydown", (e) => {
+    // Cmd+T: open message menu (reactions + actions) on latest message
+    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !text.value) {
+      e.preventDefault();
+      const msg = getLatestMessage();
+      if (msg) {
+        openMessageSheet(msg.id, msg.el);
+        attachReactionSheetKeyHandler(msg.id, msg.el);
+      }
+    }
+    // Cmd+R: start reply to latest message
+    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !text.value) {
+      e.preventDefault();
+      const msg = getLatestMessage();
+      if (msg && msgData[msg.id]?.replyMeta) {
+        startReply(msgData[msg.id].replyMeta);
+      }
+    }
+  });
 
   // Attachments: pick / drag-drop / paste an image into the open thread.
   const fileInput = document.getElementById("file-input");
