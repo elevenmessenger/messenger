@@ -257,3 +257,4 @@ tools/lchat-post.mjs  CLI to post an encrypted message from a script (see above)
 - Typing indicators, read state, message deletion
 - Image/file sharing (encrypted)
 - Per-message sender identity that survives a screen-name change
+<!-- dev-agent smoke test, safe to delete -->
