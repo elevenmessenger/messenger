@@ -1174,6 +1174,7 @@ function renderApp() {
     // Wait a tick for the sheet to be in the DOM
     setTimeout(() => {
       const sheet = document.querySelector(".msg-sheet");
+      console.log("[lchat] looking for .msg-sheet, found:", !!sheet);
       if (!sheet) return;
 
       if (reactionSheetKeyListener) {
@@ -1182,43 +1183,59 @@ function renderApp() {
       }
 
       reactionSheetKeyListener = (e) => {
+        console.log("[lchat] sheet keydown event:", e.key);
         const num = parseInt(e.key, 10);
-        if (isNaN(num) || num < 1 || num > 6) return;
+        console.log("[lchat] parsed number:", num, "isNaN:", isNaN(num));
+        if (isNaN(num) || num < 1 || num > 6) {
+          console.log("[lchat] number out of range 1-6, returning");
+          return;
+        }
 
+        console.log("[lchat] valid reaction number:", num, "emoji:", REACTIONS[num - 1]);
         e.preventDefault();
         e.stopImmediatePropagation();
         const emoji = REACTIONS[num - 1];
         if (emoji) {
+          console.log("[lchat] toggling reaction:", emoji);
           toggleReaction(msgId, emoji);
           const currentSheet = document.querySelector(".msg-sheet");
           if (currentSheet) currentSheet.remove();
           wrap.style.visibility = "";
           document.removeEventListener("keydown", reactionSheetKeyListener, true);
           reactionSheetKeyListener = null;
+          console.log("[lchat] reaction sent and sheet closed");
         }
       };
 
       // Attach to document with capture, but also to the sheet itself
+      console.log("[lchat] attaching keydown listeners");
       document.addEventListener("keydown", reactionSheetKeyListener, true);
       sheet.addEventListener("keydown", reactionSheetKeyListener);
     }, 0);
   }
 
   document.addEventListener("keydown", (e) => {
-    // Cmd+T: open message menu on latest message from someone else
+    // Cmd/Ctrl+T: open message menu on latest message from someone else
     if ((e.metaKey || e.ctrlKey) && e.key === "t" && !text.value) {
+      console.log("[lchat] cmd-T/ctrl-T pressed");
       e.preventDefault();
       const msg = getLatestMessage(true); // othersOnly=true
+      console.log("[lchat] latest message from others:", msg);
       if (msg) {
+        console.log("[lchat] opening message sheet for", msg.id);
         openMessageSheet(msg.id, msg.el);
+        console.log("[lchat] attaching reaction sheet key handler");
         attachReactionSheetKeyHandler(msg.id, msg.el);
       }
     }
-    // Cmd+R: start reply to latest message (including own)
+    // Cmd/Ctrl+R: start reply to latest message (including own)
     if ((e.metaKey || e.ctrlKey) && e.key === "r" && !text.value) {
+      console.log("[lchat] cmd-R/ctrl-R pressed");
       e.preventDefault();
       const msg = getLatestMessage(false); // othersOnly=false (all messages)
+      console.log("[lchat] latest message:", msg);
       if (msg && msgData[msg.id]?.replyMeta) {
+        console.log("[lchat] starting reply");
         startReply(msgData[msg.id].replyMeta);
       }
     }
