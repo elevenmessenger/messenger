@@ -54,7 +54,15 @@ const returnOrigin = payload ? new URL(payload.ret || payload.entry.url).origin 
 
 // goBack returns to the chat. On success we carry the one-time nonce the
 // instance gave us, so it can trust the redirect is genuine; on cancel, nothing.
+// In the native case there's no useful redirect target (this opened in the
+// system browser, which has no session for the instance), so we just end here.
 function goBack(withNonce) {
+  if (payload && payload.native) {
+    setStatus(withNonce
+      ? "Backup complete. You can close this tab and return to Eleven."
+      : "You can close this tab and return to Eleven.", withNonce ? "ok" : "");
+    return;
+  }
   if (!returnOrigin) return;
   const frag = withNonce && payload.nonce ? "#lchat_backup=" + encodeURIComponent(payload.nonce) : "";
   location.replace(returnOrigin + "/" + frag);

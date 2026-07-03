@@ -1210,7 +1210,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .backup-banner-title { font-weight: 700; font-size: 14px; color: var(--ink); }
 .backup-banner-body { font-size: 13px; line-height: 1.4; color: var(--muted); }
 .backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
-.backup-banner-dismiss { align-self: flex-start; font-size: 13px; }
+/* Full-width + left-aligned so the escalated "I can lose access…" label wraps
+   inside the banner instead of overflowing its right edge. */
+.backup-banner-dismiss {
+  align-self: stretch;
+  text-align: left;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* Both headers share a height so the thread pane's header lines up with the
    sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
    header flows straight into the chat list (with the search field below it). */
