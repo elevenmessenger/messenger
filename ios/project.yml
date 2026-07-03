@@ -8,7 +8,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
     # The Eleven Messenger Apple Developer team. Overridable on the xcodebuild
     # line for building with a personal team instead.
@@ -38,6 +38,14 @@ targets:
     info:
       path: LChat/Info.plist
       properties:
+        # Drive the bundle version from the build settings (single source of
+        # truth) — xcodegen otherwise bakes a literal "1", so bumping
+        # CURRENT_PROJECT_VERSION for a new TestFlight build had no effect.
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        # Only OS-standard crypto (TLS + CryptoKit/WebCrypto) — exempt, so TestFlight
+        # builds don't stall on the per-build "Missing Compliance" prompt.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: Eleven
         NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
         UILaunchScreen: {}
@@ -82,6 +90,8 @@ targets:
     info:
       path: LChatMac/Info.plist
       properties:
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Eleven
         CFBundleName: Eleven
         LSApplicationCategoryType: public.app-category.social-networking
@@ -111,6 +121,10 @@ targets:
     info:
       path: LChatNSE/Info.plist
       properties:
+        # Must match the host app's version, or App Store validation rejects the
+        # bundle (extension/app version mismatch).
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Eleven Notifications
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
