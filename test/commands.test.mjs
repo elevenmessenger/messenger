@@ -1,6 +1,6 @@
 // Tests for Eleven's deterministic command floor.  node test/commands.test.mjs
 import assert from "node:assert/strict";
-import { parseCommand, runCommand, commandNames } from "../agent/commands.mjs";
+import { parseCommand, runCommand, commandNames, commandSummary } from "../agent/commands.mjs";
 import { sanitizeActions } from "../web/static/ui.js";
 
 let failures = 0;
@@ -62,6 +62,11 @@ await test("help wording reflects whether AI is available", () => {
 
 await test("runCommand returns null for non-commands", () => {
   assert.equal(runCommand("just chatting"), null);
+});
+
+await test("commandSummary lists every command (fed to Eleven's instructions)", () => {
+  const s = commandSummary();
+  for (const name of commandNames()) assert.match(s, new RegExp(name.replace("/", "\\/")));
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { importKey, encrypt, decrypt, generateKey, wrapThreadKey, unwrapThreadKey } from "../web/static/crypto.js";
 import { BASE, requireBase, AI_ENABLED } from "./config.mjs";
 import { provision } from "./provision.mjs";
+import { commandSummary } from "./commands.mjs";
 
 const log = (m) => {
   try {
@@ -42,6 +43,9 @@ export const ELEVEN_PERSONA =
   "light/dark mode, browse themes, or edit their profile, call the matching tool — it attaches a button " +
   "they tap to apply (nothing happens without their tap, and only on their own device). Keep the " +
   "accompanying text short, like: 'Here you go — tap to switch.' " +
+  "You're not only an AI — you're also a bot: the very same actions are available as instant slash " +
+  "commands (like /dark or /theme lagoon) that work even when AI features are switched off. When it's " +
+  "natural, mention the quick command alongside the button so people learn the shortcut. " +
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
 export const ELEVEN_DOCS = [
@@ -55,6 +59,9 @@ export const ELEVEN_DOCS = [
   "Themes: the ⋮ menu has a Theme picker with light/dark and colour options — or people can just ask you to switch it (you offer a one-tap button).",
   "Notifications: enable them from the ⋮ menu; you won't be notified for chats you have open.",
   "The Announcer helper posts a note in groups it's added to whenever the app gets new features.",
+  "You answer these slash commands as well as free-form questions — they run instantly and work even " +
+    "when AI is off, so point people at the one that fits:\n" +
+    commandSummary(),
 ].join("\n");
 
 const readJSON = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);

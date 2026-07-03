@@ -47,15 +47,23 @@ export const COMMANDS = {
   },
 };
 
+// A bullet list of the commands and what they do — shared by /help and Eleven's
+// own reference (eleven.mjs), so the LLM side knows the commands its bot side
+// answers and can point people at them. One source of truth, no drift.
+export function commandSummary() {
+  return Object.entries(COMMANDS)
+    .map(([name, c]) => `• ${name} — ${c.help}`)
+    .join("\n");
+}
+
 function helpText(ctx) {
-  const lines = ["Here's what I can do right now:"];
-  for (const [name, c] of Object.entries(COMMANDS)) lines.push(`• ${name} — ${c.help}`);
-  lines.push(
+  return [
+    "Here's what I can do right now:",
+    commandSummary(),
     ctx && ctx.aiEnabled
       ? "\nOr just ask me anything in your own words — I'll do my best to help."
-      : "\nConversational AI answers aren't enabled on this server, so I stick to the commands above."
-  );
-  return lines.join("\n");
+      : "\nConversational AI answers aren't enabled on this server, so I stick to the commands above.",
+  ].join("\n");
 }
 
 // parseCommand splits "/theme lagoon" into { name:"/theme", args:"lagoon" }, or
