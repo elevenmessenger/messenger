@@ -14,7 +14,7 @@ struct BuildInfo {
         return "\(version) (build \(build))"
     }()
 
-    static let buildDescription: String {
+    static var buildDescription: String {
         "Eleven \(versionString)\nGit: \(gitSha)"
     }
 }
