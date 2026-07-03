@@ -53,7 +53,18 @@ jobs:
           name: App Build ${{ github.run_number }}
           body: |
             Built from commit ${{ github.sha }}
-            - **Eleven.app.zip** — native macOS app
+
+            ## Download & Run
+
+            1. Download `Eleven.app.zip`
+            2. Unzip it
+            3. Open Terminal and run:
+               ```bash
+               xattr -d com.apple.quarantine ~/Downloads/Eleven.app
+               ```
+            4. Double-click `Eleven.app` to launch
+
+            (The `xattr` command removes macOS's quarantine flag so the app can run without security warnings.)
 
       - name: Upload artifacts for PR
         if: github.event_name == 'pull_request'
