@@ -48,9 +48,13 @@ type Server struct {
 	// Where the welcome page's "Get the app" button points (TestFlight / App
 	// Store link). Empty hides the button — set LCHAT_APP_STORE_URL per instance.
 	appStoreURL string
-	vapidPub    string
-	vapidPriv   string
-	apns        *apnsClient // nil unless LCHAT_APNS_* env is configured
+	// The home server that hosts passkey backup enrolment. The chat page opens
+	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
+	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
+	homeOrigin string
+	vapidPub   string
+	vapidPriv  string
+	apns       *apnsClient // nil unless LCHAT_APNS_* env is configured
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -101,8 +105,14 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
+	// TrimSpace guards against env-injection paths that add surrounding whitespace;
+	// fall back to the shared home server when unset.
+	homeOrigin := strings.TrimSpace(os.Getenv("LCHAT_HOME_ORIGIN"))
+	if homeOrigin == "" {
+		homeOrigin = defaultHomeOrigin
+	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
-		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL"))}
+		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -290,10 +300,16 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
 		// The welcome page's "Get the app" destination; empty hides the button.
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
+		// The home server the chat page enrols into for passkey backup.
+		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
 }
+
+// The home server that hosts passkey backup enrolment when LCHAT_HOME_ORIGIN is
+// unset. See the enrolment cross-origin contract (web/static/backup.js).
+const defaultHomeOrigin = "https://home.elevenmessenger.com"
 
 // The iOS app this deployment's instances associate with (team + bundle id) —
 // public by definition (it ships in every AASA file and in the app itself).
@@ -1222,7 +1238,7 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Label   string `json:"label"`
+		Label     string `json:"label"`
 		UserID    string `json:"user_id"`
 		ID        string `json:"id"`
 		Wrapped   string `json:"wrapped"`
@@ -1666,7 +1682,6 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	httpError(w, http.StatusUnauthorized, "admin auth required")
 	return false
 }
-
 
 // ---- push notifications -------------------------------------------------
 

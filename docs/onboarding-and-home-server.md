@@ -143,12 +143,21 @@ adopt changes. On the **web** the default is session-only DEK caching — a
 "Trust this browser" checkbox opts into persistence, so sign-in on a shared
 computer doesn't durably enrol it.
 
-**Auto-add flow** (the payoff): join a new instance in any browser → the
-welcome page hands the new entry `{instance URL, credentials}` to the home
-origin via `postMessage`/`#fragment` (never through a server in the clear) →
-one Face ID (or a cached web session) → blob updated → your Mac and iPhone
-poll, decrypt, and the server **appears in the rail on its own** — the Mac app
-seeds the instance webview's session, iOS adopts the credentials natively.
+**Enrolment / auto-add flow** (the payoff): from a chat (the fragility banner's
+"Back up with a passkey", or later the welcome page) the instance opens the home
+server's `/enroll` popup with the new entry `{instance URL, name, credentials}`
+in the **popup's URL fragment** — client-to-client, never through a server in
+the clear (same model as invite secrets). The handoff is deliberately one-way:
+the home server ships **no inbound `postMessage` receiver** (that was an
+injection surface — any site can `window.open` the popup), so there is nothing
+cross-origin to spoof. The popup shows exactly what's being added (name + host)
+as the confirmation gate, runs one Face ID (create a backup passkey, or sign in
+to an existing one), merges the entry into the blob, and posts **only a boolean
+result** back to the opener (never blob contents), which the opener accepts only
+when `event.origin === HOME_ORIGIN`. Later, your Mac and iPhone poll, decrypt,
+and the server **appears in the rail on its own** — the Mac app seeds the
+instance webview's session, iOS adopts the credentials natively. *(Implemented
+phase 3a: enrolment + fragility banner. Silent multi-device sync is phase 3c.)*
 
 Revocation: lost phone → any enrolled device (fresh ceremony) revokes its link
 token; per-instance measures (admin roster) unchanged.
