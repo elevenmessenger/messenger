@@ -339,8 +339,23 @@ await test("board: clear empties strokes but leaves the panel open", () => {
   assert.equal(s.open, true, "clearing the drawing doesn't hide the panel");
 });
 
-await test("board: owned types are exactly open/stroke/clear", () => {
-  assert.deepEqual(boardApp.types, ["board.open", "board.stroke", "board.clear"]);
+await test("board: close hides the panel without touching strokes; idempotent", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0], [1, 1]] });
+  s = boardReduce(s, { type: "board.close" });
+  assert.equal(s.open, false);
+  assert.equal(s.strokes.length, 1, "closing preserves the drawing for next time");
+  const same = boardReduce(s, { type: "board.close" });
+  assert.equal(same, s, "re-closing returns the same state object");
+
+  // Reopening picks up right where it left off.
+  s = boardReduce(s, { type: "board.open" });
+  assert.equal(s.open, true);
+  assert.equal(s.strokes.length, 1);
+});
+
+await test("board: owned types are exactly open/close/stroke/clear", () => {
+  assert.deepEqual(boardApp.types, ["board.open", "board.close", "board.stroke", "board.clear"]);
 });
 
 await test("remind: parseReminder handles relative, clock, and explicit times", () => {

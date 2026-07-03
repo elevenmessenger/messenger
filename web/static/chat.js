@@ -756,7 +756,10 @@ async function grantInstanceKeyTo(have) {
   const haveSet = new Set(have);
   const grants = [];
   for (const e of roster) {
-    if (!haveSet.has(e.user_id)) {
+    // Keyless roster entries are pending invitees who haven't joined yet (see
+    // connections() in db.go) — nothing to wrap to until they publish a key;
+    // they're granted once they join and this runs again.
+    if (e.public_key && !haveSet.has(e.user_id)) {
       grants.push({ user_id: e.user_id, wrapped: await wrapThreadKey(instanceKeyB64, e.public_key) });
     }
   }
@@ -1806,6 +1809,9 @@ async function openThread(id) {
     // could leak into this thread's catch-up pin decision below.
     feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
     if (!isCoarse) composerText.focus();
+    renderActiveSurfaces(); // repaint shared-app panels for THIS thread — #app-surface is one
+    // persistent element reused across threads, so without this it would keep showing
+    // whatever the previous thread last rendered until a new event happened to arrive.
     catchUpActiveMessages(); // background: append anything that arrived while it was away
     return;
   }

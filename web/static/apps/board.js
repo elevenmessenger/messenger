@@ -38,7 +38,10 @@ export function sanitizePoints(points) {
 // State is { open, strokes: [{ id, points, color, width }] }. `open` gates the
 // panel: a shared app renders nothing when empty (see poll.js), but an empty
 // canvas IS the useful starting state here, so /board explicitly opts a thread
-// in with board.open — after that the panel stays up even through a clear.
+// in with board.open. `open` is the ONLY thing that gates visibility — Close
+// (board.close) flips it back off without touching the drawing, so reopening
+// with /board picks up right where the group left off; Clear (board.clear)
+// is the destructive one, wiping strokes but leaving the panel open.
 export const app = defineApp({
   name: "board",
   title: "Whiteboard",
@@ -47,6 +50,7 @@ export const app = defineApp({
   initialState: () => ({ open: false, strokes: [] }),
   events: {
     "board.open": (s) => (s.open ? s : { ...s, open: true }),
+    "board.close": (s) => (s.open ? { ...s, open: false } : s),
     "board.stroke": (s, e) => {
       const points = sanitizePoints(e.points);
       if (!e.id || !points) return s;
@@ -57,21 +61,32 @@ export const app = defineApp({
     "board.clear": (s) => (s.strokes.length ? { ...s, strokes: [] } : s),
   },
   commands: {
-    // /board opens the whiteboard panel in this chat; /board clear wipes it.
+    // /board opens the whiteboard panel; /board clear wipes it; /board close hides it.
     "/board": (args, ctx) => {
-      if (args.trim().toLowerCase() === "clear") ctx.emit({ type: "board.clear" });
+      const a = args.trim().toLowerCase();
+      if (a === "clear") ctx.emit({ type: "board.clear" });
+      else if (a === "close") ctx.emit({ type: "board.close" });
       else ctx.emit({ type: "board.open" });
     },
   },
 
   // Sidebar presence: opening is worth surfacing, like poll's create; strokes
-  // stay quiet (the panel updates live anyway) — same split as poll's votes.
+  // (and closing) stay quiet — the panel updates live anyway.
   preview: (e) => (e.type === "board.open" ? "🎨 opened the whiteboard" : null),
   unread: (e) => e.type === "board.open",
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
   styles: `
+.board-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.board-title { font-size: 13px; font-weight: 600; color: var(--ink); }
+.board-min, .board-close-btn {
+  border: 1px solid var(--border); background: transparent; color: var(--ink);
+  border-radius: 8px; font: inherit; font-size: 12px; padding: 3px 8px; cursor: var(--ui-cursor, pointer);
+}
+.board-min { padding: 3px 10px; }
+.board-wrap.minimized .board-body { display: none; }
+.board-body { display: flex; flex-direction: column; }
 .board-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .board-swatch {
   width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent;
@@ -101,23 +116,40 @@ export const app = defineApp({
 .board-live { cursor: crosshair; }
 `,
 
-  // Panel surface: renders nothing until someone runs /board, so the panel
-  // collapses like poll's until then. Incremental: the canvas + toolbar are
-  // built ONCE and kept — rebuilding them on every fold would tear the DOM out
-  // from under anyone mid-stroke the moment another member's line lands, and
-  // would wipe the in-progress local stroke drawn on the overlay canvas below.
+  // Panel surface: renders nothing until someone runs /board (or after /board
+  // close), so the panel collapses like poll's. Incremental: the canvas + toolbar
+  // are built ONCE per thread and kept — rebuilding them on every fold would tear
+  // the DOM out from under anyone mid-stroke the moment another member's line
+  // lands, and would wipe the in-progress local stroke on the overlay canvas.
+  //
+  // #app-surface (the mount every shared app renders into) is ONE persistent
+  // element reused across every thread the host switches to — it's not torn
+  // down and rebuilt per-thread. So a `.board-wrap` built while thread A was
+  // active can still be sitting there when the host later renders thread B.
+  // Two things guard against that: the wrap is removed outright whenever the
+  // CURRENT thread's `open` is false (so a thread that never ran /board can't
+  // show another thread's drawing), and `ctx` — which is fresh every render —
+  // is stashed on the wrap and re-read by the pointer handlers at draw time, so
+  // a stroke always emits into whichever thread is actually active right now,
+  // never whichever thread happened to be active when the wrap was first built.
   incremental: true,
   render(state, el, ctx) {
     const s = state || {};
-    const strokes = s.strokes || [];
-    if (!s.open && !strokes.length) return;
-
     let wrap = el.querySelector(".board-wrap");
+    if (!s.open) {
+      if (wrap) wrap.remove();
+      return;
+    }
     if (!wrap) {
-      wrap = buildBoard(ctx);
+      wrap = buildBoard();
       el.appendChild(wrap);
     }
-    paintStrokes(wrap.querySelector(".board-base"), strokes);
+    if (wrap.dataset.tid !== ctx.threadId) {
+      wrap.dataset.tid = ctx.threadId; // a different thread's board starts expanded
+      wrap.classList.remove("minimized");
+    }
+    wrap._ctx = ctx;
+    paintStrokes(wrap.querySelector(".board-base"), s.strokes || []);
   },
 });
 
@@ -145,12 +177,54 @@ function drawStroke(g, stroke) {
   g.stroke();
 }
 
-// buildBoard constructs the toolbar + two-canvas stage once per mount. Color
-// and brush-size choices are local drawing-tool state, not app state — they're
+// buildBoard constructs the header + toolbar + two-canvas stage once per
+// thread. Color/brush-size choice and the minimized flag are local UI state —
 // never shared or persisted, exactly like which emoji is "armed" on a picker.
-function buildBoard(ctx) {
+// Handlers read `wrap._ctx` (refreshed every render, see above) rather than
+// closing over a ctx captured at build time, so they always target whichever
+// thread is actually active when the user actually draws/clears/closes.
+function buildBoard() {
   const wrap = document.createElement("div");
   wrap.className = "board-wrap";
+
+  const header = document.createElement("div");
+  header.className = "board-header";
+  const title = document.createElement("span");
+  title.className = "board-title";
+  title.textContent = "🎨 Whiteboard";
+  header.appendChild(title);
+  header.appendChild(Object.assign(document.createElement("div"), { className: "board-spacer" }));
+
+  const minBtn = document.createElement("button");
+  minBtn.type = "button";
+  minBtn.className = "board-min";
+  const setMinLabel = () => {
+    const min = wrap.classList.contains("minimized");
+    minBtn.textContent = min ? "Expand" : "Minimize";
+    minBtn.setAttribute("aria-label", min ? "Expand whiteboard" : "Minimize whiteboard");
+  };
+  minBtn.onclick = () => {
+    wrap.classList.toggle("minimized");
+    setMinLabel();
+  };
+  setMinLabel();
+  header.appendChild(minBtn);
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "board-close-btn";
+  closeBtn.textContent = "Close";
+  closeBtn.setAttribute("aria-label", "Close whiteboard");
+  // Non-destructive: hides the panel (board.close), but the drawing is still
+  // there — /board reopens it exactly as it was. Nothing to confirm.
+  closeBtn.onclick = () => wrap._ctx.emit({ type: "board.close" });
+  header.appendChild(closeBtn);
+
+  wrap.appendChild(header);
+
+  const body = document.createElement("div");
+  body.className = "board-body";
+  wrap.appendChild(body);
 
   const toolbar = document.createElement("div");
   toolbar.className = "board-toolbar";
@@ -211,10 +285,10 @@ function buildBoard(ctx) {
     }
     delete clear.dataset.armed;
     clear.textContent = "Clear";
-    ctx.emit({ type: "board.clear" });
+    wrap._ctx.emit({ type: "board.clear" });
   };
   toolbar.appendChild(clear);
-  wrap.appendChild(toolbar);
+  body.appendChild(toolbar);
 
   const stage = document.createElement("div");
   stage.className = "board-stage";
@@ -227,7 +301,7 @@ function buildBoard(ctx) {
   live.width = CANVAS_W;
   live.height = CANVAS_H;
   stage.append(base, live);
-  wrap.appendChild(stage);
+  body.appendChild(stage);
 
   const toCanvasPoint = (ev) => {
     const rect = live.getBoundingClientRect();
@@ -261,7 +335,7 @@ function buildBoard(ctx) {
     const points = drawing.points;
     drawing = null;
     live.getContext("2d").clearRect(0, 0, CANVAS_W, CANVAS_H);
-    if (points.length >= 2) ctx.emit({ type: "board.stroke", id: ctx.id(), points, color, width });
+    if (points.length >= 2) wrap._ctx.emit({ type: "board.stroke", id: wrap._ctx.id(), points, color, width });
   };
   live.addEventListener("pointerup", finishStroke);
   live.addEventListener("pointercancel", finishStroke);
