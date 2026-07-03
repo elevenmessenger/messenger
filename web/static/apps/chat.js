@@ -1,12 +1,12 @@
 // Chat, as a mini-app — the existing chat retooled onto the framework, not a
 // parallel one. It speaks the wire protocol we already have (the composer
-// emits a classic untyped payload) AND renders the classic feed's exact
+// emits an original-shaped untyped payload) AND renders the original feed's exact
 // markup: every element uses the same class names and structure appendMessage
 // builds, so style.css styles both feeds identically — hover-revealed times
 // and action icons, reply quotes, separators, reactions — with no duplicated
 // CSS. If the two ever look different, it's a bug here, not a style fork.
 //
-// The host (chat.js) feeds the app everything the classic feed consumes:
+// The host (chat.js) feeds the app everything the original feed consumes:
 //
 //   chat.msg     ← each stored message's decrypted payload (text, attachment
 //                  metadata, replyTo), history / live / scroll-back alike
@@ -17,11 +17,11 @@
 // Those four are hostEvents — host-only fold handlers, never wire types — so a
 // member cannot spoof a reaction/edit/delete by posting a typed message.
 // Everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
-// goes back through the classic machinery via the narrow host bridge below.
+// goes back through the original machinery via the narrow host bridge below.
 // Typing is the one wire type the app owns, as a relay-only ephemeral event.
 //
-// Enabled per-device via localStorage "lchat-chat-lab" = "1" (see chat.js):
-// lab group/DM threads render this app full-pane instead of the classic feed.
+// This is the DEFAULT chat experience for group/DM threads; a device can
+// switch back per-device (⋮ menu → "Use original chat" — see chat.js).
 import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
@@ -29,16 +29,16 @@ import { fileIcon, shouldSend, composerToken } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
-//   react(threadId, sid, emoji, on)      classic react/unreact WS frames
-//   del(threadId, sid)                   classic delete frame (server-verified)
-//   edit(threadId, sid, payload)         re-encrypt + classic edit frame
+//   react(threadId, sid, emoji, on)      original react/unreact WS frames
+//   del(threadId, sid)                   original delete frame (server-verified)
+//   edit(threadId, sid, payload)         re-encrypt + original edit frame
 //   loadBlob(threadId, att) → url        fetch + decrypt an attachment blob
 //   upload(threadId, file) → att | null  downscale/allow-list/encrypt/upload
 //   unfurl(url) → preview | null         the OpenGraph card data
 //   loadOlder(threadId, beforeSid) → n   fold an older history page
 //   mentionNames() / mention(label, el)  roster labels + the member menu
 //   isGroup(threadId) / isAgent(name)    sender-name + BOT-badge rules
-//   icons                                the classic in-code SVG icon strings
+//   icons                                the original in-code SVG icon strings
 let host = null;
 export function setHost(h) {
   host = h;
@@ -46,7 +46,7 @@ export function setHost(h) {
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
-const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the classic feed's separator rule
+const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's separator rule
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
@@ -69,7 +69,7 @@ function typingNames(threadId, exceptName) {
 }
 
 // Which reactions are mine, keyed "sid|emoji" — seeded from the load-time mine
-// flags and kept current by local toggles, exactly like the classic feed's
+// flags and kept current by local toggles, exactly like the original feed's
 // myReactions set (live reaction frames carry counts only).
 const myReactions = new Set();
 
@@ -80,7 +80,7 @@ const composers = new Map(); // threadId → { startReply(item), startEdit(item)
 // Unfurl results cached by URL so a bubble re-render doesn't refetch.
 const unfurls = new Map(); // url → Promise<preview | null>
 
-// ---- time helpers (the classic feed's exact rules) -------------------------
+// ---- time helpers (the original feed's exact rules) -------------------------
 
 function formatTime(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -101,7 +101,7 @@ function dayLabel(ms) {
   return d.toLocaleDateString([], sameYear ? { month: "long", day: "numeric" } : { year: "numeric", month: "long", day: "numeric" });
 }
 
-// viewItems derives the render list from folded messages, with the classic
+// viewItems derives the render list from folded messages, with the original
 // feed's exact grouping rules: a .time-sep when a message opens the feed, the
 // calendar day changes (dated), or >15 min passed (time only); `cont` (tighter
 // spacing + hidden repeated name) for a same-sender run with no separator
@@ -140,7 +140,7 @@ export const app = defineApp({
   name: "chat",
   title: "Chat",
   glyph: "💬",
-  scope: "system", // mounted by the host in lab threads — never in the Apps menu
+  scope: "system", // mounted by the host for chat threads — never in the Apps menu
   snapshot: false, // state IS the message log; snapshotting would duplicate it
   incremental: true, // reconcile the pane in place — appends, not rebuilds
 
@@ -154,10 +154,10 @@ export const app = defineApp({
   },
 
   // Host-only folds: the existing protocol, translated. Messages key on the
-  // server message id (the classic identity) and stay sorted by it, so a
+  // server message id (the original identity) and stay sorted by it, so a
   // scroll-back page folded later still lands before newer messages. `raw`
   // keeps the original payload fields (attachments with w/h, replyTo, name…)
-  // so an edit can rebuild the full payload exactly like the classic composer
+  // so an edit can rebuild the full payload exactly like the original composer
   // ({ ...orig, text }). `rev` bumps on every in-place mutation so keyedList
   // re-renders exactly that bubble.
   hostEvents: {
@@ -219,30 +219,28 @@ export const app = defineApp({
     if (refresh) refresh();
   },
 
-  // Almost no CSS of its own: the feed content is classic markup styled by
+  // Almost no CSS of its own: the feed content is original markup styled by
   // style.css. What remains is layout glue — the pane loses its app padding so
-  // the feed/composer sit exactly like the classic ones, the item wrapper is
+  // the feed/composer sit exactly like the original ones, the item wrapper is
   // display:contents so .msg/.time-sep participate in the feed's flex layout
   // as if they were direct children, and .chatapp-feed mirrors the #feed rule
-  // (the one classic selector that's id-based, so unreusable).
+  // (the one original selector that's id-based, so unreusable).
   styles: `
 #app-pane:has(> .chatapp-root) { padding: 0; gap: 0; }
 .chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; position: relative; }
 .chatapp-item { display: contents; }
 /* Embedded in the native shell: the shell draws its own composer + banners, so
-   the app shows only the feed (mirrors the classic .native-embed layout). */
+   the app shows only the feed (mirrors the original .native-embed layout). */
 .chatapp-root.embed > .composer,
 .chatapp-root.embed > .composer-float,
 .chatapp-root.embed > .typeahead,
 .chatapp-root.embed > .composer-reply,
-.chatapp-root.embed > .composer-edit,
-.chatapp-root.embed > .chatapp-lab { display: none; }
+.chatapp-root.embed > .composer-edit { display: none; }
 .chatapp-feed {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding: 18px; display: flex; flex-direction: column; gap: 4px;
 }
 .chatapp-feed::before { content: ""; margin-top: auto; }
-.chatapp-lab { flex: 0 0 auto; text-align: center; font-size: 11px; color: var(--muted); padding: 2px 0 4px; background: var(--panel); }
 `,
 
   // Incremental render: the skeleton (feed / banners / composer) is built once
@@ -255,9 +253,9 @@ export const app = defineApp({
     if (!root) {
       root = buildSkeleton(el, ctx);
     }
-    // Chat hosts its sibling SHARED apps (poll, …), exactly like the classic
+    // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
-    // renderer, so /poll in a lab thread shows the same card in the same place.
+    // renderer, so /poll shows the same card in the same place.
     renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
 
     const feed = root.querySelector(".chatapp-feed");
@@ -265,7 +263,7 @@ export const app = defineApp({
 
     const msgs = (state && state.msgs) || [];
     // A sender's message arriving means they've stopped typing — clear their
-    // row immediately rather than waiting out the beat expiry (classic rule).
+    // row immediately rather than waiting out the beat expiry (original rule).
     const last = msgs[msgs.length - 1];
     if (last && last.name && Date.now() - last.ts < 10000) {
       const tm = typing.get(ctx.threadId);
@@ -279,7 +277,7 @@ export const app = defineApp({
     });
     if (wasAtBottom) {
       // History builds jump straight to the newest; a live append glides (the
-      // classic ease), respecting reduced-motion.
+      // original ease), respecting reduced-motion.
       if (firstBuild || matchMedia("(prefers-reduced-motion: reduce)").matches) {
         feed.scrollTop = feed.scrollHeight;
       } else {
@@ -287,7 +285,7 @@ export const app = defineApp({
       }
     }
 
-    // The in-feed typing row, exactly like the classic feed: a .typing element
+    // The in-feed typing row, exactly like the original feed: a .typing element
     // kept as the feed's last child (below the newest message). keyedList only
     // manages keyed children, so it never touches this row.
     const myName = () => {
@@ -320,11 +318,11 @@ export const app = defineApp({
   },
 });
 
-// ---- bubbles: the classic feed's exact markup ------------------------------
+// ---- bubbles: the original feed's exact markup ------------------------------
 
 // renderItem builds one feed row inside a display:contents wrapper, so the
 // optional .time-sep and the .msg land in the feed's flex flow exactly like
-// classic siblings. Structure and class names mirror appendMessage verbatim.
+// original siblings. Structure and class names mirror appendMessage verbatim.
 function renderItem(m, ctx) {
   const item = document.createElement("div");
   item.className = "chatapp-item";
@@ -385,7 +383,7 @@ function renderItem(m, ctx) {
       const img = document.createElement("img");
       img.className = "msg-image";
       img.alt = a.name || "photo";
-      // Reserve the image's final box before the blob decrypts (see the classic
+      // Reserve the image's final box before the blob decrypts (see the original
       // appendMessage note) so the feed doesn't jump as photos pop in.
       if (a.w && a.h) {
         img.style.aspectRatio = `${a.w} / ${a.h}`;
@@ -419,7 +417,7 @@ function renderItem(m, ctx) {
 
   // Helper-proposed one-tap action chips ("Switch to dark" …): the host
   // whitelists, labels, and runs them (they're host machinery — theme,
-  // profile); the app mounts the returned row in the classic position.
+  // profile); the app mounts the returned row in the original position.
   if (m.actions && m.actions.length && host && host.actionChips) {
     const chips = host.actionChips(m.actions);
     if (chips) content.appendChild(chips);
@@ -430,7 +428,7 @@ function renderItem(m, ctx) {
     // revealed on hover (see .msg-actions in style.css).
     const actions = document.createElement("div");
     actions.className = "msg-actions";
-    actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openLabPicker(m, ctx, e.currentTarget)));
+    actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openMessagePicker(m, ctx, e.currentTarget)));
     actions.appendChild(
       hoverBtn("reply-hover", "Reply", icon("reply"), () => {
         const ctl = composers.get(ctx.threadId);
@@ -495,7 +493,7 @@ function renderItem(m, ctx) {
     wrap.appendChild(e);
   }
 
-  // Gestures, per platform like the classic feed: touch gets swipe-right to
+  // Gestures, per platform like the original feed: touch gets swipe-right to
   // reply plus long-press / double-tap for the picker; desktop gets
   // press-and-hold (the hover strip covers the rest).
   if (coarse) {
@@ -555,10 +553,10 @@ function toggleReaction(sid, emoji, ctx) {
   host.react(ctx.threadId, sid, emoji, !mine);
 }
 
-// The emoji picker over a message — the classic .emoji-picker markup: the six
+// The emoji picker over a message — the original .emoji-picker markup: the six
 // reaction options, then icon actions (reply / edit / delete) and any actions
 // other mini-apps contribute (e.g. "Save link"), glyphs as textContent.
-function openLabPicker(m, ctx, anchor) {
+function openMessagePicker(m, ctx, anchor) {
   document.querySelector(".emoji-picker")?.remove();
   const pop = document.createElement("div");
   pop.className = "emoji-picker";
@@ -588,7 +586,7 @@ function openLabPicker(m, ctx, anchor) {
     const ctl = composers.get(ctx.threadId);
     if (ctl) ctl.startReply(m);
   });
-  // Copy — the classic touch sheet's action; native selection is suppressed on
+  // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
     action(icon("copy"), "Copy", () => {
@@ -635,12 +633,12 @@ function openLabPicker(m, ctx, anchor) {
 }
 
 // Desktop press-and-hold on the bubble opens the picker (the hover strip is
-// the discoverable path; this mirrors the classic gesture).
+// the discoverable path; this mirrors the original gesture).
 function attachPressHold(wrap, m, ctx) {
   let timer = null;
   wrap.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    timer = setTimeout(() => openLabPicker(m, ctx, wrap), 500);
+    timer = setTimeout(() => openMessagePicker(m, ctx, wrap), 500);
   });
   const cancel = () => clearTimeout(timer);
   wrap.addEventListener("pointerup", cancel);
@@ -648,7 +646,7 @@ function attachPressHold(wrap, m, ctx) {
   wrap.addEventListener("pointermove", cancel);
 }
 
-// Touch long-press / double-tap opens the picker (classic long-press opens the
+// Touch long-press / double-tap opens the picker (original long-press opens the
 // labelled sheet; the picker carries the same actions in compact form).
 function attachTouchPicker(wrap, m, ctx) {
   let timer = null;
@@ -663,7 +661,7 @@ function attachTouchPicker(wrap, m, ctx) {
       sy = e.touches[0].clientY;
       timer = setTimeout(() => {
         timer = null;
-        openLabPicker(m, ctx, wrap);
+        openMessagePicker(m, ctx, wrap);
       }, 500);
     },
     { passive: true },
@@ -685,13 +683,13 @@ function attachTouchPicker(wrap, m, ctx) {
       clearTimeout(timer);
       timer = null;
       const now = Date.now();
-      if (now - lastTap < 300) openLabPicker(m, ctx, wrap);
+      if (now - lastTap < 300) openMessagePicker(m, ctx, wrap);
       lastTap = now;
     }
   });
 }
 
-// Swipe a message right (touch) to reply — the classic gesture: the message
+// Swipe a message right (touch) to reply — the original gesture: the message
 // follows the finger, a reply arrow fades in, release past the threshold replies.
 function attachSwipeReply(wrap, m, ctx) {
   const TRIGGER = 56;
@@ -754,7 +752,7 @@ function attachSwipeReply(wrap, m, ctx) {
   });
 }
 
-// Rich text exactly like the classic feed: block structure first (``` fences,
+// Rich text exactly like the original feed: block structure first (``` fences,
 // > quotes), then inline links/marks, then @mentions inside the plain runs —
 // same class names (.mention / .mention-link), textContent everywhere.
 function escapeRegExp(s) {
@@ -835,7 +833,7 @@ function renderRichText(el, text) {
   }
 }
 
-// A download chip for a non-image attachment — the classic .file-chip markup.
+// A download chip for a non-image attachment — the original .file-chip markup.
 function buildFileCard(a, ctx) {
   const card = document.createElement("a");
   card.className = "file-chip";
@@ -879,7 +877,7 @@ function openLightbox(url) {
   document.body.appendChild(back);
 }
 
-// The classic click-to-play YouTube card (.yt-card): thumbnail from the video
+// The original click-to-play YouTube card (.yt-card): thumbnail from the video
 // id, swapped for the privacy-friendly nocookie embed on tap.
 function buildYouTubeCard(yt) {
   const card = document.createElement("div");
@@ -959,25 +957,25 @@ function addLinkPreview(content, url) {
   });
 }
 
-// ---- skeleton: feed, banners, staging, composer (classic markup) -----------
+// ---- skeleton: feed, banners, staging, composer (original markup) -----------
 
-// buildSkeleton constructs the once-per-mount frame with the classic composer
+// buildSkeleton constructs the once-per-mount frame with the original composer
 // structure and class names — .composer-reply / .composer-edit banners, the
 // floating .composer-preview staging strip, and the .composer form — so
-// style.css styles them identically to the classic ones (which are hidden in
-// app-mode). Send emits the classic untyped payload; editing re-sends the full
+// style.css styles them identically to the original ones (which are hidden in
+// app-mode). Send emits the original untyped payload; editing re-sends the full
 // original payload with new text through the host bridge.
 function buildSkeleton(el, ctx) {
   const root = document.createElement("div");
   root.className = "chatapp-root";
 
   // The shared-app panel (poll etc.) sits pinned above the feed, mirroring the
-  // classic #app-surface position; render() fills it via renderSurfaces.
+  // original #app-surface position; render() fills it via renderSurfaces.
   const surface = document.createElement("div");
   surface.className = "app-surface";
 
   const feed = document.createElement("div");
-  feed.className = "feed chatapp-feed"; // .feed for classic descendant rules; .chatapp-feed mirrors #feed's layout
+  feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
 
   const float = document.createElement("div");
   float.className = "composer-float";
@@ -1023,15 +1021,12 @@ function buildSkeleton(el, ctx) {
   field.append(input, send);
   compose.append(attach, fileInput, field);
 
-  const badge = document.createElement("div");
-  badge.className = "chatapp-lab";
-  badge.textContent = "chat-as-an-app lab · classic feed still available";
 
-  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose, badge);
+  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
-  let replyTo = null; // { id, name, snippet } — the classic payload shape
+  let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
 
@@ -1088,7 +1083,7 @@ function buildSkeleton(el, ctx) {
     refreshBanners();
   };
 
-  // Staged attachments as classic .preview-chip tiles: a spinner while
+  // Staged attachments as original .preview-chip tiles: a spinner while
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
@@ -1134,7 +1129,7 @@ function buildSkeleton(el, ctx) {
     }
   };
   // The send button shows with text or staged files, and disables while an
-  // upload is in flight — the classic rules exactly.
+  // upload is in flight — the original rules exactly.
   const refreshSend = () => {
     send.hidden = input.value.trim() === "" && pending.length === 0;
     send.disabled = pending.some((p) => !p.att);
@@ -1195,8 +1190,8 @@ function buildSkeleton(el, ctx) {
       stageFiles(files);
     }
   });
-  // Drag-drop with the classic overlay affordance (.drop-overlay — the same
-  // class the classic pane uses, so it looks identical).
+  // Drag-drop with the original overlay affordance (.drop-overlay — the same
+  // class the original pane uses, so it looks identical).
   const overlay = document.createElement("div");
   overlay.className = "drop-overlay hidden";
   overlay.textContent = "Drop a photo or file to send";
@@ -1226,10 +1221,10 @@ function buildSkeleton(el, ctx) {
     }
   });
 
-  // ---- :emoji / @mention typeahead — the classic menu, verbatim ----
+  // ---- :emoji / @mention typeahead — the original menu, verbatim ----
   // composerToken (pure) detects the in-progress token at the caret; the host
   // ranks the candidates (host.typeaheadItems — the same function that feeds
-  // the classic menu and the native strip, so all three rank identically).
+  // the original menu and the native strip, so all three rank identically).
   let typeahead = null; // { kind, start, items, index } or null
   const closeTypeahead = () => {
     typeahead = null;
@@ -1300,7 +1295,7 @@ function buildSkeleton(el, ctx) {
   };
 
   // Auto-grow + send-button reveal + throttled typing beats (8s expiry, like
-  // the classic composer; receivers expire them on their own; an explicit
+  // the original composer; receivers expire them on their own; an explicit
   // expiry-0 beat clears immediately — used when the field empties).
   let lastBeat = 0;
   const beatTyping = () => {
@@ -1322,7 +1317,7 @@ function buildSkeleton(el, ctx) {
     if (input.value) beatTyping();
     else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
   });
-  // The classic keyboard-inset rule (.composer.editing on coarse pointers)
+  // The original keyboard-inset rule (.composer.editing on coarse pointers)
   // keys off focus — mirror it so the composer sits on the keyboard while typing.
   input.addEventListener("focus", () => compose.classList.add("editing"));
   input.addEventListener("blur", () => compose.classList.remove("editing"));
@@ -1333,7 +1328,7 @@ function buildSkeleton(el, ctx) {
   input.addEventListener("click", updateTypeahead);
   input.addEventListener("blur", () => setTimeout(closeTypeahead, 100));
   input.onkeydown = (e) => {
-    // The typeahead grabs the nav keys first when it's open (classic order).
+    // The typeahead grabs the nav keys first when it's open (original order).
     if (typeahead) {
       if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
       if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
@@ -1367,7 +1362,7 @@ function buildSkeleton(el, ctx) {
       }
     }
     // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
-    // below the cursor to navigate to (the classic rule).
+    // below the cursor to navigate to (the original rule).
     if (e.key === "ArrowDown" && editing) {
       const afterCursor = input.value.slice(input.selectionEnd);
       if (input.value === editing.text && !afterCursor.includes("\n")) {
@@ -1382,14 +1377,14 @@ function buildSkeleton(el, ctx) {
   compose.onsubmit = (ev) => {
     ev.preventDefault();
     if (pending.some((p) => !p.att)) return; // still uploading
-    const text = emojify(input.value.trim()); // :tada: → 🎉, like the classic composer
+    const text = emojify(input.value.trim()); // :tada: → 🎉, like the original composer
     const resetInput = () => {
       input.value = "";
       input.style.height = "auto";
       refreshSend();
     };
     // A slash command handled by a mini-app emits its event instead of sending
-    // a chat message — skipped while editing, exactly like the classic composer.
+    // a chat message — skipped while editing, exactly like the original composer.
     if (!editing && runCommand(text, ctx.threadId)) {
       resetInput();
       return;
@@ -1404,7 +1399,7 @@ function buildSkeleton(el, ctx) {
     const payload = { text };
     if (pending.length) payload.attachments = pending.map((p) => p.att);
     if (replyTo) payload.replyTo = replyTo;
-    ctx.emit(payload); // classic wire shape — no type, one protocol
+    ctx.emit(payload); // original wire shape — no type, one protocol
     resetInput();
     pending = [];
     cancelReply();
@@ -1430,7 +1425,7 @@ function buildSkeleton(el, ctx) {
     loadingOlder = false;
   });
 
-  // Desktop opens ready to type, like the classic feed.
+  // Desktop opens ready to type, like the original feed.
   if (!coarse && !inEmbed) input.focus();
 
   // Embedded: the native composer drives THIS composer through the shell's

@@ -148,7 +148,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
   Use for group tools: polls. (Example: `poll.js`.)
 - **`system`** — mounted explicitly by the host, never listed in the Apps menu
   and never given a shared panel. This is how chat-as-an-app is delivered
-  (example: `chat.js`, the lab feed); you almost certainly want the other two.
+  (example: `chat.js`, the chat feed itself); you almost certainly want the other two.
 
 ## The events map & the reducer
 
@@ -446,13 +446,13 @@ So "add AI to an app" = define the events, let the bot emit them. Example: a
 with `plan.suggest` events the reducer folds into the list — every suggestion
 encrypted, attributed (`e.uid` is the bot), and replayable.
 
-## Chat as an app — the lab
+## Chat as an app — the default chat experience
 
-`chat.js` (scope `system`) re-expresses the core chatting experience on this
-framework — and it is the EXISTING chat retooled, not a parallel one. There is
-no new wire protocol: the lab composer emits the same classic untyped `{ text }`
-payload every client already understands, and the host feeds the app exactly
-what the classic feed consumes:
+`chat.js` (scope `system`) is the chat feed: group/DM threads render it
+full-pane by default. It is the original chat retooled onto the framework, not
+a parallel one. There is no new wire protocol: its composer emits the same
+untyped `{ text }` payload every client has always understood, and the host
+feeds the app exactly what the original feed consumed:
 
 - each stored message's decrypted payload (text, attachment metadata, replyTo)
   folds as a host event keyed by its server message id — history, live, and
@@ -462,43 +462,41 @@ what the classic feed consumes:
   authorship and dedupe rules keep applying),
 - typing rides the one wire type the app owns, as a relay-only ephemeral event,
 - everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
-  goes back through the classic machinery via a narrow host bridge (`setHost`)
-  — the app never touches crypto or tokens.
+  goes back through the host machinery via a narrow bridge (`setHost`) — the
+  app never touches crypto or tokens.
 
-The lab renders the CLASSIC MARKUP: every element uses the same class names
-and structure the classic `appendMessage` builds (`.msg`/`.content`/`.bubble`,
+The app renders the ORIGINAL MARKUP: every element uses the same class names
+and structure the original `appendMessage` builds (`.msg`/`.content`/`.bubble`,
 `.time-sep`, `.msg-actions` hover strip with the exact time, `.reply-quote`,
-`.reactions`, `.emoji-picker`, the classic composer classes), so style.css
+`.reactions`, `.emoji-picker`, the original composer classes), so style.css
 styles both feeds identically and there is no duplicated CSS — hover reveals,
 spacing, gestures all match by construction. The app's own stylesheet is a few
 lines of layout glue (a `display: contents` item wrapper; a mirror of the one
-id-based `#feed` rule). In the lab: rich text (same tokenizers), @mentions
+id-based `#feed` rule). Feature surface: rich text (same tokenizers), @mentions
 with the member menu, jumbo emoji, time separators and sender runs, images
 (box reserved pre-decrypt, lightbox) and file chips, YouTube cards and
 unfurls, replies (quote + banner + tallies + swipe-right on touch), editing
 (15-min window, ↑-to-edit, ↓-to-cancel, full payload rebuild), reactions
 (hover icon, press-hold / double-tap picker, chips), unsend, attachment
-sending, paste/drop, typing rows in-feed, slash commands, the :emoji/@mention
-composer typeahead (same ranking as classic — one shared function), and
+sending, paste/drop, typing rows in-feed, slash commands, helper action chips,
+the :emoji/@mention composer typeahead (one shared ranking function), and
 scroll-back pagination.
-
-Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
-threads render the app full-pane instead of the classic feed. Interop is total
-by construction: lab and classic clients read and write one protocol.
 
 What stays deliberately OUTSIDE the event model — the boundaries of the fold,
 worth knowing when you design any app:
 
 - **Unsend / edit** — real deletion removes ciphertext from the server's log
-  (author-verified); an append-only fold could only tombstone. The lab renders
+  (author-verified); an append-only fold could only tombstone. The app renders
   these but the *mechanism* is the server's, reached via the host bridge.
 - **Finding and inviting people** — roster, invites, key wrapping: identity
-  machinery, not thread events.
+  machinery, not thread events. (A pending DM also stays on the original path
+  until the invitee joins — its waiting-card gating lives there.)
 - **Reactions' emoji live in a plaintext server column** (pre-app mechanism);
   migrating them to encrypted fold events is a candidate follow-up.
-The one classic behaviour the lab intentionally restyles: the touch action
-sheet. Classic uses a full-screen long-press menu; the lab's long-press opens
-the compact emoji picker (same actions) instead.
+
+One deliberate restyle: the original touch action sheet was a full-screen
+long-press menu; the app's long-press opens the compact emoji picker (same
+actions, Copy included) instead.
 
 ### Sidebar presence hooks
 
@@ -514,18 +512,21 @@ The iOS/macOS shell renders one thread per webview and draws its own composer,
 speaking a small contract: `window.lchatNative` inbound (sendText / typing /
 stageAttachment / cancelReply / typeahead / didAttach) and `nativePost`
 outbound ({replying}, {staged}, {error}). The chat app implements the same
-contract: when the shell opts in (`chatLab: true` on the injected
-`__lchatEmbed` config), the host routes `window.lchatNative` to the app's
-composer handlers, the app hides its own composer chrome, and reply banners /
-staged state / errors post back to the shell. Enabling it in the native app is
-a one-line config change on the Swift side.
+contract and is the default in the webview too; the host routes
+`window.lchatNative` to the app's composer handlers, the app hides its own
+composer chrome, and reply banners / staged state / errors post back to the
+shell. A shell that needs the original feed sets `originalChat: true` on the
+injected `__lchatEmbed` config.
 
-### Opting in
+### Switching engines
 
-Per device: the ⋮ menu → “Try the new chat (beta)” (or
-`localStorage.setItem("lchat-chat-lab", "1")`); the same menu item switches
-back. Flipping the DEFAULT (and then deleting the classic feed path) is the
-final step, gated on live validation on real devices.
+The chat app is the default. A device switches to the original feed with the
+⋮ menu → “Use original chat” (or
+`localStorage.setItem("lchat-original-chat", "1")`) — the same menu item
+switches back, and on the original feed the composer placeholder reads
+“Message (original chat)” so you always know which engine you're on. Once the
+original path has soaked out of rotation, it (~2k lines of chat.js plus its
+CSS) can be deleted.
 
 The design rule stands: **don't add app capabilities chat couldn't use**, and
 prefer generalising an existing chat mechanism (as `ephemeral` generalised the

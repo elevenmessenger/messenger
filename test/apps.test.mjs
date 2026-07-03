@@ -31,7 +31,7 @@ import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /t
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
-import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat-as-an-app lab
+import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -421,16 +421,16 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
 });
 
 // ---- chat as an app (the lab) --------------------------------------------
-// The chat app consumes the EXISTING protocol: classic messages fold as host
+// The chat app consumes the EXISTING protocol: original-shaped messages fold as host
 // events keyed by server message id, and reactions/edits/deletes are host-only
 // translations of the server's own frames.
 
-await test("chat: folds classic messages (text, attachments, replies), dedupes by server id", () => {
+await test("chat: folds original-shaped messages (text, attachments, replies), dedupes by server id", () => {
   const reduce = chatApp.reduce;
   let s = reduce(undefined, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 });
   s = reduce(s, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 }); // re-fold
   assert.equal(s.msgs.length, 1);
-  assert.equal(s.msgs[0].id, "m10", "keyed by the server message id — classic identity");
+  assert.equal(s.msgs[0].id, "m10", "keyed by the server message id — the original identity");
   // Attachment-only messages (a photo with no caption) still fold, with the RAW
   // metadata preserved (blob id, dimensions — needed to rebuild an edit payload).
   const att = { id: "blob1", name: "cat.jpg", type: "image/jpeg", size: 1024, w: 640, h: 480 };
@@ -455,7 +455,7 @@ await test("chat: a scroll-back page folded later still sorts before newer messa
   assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
 });
 
-await test("chat: viewItems derives time separators and sender runs (classic rules)", () => {
+await test("chat: viewItems derives time separators and sender runs (original feed rules)", () => {
   const DAY = 24 * 3600 * 1000;
   const base = Date.UTC(2026, 6, 1, 12, 0, 0);
   const msgs = [
@@ -522,7 +522,7 @@ await test("chat: opts out of snapshots — its state IS the log", () => {
 await test("another app's snapshot horizon never blocks chat folds", () => {
   resetThread("c2");
   // A poll snapshot covers message ids <= 100 — chat isn't in any snapshot, so
-  // a classic message at id 50 must still fold into the lab feed.
+  // an untyped chat message at id 50 must still fold into the chat feed.
   seedThread("c2", { poll: { polls: [] } }, 100);
   foldHostEvent("c2", "chat", { type: "chat.msg", text: "history" }, { id: 50 });
   assert.equal(appStateFor("c2", "chat").msgs.length, 1, "folded despite the horizon");

@@ -54,7 +54,7 @@ injectStyles(
 /* Personal app-thread: the app renders full-pane instead of the chat feed.
    The hides target the CLASSIC elements only (direct children of the thread
    view), so an app is free to reuse the same class names — e.g. the chat app
-   builds a .feed/.composer of its own inside the pane and inherits the classic
+   builds a .feed/.composer of its own inside the pane and inherits the original feed's
    stylesheet wholesale. */
 .app-pane { display: none; }
 .thread-view.app-mode > .feed,
@@ -83,7 +83,7 @@ injectStyles(
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
 //   scope: "personal" (its own single-member app-thread, rendered full-pane) |
 //          "shared" (runs in the current chat, rendered as a panel above the feed) |
-//          "system" (mounted explicitly by the host, e.g. the chat-lab feed —
+//          "system" (mounted explicitly by the host, e.g. the chat feed —
 //          never listed in the Apps menu, never given a shared panel)
 //   events        — the fold, as { "<type>": (state, event) => state }
 //   initialState  — () => the empty state (seeded on the first event)
@@ -337,7 +337,7 @@ export function foldEvent(threadId, event, meta) {
 }
 
 // foldHostEvent folds a HOST-SYNTHESIZED event into a named app, reaching its
-// hostEvents handlers — the doorway chat.js uses to feed classic messages and
+// hostEvents handlers — the doorway chat.js uses to feed chat messages and
 // server-enforced mutations (reactions, edits, deletes) into the chat app.
 // Deliberately not reachable from wire payloads: foldEvent routes only by owned
 // wire type, so a member can't spoof these by posting a typed message.
