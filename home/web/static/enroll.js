@@ -69,6 +69,14 @@ function upsert(servers, entry) {
   return list;
 }
 
+// The credentials that actually grant access to an instance — what a replace
+// would swap out. Compared to decide whether an incoming entry is a benign
+// re-save (identical) or a genuine change worth an explicit confirmation.
+function credFingerprint(entry) {
+  const c = entry.credentials || {};
+  return JSON.stringify([c.token || "", c.userPub || "", c.userPriv || ""]);
+}
+
 // createAndAdd: a brand-new backup whose first (and only) server is this entry.
 async function createAndAdd() {
   disable();
@@ -123,8 +131,26 @@ async function addToExisting() {
   }
   const dek = await unwrapDEK(wrapped, kek);
 
-  // Add the entry and save, retrying once on a version race.
+  // If a DIFFERENT entry already exists for this host, adding would overwrite
+  // the credentials the user already trusts. Anyone can open this popup with an
+  // arbitrary fragment, so a page that knows the host could try to clobber a
+  // real saved entry with junk — the generic "add" copy wouldn't reveal that.
+  // Require an explicit, host-specific replace confirmation. An identical
+  // re-save (same credentials) is a harmless no-op and skips the prompt.
   let cur = got, opened = await openBlob(got.bytes, dek);
+  const existing = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
+  if (existing && credFingerprint(existing) !== credFingerprint(payload.entry)) {
+    const ok = await confirmReplace(existing);
+    if (!ok) {
+      // The original create/existing buttons were replaced by the prompt, so
+      // this is terminal: leave a clear message; the user closes the window.
+      $("actions").classList.add("hidden");
+      setStatus("Kept your existing backup for this chat — nothing changed.", "ok");
+      return;
+    }
+  }
+
+  // Add the entry and save, retrying once on a version race.
   for (let attempt = 0; attempt < 2; attempt++) {
     const obj = { ...opened.obj, servers: upsert(opened.obj.servers, payload.entry) };
     const sealed = await sealBlob(obj, dek, opened.keys);
@@ -141,6 +167,38 @@ async function addToExisting() {
 
 function disable() { $("create").disabled = true; $("existing").disabled = true; }
 function enable() { $("create").disabled = false; $("existing").disabled = false; }
+
+// confirmReplace shows a distinct, host-specific prompt before overwriting an
+// existing entry (never the generic "add" copy), and resolves the user's choice.
+// All text is set via textContent — the names come from the attacker-influenced
+// fragment, so they must never be interpolated as HTML.
+function confirmReplace(existing) {
+  return new Promise((resolve) => {
+    const host = new URL(payload.entry.url).host;
+    const actions = $("actions");
+    actions.textContent = "";
+    setStatus("");
+
+    const q = document.createElement("p");
+    q.textContent = `You already have "${existing.name || host}" saved for ${host}. ` +
+      `Replace it with "${payload.entry.name || host}"? Your current saved access for this chat will be overwritten.`;
+
+    const replace = document.createElement("button");
+    replace.className = "primary";
+    replace.textContent = "Replace saved backup";
+
+    const cancel = document.createElement("button");
+    cancel.textContent = "Keep what I have";
+
+    // Disable both so a double-click can't resolve twice; the original
+    // create/existing buttons were replaced by these, so we never touch them.
+    const settle = (v) => { replace.disabled = true; cancel.disabled = true; resolve(v); };
+    replace.addEventListener("click", () => settle(true));
+    cancel.addEventListener("click", () => settle(false));
+
+    actions.append(q, replace, cancel);
+  });
+}
 
 function succeed() {
   postResult(true);
