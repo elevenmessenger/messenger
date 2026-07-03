@@ -1711,6 +1711,32 @@ function stashFeed(id) {
   c.nodes = frag;
 }
 
+// Per-thread full-pane app cache — the app-thread analogue of feedCache. A chat-app
+// or personal-app thread renders full-pane into #app-pane; opening one used to wipe
+// the pane and re-fetch + re-fold its whole history before anything painted, so
+// every open flashed blank for the network round-trip (the "rebuilt/reduced every
+// time" regression). Instead we park each opened app-thread's rendered root when you
+// leave, and on return re-attach it and reconcile from the already-folded state —
+// which live WS keeps current even for backgrounded threads — so the reopen is
+// instant, then a background catch-up folds anything missed while the socket was down.
+const appPaneCache = {}; // threadId -> { root, scrollTop, loaded }
+
+// Detach the open app-thread's rendered root into its cache entry (saving the feed's
+// scroll offset, which detaching would otherwise zero) so another thread can take the
+// #app-pane slot. No-op unless the outgoing thread was a loaded app-thread — a normal
+// chat leaves #app-pane empty.
+function stashAppPane(id) {
+  const pane = document.getElementById("app-pane");
+  const entry = appPaneCache[id];
+  if (!pane || !entry) return;
+  const root = pane.firstElementChild;
+  if (!root) return;
+  const feed = root.querySelector(".chatapp-feed");
+  entry.scrollTop = feed ? feed.scrollTop : pane.scrollTop;
+  entry.root = root;
+  root.remove();
+}
+
 // Paint the thread header (title, member-count subtitle, kebab). Separate from
 // openThread so membership changes (add/remove people) can refresh it in place —
 // openThread now early-returns for the already-open thread (feed cache), so it
@@ -1751,7 +1777,10 @@ async function openThread(id) {
   }
   stopTyping(); // stop beating into the thread we're leaving
   resetTyping(); // clear any "X is typing…" carried over from another thread
-  if (activeId) stashFeed(activeId); // park the outgoing thread's feed before the swap
+  if (activeId) {
+    stashFeed(activeId); // park the outgoing thread's feed before the swap
+    stashAppPane(activeId); // and its full-pane app root, if it was an app-thread
+  }
 
   const myOpen = ++openSeq;
   activeId = id;
@@ -3303,7 +3332,33 @@ function activeAppFor(id) {
 async function openAppThreadView(id, gen, appName = threadApp[id]) {
   setAppThreadMode(true);
   const pane = document.getElementById("app-pane");
-  if (pane) pane.textContent = "";
+  if (!pane) return;
+
+  // Instant restore: this app-thread was opened before, so its folded state is
+  // still live (WS folds even backgrounded threads) and its rendered root is
+  // parked. Re-attach it, restore the feed's scroll BEFORE re-rendering so the app
+  // judges "was at bottom?" from the real offset, then reconcile in place from the
+  // current state — no wipe, no fetch, no blank. A background catch-up then folds
+  // anything missed while the socket was down (chat only; personal apps stay live
+  // through WS, matching their previous behaviour).
+  const cached = appPaneCache[id];
+  if (cached && cached.loaded && cached.root) {
+    // replaceChildren (not appendChild): stashAppPane already emptied the pane on
+    // the way out, but this guarantees a single root even if some path ever left
+    // content behind.
+    pane.replaceChildren(cached.root);
+    cached.root = null;
+    const feed = pane.querySelector(".chatapp-feed");
+    if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
+    renderMiniApp(id, appName, pane);
+    if (chatAppFor(id)) catchUpActiveMessages();
+    return;
+  }
+
+  // First open of this thread: no parked root, so build the fold from history and
+  // render. This still shows the empty pane for the fetch — a true first load, like
+  // the original feed's first open — but every later open takes the instant path.
+  pane.textContent = "";
   resetThread(id);
   await seedAppState(id); // snapshot + catch-up: full history, not just the window
   if (gen !== openSeq) return;
@@ -3326,6 +3381,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
     }
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
+    appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
   } catch (e) {
     console.error("open app-thread", e);
   }
