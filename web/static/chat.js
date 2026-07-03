@@ -622,10 +622,13 @@ function rosterLabel(userId) {
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
 // Accent by default (a discovery cue in pickers/lists); pass muted=true inline
 // on messages, where it repeats on every reply and bright accent reads as noise.
-function agentTag(muted) {
+function agentTag(muted, kind) {
   const t = document.createElement("span");
-  t.textContent = "BOT";
-  t.title = "This is an agent (bot), not a person";
+  const ai = kind === "ai";
+  t.textContent = ai ? "AI" : "BOT";
+  t.title = ai
+    ? "An AI helper — what you send it is sent to an AI provider to answer"
+    : "An automated helper (bot), not a person — it runs on this server";
   t.style.cssText =
     "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;transform:translateY(-1px);" +
     (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
@@ -638,7 +641,7 @@ function pickerName(e) {
   const nm = document.createElement("span");
   nm.textContent = e.label;
   if (e.is_agent) {
-    nm.appendChild(agentTag());
+    nm.appendChild(agentTag(false, e.kind));
     if (e.description) {
       const d = document.createElement("span");
       d.className = "helper-desc";
@@ -1880,7 +1883,8 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
     // on every message, not just in the picker. Sender names aren't signed, so
     // this is matched against the roster's agent labels (same trust level as
     // the name shown beside it).
-    if (roster.some((e) => e.is_agent && e.label === data.name)) nm.appendChild(agentTag(true));
+    const ag = roster.find((e) => e.is_agent && e.label === data.name);
+    if (ag) nm.appendChild(agentTag(true, ag.kind));
     wrap.appendChild(nm);
   }
   // The bubble + its quote/image/preview + hover icons + exact time live in
@@ -4047,7 +4051,7 @@ function showMembers() {
     lbl.textContent = me ? `${name} (you)` : name;
     // Transparency: a bot in the room stays visibly a bot, not just in the picker.
     const entry = roster.find((x) => x.user_id === uid);
-    if (entry && entry.is_agent) lbl.appendChild(agentTag());
+    if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {

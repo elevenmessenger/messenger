@@ -201,7 +201,8 @@ function renderUsers(users) {
     label.textContent = u.is_agent ? u.label || "(bot)" : "Pending invite";
     if (u.is_agent) {
       const tag = document.createElement("span");
-      tag.textContent = "BOT";
+      // AI = LLM-backed (what it sees goes to a model provider); BOT = deterministic.
+      tag.textContent = u.kind === "ai" ? "AI" : "BOT";
       tag.className = "bot-tag";
       label.appendChild(tag);
     }
@@ -317,6 +318,9 @@ async function showEditBotModal(u) {
   const docs = field(document.createElement("textarea"), cfg.docs);
   docs.rows = 3;
   docs.placeholder = "Reference the bot should always know. Optional.";
+  const welcome = field(document.createElement("textarea"), cfg.welcome);
+  welcome.rows = 3;
+  welcome.placeholder = "Welcome DM sent to new members (the guide sends this). Use {name} for their name. Blank = default.";
   const listen = field(document.createElement("select"), "");
   for (const [v, t] of [
     ["", "Replies in groups only when @mentioned (default)"],
@@ -369,6 +373,7 @@ async function showEditBotModal(u) {
       docs: docs.value.trim(),
       listen: listen.value,
       description: desc.value.trim(),
+      welcome: welcome.value.trim(),
       available_to_members: avail.checked,
     });
     if (r.ok) {
