@@ -19,9 +19,11 @@ struct EdgeOnlyBackGesture: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil, let nav = navigationController() else { return }
+            #if os(iOS)
             if #available(iOS 26.0, *) {
                 nav.interactiveContentPopGestureRecognizer?.isEnabled = false
             }
+            #endif
         }
 
         private func navigationController() -> UINavigationController? {

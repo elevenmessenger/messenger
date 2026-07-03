@@ -537,12 +537,17 @@ struct ChatFeedWebView: UIViewRepresentable {
 // element falls back the same way.
 extension View {
     @ViewBuilder func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
+        #if os(iOS)
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
         } else {
             self.background(.ultraThinMaterial, in: shape)
                 .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
         }
+        #else
+        self.background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
+        #endif
     }
 }
 
