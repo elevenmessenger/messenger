@@ -119,6 +119,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/devices", s.listDevicesHandler)
 	mux.HandleFunc("DELETE /api/devices/{id}", s.deleteDeviceHandler)
 
+	// Credentials: removing a passkey reduces who can ever unlock the blob, so
+	// it's ceremony-gated like the other destructive ops.
+	mux.HandleFunc("DELETE /api/credentials/{id}", s.deleteCredentialHandler)
+
 	return securityHeaders(mux)
 }
 
@@ -305,6 +309,33 @@ func (s *Server) deleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if !deleted {
 		http.Error(w, "no such device", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- credentials -----------------------------------------------------------------
+
+func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.ceremonyUser(r)
+	if !ok {
+		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
+		return
+	}
+	deleted, last, err := s.db.deleteCredential(uid, r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	if last {
+		// Removing the last passkey would orphan the blob — nothing left could
+		// ever unwrap its DEK — while leaving it live on the server. Winding an
+		// account down is the (ceremony-gated) blob delete, explicitly.
+		http.Error(w, "cannot remove the last passkey — delete the backup instead", http.StatusConflict)
+		return
+	}
+	if !deleted {
+		http.Error(w, "no such credential", http.StatusNotFound)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

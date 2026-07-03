@@ -2,7 +2,7 @@
 //
 //   - register (attestation): creates a user + credential. Adding a credential
 //     to an EXISTING user (a second passkey = recovery redundancy) requires a
-//     valid link token or a fresh ceremony proof; otherwise a brand-new
+//     FRESH ceremony proof — never a link token; otherwise a brand-new
 //     anonymous user is minted.
 //   - login (discoverable assertion): proves possession of an enrolled
 //     passkey; success mints a device link token + a short-lived ceremony proof.
@@ -110,20 +110,28 @@ func (st *sessionStore) take(id string) (sessionEntry, bool) {
 // ---- register ---------------------------------------------------------------
 
 func (s *Server) registerBegin(w http.ResponseWriter, r *http.Request) {
-	// A link token or fresh ceremony proof means "add a passkey to MY account";
-	// with neither, this is a brand-new enrolment. The new user id is minted now
-	// but only written to the DB when the ceremony verifies, so abandoned
-	// ceremonies leave no rows behind.
-	userID, existing := s.linkUser(r)
+	// A fresh ceremony proof means "add a passkey to MY account"; with none,
+	// this is a brand-new enrolment. A link token is deliberately NOT accepted
+	// here: an enrolled credential can log in and mint fresh ceremony proofs,
+	// so accepting one would escalate a stolen read/write token into permanent
+	// account takeover (enrol attacker passkey -> ceremony -> destroy blob,
+	// revoke devices). Link tokens authorise exactly blob read/write and the
+	// devices listing — nothing else. A presented token is refused outright
+	// rather than ignored, so a client that meant "add to my account" can't
+	// silently enrol a second, empty account instead.
+	userID, existing := s.ceremonyUser(r)
 	if !existing {
-		userID, existing = s.ceremonyUser(r)
-	}
-	if !existing {
+		if bearerToken(r) != "" {
+			http.Error(w, "fresh passkey ceremony required to add a passkey", http.StatusForbidden)
+			return
+		}
 		id, err := randToken()
 		if err != nil {
 			http.Error(w, "server error", http.StatusInternalServerError)
 			return
 		}
+		// The new user id is minted now but only written to the DB when the
+		// ceremony verifies, so abandoned ceremonies leave no rows behind.
 		userID = id
 	}
 	u := &homeUser{id: userID}

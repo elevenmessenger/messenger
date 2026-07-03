@@ -307,13 +307,14 @@ func TestRegisterBeginOptions(t *testing.T) {
 		t.Fatalf("residentKey: want required, got %q", out.Options.PublicKey.AuthenticatorSelection.ResidentKey)
 	}
 
-	// With a link token, begin targets the existing account: its credentials
-	// are excluded so the same authenticator can't double-enrol.
-	uid, tok := seedUser(t, s)
+	// With a FRESH ceremony proof, begin targets the existing account: its
+	// credentials are excluded so the same authenticator can't double-enrol.
+	uid, _ := seedUser(t, s)
 	creds, _ := s.db.credentialsFor(uid)
-	r = do(t, "POST", ts.URL+"/api/register/begin", tok, nil, nil)
+	proof, _ := s.db.createCeremonyProof(uid)
+	r = do(t, "POST", ts.URL+"/api/register/begin", "", map[string]string{"X-Ceremony-Proof": proof}, nil)
 	if r.StatusCode != http.StatusOK {
-		t.Fatalf("begin with token: want 200, got %d", r.StatusCode)
+		t.Fatalf("begin with proof: want 200, got %d", r.StatusCode)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
 		t.Fatalf("bad json: %v", err)
@@ -321,6 +322,59 @@ func TestRegisterBeginOptions(t *testing.T) {
 	want := base64.RawURLEncoding.EncodeToString(creds[0].ID)
 	if len(out.Options.PublicKey.ExcludeCredentials) != 1 || out.Options.PublicKey.ExcludeCredentials[0].ID != want {
 		t.Fatalf("expected the existing credential to be excluded, got %+v", out.Options.PublicKey.ExcludeCredentials)
+	}
+}
+
+// A link token must never open an add-a-passkey ceremony: an enrolled
+// credential can mint fresh ceremony proofs, so accepting one here would
+// escalate a stolen read/write token into full account takeover.
+func TestRegisterBeginRefusesLinkToken(t *testing.T) {
+	ts, s := newTestServer(t)
+	_, tok := seedUser(t, s)
+	if r := do(t, "POST", ts.URL+"/api/register/begin", tok, nil, nil); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("begin with link token: want 403, got %d", r.StatusCode)
+	}
+	// An unknown/garbage bearer token is refused the same way, not treated as
+	// an anonymous new enrolment.
+	if r := do(t, "POST", ts.URL+"/api/register/begin", "stolen-or-stale", nil, nil); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("begin with bogus token: want 403, got %d", r.StatusCode)
+	}
+}
+
+func TestCredentialDeleteRequiresCeremony(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, tok := seedUser(t, s)
+	// A second credential, as register/finish with a fresh proof would store it.
+	second := &webauthn.Credential{ID: []byte("cred-second"), PublicKey: []byte("pk2")}
+	if err := s.db.insertCredential(uid, second); err != nil {
+		t.Fatalf("insertCredential: %v", err)
+	}
+	creds, _ := s.db.credentialsFor(uid)
+	firstID := base64.RawURLEncoding.EncodeToString(creds[0].ID)
+	secondID := base64.RawURLEncoding.EncodeToString(second.ID)
+
+	// A link token must not remove a passkey (it reduces access).
+	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, tok, nil, nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("delete with link token: want 401, got %d", r.StatusCode)
+	}
+	// Nor may another user's fresh proof.
+	other, _ := seedUser(t, s)
+	otherProof, _ := s.db.createCeremonyProof(other)
+	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": otherProof}, nil); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-user proof: want 404, got %d", r.StatusCode)
+	}
+	// A fresh proof for the owner works.
+	proof, _ := s.db.createCeremonyProof(uid)
+	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+secondID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusOK {
+		t.Fatalf("delete with fresh proof: want 200, got %d", r.StatusCode)
+	}
+	// The LAST credential is refused — deleting it would orphan the blob while
+	// leaving it live. (Blob delete is the wind-down path.)
+	if r := do(t, "DELETE", ts.URL+"/api/credentials/"+firstID, "", map[string]string{"X-Ceremony-Proof": proof}, nil); r.StatusCode != http.StatusConflict {
+		t.Fatalf("delete last credential: want 409, got %d", r.StatusCode)
+	}
+	if left, _ := s.db.credentialsFor(uid); len(left) != 1 {
+		t.Fatalf("want exactly 1 credential left, got %d", len(left))
 	}
 }
 

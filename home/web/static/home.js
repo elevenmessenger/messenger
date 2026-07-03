@@ -196,9 +196,6 @@ async function createBackup() {
     keys: { [fin.credential_id]: await wrapDEK(dekKey, kek) },
     version: "0",
   };
-  // A pending entry handed over by an instance welcome page (see the
-  // postMessage stub below) lands in the very first save.
-  if (pendingEntry) { vault.obj.servers.push(pendingEntry); pendingEntry = null; }
   await saveVault();
   setStatus("create-status", "Backup created and protected by your new passkey.", "ok");
   renderVault();
@@ -229,11 +226,6 @@ async function restore() {
   state.dek = await exportDEK(dekKey);
   const opened = await openBlob(got.bytes, dekKey);
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
-  if (pendingEntry) {
-    vault.obj.servers.push(pendingEntry);
-    pendingEntry = null;
-    await saveVault();
-  }
   setStatus("restore-status", "Backup unlocked.", "ok");
   renderVault();
 }
@@ -323,24 +315,15 @@ async function addServer(e) {
   renderVault();
 }
 
-// ---- postMessage handshake (stub) -------------------------------------------------------
+// ---- postMessage handshake (not yet implemented) -----------------------------------------
 //
 // Later, instance welcome pages open this page as a popup and hand over a new
 // server entry ({ url, credentials }) via postMessage — client to client, never
-// through a server in the clear. Only the receiving half exists yet, feature-
-// checked and inert unless we're actually a popup: it parks the entry, and the
-// next create/restore folds it into the blob. The instance side isn't built,
-// so nothing sends this message today.
-let pendingEntry = null;
-if (typeof window !== "undefined" && window.opener) {
-  window.addEventListener("message", (e) => {
-    const d = e.data;
-    if (!d || d.type !== "eleven-home-add" || !d.entry || typeof d.entry.url !== "string") return;
-    // e.origin is recorded with the entry so the eventual real implementation
-    // can enforce that credentials only ever come from their own instance.
-    pendingEntry = { ...d.entry, origin: e.origin };
-  });
-}
+// through a server in the clear (the design doc's "auto-add flow"). NO receiver
+// ships until the sender does: a message listener that merges entries into the
+// synced backup is an injection point (any site can window.open this page), so
+// when it lands it must enforce a strict e.origin allowlist AND show the user
+// the entry for confirmation before anything is merged into the blob.
 
 // ---- wiring ---------------------------------------------------------------------------
 

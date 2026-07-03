@@ -170,6 +170,38 @@ func (db *DB) credentialsFor(userID string) ([]webauthn.Credential, error) {
 	return out, rows.Err()
 }
 
+// deleteCredential removes one of a user's passkeys (a rogue or lost one).
+// It refuses to remove the LAST credential: the blob would be orphaned (no
+// passkey could ever unwrap its DEK again) while staying live on the server —
+// the explicit path for "I'm done" is the ceremony-gated blob delete.
+// deleted=false with last=false means the id is unknown (or someone else's).
+func (db *DB) deleteCredential(userID, credID string) (deleted, last bool, err error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback()
+	var owned int
+	e := tx.QueryRow("SELECT 1 FROM credentials WHERE user_id = ? AND cred_id = ?", userID, credID).Scan(&owned)
+	if e == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if e != nil {
+		return false, false, e
+	}
+	var n int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM credentials WHERE user_id = ?", userID).Scan(&n); err != nil {
+		return false, false, err
+	}
+	if n <= 1 {
+		return false, true, nil
+	}
+	if _, err := tx.Exec("DELETE FROM credentials WHERE user_id = ? AND cred_id = ?", userID, credID); err != nil {
+		return false, false, err
+	}
+	return true, false, tx.Commit()
+}
+
 // ---- the blob ---------------------------------------------------------------
 
 // getBlob returns the latest version of a user's blob.

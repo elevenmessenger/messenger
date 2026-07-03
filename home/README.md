@@ -55,8 +55,9 @@ add-device links remain the universal fallback.
 ```
 POST /api/register/begin      WebAuthn attestation options (rate-limited).
 POST /api/register/finish     verify; create user + credential; mint link token
-                              + ceremony proof. With a link token/fresh proof on
-                              begin, adds a passkey to that account instead.
+                              + ceremony proof. With a FRESH ceremony proof on
+                              begin, adds a passkey to that account instead
+                              (a link token is refused — see below).
 POST /api/login/begin         discoverable assertion options (rate-limited).
 POST /api/login/finish        verify; mint link token + ceremony proof.
 GET  /api/blob                bearer link token; If-None-Match: "<version>" → 304.
@@ -64,12 +65,16 @@ PUT  /api/blob                bearer link token; If-Match required, 409 on race;
                               hard size cap.
 GET  /api/devices             bearer link token; ids + timestamps only.
 DELETE /api/devices/<id>      X-Ceremony-Proof (fresh ceremony) — NOT a link token.
+DELETE /api/credentials/<id>  X-Ceremony-Proof; refuses to remove the last
+                              passkey (that would orphan the blob).
 DELETE /api/blob              X-Ceremony-Proof (fresh ceremony).
 ```
 
-The asymmetry is deliberate: a link token can read and update, but anything
-that *reduces* access requires a live passkey ceremony — a stolen token can't
-lock you out.
+The asymmetry is deliberate: a link token authorises exactly blob read/write
+and the devices listing — nothing else. Anything that *changes who can get in*
+(adding a passkey, removing one, revoking devices, deleting the blob) requires
+a live passkey ceremony — a stolen token can't lock you out, and it can't
+enrol an attacker's passkey to escalate itself into ceremony power either.
 
 ## Build, run, deploy
 
