@@ -62,7 +62,13 @@ func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
+	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
 	flag.Parse()
+
+	if *resetDB {
+		_ = os.Remove(*dbPath)
+		log.Printf("database reset: %s deleted", *dbPath)
+	}
 
 	db, err := openDB(*dbPath)
 	if err != nil {
