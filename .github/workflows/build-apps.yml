@@ -1,4 +1,4 @@
-name: Build Mac & iOS Apps
+name: Build Native macOS App
 
 on:
   push:
@@ -34,20 +34,11 @@ jobs:
             -destination 'generic/platform=macOS' \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 
-      - name: Build iOS (Simulator)
-        working-directory: ios
-        run: |
-          xcodebuild -project LChat.xcodeproj -scheme LChat \
-            -sdk iphonesimulator \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-
       - name: Prepare artifacts
         run: |
           mkdir -p artifacts
           # Native macOS build
           ditto ios/build/Build/Products/Debug/Eleven.app artifacts/Eleven.app
-          # iOS Simulator build
-          ditto ios/build/Build/Products/Debug-iphonesimulator/LChat.app artifacts/LChat-ios.app
 
       - name: Create release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -59,7 +50,6 @@ jobs:
           body: |
             Built from commit ${{ github.sha }}
             - **Eleven.app** — native macOS
-            - **LChat-ios.app** — iOS Simulator build
 
       - name: Upload artifacts for PR
         if: github.event_name == 'pull_request'
