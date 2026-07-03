@@ -368,7 +368,7 @@ struct ChatView: View {
 
 // Holds a reference to the live WKWebView so the native composer can drive the web
 // client's send() path, and receives staged-attachment state + errors back.
-final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
+final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     weak var webView: WKWebView?
 
     // The native shell's floating bars + keyboard, as CSS pixel insets. The page
@@ -442,6 +442,21 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     private func setInteractiveDismiss(in view: UIView) {
         (view as? UIScrollView)?.keyboardDismissMode = .interactive
         for sub in view.subviews { setInteractiveDismiss(in: sub) }
+    }
+
+    // Message links and link-preview cards render as target="_blank" anchors
+    // (chat.js), which WebKit routes here as a new-window request, not a normal
+    // navigation — with no WKUIDelegate the tap fell on the floor and nothing
+    // happened. Hand the URL to the system browser instead of ever opening a child
+    // webview (which would also blow away the embedded feed). Mirrors the Mac app.
+    func webView(_ webView: WKWebView,
+                 createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            UIApplication.shared.open(url)
+        }
+        return nil
     }
 
     // Called when this thread's (possibly cached) webview lands on screen. A parked
