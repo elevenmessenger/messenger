@@ -2905,7 +2905,13 @@ setChatAppHost({
     return !!t && t.kind === "group";
   },
   isAgent: (name) => roster.some((e) => e.is_agent && e.label === name),
-  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
+  // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
+  // labelled, and run by the host — the app just mounts the returned row.
+  actionChips: (actions) => {
+    const chips = sanitizeActions(actions);
+    return chips.length ? buildActionChips(chips) : null;
+  },
   // Typeahead: the classic candidate ranking (emoji + roster mentions) and the
   // classic avatar element for mention rows — one source, identical results.
   typeaheadItems: (tok) => typeaheadItems(tok),
@@ -2974,19 +2980,7 @@ async function labLoadOlder(threadId, beforeSid) {
   } catch {
     return 0;
   }
-  for (const m of msgs) {
-    try {
-      const data = await decrypt(key, m.blob);
-      if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
-      else if (!data.type && (data.text || data.attachments)) {
-        foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
-        if (m.reactions && m.reactions.length) {
-          foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
-        }
-        if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
-      }
-    } catch {}
-  }
+  for (const m of msgs) await labFoldMessage(threadId, m);
   if (threadId === activeId) renderActiveSurfaces();
   return msgs.length;
 }
@@ -3157,7 +3151,31 @@ const chatLab = embed ? !!embed.chatLab : localStorage.getItem("lchat-chat-lab")
 function labChatApp(id) {
   if (!chatLab || threadApp[id]) return null;
   const t = threads.find((x) => x.id === id);
-  return t && (t.kind === "group" || t.kind === "dm") ? "chat" : null;
+  if (!t || (t.kind !== "group" && t.kind !== "dm")) return null;
+  // A pending DM (invitee not joined) keeps the classic waiting-card UX — the
+  // creator can't post there, and that gating lives in the classic path.
+  if (pendingInvitee(t)) return null;
+  return "chat";
+}
+
+// labFoldMessage folds one stored message into the chat app: the payload (or a
+// mini-app event to its own app), plus the server-side trimmings (reactions,
+// edited flag). Shared by history open, scroll-back pages, and reconnect
+// catch-up; foldEvent's per-message-id dedupe makes repeats no-ops.
+async function labFoldMessage(threadId, m) {
+  try {
+    const data = await decrypt(threadKeys[threadId], m.blob);
+    if (isAppType(data.type)) {
+      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      return;
+    }
+    if (data.type || (!data.text && !data.attachments)) return;
+    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    if (m.reactions && m.reactions.length) {
+      foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
+    }
+    if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
+  } catch {}
 }
 // The app the active thread renders full-pane, if any: a personal app-thread's
 // own app, or the chat lab in an opted-in session.
@@ -3183,20 +3201,16 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
     ).json();
     if (gen !== openSeq) return;
     for (const m of r.messages || []) {
-      try {
-        const data = await decrypt(threadKeys[id], m.blob);
-        if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
-        else if (appName === "chat" && !data.type && (data.text || data.attachments)) {
-          // The lab consumes the CLASSIC protocol: each stored message folds as
-          // a host event, along with its server-side trimmings (reactions,
-          // edited flag) — the same inputs the classic feed renders from.
-          foldHostEvent(id, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
-          if (m.reactions && m.reactions.length) {
-            foldHostEvent(id, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
-          }
-          if (m.edited_at) foldHostEvent(id, "chat", { type: "chat.edit", msgId: m.id });
-        }
-      } catch {}
+      // The lab consumes the CLASSIC protocol: each stored message folds as a
+      // host event with its server-side trimmings (labFoldMessage); a personal
+      // app-thread folds only its own typed events.
+      if (appName === "chat") await labFoldMessage(id, m);
+      else {
+        try {
+          const data = await decrypt(threadKeys[id], m.blob);
+          if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
+        } catch {}
+      }
     }
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
@@ -3591,6 +3605,23 @@ function showConnStatus(text) {
 async function catchUpActiveMessages() {
   const id = activeId;
   if (!id || !threadKeys[id]) return;
+  // A chat-lab thread catches up through the fold: re-fetch the window, fold
+  // anything unseen (per-message-id dedupe makes the rest no-ops), re-render.
+  // Without this, messages missed while the socket was down would only appear
+  // after leaving and re-entering the thread.
+  if (labChatApp(id)) {
+    try {
+      const r = await (
+        await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      ).json();
+      if (id !== activeId) return;
+      for (const m of r.messages || []) await labFoldMessage(id, m);
+      renderActiveSurfaces();
+    } catch (e) {
+      console.error("catch up (lab)", e);
+    }
+    return;
+  }
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)

@@ -171,6 +171,7 @@ export const app = defineApp({
       if (e.uid) raw.uid = e.uid;
       if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
       if (e.replyTo) raw.replyTo = { ...e.replyTo };
+      if (Array.isArray(e.actions) && e.actions.length) raw.actions = e.actions; // helper chips (host-whitelisted at render)
       const msgs = [
         ...s.msgs,
         {
@@ -182,6 +183,7 @@ export const app = defineApp({
           ts: raw.ts,
           attachments: raw.attachments || [],
           reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
+          actions: raw.actions || [],
           reactions: [],
           edited: false,
           raw,
@@ -225,7 +227,7 @@ export const app = defineApp({
   // (the one classic selector that's id-based, so unreusable).
   styles: `
 #app-pane:has(> .chatapp-root) { padding: 0; gap: 0; }
-.chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; }
+.chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; position: relative; }
 .chatapp-item { display: contents; }
 /* Embedded in the native shell: the shell draws its own composer + banners, so
    the app shows only the feed (mirrors the classic .native-embed layout). */
@@ -269,12 +271,21 @@ export const app = defineApp({
       const tm = typing.get(ctx.threadId);
       if (tm) tm.delete(last.name);
     }
+    const firstBuild = !feed.childElementCount;
     keyedList(feed, viewItems(msgs), {
       key: (m) => m.id,
       rev: (m) => m.vrev,
       render: (m) => renderItem(m, ctx),
     });
-    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
+    if (wasAtBottom) {
+      // History builds jump straight to the newest; a live append glides (the
+      // classic ease), respecting reduced-motion.
+      if (firstBuild || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        feed.scrollTop = feed.scrollHeight;
+      } else {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+      }
+    }
 
     // The in-feed typing row, exactly like the classic feed: a .typing element
     // kept as the feed's last child (below the newest message). keyedList only
@@ -335,6 +346,7 @@ function renderItem(m, ctx) {
   const mine = !!m.uid && m.uid === ctx.me;
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
+  if (Date.now() - m.ts < 3000) wrap.classList.add("appear"); // live arrivals ease in, history doesn't
   wrap.dataset.id = m.sid; // lets a reply quote scroll back to this message
   wrap.dataset.t = m.ts;
   wrap.dataset.sender = m.name;
@@ -403,6 +415,14 @@ function renderItem(m, ctx) {
     const yt = link && youtubeId(link);
     if (yt) content.appendChild(buildYouTubeCard(yt));
     else if (link) addLinkPreview(content, link);
+  }
+
+  // Helper-proposed one-tap action chips ("Switch to dark" …): the host
+  // whitelists, labels, and runs them (they're host machinery — theme,
+  // profile); the app mounts the returned row in the classic position.
+  if (m.actions && m.actions.length && host && host.actionChips) {
+    const chips = host.actionChips(m.actions);
+    if (chips) content.appendChild(chips);
   }
 
   if (!coarse) {
@@ -568,6 +588,15 @@ function openLabPicker(m, ctx, anchor) {
     const ctl = composers.get(ctx.threadId);
     if (ctl) ctl.startReply(m);
   });
+  // Copy — the classic touch sheet's action; native selection is suppressed on
+  // bubbles (long-press opens this menu), so Copy must live here.
+  if (m.text.trim()) {
+    action(icon("copy"), "Copy", () => {
+      try {
+        navigator.clipboard.writeText(m.text);
+      } catch {}
+    });
+  }
   const mine = !!m.uid && m.uid === ctx.me;
   if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
     action(icon("edit"), "Edit", () => {
@@ -1166,10 +1195,30 @@ function buildSkeleton(el, ctx) {
       stageFiles(files);
     }
   });
-  feed.addEventListener("dragover", (e) => {
+  // Drag-drop with the classic overlay affordance (.drop-overlay — the same
+  // class the classic pane uses, so it looks identical).
+  const overlay = document.createElement("div");
+  overlay.className = "drop-overlay hidden";
+  overlay.textContent = "Drop a photo or file to send";
+  root.appendChild(overlay);
+  let dragDepth = 0;
+  root.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+    dragDepth++;
+    overlay.classList.remove("hidden");
+  });
+  root.addEventListener("dragleave", () => {
+    if (--dragDepth <= 0) {
+      dragDepth = 0;
+      overlay.classList.add("hidden");
+    }
+  });
+  root.addEventListener("dragover", (e) => {
     if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
   });
-  feed.addEventListener("drop", (e) => {
+  root.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    overlay.classList.add("hidden");
     const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
     if (files.length) {
       e.preventDefault();
@@ -1271,7 +1320,12 @@ function buildSkeleton(el, ctx) {
     refreshSend();
     updateTypeahead();
     if (input.value) beatTyping();
+    else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
   });
+  // The classic keyboard-inset rule (.composer.editing on coarse pointers)
+  // keys off focus — mirror it so the composer sits on the keyboard while typing.
+  input.addEventListener("focus", () => compose.classList.add("editing"));
+  input.addEventListener("blur", () => compose.classList.remove("editing"));
   // Caret moves (click / arrows) can enter or leave a token too — re-check.
   input.addEventListener("keyup", (e) => {
     if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
@@ -1375,6 +1429,9 @@ function buildSkeleton(el, ctx) {
     feed.scrollTop += feed.scrollHeight - prevHeight;
     loadingOlder = false;
   });
+
+  // Desktop opens ready to type, like the classic feed.
+  if (!coarse && !inEmbed) input.focus();
 
   // Embedded: the native composer drives THIS composer through the shell's
   // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
