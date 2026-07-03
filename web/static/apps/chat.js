@@ -316,11 +316,32 @@ export const app = defineApp({
       }
       if (!row) {
         row = document.createElement("div");
-        row.className = "typing";
         row.setAttribute("aria-live", "polite");
       }
+      const dm = !(host && host.isGroup && host.isGroup(ctx.threadId));
+      const label = typingSummary(names);
+      // Only rebuild the contents on a real change — recreating the dots on
+      // every ~10s beat would visibly restart their animation (original rule).
+      if (row.dataset.mode !== (dm ? "bubble" : "text") || row.dataset.label !== label) {
+        row.dataset.mode = dm ? "bubble" : "text";
+        row.dataset.label = label;
+        row.className = dm ? "typing typing-bubble" : "typing";
+        row.textContent = ""; // textContent: names are untrusted
+        if (dm) {
+          for (let i = 0; i < 3; i++) {
+            const dot = document.createElement("span");
+            dot.className = "dot";
+            row.appendChild(dot);
+          }
+          const sr = document.createElement("span"); // dots say nothing to a screen reader
+          sr.className = "sr-only";
+          sr.textContent = label;
+          row.appendChild(sr);
+        } else {
+          row.textContent = label;
+        }
+      }
       const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-      row.textContent = typingSummary(names); // textContent: names are untrusted
       feed.appendChild(row); // (re-)appending keeps it below the newest message
       if (atBottom) feed.scrollTop = feed.scrollHeight;
     };
@@ -1521,8 +1542,9 @@ function buildSkeleton(el, ctx) {
         stageFiles([file]);
       },
       cancelReply,
-      didAttach() {
-        feed.scrollTop = feed.scrollHeight;
+      didAttach(force) {
+        const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+        if (force || atBottom) feed.scrollTop = feed.scrollHeight;
       },
     });
   }
