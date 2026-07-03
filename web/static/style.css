@@ -875,7 +875,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .typing.typing-bubble {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   padding: 13px 14px;
   border-radius: var(--radius);
   border-bottom-left-radius: 6px;
