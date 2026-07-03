@@ -19,10 +19,10 @@
 //
 // Enabled per-device via localStorage "lchat-chat-lab" = "1" (see chat.js):
 // lab group/DM threads render this app full-pane instead of the classic feed.
-import { defineApp, keyedList } from "../apps.js";
+import { defineApp, keyedList, runCommand } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId } from "../format.js";
 import { emojify } from "../emoji.js";
-import { fileIcon } from "../ui.js";
+import { fileIcon, shouldSend } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms or
 // key-holding machinery, not events — the app never touches crypto or tokens.
@@ -303,6 +303,7 @@ export const app = defineApp({
   flex: 1 1 auto; min-width: 0; padding: 9px 12px; font: inherit; font-size: 15px;
   color: var(--ink); background: var(--panel);
   border: 1px solid var(--border); border-radius: 18px;
+  resize: none; line-height: 1.4; max-height: 120px;
 }
 .chatapp-input::placeholder { color: var(--muted); }
 .chatapp-input:focus { outline: none; border-color: var(--accent); }
@@ -829,9 +830,12 @@ function buildSkeleton(el, ctx) {
   fileInput.type = "file";
   fileInput.multiple = true;
   fileInput.hidden = true;
-  const input = document.createElement("input");
+  // A textarea (not an input) so multi-line messages compose like the classic
+  // feed: desktop Enter sends / Shift+Enter newlines, touch Enter newlines and
+  // the send button sends (shouldSend — the same platform rule).
+  const input = document.createElement("textarea");
   input.className = "chatapp-input";
-  input.type = "text";
+  input.rows = 1;
   input.placeholder = "Message";
   input.setAttribute("aria-label", "Message");
   const send = document.createElement("button");
@@ -917,10 +921,10 @@ function buildSkeleton(el, ctx) {
     },
   });
 
-  attach.onclick = () => fileInput.click();
-  fileInput.onchange = async () => {
-    const files = [...(fileInput.files || [])];
-    fileInput.value = "";
+  // stageFiles is the one staging path — the attach button, a paste, and a
+  // drag-drop all land here, uploading through the host (same downscale /
+  // allow-list / encrypt pipeline as the classic composer).
+  const stageFiles = async (files) => {
     if (!host || !host.upload) return;
     for (const file of files) {
       const entry = { att: null, name: file.name || "file", uid: ++stageSeq };
@@ -940,11 +944,39 @@ function buildSkeleton(el, ctx) {
       refreshSend();
     }
   };
+  attach.onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const files = [...(fileInput.files || [])];
+    fileInput.value = "";
+    stageFiles(files);
+  };
+  // Paste an image straight into the composer, like the classic feed.
+  input.addEventListener("paste", (e) => {
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (files.length) {
+      e.preventDefault();
+      stageFiles(files);
+    }
+  });
+  // Drop files anywhere on the feed to stage them.
+  feed.addEventListener("dragover", (e) => {
+    if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+  });
+  feed.addEventListener("drop", (e) => {
+    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    if (files.length) {
+      e.preventDefault();
+      stageFiles(files);
+    }
+  });
 
   // Throttled typing beats while composing (8s expiry, like the classic feed's
   // beats); receivers expire them on their own, so no explicit stop is needed.
+  // The textarea also auto-grows to its content (capped), like the classic one.
   let lastBeat = 0;
   input.oninput = () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 120) + "px";
     const now = Date.now();
     if (input.value && now - lastBeat > 4000) {
       lastBeat = now;
@@ -952,6 +984,12 @@ function buildSkeleton(el, ctx) {
     }
   };
   input.onkeydown = (e) => {
+    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
+    if (shouldSend(e, coarse)) {
+      e.preventDefault();
+      compose.requestSubmit();
+      return;
+    }
     if (e.key === "Escape" && (editing || replyTo)) {
       const wasEditing = !!editing;
       cancelCompose();
@@ -975,9 +1013,20 @@ function buildSkeleton(el, ctx) {
     ev.preventDefault();
     if (pending.some((p) => !p.att)) return; // still uploading
     const text = emojify(input.value.trim()); // :tada: → 🎉, like the classic composer
+    const resetInput = () => {
+      input.value = "";
+      input.style.height = "auto";
+    };
+    // A slash command handled by a mini-app ("/todo buy milk") emits its event
+    // instead of sending a chat message — same rule as the classic composer,
+    // and skipped while editing so a message starting with "/" stays editable.
+    if (!editing && runCommand(text, ctx.threadId)) {
+      resetInput();
+      return;
+    }
     if (editing) {
       if (text && host && host.edit) host.edit(ctx.threadId, editing.sid, { ...editing.raw, text });
-      input.value = "";
+      resetInput();
       cancelCompose();
       return;
     }
@@ -986,7 +1035,7 @@ function buildSkeleton(el, ctx) {
     if (pending.length) payload.attachments = pending.map((p) => p.att);
     if (replyTo) payload.replyTo = replyTo;
     ctx.emit(payload); // classic wire shape — no type, one protocol
-    input.value = "";
+    resetInput();
     pending = [];
     cancelCompose();
     refreshStaged();
