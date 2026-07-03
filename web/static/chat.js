@@ -1155,57 +1155,63 @@ function renderApp() {
   // When the menu is open, number keys trigger reactions or actions.
   let reactionSheetKeyListener = null;
 
-  function getLatestMessage() {
+  function getLatestMessage(othersOnly = false) {
     const feed = document.getElementById("feed");
     if (!feed) return null;
     const messages = feed.querySelectorAll(".msg");
-    // Find the latest message not sent by the current user
+    if (!messages.length) return null;
+    // Find the latest message, optionally filtering to exclude own messages
     for (let i = messages.length - 1; i >= 0; i--) {
       const msgId = messages[i].dataset.id;
-      if (msgId && !msgData[msgId]?.mine) {
-        return { id: msgId, el: messages[i] };
-      }
+      if (!msgId) continue;
+      if (othersOnly && msgData[msgId]?.mine) continue;
+      return { id: msgId, el: messages[i] };
     }
     return null;
   }
 
   function attachReactionSheetKeyHandler(msgId, wrap) {
     if (reactionSheetKeyListener) {
-      document.removeEventListener("keydown", reactionSheetKeyListener);
+      document.removeEventListener("keydown", reactionSheetKeyListener, true);
       reactionSheetKeyListener = null;
     }
     reactionSheetKeyListener = (e) => {
-      if (!/^\d$/.test(e.key)) return;
-      const num = parseInt(e.key, 10);
+      const key = e.key;
+      if (!/^\d$/.test(key)) return;
+      const num = parseInt(key, 10);
       // 1-6: reactions
-      if (num >= 1 && num <= REACTIONS.length) {
+      if (num >= 1 && num <= 6) {
         e.preventDefault();
+        e.stopPropagation();
         const emoji = REACTIONS[num - 1];
-        toggleReaction(msgId, emoji);
-        // Close the message sheet and remove the listener
-        document.querySelector(".msg-sheet")?.remove();
-        wrap.style.visibility = "";
-        document.removeEventListener("keydown", reactionSheetKeyListener);
-        reactionSheetKeyListener = null;
+        if (emoji) {
+          toggleReaction(msgId, emoji);
+          // Close the message sheet and remove the listener
+          const sheet = document.querySelector(".msg-sheet");
+          if (sheet) sheet.remove();
+          wrap.style.visibility = "";
+          document.removeEventListener("keydown", reactionSheetKeyListener, true);
+          reactionSheetKeyListener = null;
+        }
       }
     };
-    document.addEventListener("keydown", reactionSheetKeyListener);
+    document.addEventListener("keydown", reactionSheetKeyListener, true);
   }
 
   document.addEventListener("keydown", (e) => {
-    // Cmd+T: open message menu (reactions + actions) on latest message
+    // Cmd+T: open message menu on latest message from someone else
     if ((e.metaKey || e.ctrlKey) && e.key === "t" && !text.value) {
       e.preventDefault();
-      const msg = getLatestMessage();
+      const msg = getLatestMessage(true); // othersOnly=true
       if (msg) {
         openMessageSheet(msg.id, msg.el);
         attachReactionSheetKeyHandler(msg.id, msg.el);
       }
     }
-    // Cmd+R: start reply to latest message
+    // Cmd+R: start reply to latest message (including own)
     if ((e.metaKey || e.ctrlKey) && e.key === "r" && !text.value) {
       e.preventDefault();
-      const msg = getLatestMessage();
+      const msg = getLatestMessage(false); // othersOnly=false (all messages)
       if (msg && msgData[msg.id]?.replyMeta) {
         startReply(msgData[msg.id].replyMeta);
       }
