@@ -93,16 +93,16 @@ function renderBanner(el, session) {
 
   const title = document.createElement("div");
   title.className = "backup-banner-title";
-  title.textContent = "Back up your access";
+  title.textContent = "Save your chat securely";
 
   const body = document.createElement("div");
   body.className = "backup-banner-body";
   body.textContent =
-    "Save a passkey so you don't lose your chats if you lose this device or browser.";
+    "Saving lets you get back to your chats later and on your other devices. It's protected by a passkey — nothing to remember.";
 
   const cta = document.createElement("button");
   cta.className = "backup-banner-cta";
-  cta.textContent = "Back up with a passkey";
+  cta.textContent = "Save securely";
   cta.addEventListener("click", () => launchEnrol(session));
 
   // Double-dismiss: the first click snoozes for a week and escalates the label to
@@ -141,12 +141,14 @@ function renderBanner(el, session) {
 export function launchEnrol(session) {
   const home = window.__homeOrigin;
   if (!home) return;
+  const native = isNativeWrapper();
   const nonce = randomNonce();
   localStorage.setItem(PENDING_KEY, nonce);
   const payload = {
     v: 1,
     nonce, // echoed back in the return fragment to prove the redirect is genuine
-    ret: location.origin, // where /enroll sends the user back to
+    ret: location.origin, // where /enroll sends the user back to (web only)
+    native, // native wrapper: /enroll ends on a "done" screen, no redirect back
     entry: {
       url: location.origin, // the instance being enrolled
       name: groupName(), // best-effort, for the confirmation UI
@@ -159,8 +161,24 @@ export function launchEnrol(session) {
     },
   };
   const encoded = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
-  // The payload rides in the #fragment — it never reaches the home server.
-  location.assign(`${home}/enroll#${encoded}`);
+  const url = `${home}/enroll#${encoded}`; // payload rides in the #fragment — never sent to a server
+  if (native) {
+    // In the native wrapper (Mac app), the passkey ceremony can't run in the
+    // WKWebView, and navigating the instance's own webview cross-origin trips the
+    // app's join fallback. Open the system browser instead (the app routes
+    // window.open there), where passkeys work. Snooze the nudge so it doesn't nag
+    // while the user finishes in the browser. (Native auto-clear on return is a
+    // follow-up — needs a deep-link handshake back into the app.)
+    localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS));
+    removeBanner();
+    window.open(url, "_blank");
+  } else {
+    location.assign(url); // same-tab redirect: Safari blocks WebAuthn in a popup
+  }
+}
+
+function isNativeWrapper() {
+  return document.documentElement.classList.contains("native");
 }
 
 function randomNonce() {

@@ -254,6 +254,15 @@ struct ChatFeedWebView: NSViewRepresentable {
             // so re-assert file-drop registration after every page load.
             webView.registerForDraggedTypes([.fileURL])
             guard !didAttemptJoin, let joinURL = URL(string: chat.url) else { return }
+            // Only the instance's OWN origin may trigger the join fallback. The page
+            // can navigate to another origin (a link, or the passkey-backup flow
+            // visiting the home server), and "no session" on a foreign origin must
+            // NEVER replay the one-time invite — that's what produced a spurious
+            // "this invite was just used" after a backup redirect.
+            if let cur = webView.url, let base = chat.origin,
+               !(cur.scheme == base.scheme && cur.host == base.host && cur.port == base.port) {
+                return
+            }
             webView.evaluateJavaScript("localStorage.getItem('lchat_session')") { [weak self] result, _ in
                 guard let self, !self.didAttemptJoin else { return }
                 let hasSession = (result as? String).map { !$0.isEmpty } ?? false
