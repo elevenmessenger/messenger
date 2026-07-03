@@ -41,17 +41,32 @@ final class ThreadStore: ObservableObject {
 
         await api.ensurePubkey(instance.userPub)
 
-        let people = await api.roster()
-        roster = people
-        rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) }, uniquingKeysWith: { a, _ in a })
+        var people = await api.roster()
         if myUserId.isEmpty, let me = people.first(where: { $0.public_key == instance.userPub }) {
             myUserId = me.user_id
         }
 
+        var instanceGroupKey: GroupKey?
         if let wrapped = await api.instanceKeyWrapped(),
            let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv) {
             instanceKeyB64 = raw.base64urlEncodedString()
+            instanceGroupKey = try? GroupKey(rawKey: raw)
         }
+
+        // Screen names arrive encrypted under the instance key (label_blob); the
+        // server blanks the plaintext `label` once a name is set that way, so
+        // without this the sidebar shows people (and DM titles) as empty. Decrypt
+        // into `.label` — bots / not-yet-migrated people keep their plaintext one.
+        // Mirrors decryptRosterLabels in web/static/chat.js.
+        if let ik = instanceGroupKey {
+            for i in people.indices {
+                guard let blob = people[i].label_blob, !blob.isEmpty,
+                      let name = try? ik.decryptString(blob: blob), !name.isEmpty else { continue }
+                people[i].label = name
+            }
+        }
+        roster = people
+        rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) }, uniquingKeysWith: { a, _ in a })
 
         instanceName = await api.groupName()
 
