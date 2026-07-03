@@ -518,6 +518,11 @@ function installNativeBridge() {
     cancelReply() {
       cancelReply();
     },
+    // The native edit banner's ✕ — drops edit mode (cancelEdit posts
+    // {editing: null} back so the native banner + prefilled composer clear).
+    cancelEdit() {
+      cancelEdit();
+    },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.
@@ -2796,6 +2801,11 @@ function startEdit(msgId) {
   x.onclick = cancelEdit;
   banner.appendChild(x);
   banner.classList.remove("hidden");
+  // Native shell: the web composer + banner above are display:none in embed mode,
+  // so hand the original text to the native composer and let it show its own
+  // "Editing" banner (mirrors the reply bridge). A native send then hits the
+  // editing path in sendMessage just like the web composer would.
+  if (embed) nativePost({ editing: { text: d.data.text || "" } });
 }
 
 function cancelEdit() {
@@ -2810,6 +2820,7 @@ function cancelEdit() {
     text.value = "";
     text.dispatchEvent(new Event("input"));
   }
+  if (embed) nativePost({ editing: null });
 }
 
 // Unsend a message (server deletes it for everyone if we're the author).
