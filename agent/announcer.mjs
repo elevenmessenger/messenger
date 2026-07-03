@@ -38,6 +38,24 @@ const POLL_MS = Number(process.env.LCHAT_ANNOUNCE_POLL_MS) || 5 * 60 * 1000;
 
 const readJSON = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);
 
+// Announce our kind once so the UI badges us BOT — the announcer is deterministic
+// (it never calls a model; it only decrypts thread keys to *encrypt* what it
+// posts). Best-effort; retried on a later tick if it fails.
+let kindDeclared = false;
+async function declareBot(session) {
+  if (kindDeclared) return;
+  try {
+    const r = await fetch(`${BASE}/api/bot-config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: session.token, kind: "bot" }),
+    });
+    kindDeclared = r.ok;
+  } catch (e) {
+    log(`declareBot: ${e.message}`);
+  }
+}
+
 // Provision the announcer's own identity from LCHAT_ANNOUNCER_INVITE (same
 // claim flow as provision.mjs, separate session file). Returns null — quietly
 // disabled — when there's neither a session nor an invite.
@@ -70,6 +88,7 @@ async function loadOrProvision() {
 export async function announceTick() {
   const session = await loadOrProvision();
   if (!session) return false;
+  await declareBot(session);
   const api = (path) =>
     fetch(`${BASE}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(session.token)}`).then((r) =>
       r.json()

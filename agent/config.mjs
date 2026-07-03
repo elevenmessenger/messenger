@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
 export const WS_BASE = BASE.replace(/^http/, "ws");
 
+// Whether the model brain is available. With no key the sidecar still runs its
+// deterministic side (welcomes + slash commands), so a helper "upgrades" from
+// BOT to AI exactly when a key is present — the badge follows this (runtime.mjs
+// self-declares kind), and non-command messages degrade to a commands hint.
+export const AI_ENABLED = !!(process.env.ANTHROPIC_API_KEY || "").trim();
+
 export const AGENT_NAME = process.env.LCHAT_AGENT_NAME || "Claude";
 // The app's user-facing name (the product is called Eleven; lchat is the
 // project/repo name). Bots refer to the app by this.
