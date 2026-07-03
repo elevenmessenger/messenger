@@ -19,7 +19,7 @@
 //
 // Enabled per-device via localStorage "lchat-chat-lab" = "1" (see chat.js):
 // lab group/DM threads render this app full-pane instead of the classic feed.
-import { defineApp, keyedList, runCommand } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend } from "../ui.js";
@@ -776,6 +776,12 @@ function buildActions(m, mine, wrap, ctx) {
       const ctl = composers.get(ctx.threadId);
       if (ctl) ctl.startEdit(m);
     });
+  }
+
+  // Other apps' contributions to this message (e.g. bookmarks' "Save link"),
+  // exactly like the classic menus — chat is a framework citizen too.
+  for (const a of messageActionsFor({ text: m.text, from: m.name })) {
+    btn(a.glyph || "＋", a.label, () => a.run());
   }
 
   if (mine && host) {
