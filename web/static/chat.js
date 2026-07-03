@@ -3416,11 +3416,15 @@ function bumpThread(id) {
 // The name + expiry ride encrypted inside the blob; the server is a blind relay
 // (see hub.go's "typing" case) and fans it only to the thread's other members.
 
-// Paint the "X is typing…" line from the live set. It lives INSIDE the feed as
+// Paint the typing indicator from the live set. It lives INSIDE the feed as
 // its last row (appended below the newest message) rather than in a band between
 // feed and composer: a band resized the feed as it toggled — jolting the stream —
 // and the native shells (iOS/macOS) float their composer over the page bottom,
 // which covered it entirely. In-stream it scrolls with the messages.
+//
+// DMs get an iMessage-style incoming bubble with pulsing dots — the typer can
+// only be the one other person, so a name adds nothing. Groups keep the named
+// "X is typing…" line, where knowing who matters.
 function renderTyping() {
   const names = [...typingUntil.keys()];
   if (names.length === 0) {
@@ -3431,11 +3435,32 @@ function renderTyping() {
   if (!feed) return;
   if (!typingEl) {
     typingEl = document.createElement("div");
-    typingEl.className = "typing";
     typingEl.setAttribute("aria-live", "polite");
   }
+  const dm = (threads.find((x) => x.id === activeId) || {}).kind === "dm";
+  const label = typingSummary(names);
+  // Only rebuild the contents on a real change — recreating the dots on every
+  // ~10s beat would visibly restart their animation.
+  if (typingEl.dataset.mode !== (dm ? "bubble" : "text") || typingEl.dataset.label !== label) {
+    typingEl.dataset.mode = dm ? "bubble" : "text";
+    typingEl.dataset.label = label;
+    typingEl.className = dm ? "typing typing-bubble" : "typing";
+    typingEl.textContent = ""; // textContent: names are untrusted
+    if (dm) {
+      for (let i = 0; i < 3; i++) {
+        const dot = document.createElement("span");
+        dot.className = "dot";
+        typingEl.appendChild(dot);
+      }
+      const sr = document.createElement("span"); // dots say nothing to a screen reader
+      sr.className = "sr-only";
+      sr.textContent = label;
+      typingEl.appendChild(sr);
+    } else {
+      typingEl.textContent = label;
+    }
+  }
   const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  typingEl.textContent = typingSummary(names); // textContent: names are untrusted
   feed.appendChild(typingEl); // (re-)appending keeps it below the newest message
   if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
 }

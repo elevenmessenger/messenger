@@ -870,6 +870,43 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* DM variant: an iMessage-style incoming bubble with pulsing dots — the typer
+   can only be the one other person, so no name (groups keep the line above). */
+.typing.typing-bubble {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 13px 14px;
+  border-radius: var(--radius);
+  border-bottom-left-radius: 6px;
+  background: var(--bubble-them);
+  overflow: visible; /* the dots bob upward, out of the content box */
+}
+.typing-bubble .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 45%, transparent);
+  animation: typing-dot 1.3s ease-in-out infinite;
+}
+.typing-bubble .dot:nth-child(2) { animation-delay: 0.18s; }
+.typing-bubble .dot:nth-child(3) { animation-delay: 0.36s; }
+@keyframes typing-dot {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing-bubble .dot { animation: none; opacity: 0.5; }
+}
+/* screen-reader-only text (the bubble's dots carry no words) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 /* composer autocomplete (:emoji / @mention) — sits above the composer, in flow */
 .typeahead {
