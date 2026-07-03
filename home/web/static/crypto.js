@@ -39,6 +39,40 @@ export async function decryptBytes(key, bytes) {
   return new Uint8Array(pt);
 }
 
+// ---- ECIES wrap (restore hand-back) ----------------------------------------
+//
+// Restore returns a chat's credentials to the instance, so they must NOT sit
+// plaintext in the return URL. The instance generates an ephemeral ECDH keypair
+// and sends its public key; we wrap the credentials to it here. This mirrors the
+// messenger's crypto.js wrapThreadKey EXACTLY (same curve, HKDF info, and
+// ephPub(65)||iv||ct layout) so the instance's unwrapThreadKey recovers it.
+
+const EC = { name: "ECDH", namedCurve: "P-256" };
+
+async function eciesKey(privKey, pubKey) {
+  const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: pubKey }, privKey, 256);
+  const ikm = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode("lchat-thread-wrap") },
+    ikm, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+  );
+}
+
+// wrapToPublicKey ECIES-encrypts raw bytes (base64url) to a recipient's ECDH
+// public key (base64url raw). Returns base64url( ephPub(65) || iv(12) || ct ) —
+// the messenger's unwrapThreadKey(wrapped, privKey) format.
+export async function wrapToPublicKey(bytesB64, recipientPubB64) {
+  const recipient = await crypto.subtle.importKey("raw", b64urlToBytes(recipientPubB64), EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const aes = await eciesKey(eph.privateKey, recipient);
+  const body = await encryptBytes(aes, b64urlToBytes(bytesB64)); // iv||ct
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const out = new Uint8Array(ephPub.length + body.length);
+  out.set(ephPub, 0);
+  out.set(body, ephPub.length);
+  return bytesToB64url(out);
+}
+
 // ---- PRF -> KEK -----------------------------------------------------------
 
 // The PRF eval input is a fixed, public constant: the secrecy lives entirely in

@@ -8,13 +8,20 @@
 // then redirects back here with a one-time nonce we can verify. No secret ever
 // returns; only the nonce marker.
 //
+// The reverse — RESTORE — brings a signed-out browser back in: it navigates to
+// /restore with an ephemeral public key, the home server wraps the stored
+// credentials to it (never plaintext in the return URL), and we unwrap and adopt
+// the session here. A one-time nonce ties the return to a restore we started.
+//
 // A small inline banner in the sidebar nudges un-backed-up users to enrol. It
 // occupies layout space — never a floating toast (see CLAUDE.md).
 
 // Relative specifier (not /static/) so this module resolves both in the browser
 // — where it loads as /static/backup.js, making ./crypto.js == /static/crypto.js
 // — and in Node unit tests that import it from web/static/.
-import { bytesToB64url } from "./crypto.js";
+import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } from "./crypto.js";
+
+const SESSION_KEY = "lchat_session"; // where chat.js keeps the signed-in session
 
 // localStorage keys. localStorage is already per-origin, so "enrolled" naturally
 // means "this instance is backed up" without us keying by origin ourselves.
@@ -23,6 +30,8 @@ const SNOOZE_KEY = "lchat_backup_snooze"; // unix-ms timestamp the snooze expire
 const DISMISSED_KEY = "lchat_backup_dismissed"; // "1" = opted out for good
 const PENDING_KEY = "lchat_home_enrol_pending"; // nonce for the in-flight enrolment
 const RETURN_MARK = "lchat_backup"; // return fragment key: #lchat_backup=<nonce>
+const RESTORE_PENDING_KEY = "lchat_home_restore_pending"; // {nonce, ephPriv} in flight
+const RESTORE_MARK = "lchat_restore"; // return fragment key: #lchat_restore=<blob>
 
 const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000; // "remind me later" = ~7 days
 
@@ -209,4 +218,73 @@ export function checkEnrolReturn() {
   // Drop the marker fragment either way (the return URL carries only our marker).
   try { history.replaceState(null, "", location.pathname + location.search); } catch {}
   return ok;
+}
+
+// ---- restore (get back in on a fresh browser) --------------------------------
+
+// canRestore: offer restore only when a home server is configured and we're in a
+// real browser. In the native wrapper the passkey ceremony can't run in the
+// webview (native restore is a separate, later flow), so we don't offer it there.
+export function canRestore() {
+  return !!window.__homeOrigin && !isNativeWrapper();
+}
+
+// launchRestore navigates (same tab) to the home server's /restore page. We send
+// our origin (which instance to restore), a one-time nonce, and a freshly
+// generated ephemeral ECDH public key. The home server wraps our credentials to
+// that key so they never travel back in the clear; the private half stays here,
+// stashed across the navigation so we can unwrap on return.
+export async function launchRestore() {
+  const home = window.__homeOrigin;
+  if (!home) return;
+  const nonce = randomNonce();
+  const eph = await generateUserKeypair();
+  localStorage.setItem(RESTORE_PENDING_KEY, JSON.stringify({ nonce, ephPriv: eph.privateKey }));
+  const payload = { v: 1, ret: location.origin, nonce, ephPub: eph.publicKey };
+  const encoded = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
+  location.assign(`${home}/restore#${encoded}`);
+}
+
+// parseRestoreReturn pulls { nonce, wrapped } out of a "#lchat_restore=<b64json>"
+// return fragment (pure, unit-testable). Returns null if absent or malformed.
+export function parseRestoreReturn(hash) {
+  const m = new RegExp("(?:^#|[#&])" + RESTORE_MARK + "=([^&]+)").exec(hash || "");
+  if (!m) return null;
+  try {
+    const obj = JSON.parse(new TextDecoder().decode(b64urlToBytes(decodeURIComponent(m[1]))));
+    if (!obj || typeof obj.nonce !== "string" || typeof obj.wrapped !== "string") return null;
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+// checkRestoreReturn runs on load BEFORE routing: if we've come back from
+// /restore, verify the nonce (so a foreign page can't inject a session), unwrap
+// the credentials with our ephemeral private key, and write the session. Returns
+// the restored session object, or null. Always scrubs the marker.
+export async function checkRestoreReturn() {
+  const ret = parseRestoreReturn(location.hash);
+  // Scrub the marker regardless — it never carries anything the server should see.
+  const scrub = () => { try { history.replaceState(null, "", location.pathname + location.search); } catch {} };
+  if (!ret) return null;
+  let pending;
+  try { pending = JSON.parse(localStorage.getItem(RESTORE_PENDING_KEY) || "null"); } catch { pending = null; }
+  if (!pending || !pending.ephPriv || ret.nonce !== pending.nonce) { scrub(); return null; }
+  try {
+    const credsB64 = await unwrapThreadKey(ret.wrapped, pending.ephPriv);
+    const creds = JSON.parse(new TextDecoder().decode(b64urlToBytes(credsB64)));
+    if (!creds || !creds.token || !creds.userPub || !creds.userPriv) { scrub(); return null; }
+    const session = { token: creds.token, name: creds.name || "", userPub: creds.userPub, userPriv: creds.userPriv };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    localStorage.removeItem(RESTORE_PENDING_KEY);
+    // This session came straight from the backup, so this browser is already
+    // backed up — don't nag with the "save securely" banner.
+    localStorage.setItem(ENROLLED_KEY, "1");
+    scrub();
+    return session;
+  } catch {
+    scrub();
+    return null;
+  }
 }

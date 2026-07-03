@@ -1,0 +1,1 @@
+Improved: if you've saved a chat with a passkey, you can now get back into it on a new device or browser — open the chat and choose "Already a member? Restore with a passkey". It signs you straight back in, no invite link needed.

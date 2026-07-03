@@ -427,3 +427,20 @@ func TestServeEnrollPage(t *testing.T) {
 		t.Fatalf("/enroll page missing enroll.js")
 	}
 }
+
+// The restore page must serve with the same locked-down CSP as the others and
+// carry no secrets (the request rides in the URL fragment).
+func TestServeRestorePage(t *testing.T) {
+	ts, _ := newTestServer(t)
+	r := do(t, "GET", ts.URL+"/restore", "", nil, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("GET /restore: want 200, got %d", r.StatusCode)
+	}
+	if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("/restore CSP too loose: %q", csp)
+	}
+	body, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(body), "/static/restore.js") {
+		t.Fatalf("/restore page missing restore.js")
+	}
+}

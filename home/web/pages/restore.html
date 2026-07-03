@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get back into your chat</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: Canvas; color: CanvasText;
+    display: flex; justify-content: center;
+  }
+  main { width: 100%; max-width: 26rem; }
+  h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+  .sub { margin: 0 0 1.25rem; opacity: .7; font-size: .95rem; }
+  .entry {
+    border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+    border-radius: 12px; padding: 14px 16px; margin-bottom: 16px;
+  }
+  .entry .name { font-weight: 600; font-size: 1.05rem; }
+  .entry .host { opacity: .7; font-size: .9rem; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-direction: column; gap: .6rem; }
+  button {
+    font: inherit; padding: .6rem 1rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+    background: color-mix(in srgb, CanvasText 6%, Canvas); color: inherit;
+  }
+  button.primary { background: #4457ff; border-color: #4457ff; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  /* Inline status only — never a floating toast (product-wide rule). */
+  .status { margin: 1rem 0 0; font-size: .9rem; }
+  .status.error { color: #d33; }
+  .status.ok { color: #2a8a4a; }
+  .status:empty { display: none; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Get back into your chat</h1>
+  <p class="sub">Unlock your passkey-protected backup to sign back in on this
+    device. This server can't read your backup.</p>
+
+  <div class="entry" id="entry">
+    <div class="name" id="entry-host"></div>
+  </div>
+
+  <div class="actions" id="actions">
+    <button class="primary" id="restore">Unlock with passkey</button>
+  </div>
+
+  <p class="status" id="status"></p>
+</main>
+<script type="module" src="/static/restore.js"></script>
+</body>
+</html>
