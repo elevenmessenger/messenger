@@ -163,6 +163,22 @@ export const app = defineApp({
     },
   },
 
+  notify(e, ctx) {
+    if (e.type !== "remind.fire") return null;
+    const item = ctx.getState().items.find((x) => x.id === e.id);
+    if (!item) return null;
+    return { title: "⏰ Reminder", body: item.text };
+  },
+
+  preview(e) {
+    if (e.type === "remind.fire") return "⏰ " + (e.body || "Reminder fired");
+    return null;
+  },
+
+  unread(e) {
+    return e.type === "remind.fire";
+  },
+
   styles: `
 .remind-pane { max-width: 560px; margin: 0 auto; padding: 16px; width: 100%; box-sizing: border-box; }
 .remind-form { display: flex; gap: 6px; margin-bottom: 6px; }
