@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p artifacts
           # Native macOS build
-          ditto ios/build/Build/Products/Debug/LChatMac.app artifacts/LChatMac.app
+          ditto ios/build/Build/Products/Debug/Eleven.app artifacts/Eleven.app
           # iOS Simulator build
           ditto ios/build/Build/Products/Debug-iphonesimulator/LChat.app artifacts/LChat-ios.app
 
@@ -58,7 +58,7 @@ jobs:
           name: App Build ${{ github.run_number }}
           body: |
             Built from commit ${{ github.sha }}
-            - **LChatMac.app** — native macOS
+            - **Eleven.app** — native macOS
             - **LChat-ios.app** — iOS Simulator build
 
       - name: Upload artifacts for PR
