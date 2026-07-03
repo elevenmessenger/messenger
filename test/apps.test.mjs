@@ -425,23 +425,26 @@ await test("chat: a scroll-back page folded later still sorts before newer messa
   assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
 });
 
-await test("chat: viewItems derives day separators and sender runs", () => {
+await test("chat: viewItems derives time separators and sender runs (classic rules)", () => {
   const DAY = 24 * 3600 * 1000;
   const base = Date.UTC(2026, 6, 1, 12, 0, 0);
   const msgs = [
     { id: "m1", sid: 1, name: "Al", ts: base, rev: 0 },
     { id: "m2", sid: 2, name: "Al", ts: base + 60 * 1000, rev: 0 }, // same run: 1 min later
     { id: "m3", sid: 3, name: "Bo", ts: base + 2 * 60 * 1000, rev: 0 }, // new sender
-    { id: "m4", sid: 4, name: "Bo", ts: base + DAY, rev: 0 }, // next day
+    { id: "m4", sid: 4, name: "Bo", ts: base + 20 * 60 * 1000, rev: 0 }, // >15 min gap, same day
+    { id: "m5", sid: 5, name: "Bo", ts: base + DAY, rev: 0 }, // next day
   ];
   const v = viewItems(msgs);
-  assert.ok(v[0].daySep, "first message opens a day");
-  assert.equal(v[1].daySep, null);
-  assert.equal(v[1].showName, false, "same sender within 5 min — grouped");
-  assert.equal(v[2].showName, true, "sender changed");
-  assert.ok(v[3].daySep, "calendar day changed");
-  assert.equal(v[3].showName, true, "a day break restarts the run");
-  // Grouping rides the rev, so a neighbour change re-renders the right bubble.
+  assert.deepEqual(v[0].timeSep, { withDay: true }, "the oldest message opens with a dated separator");
+  assert.equal(v[0].cont, false);
+  assert.equal(v[1].timeSep, null);
+  assert.equal(v[1].cont, true, "same sender, no separator — a continuation");
+  assert.equal(v[2].cont, false, "sender changed");
+  assert.deepEqual(v[3].timeSep, { withDay: false }, ">15 min gap gets a time-only separator");
+  assert.equal(v[3].cont, false, "a separator restarts the run even for the same sender");
+  assert.deepEqual(v[4].timeSep, { withDay: true }, "a calendar-day change gets a dated separator");
+  // Presentation rides the rev, so a neighbour change re-renders the right bubble.
   assert.notEqual(v[1].vrev, v[2].vrev);
 });
 

@@ -1,8 +1,12 @@
 // Chat, as a mini-app — the existing chat retooled onto the framework, not a
-// parallel one. It speaks the wire protocol we already have: the composer
-// emits a classic untyped payload (identical to the classic composer's, so
-// every client renders it), and the host (chat.js) feeds the app everything
-// the classic feed consumes:
+// parallel one. It speaks the wire protocol we already have (the composer
+// emits a classic untyped payload) AND renders the classic feed's exact
+// markup: every element uses the same class names and structure appendMessage
+// builds, so style.css styles both feeds identically — hover-revealed times
+// and action icons, reply quotes, separators, reactions — with no duplicated
+// CSS. If the two ever look different, it's a bug here, not a style fork.
+//
+// The host (chat.js) feeds the app everything the classic feed consumes:
 //
 //   chat.msg     ← each stored message's decrypted payload (text, attachment
 //                  metadata, replyTo), history / live / scroll-back alike
@@ -11,21 +15,20 @@
 //   chat.delete  ← delete frames (server-verified author, hard-deleted)
 //
 // Those four are hostEvents — host-only fold handlers, never wire types — so a
-// member cannot spoof a reaction/edit/delete by posting a typed message; the
-// server-enforced mechanisms stay the only path in. Actions out (send, react,
-// edit, unsend, upload, unfurl, older pages) go back through the same classic
-// machinery via the narrow host bridge below. Typing is the one wire type the
-// app owns, as a relay-only ephemeral event.
+// member cannot spoof a reaction/edit/delete by posting a typed message.
+// Everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
+// goes back through the classic machinery via the narrow host bridge below.
+// Typing is the one wire type the app owns, as a relay-only ephemeral event.
 //
 // Enabled per-device via localStorage "lchat-chat-lab" = "1" (see chat.js):
 // lab group/DM threads render this app full-pane instead of the classic feed.
 import { defineApp, keyedList, runCommand, messageActionsFor } from "../apps.js";
-import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId } from "../format.js";
+import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend } from "../ui.js";
 
-// The host bridge: chat.js injects the pieces that are server mechanisms or
-// key-holding machinery, not events — the app never touches crypto or tokens.
+// The host bridge: chat.js injects the pieces that are server mechanisms,
+// key-holding machinery, or host state — the app never touches crypto/tokens.
 //   react(threadId, sid, emoji, on)      classic react/unreact WS frames
 //   del(threadId, sid)                   classic delete frame (server-verified)
 //   edit(threadId, sid, payload)         re-encrypt + classic edit frame
@@ -33,6 +36,9 @@ import { fileIcon, shouldSend } from "../ui.js";
 //   upload(threadId, file) → att | null  downscale/allow-list/encrypt/upload
 //   unfurl(url) → preview | null         the OpenGraph card data
 //   loadOlder(threadId, beforeSid) → n   fold an older history page
+//   mentionNames() / mention(label, el)  roster labels + the member menu
+//   isGroup(threadId) / isAgent(name)    sender-name + BOT-badge rules
+//   icons                                the classic in-code SVG icon strings
 let host = null;
 export function setHost(h) {
   host = h;
@@ -40,6 +46,7 @@ export function setHost(h) {
 
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the classic feed's separator rule
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
@@ -47,7 +54,7 @@ const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse
 // Ephemeral events never fold, so this lives outside reducer state — it's
 // transient UI, allowed to differ between devices.
 const typing = new Map(); // threadId → Map(name → until)
-const refreshTyping = new Map(); // threadId → fn redrawing the typing line
+const refreshTyping = new Map(); // threadId → fn redrawing the typing row
 
 function typingNames(threadId, exceptName) {
   const m = typing.get(threadId);
@@ -61,40 +68,46 @@ function typingNames(threadId, exceptName) {
   return out;
 }
 
-// My reaction toggles this session, keyed "sid emoji" — live reaction frames
-// carry counts without a per-user "mine", so the render merges this in.
-const myReactions = new Map();
+// Which reactions are mine, keyed "sid|emoji" — seeded from the load-time mine
+// flags and kept current by local toggles, exactly like the classic feed's
+// myReactions set (live reaction frames carry counts only).
+const myReactions = new Set();
 
 // The composer controller for each mounted thread, so bubble actions (Reply,
-// Edit) can reach the composer they share a pane with. Rebuilt with the
-// skeleton on each open; stale entries are simply replaced.
+// Edit) can reach the composer they share a pane with.
 const composers = new Map(); // threadId → { startReply(item), startEdit(item) }
 
-// Unfurl results cached by URL so a bubble re-render (rev bump from a
-// reaction) doesn't refetch the preview.
+// Unfurl results cached by URL so a bubble re-render doesn't refetch.
 const unfurls = new Map(); // url → Promise<preview | null>
 
-function clockTime(ts) {
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
+// ---- time helpers (the classic feed's exact rules) -------------------------
+
+function formatTime(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
-function dayLabel(ts) {
-  try {
-    return new Date(ts).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-  } catch {
-    return "";
-  }
+function sameDay(a, b) {
+  const da = new Date(a);
+  const db = new Date(b);
+  return da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate();
+}
+// "Today" / "Yesterday" / a weekday (past week) / a date — the separator label.
+function dayLabel(ms) {
+  const now = Date.now();
+  if (sameDay(ms, now)) return "Today";
+  if (sameDay(ms, now - 86400000)) return "Yesterday";
+  const d = new Date(ms);
+  if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  return d.toLocaleDateString([], sameYear ? { month: "long", day: "numeric" } : { year: "numeric", month: "long", day: "numeric" });
 }
 
-// viewItems derives the render list from folded messages: a day-separator
-// label when the calendar day changes, whether to show the sender's name
-// (start of a sender run — name changes or >5 min since their previous), and
-// each message's reply tally (how many later messages quote it). Pure and
-// exported for tests; the composite rev makes keyedList re-render a bubble
-// when its OWN content changes or its neighbours change its grouping/tally.
+// viewItems derives the render list from folded messages, with the classic
+// feed's exact grouping rules: a .time-sep when a message opens the feed, the
+// calendar day changes (dated), or >15 min passed (time only); `cont` (tighter
+// spacing + hidden repeated name) for a same-sender run with no separator
+// between; and each message's reply tally. Pure and exported for tests; the
+// composite rev makes keyedList re-render a bubble when its own content OR its
+// neighbour-derived presentation changes.
 export function viewItems(msgs) {
   const replyCounts = new Map(); // parent sid → replies
   for (const m of msgs) {
@@ -103,10 +116,21 @@ export function viewItems(msgs) {
   const out = [];
   let prev = null;
   for (const m of msgs) {
-    const daySep = !prev || dayLabel(prev.ts) !== dayLabel(m.ts) ? dayLabel(m.ts) : null;
-    const showName = !!daySep || !prev || prev.name !== m.name || m.ts - prev.ts > 5 * 60 * 1000;
+    let timeSep = null;
+    if (!prev) timeSep = { withDay: true }; // the oldest message opens with a dated separator
+    else {
+      const newDay = !sameDay(m.ts, prev.ts);
+      if (newDay || m.ts - prev.ts > TIME_SEPARATOR_GAP_MS) timeSep = { withDay: newDay };
+    }
+    const cont = !timeSep && !!prev && prev.name === m.name;
     const replyCount = replyCounts.get(m.sid) || 0;
-    out.push({ ...m, daySep, showName, replyCount, vrev: `${m.rev}|${daySep || ""}|${showName ? 1 : 0}|${replyCount}` });
+    out.push({
+      ...m,
+      timeSep,
+      cont,
+      replyCount,
+      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}|${replyCount}`,
+    });
     prev = m;
   }
   return out;
@@ -193,138 +217,29 @@ export const app = defineApp({
     if (refresh) refresh();
   },
 
+  // Almost no CSS of its own: the feed content is classic markup styled by
+  // style.css. What remains is layout glue — the pane loses its app padding so
+  // the feed/composer sit exactly like the classic ones, the item wrapper is
+  // display:contents so .msg/.time-sep participate in the feed's flex layout
+  // as if they were direct children, and .chatapp-feed mirrors the #feed rule
+  // (the one classic selector that's id-based, so unreusable).
   styles: `
+#app-pane:has(> .chatapp-root) { padding: 0; gap: 0; }
 .chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; }
-.chatapp-feed { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 4px 2px; }
-.chatapp-item { display: flex; flex-direction: column; }
-.chatapp-day { align-self: center; font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 12px 0 4px; }
-.chatapp-msg { display: flex; flex-direction: column; max-width: 78%; align-self: flex-start; position: relative; }
-.chatapp-msg.mine { align-self: flex-end; align-items: flex-end; }
-.chatapp-name { font-size: 11.5px; font-weight: 600; color: var(--muted); margin: 6px 10px 1px; }
-.chatapp-reply {
-  font-size: 12px; color: var(--muted); margin: 4px 10px 0;
-  border-left: 2px solid var(--accent); padding-left: 6px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
+.chatapp-item { display: contents; }
+.chatapp-feed {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 18px; display: flex; flex-direction: column; gap: 4px;
 }
-.chatapp-bubble {
-  background: var(--bubble-them); color: var(--ink);
-  border-radius: 14px; padding: 7px 11px; font-size: 15px; line-height: 1.4;
-  overflow-wrap: anywhere; white-space: pre-wrap;
-}
-.chatapp-msg.mine .chatapp-bubble { background: var(--accent); color: var(--accent-ink); }
-.chatapp-bubble.jumbo { background: transparent; font-size: 44px; line-height: 1.2; padding: 2px 6px; }
-.chatapp-bubble a { color: var(--link); overflow-wrap: anywhere; }
-.chatapp-msg.mine .chatapp-bubble a { color: var(--accent-ink); text-decoration: underline; }
-.chatapp-bubble pre {
-  margin: 4px 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto;
-  background: var(--panel); color: var(--ink); font-size: 13px; white-space: pre;
-}
-.chatapp-bubble blockquote { margin: 4px 0; padding-left: 8px; border-left: 3px solid var(--border); color: var(--muted); }
-.chatapp-bubble code { background: var(--panel); border-radius: 4px; padding: 0 4px; font-size: 0.9em; }
-.chatapp-img { max-width: min(260px, 100%); border-radius: 12px; display: block; margin-top: 3px; cursor: var(--ui-cursor, pointer); }
-.chatapp-att {
-  display: flex; align-items: center; gap: 6px; font-size: 13px;
-  background: var(--panel); color: var(--ink); border: 1px solid var(--border);
-  border-radius: 10px; padding: 6px 10px; margin-top: 3px; max-width: 260px;
-  text-decoration: none;
-}
-.chatapp-att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chatapp-att-size { flex: 0 0 auto; color: var(--muted); font-size: 11.5px; }
-.chatapp-card {
-  display: block; margin-top: 4px; max-width: 300px; border: 1px solid var(--border);
-  border-radius: 12px; overflow: hidden; background: var(--panel); text-decoration: none;
-}
-.chatapp-card img { width: 100%; max-height: 150px; object-fit: cover; display: block; }
-.chatapp-card-body { padding: 7px 10px; }
-.chatapp-card-title { font-size: 13px; font-weight: 600; color: var(--ink); }
-.chatapp-card-desc {
-  font-size: 12px; color: var(--muted); margin-top: 2px;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.chatapp-card-host { font-size: 11px; color: var(--muted); margin-top: 3px; }
-.chatapp-yt { position: relative; display: block; margin-top: 4px; max-width: 300px; border-radius: 12px; overflow: hidden; border: none; padding: 0; background: #000; cursor: var(--ui-cursor, pointer); }
-.chatapp-yt img { width: 100%; display: block; opacity: 0.85; }
-.chatapp-yt-play {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  font-size: 40px; color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,0.6);
-}
-.chatapp-yt-frame { width: 100%; max-width: 300px; aspect-ratio: 16 / 9; border: none; border-radius: 12px; margin-top: 4px; }
-.chatapp-meta { display: flex; align-items: center; gap: 6px; margin: 1px 10px 0; }
-.chatapp-time { font-size: 10.5px; color: var(--muted); }
-.chatapp-edited { font-size: 10.5px; color: var(--muted); font-style: italic; }
-.chatapp-tally { font-size: 10.5px; color: var(--muted); }
-.chatapp-mention { font-weight: 600; color: var(--accent); }
-.chatapp-msg.mine .chatapp-mention { color: var(--accent-ink); text-decoration: underline; }
-.chatapp-mention[role="button"] { cursor: var(--ui-cursor, pointer); }
-.chatapp-acts { display: none; gap: 2px; margin: 2px 6px 0; }
-.chatapp-msg:hover .chatapp-acts, .chatapp-msg.acts-open .chatapp-acts { display: flex; }
-.chatapp-act {
-  border: 1px solid var(--border); background: var(--panel); color: var(--muted);
-  font-size: 12px; line-height: 1; border-radius: 8px; padding: 4px 7px;
-  cursor: var(--ui-cursor, pointer);
-}
-.chatapp-act:hover { color: var(--ink); }
-.chatapp-picker {
-  position: absolute; bottom: 100%; margin-bottom: 4px; display: flex; gap: 2px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-  padding: 4px 6px; z-index: 5;
-}
-.chatapp-msg.mine .chatapp-picker { right: 0; }
-.chatapp-picker button { border: none; background: transparent; font-size: 18px; padding: 2px 4px; cursor: var(--ui-cursor, pointer); }
-.chatapp-reactions { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 8px 0; }
-.chatapp-pill {
-  display: inline-flex; align-items: center; gap: 3px; font-size: 12px;
-  background: var(--panel); color: var(--ink); border: 1px solid var(--border);
-  border-radius: 10px; padding: 1px 7px; cursor: var(--ui-cursor, pointer);
-}
-.chatapp-pill.mine { border-color: var(--accent); }
-.chatapp-typing { flex: 0 0 auto; min-height: 18px; font-size: 12px; color: var(--muted); padding: 2px 10px; }
-.chatapp-banner {
-  flex: 0 0 auto; display: none; align-items: center; gap: 8px; font-size: 12.5px;
-  color: var(--muted); background: var(--panel); border: 1px solid var(--border);
-  border-radius: 10px; padding: 5px 10px; margin: 0 2px 6px;
-}
-.chatapp-banner.show { display: flex; }
-.chatapp-banner-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chatapp-banner-x { flex: 0 0 auto; border: none; background: transparent; color: var(--muted); font-size: 15px; cursor: var(--ui-cursor, pointer); padding: 0 2px; }
-.chatapp-staged { flex: 0 0 auto; display: none; gap: 6px; flex-wrap: wrap; margin: 0 2px 6px; }
-.chatapp-staged.show { display: flex; }
-.chatapp-chip {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 4px 8px;
-}
-.chatapp-chip button { border: none; background: transparent; color: var(--muted); cursor: var(--ui-cursor, pointer); padding: 0; font-size: 13px; }
-.chatapp-compose { flex: 0 0 auto; display: flex; gap: 8px; padding: 8px 2px 2px; }
-.chatapp-attach {
-  flex: 0 0 auto; border: 1px solid var(--border); background: var(--panel); color: var(--muted);
-  font-size: 16px; border-radius: 18px; padding: 0 12px; cursor: var(--ui-cursor, pointer);
-}
-.chatapp-input {
-  flex: 1 1 auto; min-width: 0; padding: 9px 12px; font: inherit; font-size: 15px;
-  color: var(--ink); background: var(--panel);
-  border: 1px solid var(--border); border-radius: 18px;
-  resize: none; line-height: 1.4; max-height: 120px;
-}
-.chatapp-input::placeholder { color: var(--muted); }
-.chatapp-input:focus { outline: none; border-color: var(--accent); }
-.chatapp-send {
-  flex: 0 0 auto; padding: 9px 16px; font: inherit; font-size: 14px; font-weight: 600;
-  color: var(--accent-ink); background: var(--accent);
-  border: none; border-radius: 18px; cursor: var(--ui-cursor, pointer);
-}
-.chatapp-send:disabled { opacity: 0.5; cursor: default; }
-.chatapp-lightbox {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 60;
-  display: flex; align-items: center; justify-content: center; cursor: var(--ui-cursor, pointer);
-}
-.chatapp-lightbox img { max-width: 94vw; max-height: 94vh; border-radius: 6px; }
-.chatapp-lab { flex: 0 0 auto; text-align: center; font-size: 11px; color: var(--muted); padding: 2px 0 6px; }
+.chatapp-feed::before { content: ""; margin-top: auto; }
+.chatapp-lab { flex: 0 0 auto; text-align: center; font-size: 11px; color: var(--muted); padding: 2px 0 4px; background: var(--panel); }
 `,
 
-  // Incremental render: the skeleton (feed / typing / banners / composer) is
-  // built once and kept; each state change only reconciles the bubble list via
-  // keyedList (composite vrev re-renders a bubble when its content OR its
-  // grouping changes). Scroll stays pinned to the bottom unless scrolled up.
+  // Incremental render: the skeleton (feed / banners / composer) is built once
+  // and kept; each state change only reconciles the message list via keyedList
+  // (the composite vrev re-renders a bubble when its content or its
+  // neighbour-derived presentation changes). Scroll stays pinned to the bottom
+  // unless the reader scrolled up.
   render(state, el, ctx) {
     let root = el.querySelector(":scope > .chatapp-root");
     if (!root) {
@@ -341,187 +256,462 @@ export const app = defineApp({
     });
     if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
 
-    // Presence line + pruning ticker (framework-managed).
-    const typingEl = root.querySelector(".chatapp-typing");
+    // The in-feed typing row, exactly like the classic feed: a .typing element
+    // kept as the feed's last child (below the newest message). keyedList only
+    // manages keyed children, so it never touches this row.
     const myName = () => {
       const mine = msgs.find((m) => m.uid && m.uid === ctx.me);
       return mine ? mine.name : null;
     };
     const drawTyping = () => {
       const names = typingNames(ctx.threadId, myName());
-      typingEl.textContent = names.length
-        ? names.length === 1
-          ? `${names[0]} is typing…`
-          : `${names.slice(0, 2).join(", ")}${names.length > 2 ? " and others" : ""} are typing…`
-        : "";
+      let row = feed.querySelector(":scope > .typing");
+      if (!names.length) {
+        if (row) row.remove();
+        return;
+      }
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "typing";
+        row.setAttribute("aria-live", "polite");
+      }
+      const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      row.textContent = typingSummary(names); // textContent: names are untrusted
+      feed.appendChild(row); // (re-)appending keeps it below the newest message
+      if (atBottom) feed.scrollTop = feed.scrollHeight;
     };
     refreshTyping.set(ctx.threadId, drawTyping);
     drawTyping();
-    ctx.interval(drawTyping, 2000);
+    ctx.interval(drawTyping, 1000);
     ctx.onCleanup(() => {
       if (refreshTyping.get(ctx.threadId) === drawTyping) refreshTyping.delete(ctx.threadId);
     });
   },
 });
 
-// ---- bubbles --------------------------------------------------------------
+// ---- bubbles: the classic feed's exact markup ------------------------------
 
-// renderItem builds one feed row: an optional day separator, then the message —
-// name (start of a sender run), reply quote, rich-text bubble, images / file
-// chips, a YouTube or link-preview card, reaction pills, time + edited marker,
-// and the action strip (react / reply / copy / edit / delete). All user
-// content lands via textContent, never innerHTML.
+// renderItem builds one feed row inside a display:contents wrapper, so the
+// optional .time-sep and the .msg land in the feed's flex flow exactly like
+// classic siblings. Structure and class names mirror appendMessage verbatim.
 function renderItem(m, ctx) {
   const item = document.createElement("div");
   item.className = "chatapp-item";
 
-  if (m.daySep) {
-    const day = document.createElement("div");
-    day.className = "chatapp-day";
-    day.textContent = m.daySep;
-    item.appendChild(day);
+  if (m.timeSep) {
+    const sep = document.createElement("div");
+    sep.className = "time-sep";
+    if (m.timeSep.withDay) {
+      const day = document.createElement("strong");
+      day.textContent = dayLabel(m.ts);
+      sep.appendChild(day);
+      sep.appendChild(document.createTextNode(" " + formatTime(m.ts)));
+    } else {
+      sep.textContent = formatTime(m.ts);
+    }
+    item.appendChild(sep);
   }
 
   const mine = !!m.uid && m.uid === ctx.me;
   const wrap = document.createElement("div");
-  wrap.className = "chatapp-msg" + (mine ? " mine" : "");
+  wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
+  wrap.dataset.id = m.sid; // lets a reply quote scroll back to this message
+  wrap.dataset.t = m.ts;
+  wrap.dataset.sender = m.name;
+  if (m.reply && m.reply.id) wrap.dataset.replyTo = m.reply.id;
 
-  if (!mine && m.name && m.showName) {
-    const name = document.createElement("div");
-    name.className = "chatapp-name";
-    name.textContent = m.name;
-    wrap.appendChild(name);
+  if (!mine && m.name && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
+    const nm = document.createElement("div");
+    nm.className = "name";
+    nm.textContent = m.name;
+    if (host.isAgent && host.isAgent(m.name)) nm.appendChild(agentTag());
+    wrap.appendChild(nm);
   }
 
+  // The bubble + its quote/image/preview + hover icons live in .content (the
+  // positioning context for the hover affordances); reactions sit below it.
+  const content = document.createElement("div");
+  content.className = "content";
+
   if (m.reply && (m.reply.name || m.reply.snippet)) {
-    const reply = document.createElement("div");
-    reply.className = "chatapp-reply";
-    reply.textContent = m.reply.name ? `${m.reply.name}: ${m.reply.snippet}` : m.reply.snippet;
-    wrap.appendChild(reply);
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "reply-quote";
+    const who = document.createElement("div");
+    who.className = "reply-quote-name";
+    who.textContent = m.reply.name;
+    const txt = document.createElement("div");
+    txt.className = "reply-quote-text";
+    txt.textContent = m.reply.snippet;
+    q.append(who, txt);
+    q.onclick = () => scrollToMessage(wrap, m.reply.id);
+    content.appendChild(q);
+  }
+
+  for (const a of m.attachments) {
+    if (a.type && a.type.startsWith("image/")) {
+      const img = document.createElement("img");
+      img.className = "msg-image";
+      img.alt = a.name || "photo";
+      // Reserve the image's final box before the blob decrypts (see the classic
+      // appendMessage note) so the feed doesn't jump as photos pop in.
+      if (a.w && a.h) {
+        img.style.aspectRatio = `${a.w} / ${a.h}`;
+        const scale = Math.min(260 / a.w, 320 / a.h, 1);
+        img.style.width = Math.round(a.w * scale) + "px";
+      }
+      if (host) {
+        host.loadBlob(ctx.threadId, a).then((url) => {
+          if (!url) return;
+          img.src = url;
+          img.onclick = () => openLightbox(url);
+        });
+      }
+      content.appendChild(img);
+    } else {
+      content.appendChild(buildFileCard(a, ctx));
+    }
   }
 
   if (m.text.trim()) {
     const bubble = document.createElement("div");
     const jumbo = !m.attachments.length && emojiOnlyCount(m.text) > 0;
-    bubble.className = "chatapp-bubble" + (jumbo ? " jumbo" : "");
+    bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
     renderRichText(bubble, m.text);
-    wrap.appendChild(bubble);
+    content.appendChild(bubble);
+    const link = firstLink(m.text);
+    const yt = link && youtubeId(link);
+    if (yt) content.appendChild(buildYouTubeCard(yt));
+    else if (link) addLinkPreview(content, link);
   }
 
-  for (const a of m.attachments) {
-    wrap.appendChild(a.type && a.type.startsWith("image/") ? renderImage(a, ctx) : renderFileChip(a, ctx));
+  if (!coarse) {
+    // Desktop: the hover strip beside the bubble — action icons + exact time,
+    // revealed on hover (see .msg-actions in style.css).
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openLabPicker(m, ctx, e.currentTarget)));
+    actions.appendChild(
+      hoverBtn("reply-hover", "Reply", icon("reply"), () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startReply(m);
+      }),
+    );
+    const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
+    if (mine && m.text.trim() && remaining > 0) {
+      const editBtn = hoverBtn("edit-hover", "Edit", icon("edit"), () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startEdit(m);
+      });
+      actions.appendChild(editBtn);
+      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
+    }
+    const timeEl = document.createElement("span");
+    timeEl.className = "msg-time";
+    timeEl.textContent = formatTime(m.ts);
+    actions.appendChild(timeEl);
+    content.appendChild(actions);
   }
 
-  // One link extra per message: a click-to-play YouTube card (built purely
-  // from the URL — the server never sees it), else the OpenGraph unfurl card.
-  const link = firstLink(m.text);
-  if (link && !m.attachments.length) {
-    const yt = youtubeId(link);
-    if (yt) wrap.appendChild(renderYouTube(yt));
-    else addUnfurlCard(wrap, link);
-  }
+  wrap.appendChild(content);
 
+  // Reactions below the bubble: seed the load-time "mine" flags, then chips.
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
+  }
   if (m.reactions && m.reactions.length) {
     const row = document.createElement("div");
-    row.className = "chatapp-reactions";
+    row.className = "reactions";
     for (const r of m.reactions) {
-      const localKey = m.sid + " " + r.emoji;
-      const isMine = myReactions.has(localKey) ? myReactions.get(localKey) : !!r.mine;
-      const pill = document.createElement("button");
-      pill.type = "button";
-      pill.className = "chatapp-pill" + (isMine ? " mine" : "");
-      pill.textContent = `${r.emoji} ${r.count}`;
-      pill.onclick = () => {
-        if (!host) return;
-        myReactions.set(localKey, !isMine);
-        host.react(ctx.threadId, m.sid, r.emoji, !isMine);
+      if (!r.count) continue;
+      const chip = document.createElement("button");
+      chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
+      chip.textContent = `${r.emoji} ${r.count}`;
+      chip.onclick = (e) => {
+        e.stopPropagation();
+        toggleReaction(m.sid, r.emoji, ctx);
       };
-      row.appendChild(pill);
+      row.appendChild(chip);
     }
     wrap.appendChild(row);
   }
 
-  const meta = document.createElement("div");
-  meta.className = "chatapp-meta";
-  if (m.ts) {
-    const time = document.createElement("span");
-    time.className = "chatapp-time";
-    time.textContent = clockTime(m.ts);
-    meta.appendChild(time);
-  }
-  if (m.edited) {
-    const ed = document.createElement("span");
-    ed.className = "chatapp-edited";
-    ed.textContent = "edited";
-    meta.appendChild(ed);
-  }
   if (m.replyCount) {
-    const rc = document.createElement("span");
-    rc.className = "chatapp-tally";
-    rc.textContent = `↩ ${m.replyCount} ${m.replyCount === 1 ? "reply" : "replies"}`;
-    meta.appendChild(rc);
-  }
-  wrap.appendChild(meta);
-
-  wrap.appendChild(buildActions(m, mine, wrap, ctx));
-
-  if (coarse) {
-    // Touch has no hover: a tap toggles the action strip, a long-press opens
-    // it directly (the classic long-press menu's equivalent), and swiping the
-    // message right starts a quick reply — same gesture as the classic feed.
-    let pressTimer = 0;
-    let startX = 0;
-    let startY = 0;
-    let swiping = false;
-    wrap.addEventListener("click", (e) => {
-      if (e.target.closest("a, button, img, iframe")) return;
-      wrap.classList.toggle("acts-open");
-    });
-    wrap.addEventListener("pointerdown", (e) => {
-      startX = e.clientX;
-      startY = e.clientY;
-      swiping = false;
-      clearTimeout(pressTimer);
-      pressTimer = setTimeout(() => wrap.classList.add("acts-open"), 450);
-    });
-    wrap.addEventListener("pointermove", (e) => {
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      if (Math.abs(dx) > 10 || Math.abs(dy) > 10) clearTimeout(pressTimer);
-      if (dx > 12 && Math.abs(dy) < 30) {
-        swiping = true;
-        wrap.style.transform = `translateX(${Math.min(dx, 64)}px)`;
-      }
-    });
-    const endSwipe = (e) => {
-      clearTimeout(pressTimer);
-      if (!swiping) return;
-      const dx = e.clientX - startX;
-      wrap.style.transform = "";
-      swiping = false;
-      if (dx > 48) {
-        const ctl = composers.get(ctx.threadId);
-        if (ctl) ctl.startReply(m);
-      }
+    const rc = document.createElement("div");
+    rc.className = "reply-count";
+    rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+    rc.onclick = () => {
+      const feed = wrap.closest(".chatapp-feed");
+      const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
+      if (first) scrollToMessage(wrap, first.dataset.id);
     };
-    wrap.addEventListener("pointerup", endSwipe);
-    wrap.addEventListener("pointercancel", endSwipe);
+    wrap.appendChild(rc);
+  }
+
+  if (m.edited) {
+    const e = document.createElement("div");
+    e.className = "edited-tag";
+    e.textContent = "Edited";
+    wrap.appendChild(e);
+  }
+
+  // Gestures, per platform like the classic feed: touch gets swipe-right to
+  // reply plus long-press / double-tap for the picker; desktop gets
+  // press-and-hold (the hover strip covers the rest).
+  if (coarse) {
+    attachSwipeReply(wrap, m, ctx);
+    attachTouchPicker(wrap, m, ctx);
+  } else {
+    attachPressHold(wrap, m, ctx);
   }
 
   item.appendChild(wrap);
   return item;
 }
 
+function icon(name) {
+  return (host && host.icons && host.icons[name]) || "";
+}
+
+function hoverBtn(className, label, svg, onclick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = className;
+  b.innerHTML = svg; // static in-code SVG from the host (safe)
+  b.setAttribute("aria-label", label);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    onclick(e);
+  };
+  return b;
+}
+
+function agentTag() {
+  const t = document.createElement("span");
+  t.textContent = "BOT";
+  t.title = "This is an agent (bot), not a person";
+  t.style.cssText =
+    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;" +
+    "background:var(--border,#ddd);color:var(--muted,#666);";
+  return t;
+}
+
+function scrollToMessage(near, sid) {
+  const feed = near.closest(".chatapp-feed");
+  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.remove("flash");
+  void target.offsetWidth; // restart the animation if it's still mid-flash
+  target.classList.add("flash");
+}
+
+function toggleReaction(sid, emoji, ctx) {
+  if (!host) return;
+  const key = `${sid}|${emoji}`;
+  const mine = myReactions.has(key);
+  if (mine) myReactions.delete(key);
+  else myReactions.add(key);
+  host.react(ctx.threadId, sid, emoji, !mine);
+}
+
+// The emoji picker over a message — the classic .emoji-picker markup: the six
+// reaction options, then icon actions (reply / edit / delete) and any actions
+// other mini-apps contribute (e.g. "Save link"), glyphs as textContent.
+function openLabPicker(m, ctx, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  const action = (svg, label, run) => {
+    const b = document.createElement("button");
+    b.className = "picker-action";
+    b.innerHTML = svg; // static in-code SVG from the host (safe)
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    b.onclick = () => {
+      run();
+      pop.remove();
+    };
+    pop.appendChild(b);
+  };
+  action(icon("reply"), "Reply", () => {
+    const ctl = composers.get(ctx.threadId);
+    if (ctl) ctl.startReply(m);
+  });
+  const mine = !!m.uid && m.uid === ctx.me;
+  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
+    action(icon("edit"), "Edit", () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startEdit(m);
+    });
+  }
+  if (mine) {
+    action(icon("trash"), "Delete", () => {
+      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+    });
+  }
+  for (const act of messageActionsFor({ text: m.text, from: m.name })) {
+    const b = document.createElement("button");
+    b.className = "picker-action";
+    b.textContent = act.glyph; // app-supplied — textContent, never innerHTML
+    b.setAttribute("aria-label", act.label);
+    b.title = act.label;
+    b.onclick = () => {
+      act.run();
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  document.addEventListener("pointerdown", close, true);
+}
+
+// Desktop press-and-hold on the bubble opens the picker (the hover strip is
+// the discoverable path; this mirrors the classic gesture).
+function attachPressHold(wrap, m, ctx) {
+  let timer = null;
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    timer = setTimeout(() => openLabPicker(m, ctx, wrap), 500);
+  });
+  const cancel = () => clearTimeout(timer);
+  wrap.addEventListener("pointerup", cancel);
+  wrap.addEventListener("pointerleave", cancel);
+  wrap.addEventListener("pointermove", cancel);
+}
+
+// Touch long-press / double-tap opens the picker (classic long-press opens the
+// labelled sheet; the picker carries the same actions in compact form).
+function attachTouchPicker(wrap, m, ctx) {
+  let timer = null;
+  let sx = 0;
+  let sy = 0;
+  let lastTap = 0;
+  wrap.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+      timer = setTimeout(() => {
+        timer = null;
+        openLabPicker(m, ctx, wrap);
+      }, 500);
+    },
+    { passive: true },
+  );
+  wrap.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!timer) return;
+      const t = e.touches[0];
+      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+    { passive: true },
+  );
+  wrap.addEventListener("touchend", () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      const now = Date.now();
+      if (now - lastTap < 300) openLabPicker(m, ctx, wrap);
+      lastTap = now;
+    }
+  });
+}
+
+// Swipe a message right (touch) to reply — the classic gesture: the message
+// follows the finger, a reply arrow fades in, release past the threshold replies.
+function attachSwipeReply(wrap, m, ctx) {
+  const TRIGGER = 56;
+  const MAX = 80;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let mode = ""; // "" undecided, "swipe", or "no"
+  let iconEl = null;
+  const cleanup = () => {
+    if (iconEl) {
+      iconEl.remove();
+      iconEl = null;
+    }
+    wrap.style.transition = "transform 0.18s ease";
+    wrap.style.transform = "";
+    setTimeout(() => (wrap.style.transition = ""), 200);
+  };
+  wrap.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      dx = 0;
+      mode = "";
+    },
+    { passive: true },
+  );
+  wrap.addEventListener(
+    "touchmove",
+    (e) => {
+      const t = e.touches[0];
+      dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (!mode) {
+        if (Math.abs(dy) > 12) mode = "no";
+        else if (dx > 12) mode = "swipe";
+      }
+      if (mode !== "swipe") return;
+      const shift = Math.min(Math.max(dx, 0), MAX);
+      wrap.style.transform = `translateX(${shift}px)`;
+      if (!iconEl) {
+        iconEl = document.createElement("span");
+        iconEl.className = "swipe-reply-icon";
+        iconEl.innerHTML = icon("reply");
+        wrap.appendChild(iconEl);
+      }
+      iconEl.style.opacity = Math.min(shift / TRIGGER, 1);
+    },
+    { passive: true },
+  );
+  wrap.addEventListener("touchend", () => {
+    const trigger = mode === "swipe" && dx > TRIGGER;
+    cleanup();
+    if (trigger) {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    }
+  });
+}
+
 // Rich text exactly like the classic feed: block structure first (``` fences,
-// > quotes), then inline links/marks, then @mentions inside the plain runs.
-// Built from the same pure tokenizers, so the two feeds can't drift;
-// textContent everywhere.
+// > quotes), then inline links/marks, then @mentions inside the plain runs —
+// same class names (.mention / .mention-link), textContent everywhere.
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function renderRichText(el, text) {
-  // Mention pattern from the roster's (decrypted) labels, via the host —
-  // longest-first so "@Al B" wins over "@Al". Rebuilt per message; cheap.
   const labels = host && host.mentionNames ? host.mentionNames() : [];
   const mentionRe = labels.length
     ? new RegExp("@(?:" + labels.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|") + ")(?![\\w])", "g")
@@ -533,25 +723,31 @@ function renderRichText(el, text) {
     }
     mentionRe.lastIndex = 0;
     let last = 0;
-    let m;
-    while ((m = mentionRe.exec(t))) {
-      const prevCh = t[m.index - 1];
+    let mt;
+    while ((mt = mentionRe.exec(t))) {
+      const prevCh = t[mt.index - 1];
       if (prevCh !== undefined && /[\w@.]/.test(prevCh)) continue; // mid-word / email → not a mention
-      if (m.index > last) target.appendChild(document.createTextNode(t.slice(last, m.index)));
+      if (mt.index > last) target.appendChild(document.createTextNode(t.slice(last, mt.index)));
       const span = document.createElement("span");
-      span.className = "chatapp-mention";
-      span.textContent = m[0];
-      const label = m[0].slice(1);
+      span.className = "mention";
+      span.textContent = mt[0];
+      const label = mt[0].slice(1);
       if (host && host.mention) {
+        span.classList.add("mention-link");
         span.setAttribute("role", "button");
         span.tabIndex = 0;
-        span.onclick = (e) => {
+        const open = (e) => {
+          e.preventDefault();
           e.stopPropagation();
           host.mention(label, span);
         };
+        span.addEventListener("click", open);
+        span.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") open(e);
+        });
       }
       target.appendChild(span);
-      last = m.index + m[0].length;
+      last = mt.index + mt[0].length;
     }
     if (last < t.length) target.appendChild(document.createTextNode(t.slice(last)));
   };
@@ -590,50 +786,28 @@ function renderRichText(el, text) {
   }
 }
 
-function renderImage(a, ctx) {
-  const img = document.createElement("img");
-  img.className = "chatapp-img";
-  img.alt = a.name || "photo";
-  if (a.w && a.h) {
-    img.width = a.w;
-    img.height = a.h;
-  }
-  if (host) {
-    host.loadBlob(ctx.threadId, a).then((url) => {
-      if (url) img.src = url;
-    });
-  }
-  img.onclick = () => {
-    if (!img.src) return;
-    const back = document.createElement("div");
-    back.className = "chatapp-lightbox";
-    const big = document.createElement("img");
-    big.src = img.src;
-    big.alt = img.alt;
-    back.appendChild(big);
-    back.onclick = () => back.remove();
-    document.body.appendChild(back);
-  };
-  return img;
-}
-
-function renderFileChip(a, ctx) {
+// A download chip for a non-image attachment — the classic .file-chip markup.
+function buildFileCard(a, ctx) {
   const card = document.createElement("a");
-  card.className = "chatapp-att";
+  card.className = "file-chip";
   card.href = "#";
   card.download = a.name || "file";
-  const icon = document.createElement("span");
-  icon.textContent = fileIcon(a.name);
+  const ic = document.createElement("span");
+  ic.className = "file-icon";
+  ic.textContent = fileIcon(a.name);
+  const meta = document.createElement("span");
+  meta.className = "file-meta";
   const nm = document.createElement("span");
-  nm.className = "chatapp-att-name";
+  nm.className = "file-name";
   nm.textContent = a.name || "file";
-  card.append(icon, nm);
+  meta.appendChild(nm);
   if (a.size) {
     const sz = document.createElement("span");
-    sz.className = "chatapp-att-size";
+    sz.className = "file-sub";
     sz.textContent = formatBytes(a.size);
-    card.appendChild(sz);
+    meta.appendChild(sz);
   }
+  card.append(ic, meta);
   card.addEventListener("click", (e) => {
     if (card.getAttribute("href") === "#") e.preventDefault();
   });
@@ -645,304 +819,293 @@ function renderFileChip(a, ctx) {
   return card;
 }
 
-// A click-to-play YouTube card: thumbnail from the video id, swapped for the
-// privacy-friendly nocookie embed on tap — same approach as the classic feed.
-function renderYouTube(yt) {
+function openLightbox(url) {
+  const back = document.createElement("div");
+  back.className = "lightbox";
+  const img = document.createElement("img");
+  img.src = url;
+  img.draggable = false;
+  back.appendChild(img);
+  back.onclick = () => back.remove();
+  document.body.appendChild(back);
+}
+
+// The classic click-to-play YouTube card (.yt-card): thumbnail from the video
+// id, swapped for the privacy-friendly nocookie embed on tap.
+function buildYouTubeCard(yt) {
+  const card = document.createElement("div");
+  card.className = "yt-card";
   const btn = document.createElement("button");
   btn.type = "button";
-  btn.className = "chatapp-yt";
+  btn.className = "yt-poster";
+  btn.setAttribute("aria-label", "Play video");
   const img = document.createElement("img");
-  img.alt = "YouTube video";
+  img.className = "yt-thumb";
+  img.alt = "";
+  img.loading = "lazy";
   img.src = `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`;
+  img.onload = () => {
+    if (img.naturalWidth <= 120) card.classList.add("yt-bare"); // dead/private video placeholder
+  };
+  img.onerror = () => card.classList.add("yt-bare");
   const play = document.createElement("span");
-  play.className = "chatapp-yt-play";
-  play.textContent = "▶";
+  play.className = "yt-play";
+  play.innerHTML = icon("play"); // static in-code SVG from the host (safe)
   btn.append(img, play);
   btn.onclick = () => {
     const frame = document.createElement("iframe");
-    frame.className = "chatapp-yt-frame";
+    frame.className = "yt-frame";
     frame.src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` + (yt.start ? `&start=${yt.start}` : "");
     frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
     frame.allowFullscreen = true;
     frame.title = "YouTube video";
     btn.replaceWith(frame);
   };
-  return btn;
+  card.appendChild(btn);
+  return card;
 }
 
-// The OpenGraph card, fetched through the host (the documented unfurl
-// exception: the server briefly sees the URL). Cached per URL so a bubble
-// re-render never refetches.
-function addUnfurlCard(wrap, url) {
+// The OpenGraph card (.link-preview), fetched through the host — cached per
+// URL so a bubble re-render never refetches.
+function addLinkPreview(content, url) {
   if (!host || !host.unfurl) return;
   if (!unfurls.has(url)) unfurls.set(url, host.unfurl(url).catch(() => null));
   unfurls.get(url).then((pv) => {
-    if (!pv || !pv.ok || (!pv.title && !pv.image) || !wrap.isConnected) return;
+    if (!pv || !pv.ok || (!pv.title && !pv.image) || !content.isConnected) return;
     const card = document.createElement("a");
-    card.className = "chatapp-card";
+    card.className = "link-preview";
     card.href = url;
     card.target = "_blank";
     card.rel = "noopener noreferrer";
     if (pv.image) {
       const img = document.createElement("img");
+      img.className = "lp-image";
       img.alt = "";
       img.src = pv.image;
       img.onerror = () => img.remove();
       card.appendChild(img);
     }
     const body = document.createElement("div");
-    body.className = "chatapp-card-body";
+    body.className = "lp-body";
     if (pv.title) {
       const t = document.createElement("div");
-      t.className = "chatapp-card-title";
+      t.className = "lp-title";
       t.textContent = pv.title;
       body.appendChild(t);
     }
     if (pv.description) {
       const d = document.createElement("div");
-      d.className = "chatapp-card-desc";
+      d.className = "lp-desc";
       d.textContent = pv.description;
       body.appendChild(d);
     }
     try {
       const h = document.createElement("div");
-      h.className = "chatapp-card-host";
+      h.className = "lp-host";
       h.textContent = new URL(url).hostname;
       body.appendChild(h);
     } catch {}
     card.appendChild(body);
-    wrap.appendChild(card);
+    content.appendChild(card);
   });
 }
 
-// The action strip: React opens the six-emoji picker (the same fixed set the
-// server accepts), Reply/Edit hand off to the composer, Copy uses the
-// clipboard, Delete is the classic confirm + server-verified hard delete.
-function buildActions(m, mine, wrap, ctx) {
-  const acts = document.createElement("div");
-  acts.className = "chatapp-acts";
-  const btn = (label, title, fn) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "chatapp-act";
-    b.textContent = label;
-    b.title = title;
-    b.onclick = fn;
-    acts.appendChild(b);
-    return b;
-  };
+// ---- skeleton: feed, banners, staging, composer (classic markup) -----------
 
-  btn("😀", "React", () => {
-    const open = wrap.querySelector(".chatapp-picker");
-    if (open) {
-      open.remove();
-      return;
-    }
-    const picker = document.createElement("div");
-    picker.className = "chatapp-picker";
-    for (const emoji of REACTIONS) {
-      const e = document.createElement("button");
-      e.type = "button";
-      e.textContent = emoji;
-      e.onclick = () => {
-        picker.remove();
-        if (!host) return;
-        const localKey = m.sid + " " + emoji;
-        const cur = m.reactions.find((r) => r.emoji === emoji);
-        const isMine = myReactions.has(localKey) ? myReactions.get(localKey) : !!(cur && cur.mine);
-        myReactions.set(localKey, !isMine);
-        host.react(ctx.threadId, m.sid, emoji, !isMine);
-      };
-      picker.appendChild(e);
-    }
-    wrap.appendChild(picker);
-  });
-
-  btn("↩", "Reply", () => {
-    const ctl = composers.get(ctx.threadId);
-    if (ctl) ctl.startReply(m);
-  });
-
-  if (m.text.trim()) {
-    btn("⧉", "Copy", () => {
-      try {
-        navigator.clipboard.writeText(m.text);
-      } catch {}
-    });
-  }
-
-  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
-    btn("✏️", "Edit", () => {
-      const ctl = composers.get(ctx.threadId);
-      if (ctl) ctl.startEdit(m);
-    });
-  }
-
-  // Other apps' contributions to this message (e.g. bookmarks' "Save link"),
-  // exactly like the classic menus — chat is a framework citizen too.
-  for (const a of messageActionsFor({ text: m.text, from: m.name })) {
-    btn(a.glyph || "＋", a.label, () => a.run());
-  }
-
-  if (mine && host) {
-    btn("🗑", "Delete", () => {
-      if (confirm("Delete this message for everyone? This can't be undone.")) host.del(ctx.threadId, m.sid);
-    });
-  }
-
-  return acts;
-}
-
-// ---- skeleton: feed, typing, banners, staging, composer --------------------
-
-// buildSkeleton constructs the once-per-mount frame and the composer
-// controller. Send emits the classic untyped payload — text (emojified, like
-// the classic composer), staged attachments' metadata, and the reply link —
-// so every client, lab or classic, reads it identically. Editing re-sends the
-// full original payload with new text through the host bridge, exactly like
-// the classic edit path ({ ...orig, text }).
+// buildSkeleton constructs the once-per-mount frame with the classic composer
+// structure and class names — .composer-reply / .composer-edit banners, the
+// floating .composer-preview staging strip, and the .composer form — so
+// style.css styles them identically to the classic ones (which are hidden in
+// app-mode). Send emits the classic untyped payload; editing re-sends the full
+// original payload with new text through the host bridge.
 function buildSkeleton(el, ctx) {
   const root = document.createElement("div");
   root.className = "chatapp-root";
 
   const feed = document.createElement("div");
-  feed.className = "chatapp-feed";
+  feed.className = "feed chatapp-feed"; // .feed for classic descendant rules; .chatapp-feed mirrors #feed's layout
 
-  const typingLine = document.createElement("div");
-  typingLine.className = "chatapp-typing";
+  const float = document.createElement("div");
+  float.className = "composer-float";
+  const preview = document.createElement("div");
+  preview.className = "composer-preview hidden";
+  float.appendChild(preview);
 
-  const banner = document.createElement("div");
-  banner.className = "chatapp-banner";
-  const bannerText = document.createElement("span");
-  bannerText.className = "chatapp-banner-text";
-  const bannerX = document.createElement("button");
-  bannerX.type = "button";
-  bannerX.className = "chatapp-banner-x";
-  bannerX.setAttribute("aria-label", "Cancel");
-  bannerX.textContent = "×";
-  banner.append(bannerText, bannerX);
-
-  const staged = document.createElement("div");
-  staged.className = "chatapp-staged";
+  const replyBanner = document.createElement("div");
+  replyBanner.className = "composer-reply hidden";
+  const editBanner = document.createElement("div");
+  editBanner.className = "composer-edit hidden";
 
   const compose = document.createElement("form");
-  compose.className = "chatapp-compose";
+  compose.className = "composer";
+  compose.autocomplete = "off";
   const attach = document.createElement("button");
   attach.type = "button";
-  attach.className = "chatapp-attach";
-  attach.setAttribute("aria-label", "Add attachment");
+  attach.className = "attach-btn";
+  attach.setAttribute("aria-label", "Add a photo or file");
   attach.textContent = "＋";
   const fileInput = document.createElement("input");
   fileInput.type = "file";
   fileInput.multiple = true;
+  fileInput.accept = "image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
   fileInput.hidden = true;
-  // A textarea (not an input) so multi-line messages compose like the classic
-  // feed: desktop Enter sends / Shift+Enter newlines, touch Enter newlines and
-  // the send button sends (shouldSend — the same platform rule).
+  const field = document.createElement("div");
+  field.className = "composer-field";
   const input = document.createElement("textarea");
-  input.className = "chatapp-input";
-  input.rows = 1;
   input.placeholder = "Message";
-  input.setAttribute("aria-label", "Message");
+  input.rows = 1;
+  input.autocomplete = "off";
   const send = document.createElement("button");
   send.type = "submit";
-  send.className = "chatapp-send";
-  send.textContent = "Send";
-  compose.append(attach, fileInput, input, send);
+  send.className = "send-btn";
+  send.setAttribute("aria-label", "Send");
+  send.hidden = true;
+  send.innerHTML =
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="6 11 12 5 18 11"></polyline></svg>';
+  field.append(input, send);
+  compose.append(attach, fileInput, field);
 
   const badge = document.createElement("div");
   badge.className = "chatapp-lab";
   badge.textContent = "chat-as-an-app lab · classic feed still available";
 
-  root.append(feed, typingLine, banner, staged, compose, badge);
+  root.append(feed, float, replyBanner, editBanner, compose, badge);
   el.appendChild(root);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the classic payload shape
   let editing = null; // the item being edited
-  let pending = []; // staged attachments: { att | null (uploading), name, uid }
-  let stageSeq = 0;
+  let pending = []; // staged attachments: { att | null (uploading), name, isImage }
 
-  const refreshBanner = () => {
+  const refreshBanners = () => {
+    replyBanner.textContent = "";
+    replyBanner.classList.add("hidden");
+    editBanner.textContent = "";
+    editBanner.classList.add("hidden");
     if (editing) {
-      bannerText.textContent = `Editing: ${editing.text}`;
-      banner.classList.add("show");
+      editBanner.append("Editing message");
+      const x = document.createElement("button");
+      x.className = "banner-x";
+      x.type = "button";
+      x.textContent = "×";
+      x.onclick = cancelEdit;
+      editBanner.appendChild(x);
+      editBanner.classList.remove("hidden");
     } else if (replyTo) {
-      bannerText.textContent = `Replying to ${replyTo.name}: ${replyTo.snippet}`;
-      banner.classList.add("show");
-    } else {
-      banner.classList.remove("show");
-    }
-  };
-  const refreshStaged = () => {
-    staged.textContent = "";
-    staged.classList.toggle("show", pending.length > 0);
-    for (const p of pending) {
-      const chip = document.createElement("span");
-      chip.className = "chatapp-chip";
-      const label = document.createElement("span");
-      label.textContent = p.att ? `${fileIcon(p.name)} ${p.name}` : `⏳ ${p.name}`;
+      const bar = document.createElement("div");
+      bar.className = "reply-bar";
+      const ic = document.createElement("span");
+      ic.className = "reply-bar-icon";
+      ic.innerHTML = icon("reply");
+      const body = document.createElement("div");
+      body.className = "reply-bar-body";
+      const who = document.createElement("div");
+      who.className = "reply-bar-name";
+      who.textContent = "Replying to " + (replyTo.name || "");
+      const txt = document.createElement("div");
+      txt.className = "reply-bar-text";
+      txt.textContent = replyTo.snippet || "";
+      body.append(who, txt);
       const x = document.createElement("button");
       x.type = "button";
+      x.className = "reply-bar-cancel";
+      x.innerHTML = icon("x");
+      x.setAttribute("aria-label", "Cancel reply");
+      x.onclick = cancelReply;
+      bar.append(ic, body, x);
+      replyBanner.appendChild(bar);
+      replyBanner.classList.remove("hidden");
+    }
+  };
+  const cancelReply = () => {
+    replyTo = null;
+    refreshBanners();
+  };
+  const cancelEdit = () => {
+    editing = null;
+    refreshBanners();
+  };
+
+  // Staged attachments as classic .preview-chip tiles: a spinner while
+  // uploading, then a thumbnail (image) or a file chip, each with its remove.
+  const refreshStaged = () => {
+    preview.textContent = "";
+    preview.classList.toggle("hidden", pending.length === 0);
+    for (const p of pending) {
+      const chip = document.createElement("div");
+      chip.className = "preview-chip";
+      if (!p.att) {
+        const spin = document.createElement("span");
+        spin.className = "preview-spinner";
+        spin.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.className = "preview-name";
+        label.textContent = p.isImage ? "Adding photo…" : "Adding file…";
+        chip.append(spin, label);
+      } else if (p.isImage) {
+        const img = document.createElement("img");
+        img.alt = p.att.name || "photo";
+        if (host) host.loadBlob(ctx.threadId, p.att).then((url) => url && (img.src = url));
+        chip.appendChild(img);
+      } else {
+        const ic = document.createElement("span");
+        ic.className = "preview-file";
+        ic.textContent = fileIcon(p.att.name);
+        const nm = document.createElement("span");
+        nm.className = "preview-name";
+        nm.textContent = p.att.name || "file";
+        chip.append(ic, nm);
+      }
+      const x = document.createElement("button");
+      x.className = "preview-remove";
+      x.type = "button";
       x.setAttribute("aria-label", "Remove attachment");
-      x.textContent = "×";
+      x.innerHTML = icon("x");
       x.onclick = () => {
         pending = pending.filter((q) => q !== p);
         refreshStaged();
         refreshSend();
       };
-      chip.append(label, x);
-      staged.appendChild(chip);
+      chip.appendChild(x);
+      preview.appendChild(chip);
     }
   };
-  // Send stays disabled while an upload is in flight, so a still-uploading
-  // file can't be silently dropped from the message (mirrors the classic rule).
+  // The send button shows with text or staged files, and disables while an
+  // upload is in flight — the classic rules exactly.
   const refreshSend = () => {
+    send.hidden = input.value.trim() === "" && pending.length === 0;
     send.disabled = pending.some((p) => !p.att);
-  };
-
-  const cancelCompose = () => {
-    replyTo = null;
-    editing = null;
-    refreshBanner();
-  };
-  bannerX.onclick = () => {
-    cancelCompose();
-    input.focus();
   };
 
   composers.set(ctx.threadId, {
     startReply(m) {
       editing = null;
       replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
-      refreshBanner();
+      refreshBanners();
       input.focus();
     },
     startEdit(m) {
       replyTo = null;
       editing = m;
       input.value = m.text;
-      refreshBanner();
+      input.dispatchEvent(new Event("input")); // resize + reveal send
+      refreshBanners();
       input.focus();
     },
   });
 
-  // stageFiles is the one staging path — the attach button, a paste, and a
-  // drag-drop all land here, uploading through the host (same downscale /
-  // allow-list / encrypt pipeline as the classic composer).
+  // One staging path — attach button, paste, and drag-drop all land here.
   const stageFiles = async (files) => {
     if (!host || !host.upload) return;
     for (const file of files) {
-      const entry = { att: null, name: file.name || "file", uid: ++stageSeq };
+      const entry = { att: null, isImage: !!(file.type && file.type.startsWith("image/")) };
       pending.push(entry);
       refreshStaged();
       refreshSend();
       const att = await host.upload(ctx.threadId, file);
       if (!pending.includes(entry)) continue; // removed while uploading
-      if (att) {
-        entry.att = att;
-        entry.name = att.name || entry.name;
-      } else {
+      if (att) entry.att = att;
+      else {
         pending = pending.filter((q) => q !== entry);
         alert("Couldn't add that file.");
       }
@@ -956,7 +1119,6 @@ function buildSkeleton(el, ctx) {
     fileInput.value = "";
     stageFiles(files);
   };
-  // Paste an image straight into the composer, like the classic feed.
   input.addEventListener("paste", (e) => {
     const files = [...((e.clipboardData && e.clipboardData.files) || [])];
     if (files.length) {
@@ -964,7 +1126,6 @@ function buildSkeleton(el, ctx) {
       stageFiles(files);
     }
   });
-  // Drop files anywhere on the feed to stage them.
   feed.addEventListener("dragover", (e) => {
     if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
   });
@@ -976,19 +1137,19 @@ function buildSkeleton(el, ctx) {
     }
   });
 
-  // Throttled typing beats while composing (8s expiry, like the classic feed's
-  // beats); receivers expire them on their own, so no explicit stop is needed.
-  // The textarea also auto-grows to its content (capped), like the classic one.
+  // Auto-grow + send-button reveal + throttled typing beats (8s expiry, like
+  // the classic composer; receivers expire them on their own).
   let lastBeat = 0;
-  input.oninput = () => {
+  input.addEventListener("input", () => {
     input.style.height = "auto";
-    input.style.height = Math.min(input.scrollHeight, 120) + "px";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+    refreshSend();
     const now = Date.now();
     if (input.value && now - lastBeat > 4000) {
       lastBeat = now;
       ctx.emitEphemeral({ type: "chat.typing", expiry: 8 });
     }
-  };
+  });
   input.onkeydown = (e) => {
     // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
     if (shouldSend(e, coarse)) {
@@ -998,11 +1159,14 @@ function buildSkeleton(el, ctx) {
     }
     if (e.key === "Escape" && (editing || replyTo)) {
       const wasEditing = !!editing;
-      cancelCompose();
-      if (wasEditing) input.value = "";
+      cancelReply();
+      cancelEdit();
+      if (wasEditing) {
+        input.value = "";
+        refreshSend();
+      }
     }
-    // ↑ on an empty composer edits your latest still-editable message,
-    // mirroring the classic feed.
+    // ↑ on an empty composer edits your latest still-editable message.
     if (e.key === "ArrowUp" && !input.value && !editing) {
       const state = ctx.getState();
       const mine = ((state && state.msgs) || [])
@@ -1022,10 +1186,10 @@ function buildSkeleton(el, ctx) {
     const resetInput = () => {
       input.value = "";
       input.style.height = "auto";
+      refreshSend();
     };
-    // A slash command handled by a mini-app ("/todo buy milk") emits its event
-    // instead of sending a chat message — same rule as the classic composer,
-    // and skipped while editing so a message starting with "/" stays editable.
+    // A slash command handled by a mini-app emits its event instead of sending
+    // a chat message — skipped while editing, exactly like the classic composer.
     if (!editing && runCommand(text, ctx.threadId)) {
       resetInput();
       return;
@@ -1033,7 +1197,7 @@ function buildSkeleton(el, ctx) {
     if (editing) {
       if (text && host && host.edit) host.edit(ctx.threadId, editing.sid, { ...editing.raw, text });
       resetInput();
-      cancelCompose();
+      cancelEdit();
       return;
     }
     if (!text && !pending.length) return;
@@ -1043,9 +1207,8 @@ function buildSkeleton(el, ctx) {
     ctx.emit(payload); // classic wire shape — no type, one protocol
     resetInput();
     pending = [];
-    cancelCompose();
+    cancelReply();
     refreshStaged();
-    refreshSend();
     input.focus();
   };
 

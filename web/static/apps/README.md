@@ -465,16 +465,20 @@ what the classic feed consumes:
   goes back through the classic machinery via a narrow host bridge (`setHost`)
   — the app never touches crypto or tokens.
 
-In the lab: rich text (the same pure tokenizers as the classic feed — links,
-bold/italic/strike/code, fences, quotes), @mention highlighting with the
-member menu, jumbo emoji, day separators and sender-run grouping, images
-(decrypted, lightbox) and file chips, YouTube click-to-play cards and
-OpenGraph unfurls, replies (quote + composer banner + tallies + swipe-right
-quick reply on touch), editing (15-min window, ↑-to-edit, full
-`{ ...orig, text }` payload rebuild), the six-emoji reaction picker + tappable
-pills, unsend, attachment sending (same downscale/allow-list/encrypt path),
-typing indicators, long-press/tap action strip on touch, and scroll-back
-pagination with scroll anchoring.
+The lab renders the CLASSIC MARKUP: every element uses the same class names
+and structure the classic `appendMessage` builds (`.msg`/`.content`/`.bubble`,
+`.time-sep`, `.msg-actions` hover strip with the exact time, `.reply-quote`,
+`.reactions`, `.emoji-picker`, the classic composer classes), so style.css
+styles both feeds identically and there is no duplicated CSS — hover reveals,
+spacing, gestures all match by construction. The app's own stylesheet is a few
+lines of layout glue (a `display: contents` item wrapper; a mirror of the one
+id-based `#feed` rule). In the lab: rich text (same tokenizers), @mentions
+with the member menu, jumbo emoji, time separators and sender runs, images
+(box reserved pre-decrypt, lightbox) and file chips, YouTube cards and
+unfurls, replies (quote + banner + tallies + swipe-right on touch), editing
+(15-min window, ↑-to-edit, full payload rebuild), reactions (hover icon,
+press-hold / double-tap picker, chips), unsend, attachment sending,
+paste/drop, typing rows in-feed, slash commands, and scroll-back pagination.
 
 Opt a device in with `localStorage.setItem("lchat-chat-lab", "1")` and group/DM
 threads render the app full-pane instead of the classic feed. Interop is total

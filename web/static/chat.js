@@ -2876,6 +2876,15 @@ setChatAppHost({
     const entry = roster.find((e) => e.label === label);
     if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
   },
+  // Presentation facts the app needs to render the CLASSIC markup exactly:
+  // sender names show only in groups; bot senders get the BOT badge; the hover
+  // icons are the same static in-code SVGs the classic feed uses.
+  isGroup: (threadId) => {
+    const t = threads.find((x) => x.id === threadId);
+    return !!t && t.kind === "group";
+  },
+  isAgent: (name) => roster.some((e) => e.is_agent && e.label === name),
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY },
 });
 
 // labUpload stages one file for the chat lab: the same downscale / extension

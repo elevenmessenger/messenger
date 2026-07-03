@@ -51,17 +51,21 @@ injectStyles(
 }
 .app-panel:empty { display: none; }
 .app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }
-/* Personal app-thread: the app renders full-pane instead of the chat feed. */
+/* Personal app-thread: the app renders full-pane instead of the chat feed.
+   The hides target the CLASSIC elements only (direct children of the thread
+   view), so an app is free to reuse the same class names — e.g. the chat app
+   builds a .feed/.composer of its own inside the pane and inherits the classic
+   stylesheet wholesale. */
 .app-pane { display: none; }
-.thread-view.app-mode .feed,
-.thread-view.app-mode .app-surface,
-.thread-view.app-mode .composer,
-.thread-view.app-mode .composer-float,
-.thread-view.app-mode .typing,
-.thread-view.app-mode .typeahead,
-.thread-view.app-mode .composer-reply,
-.thread-view.app-mode .composer-edit,
-.thread-view.app-mode .drop-overlay { display: none !important; }
+.thread-view.app-mode > .feed,
+.thread-view.app-mode > .app-surface,
+.thread-view.app-mode > .composer,
+.thread-view.app-mode > .composer-float,
+.thread-view.app-mode > .typing,
+.thread-view.app-mode > .typeahead,
+.thread-view.app-mode > .composer-reply,
+.thread-view.app-mode > .composer-edit,
+.thread-view.app-mode > .drop-overlay { display: none !important; }
 .thread-view.app-mode .app-pane {
   display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
   overflow-y: auto; padding: 16px; gap: 10px;
