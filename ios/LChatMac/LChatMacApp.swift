@@ -22,6 +22,18 @@ struct LChatMacApp: App {
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
+                // Invite links from outside: the welcome page's
+                // elevenmessenger://add?url=<link> (universal links can't
+                // validate against an ad-hoc-signed app, but a pasted/clicked
+                // https invite arriving here still works). add(url:) de-dupes
+                // and selects, so re-opening an existing chat just jumps to it.
+                .onOpenURL { url in
+                    guard let raw = inviteLink(fromOpenedURL: url),
+                          isValidInvite(raw) else { return }
+                    app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+                    app.showAdd = false // an open add sheet is now moot
+                    NSApp.activate(ignoringOtherApps: true)
+                }
         }
         // Hide the title bar so the feed runs to the top; the web header is made
         // draggable via an injected script (see ChatFeedWebView), and the top of the

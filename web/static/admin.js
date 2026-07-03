@@ -1,4 +1,5 @@
 import { randomSecret, deriveInvite } from "/static/crypto.js";
+import { buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 
 const ADMIN_KEY = "lchat_admin_token";
@@ -157,7 +158,7 @@ async function mintInvite(label, userId, agent, config) {
   }
   // Neutral slug (the path reaches the server); a person's suggested name rides
   // in the #fragment, which browsers never send to the server.
-  const frag = !agent && label ? `${T}~${encodeURIComponent(label)}` : T;
+  const frag = buildInviteFragment(T, agent ? "" : label);
   return { link: `${location.origin}/join/join#${frag}` };
 }
 
