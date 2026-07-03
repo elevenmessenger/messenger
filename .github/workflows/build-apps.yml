@@ -32,12 +32,14 @@ jobs:
         run: |
           xcodebuild -project LChat.xcodeproj -scheme LChatMac \
             -destination 'generic/platform=macOS' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            GCC_PREPROCESSOR_DEFINITIONS='GIT_SHA="${{ github.sha }}"' \
+            build
 
       - name: Package app
         run: |
           cd ios/build/Build/Products/Debug
-          ditto -c -k --sequesterRsrc Eleven.app Eleven.app.zip
+          ditto -c -k --sequesterRsrc --keepParent Eleven.app Eleven.app.zip
           ls -lh Eleven.app.zip
 
       - name: Create release
