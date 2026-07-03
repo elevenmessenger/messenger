@@ -1,1 +1,0 @@
-Fixed a bug where reloading the app after inviting someone who hadn't joined yet could show "Something went wrong — couldn't load your chats." Also fixed shared app panels (like Poll and Whiteboard) sometimes showing another chat's content for a moment after switching chats.
