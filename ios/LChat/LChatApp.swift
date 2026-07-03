@@ -91,14 +91,14 @@ struct RootView: View {
     // (the list's scroll recognizer wins) auto-clears it; we watch it to snap a
     // stranded drawer back to rest instead of wedging the screen half-open.
     @GestureState private var dragging = false
-    // True from the instant a finger lands where a drawer drag could begin (the
-    // left edge, or anywhere while the drawer's open) until it lifts. We freeze
-    // the list's scroll on this, not on the drag engaging: the list's pan starts
-    // in the first few points of movement, and once it's scrolling `.scrollDisabled`
-    // can't call it back — so the lock has to be in place *before* the finger moves.
-    // @GestureState so it self-clears on lift or cancel; a zero-distance sentinel
-    // gesture sets it without disturbing the drawer drag itself.
-    @GestureState private var edgeTouch = false
+    // True from the instant a finger lands in the drawer's opening zone (the left
+    // edge) until it lifts. We freeze the list's scroll on this, not on the drag
+    // engaging: the list's pan starts in the first few points of movement, and
+    // once it's scrolling `.scrollDisabled` can't call it back — so the lock has
+    // to be in place *before* the finger moves. Set from touch-down by a UIKit
+    // probe (EdgeTouchReporter) that observes the touch without consuming it; a
+    // SwiftUI zero-distance drag would do the same but swallow the list's taps.
+    @State private var edgeTouch = false
     @State private var showAdd = false
     // An invite link the OS opened us with (custom scheme or universal link),
     // waiting to pre-fill the add sheet.
@@ -114,11 +114,11 @@ struct RootView: View {
             Group {
                 if let store = nav.store {
                     // Freeze the list's own scroll while a finger that could be
-                    // opening the drawer is down, so a diagonal pull slides the
-                    // drawer without the list behind scrolling under it (the drag is
-                    // simultaneous, so the list keeps its recognizer otherwise).
+                    // opening the drawer is down at the edge, so a diagonal pull
+                    // slides the drawer without the list behind scrolling under it
+                    // (the drag is simultaneous, so the list keeps its recognizer).
                     ThreadListView(store: store, path: $path, showServers: $showServers,
-                                   lockScroll: edgeTouch || dragBaseline != nil)
+                                   lockScroll: edgeTouch)
                 } else {
                     noServers
                 }
@@ -126,9 +126,11 @@ struct RootView: View {
         }
         .overlay { drawer }
         .simultaneousGesture(drawerDragGesture)
-        // Sentinel: flips edgeTouch the moment a finger lands in the drawer's
-        // opening zone, so the list is already scroll-locked before it can move.
-        .simultaneousGesture(edgeTouchGesture)
+        // Flips edgeTouch the moment a finger lands in the drawer's opening zone,
+        // so the list is already scroll-locked before it can move. A UIKit probe
+        // (not a SwiftUI gesture) so it observes the touch-down without stealing
+        // the list's row taps.
+        .background(EdgeTouchReporter(edgeWidth: 44) { edgeTouch = $0 })
         // Any open/close that isn't a drag — the server button, a chat select, an
         // invite link — just flips showServers; the drawer follows it here, so the
         // slide is defined in exactly one place (the implicit .animation below).
@@ -272,20 +274,6 @@ struct RootView: View {
         guard path.isEmpty else { return false }
         guard abs(v.translation.width) > abs(v.translation.height) else { return false }
         return showServers || v.startLocation.x < 44
-    }
-
-    // Fires at touch-down (zero distance) and holds edgeTouch true for the life of
-    // the touch, but only when it started somewhere a drawer drag could begin — the
-    // left edge, or anywhere while the drawer's already open. That reserves the
-    // left edge from list scrolling (the price of a reliable edge-open); a touch
-    // that starts further in leaves the list free to scroll as normal. It only
-    // reads the start location into @GestureState, so it never competes with the
-    // drawer drag or with taps.
-    private var edgeTouchGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($edgeTouch) { v, state, _ in
-                state = path.isEmpty && (showServers || v.startLocation.x < 44)
-            }
     }
 
     private var noServers: some View {
