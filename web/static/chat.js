@@ -1171,31 +1171,37 @@ function renderApp() {
   }
 
   function attachReactionSheetKeyHandler(msgId, wrap) {
-    if (reactionSheetKeyListener) {
-      document.removeEventListener("keydown", reactionSheetKeyListener, true);
-      reactionSheetKeyListener = null;
-    }
-    reactionSheetKeyListener = (e) => {
-      const key = e.key;
-      if (!/^\d$/.test(key)) return;
-      const num = parseInt(key, 10);
-      // 1-6: reactions
-      if (num >= 1 && num <= 6) {
+    // Wait a tick for the sheet to be in the DOM
+    setTimeout(() => {
+      const sheet = document.querySelector(".msg-sheet");
+      if (!sheet) return;
+
+      if (reactionSheetKeyListener) {
+        document.removeEventListener("keydown", reactionSheetKeyListener, true);
+        reactionSheetKeyListener = null;
+      }
+
+      reactionSheetKeyListener = (e) => {
+        const num = parseInt(e.key, 10);
+        if (isNaN(num) || num < 1 || num > 6) return;
+
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         const emoji = REACTIONS[num - 1];
         if (emoji) {
           toggleReaction(msgId, emoji);
-          // Close the message sheet and remove the listener
-          const sheet = document.querySelector(".msg-sheet");
-          if (sheet) sheet.remove();
+          const currentSheet = document.querySelector(".msg-sheet");
+          if (currentSheet) currentSheet.remove();
           wrap.style.visibility = "";
           document.removeEventListener("keydown", reactionSheetKeyListener, true);
           reactionSheetKeyListener = null;
         }
-      }
-    };
-    document.addEventListener("keydown", reactionSheetKeyListener, true);
+      };
+
+      // Attach to document with capture, but also to the sheet itself
+      document.addEventListener("keydown", reactionSheetKeyListener, true);
+      sheet.addEventListener("keydown", reactionSheetKeyListener);
+    }, 0);
   }
 
   document.addEventListener("keydown", (e) => {
