@@ -447,29 +447,34 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.9);
+  background: transparent; /* the dark backing is its own layer (.lightbox-backdrop) */
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
+/* separate layer so dimming animates via opacity (GPU-composited) — no repaint */
+.lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: rgba(0, 0, 0, 0.9);
+  will-change: opacity;
+}
 .lightbox img {
+  position: relative;
+  z-index: 1; /* sit above the backdrop */
   max-width: 100%;
   max-height: 100%;
   border-radius: 8px;
-  touch-action: none; /* we own the drag: flick-to-dismiss, no browser pan/zoom */
+  touch-action: none; /* we own the gesture: pinch-zoom, pan, flick-to-dismiss */
   user-select: none;
   -webkit-user-drag: none;
   will-change: transform;
 }
 
-/* open animation: the backdrop fades, the image rises into place */
-.lightbox { animation: fade-in 0.18s ease; }
-.lightbox img { animation: lightbox-img-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* the lightbox open/close is driven in JS (a FLIP fly-in/out from the thumbnail) */
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes lightbox-img-in {
-  from { opacity: 0; transform: translateY(14px) scale(0.98); }
-}
 
 /* a newly-sent/arrived message eases up into the feed (initial history doesn't) */
 .msg.appear { animation: msg-appear 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -478,8 +483,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lightbox,
-  .lightbox img,
   .msg.appear { animation: none; }
 }
 
