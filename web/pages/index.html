@@ -12,6 +12,12 @@
   if (navigator.userAgent.includes("lchatMac"))
     document.documentElement.classList.add("native");
 </script>
+<!-- The home server that hosts passkey backup enrolment (server-configured via
+     LCHAT_HOME_ORIGIN). backup.js reads it to open the enrol popup — the origin
+     is public, so exposing it here is fine. -->
+<script nonce="__CSP_NONCE__">
+  window.__homeOrigin = "__HOME_ORIGIN__";
+</script>
 <link rel="stylesheet" href="/static/style.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" href="/static/icon-192.png" />
@@ -86,6 +92,9 @@
       <div class="chat-search hidden" id="chat-search">
         <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off" />
       </div>
+      <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
+           space in the sidebar — never a floating toast. -->
+      <div class="backup-banner hidden" id="backup-banner"></div>
       <div class="thread-list" id="thread-list"></div>
     </aside>
     <section class="thread-pane">

@@ -25,7 +25,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv, homeOrigin: defaultHomeOrigin}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	return ts, s
@@ -136,9 +136,15 @@ func TestMessagesIncludeReactions(t *testing.T) {
 	if len(out.Messages) != 1 {
 		t.Fatalf("want 1 message, got %d", len(out.Messages))
 	}
-	seen := map[string]struct{ count int; mine bool }{}
+	seen := map[string]struct {
+		count int
+		mine  bool
+	}{}
 	for _, r := range out.Messages[0].Reactions {
-		seen[r.Emoji] = struct{ count int; mine bool }{r.Count, r.Mine}
+		seen[r.Emoji] = struct {
+			count int
+			mine  bool
+		}{r.Count, r.Mine}
 	}
 	if seen["👍"].count != 1 || seen["👍"].mine {
 		t.Fatalf("👍 = %+v (want count 1, mine false)", seen["👍"])
@@ -853,5 +859,24 @@ func TestJoinPageAppStoreURL(t *testing.T) {
 	s.appStoreURL = "https://testflight.apple.com/join/xyz"
 	if body := get(); !strings.Contains(body, `data-store-url="https://testflight.apple.com/join/xyz"`) {
 		t.Fatal("join page missing configured app store URL")
+	}
+}
+
+// The chat page exposes the passkey-backup home origin to JS (window.__homeOrigin).
+// The default must be substituted and the placeholder must never leak to the client.
+func TestChatPageHomeOrigin(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("get chat page: %v", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	body := string(b)
+	if strings.Contains(body, "__HOME_ORIGIN__") {
+		t.Fatal("chat page leaks the __HOME_ORIGIN__ placeholder")
+	}
+	if !strings.Contains(body, `window.__homeOrigin = "`+defaultHomeOrigin+`"`) {
+		t.Fatal("chat page missing the default home origin")
 	}
 }

@@ -406,3 +406,24 @@ func TestBeginEndpointsRateLimit(t *testing.T) {
 		t.Fatalf("login/begin should share the exhausted bucket: want 429, got %d", r.StatusCode)
 	}
 }
+
+// The enrolment popup must serve, be HTML with a locked-down CSP (frame-ancestors
+// none — it must never be iframed), and carry no secrets (the entry payload
+// arrives client-side in the URL fragment, so a plain GET returns a static page).
+func TestServeEnrollPage(t *testing.T) {
+	ts, _ := newTestServer(t)
+	r := do(t, "GET", ts.URL+"/enroll", "", nil, nil)
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("GET /enroll: want 200, got %d", r.StatusCode)
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("/enroll content-type = %q", ct)
+	}
+	if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("/enroll CSP too loose: %q", csp)
+	}
+	body, _ := io.ReadAll(r.Body)
+	if !strings.Contains(string(body), "/static/enroll.js") {
+		t.Fatalf("/enroll page missing enroll.js")
+	}
+}

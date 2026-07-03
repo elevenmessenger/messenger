@@ -38,6 +38,7 @@ import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
+import { initBackupBanner } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -391,7 +392,7 @@ async function boot() {
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
-    setTimeout(maybeNudgeBackup, 2500); // once, nudge single-device users to back up
+    initBackupBanner(session); // inline sidebar nudge to back up access with a passkey
     // Tapping a notification while a tab is already open posts us the thread to
     // open (the SW can't navigate a live SPA) — jump straight to it.
     if (navigator.serviceWorker) {
@@ -4586,19 +4587,6 @@ async function leave() {
   card.appendChild(h);
   card.appendChild(p);
   card.appendChild(foot);
-}
-
-// Once, gently nudge a single-device user to save a backup, so a lost device doesn't
-// mean lost chats. Cheap: skips the network check entirely after the first nudge.
-async function maybeNudgeBackup() {
-  if (localStorage.getItem("lchat_backup_nudged")) return;
-  try {
-    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
-    if (me && me.device_count === 1) {
-      localStorage.setItem("lchat_backup_nudged", "1");
-      toast("Tip: back up your account via the ⋮ menu → “Add a device / back up”, so you never lose your chats.");
-    }
-  } catch {}
 }
 
 // Revoke this device's token server-side (so it stops counting / receiving push) and

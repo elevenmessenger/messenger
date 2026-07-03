@@ -1,13 +1,15 @@
 // The home page: create a backup passkey, restore, manage devices. All crypto
-// is client-side (see crypto.js); this file owns the WebAuthn ceremonies and
-// the (deliberately minimal) DOM. Status and errors always render inline in
-// each section — never a floating toast.
+// is client-side (see crypto.js); the WebAuthn ceremonies + blob I/O live in
+// backup-core.js (shared with the enrolment popup). Status and errors always
+// render inline in each section — never a floating toast.
 
 import {
-  b64urlToBytes, bytesToB64url, prfEvalInput, kekFromPRF,
-  generateDEK, exportDEK, importDEK, wrapDEK, unwrapDEK,
+  kekFromPRF, generateDEK, exportDEK, importDEK, wrapDEK, unwrapDEK,
   sealBlob, unpackBlob, openBlob,
 } from "/static/crypto.js";
+import {
+  apiJSON, runRegister, runLogin, fetchBlob, putBlob,
+} from "/static/backup-core.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -34,97 +36,7 @@ function setStatus(id, msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
-// ---- WebAuthn plumbing ---------------------------------------------------------
-
-async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
-  if (!res.ok) throw new Error((await res.text().catch(() => "")).trim() || `HTTP ${res.status}`);
-  return res;
-}
-
-async function apiJSON(path, opts) {
-  return (await api(path, opts)).json();
-}
-
-// The server speaks the WebAuthn JSON wire format (base64url strings); the
-// browser API wants ArrayBuffers. Decode just the fields we use.
-function decodePublicKeyOptions(publicKey) {
-  const out = { ...publicKey, challenge: b64urlToBytes(publicKey.challenge) };
-  if (publicKey.user) out.user = { ...publicKey.user, id: b64urlToBytes(publicKey.user.id) };
-  for (const k of ["excludeCredentials", "allowCredentials"]) {
-    if (publicKey[k]) out[k] = publicKey[k].map((c) => ({ ...c, id: b64urlToBytes(c.id) }));
-  }
-  return out;
-}
-
-// Serialize a credential for the server, by hand: it guarantees the PRF
-// results (secret key material!) never ride along — only `enabled` survives.
-function credentialToJSON(cred) {
-  const r = cred.response;
-  const ext = cred.getClientExtensionResults();
-  const out = {
-    id: cred.id,
-    rawId: bytesToB64url(new Uint8Array(cred.rawId)),
-    type: cred.type,
-    clientExtensionResults: ext.prf ? { prf: { enabled: !!ext.prf.enabled } } : {},
-    response: { clientDataJSON: bytesToB64url(new Uint8Array(r.clientDataJSON)) },
-  };
-  if (r.attestationObject) out.response.attestationObject = bytesToB64url(new Uint8Array(r.attestationObject));
-  if (r.authenticatorData) out.response.authenticatorData = bytesToB64url(new Uint8Array(r.authenticatorData));
-  if (r.signature) out.response.signature = bytesToB64url(new Uint8Array(r.signature));
-  if (r.userHandle) out.response.userHandle = bytesToB64url(new Uint8Array(r.userHandle));
-  return out;
-}
-
-function prfOutputOf(cred) {
-  const first = cred.getClientExtensionResults().prf?.results?.first;
-  return first ? new Uint8Array(first) : null;
-}
-
-// login runs a full assertion ceremony (with PRF eval) and stores the
-// resulting link token. Returns { prf, proof, credId }.
-async function login() {
-  const { session, options } = await apiJSON("/api/login/begin", { method: "POST" });
-  const publicKey = decodePublicKeyOptions(options.publicKey);
-  // PRF eval is a client<->authenticator matter; the server never sees the output.
-  publicKey.extensions = { ...publicKey.extensions, prf: { eval: { first: prfEvalInput() } } };
-  const cred = await navigator.credentials.get({ publicKey });
-  const fin = await apiJSON("/api/login/finish?session=" + encodeURIComponent(session), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(credentialToJSON(cred)),
-  });
-  state.token = fin.token;
-  state.credId = fin.credential_id;
-  return { prf: prfOutputOf(cred), proof: fin.proof, credId: fin.credential_id };
-}
-
-// ---- blob I/O -------------------------------------------------------------------
-
-async function fetchBlob() {
-  const res = await fetch("/api/blob", { headers: { Authorization: "Bearer " + state.token } });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return {
-    bytes: new Uint8Array(await res.arrayBuffer()),
-    version: (res.headers.get("ETag") || '"0"').replace(/"/g, ""),
-  };
-}
-
-async function putBlob(bytes, ifMatchVersion) {
-  const res = await fetch("/api/blob", {
-    method: "PUT",
-    headers: {
-      Authorization: "Bearer " + state.token,
-      "If-Match": `"${ifMatchVersion}"`,
-      "Content-Type": "application/octet-stream",
-    },
-    body: bytes,
-  });
-  if (res.status === 409) return null; // caller re-fetches and retries
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return String((await res.json()).version);
-}
+// ---- blob save ----------------------------------------------------------------
 
 // saveVault seals the current vault and PUTs it, retrying once on a version
 // race (re-fetch, re-apply our object over the merge base, re-seal). The list
@@ -132,12 +44,12 @@ async function putBlob(bytes, ifMatchVersion) {
 async function saveVault() {
   for (let attempt = 0; attempt < 2; attempt++) {
     const sealed = await sealBlob(vault.obj, dekKey, vault.keys);
-    const v = await putBlob(sealed, vault.version);
+    const v = await putBlob(state.token, sealed, vault.version);
     if (v !== null) {
       vault.version = v;
       return;
     }
-    const cur = await fetchBlob();
+    const cur = await fetchBlob(state.token);
     if (!cur) throw new Error("backup disappeared");
     const opened = await openBlob(cur.bytes, dekKey);
     const merged = new Map(opened.obj.servers.map((s) => [s.url, s]));
@@ -147,53 +59,29 @@ async function saveVault() {
   throw new Error("could not save after retry");
 }
 
-// ---- create ---------------------------------------------------------------------
+// ---- create -------------------------------------------------------------------
 
 async function createBackup() {
   setStatus("create-status", "Waiting for your passkey…");
-  const { session, options } = await apiJSON("/api/register/begin", { method: "POST" });
-  const publicKey = decodePublicKeyOptions(options.publicKey);
-  // Ask for PRF at creation. Some authenticators evaluate it right here; the
-  // rest only during an assertion (handled below).
-  publicKey.extensions = { ...publicKey.extensions, prf: { eval: { first: prfEvalInput() } } };
-  const cred = await navigator.credentials.create({ publicKey });
-  const ext = cred.getClientExtensionResults();
-  if (!ext.prf?.enabled && !ext.prf?.results) {
-    setStatus("create-status", "This passkey manager doesn't support the PRF extension, so it can't protect a backup here. Add-device links remain the fallback.", "error");
-    return;
+  let reg;
+  try {
+    reg = await runRegister();
+  } catch (e) {
+    if (e.message === "no-prf") {
+      setStatus("create-status", "This passkey manager doesn't support the PRF extension, so it can't protect a backup here. Add-device links remain the fallback.", "error");
+      return;
+    }
+    throw e;
   }
-  const fin = await apiJSON("/api/register/finish?session=" + encodeURIComponent(session), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(credentialToJSON(cred)),
-  });
-  state.token = fin.token;
-  state.credId = fin.credential_id;
+  state.token = reg.token;
+  state.credId = reg.credId;
 
-  let prf = prfOutputOf(cred);
-  if (!prf) {
-    // The authenticator enabled PRF but didn't evaluate at create time — one
-    // assertion gets the output. The challenge is local: PRF eval happens on
-    // the authenticator and needs no server verification.
-    setStatus("create-status", "One more passkey check to derive your encryption key…");
-    const assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        allowCredentials: [{ type: "public-key", id: cred.rawId }],
-        userVerification: "required",
-        extensions: { prf: { eval: { first: prfEvalInput() } } },
-      },
-    });
-    prf = prfOutputOf(assertion);
-  }
-  if (!prf) throw new Error("no PRF output from this passkey");
-
-  const kek = await kekFromPRF(prf);
+  const kek = await kekFromPRF(reg.prf);
   dekKey = await generateDEK();
   state.dek = await exportDEK(dekKey);
   vault = {
     obj: { v: 1, servers: [] },
-    keys: { [fin.credential_id]: await wrapDEK(dekKey, kek) },
+    keys: { [reg.credId]: await wrapDEK(dekKey, kek) },
     version: "0",
   };
   await saveVault();
@@ -201,12 +89,14 @@ async function createBackup() {
   renderVault();
 }
 
-// ---- restore ---------------------------------------------------------------------
+// ---- restore ------------------------------------------------------------------
 
 async function restore() {
   setStatus("restore-status", "Waiting for your passkey…");
-  const { prf, credId } = await login();
-  const got = await fetchBlob();
+  const { token, credId, prf } = await runLogin();
+  state.token = token;
+  state.credId = credId;
+  const got = await fetchBlob(token);
   if (!got) {
     setStatus("restore-status", "Signed in, but there's no backup stored yet.", "error");
     return;
@@ -253,7 +143,7 @@ function renderVault() {
   }
 }
 
-// ---- devices ----------------------------------------------------------------------
+// ---- devices ------------------------------------------------------------------
 
 async function showDevices() {
   if (!state.token) {
@@ -288,8 +178,8 @@ async function revokeDevice(id) {
   // Destructive: needs a FRESH ceremony, not the link token — a stolen token
   // must never be able to lock you out.
   setStatus("devices-status", "Confirm with your passkey to revoke…");
-  const { proof } = await login();
-  await api("/api/devices/" + encodeURIComponent(id), {
+  const { proof } = await runLogin();
+  await apiJSON("/api/devices/" + encodeURIComponent(id), {
     method: "DELETE",
     headers: { "X-Ceremony-Proof": proof },
   });
@@ -297,7 +187,7 @@ async function revokeDevice(id) {
   await showDevices();
 }
 
-// ---- add-server form -----------------------------------------------------------------
+// ---- add-server form ----------------------------------------------------------
 
 async function addServer(e) {
   e.preventDefault();
@@ -315,17 +205,7 @@ async function addServer(e) {
   renderVault();
 }
 
-// ---- postMessage handshake (not yet implemented) -----------------------------------------
-//
-// Later, instance welcome pages open this page as a popup and hand over a new
-// server entry ({ url, credentials }) via postMessage — client to client, never
-// through a server in the clear (the design doc's "auto-add flow"). NO receiver
-// ships until the sender does: a message listener that merges entries into the
-// synced backup is an injection point (any site can window.open this page), so
-// when it lands it must enforce a strict e.origin allowlist AND show the user
-// the entry for confirmation before anything is merged into the blob.
-
-// ---- wiring ---------------------------------------------------------------------------
+// ---- wiring -------------------------------------------------------------------
 
 const fail = (id) => (err) => {
   // A dismissed passkey sheet is a user choice, not an error worth shouting about.
@@ -349,7 +229,7 @@ $("add-form").addEventListener("submit", (e) => addServer(e).catch(fail("vault-s
 if (state.token && state.dek) {
   (async () => {
     try {
-      const got = await fetchBlob();
+      const got = await fetchBlob(state.token);
       if (!got) return;
       dekKey = await importDEK(state.dek);
       const opened = await openBlob(got.bytes, dekKey);
