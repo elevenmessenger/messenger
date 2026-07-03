@@ -239,7 +239,10 @@ export async function launchRestore() {
   if (!home) return;
   const nonce = randomNonce();
   const eph = await generateUserKeypair();
-  localStorage.setItem(RESTORE_PENDING_KEY, JSON.stringify({ nonce, ephPriv: eph.privateKey }));
+  // sessionStorage, not localStorage: the ephemeral PRIVATE key is tab-scoped and
+  // an abandoned restore (tab closed mid-ceremony) is auto-cleared. It survives
+  // the same-tab navigation to /restore and back.
+  sessionStorage.setItem(RESTORE_PENDING_KEY, JSON.stringify({ nonce, ephPriv: eph.privateKey }));
   const payload = { v: 1, ret: location.origin, nonce, ephPub: eph.publicKey };
   const encoded = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
   location.assign(`${home}/restore#${encoded}`);
@@ -264,27 +267,29 @@ export function parseRestoreReturn(hash) {
 // the credentials with our ephemeral private key, and write the session. Returns
 // the restored session object, or null. Always scrubs the marker.
 export async function checkRestoreReturn() {
-  const ret = parseRestoreReturn(location.hash);
-  // Scrub the marker regardless — it never carries anything the server should see.
+  // Clean up unconditionally on every exit: scrub the marker from the URL and
+  // drop the ephemeral private key (it's single-use, useless without the
+  // matching ciphertext, and must not linger on a failed/forged return).
   const scrub = () => { try { history.replaceState(null, "", location.pathname + location.search); } catch {} };
-  if (!ret) return null;
+  const done = () => { scrub(); sessionStorage.removeItem(RESTORE_PENDING_KEY); };
+  const ret = parseRestoreReturn(location.hash);
+  if (!ret) { done(); return null; }
   let pending;
-  try { pending = JSON.parse(localStorage.getItem(RESTORE_PENDING_KEY) || "null"); } catch { pending = null; }
-  if (!pending || !pending.ephPriv || ret.nonce !== pending.nonce) { scrub(); return null; }
+  try { pending = JSON.parse(sessionStorage.getItem(RESTORE_PENDING_KEY) || "null"); } catch { pending = null; }
+  if (!pending || !pending.ephPriv || ret.nonce !== pending.nonce) { done(); return null; }
   try {
     const credsB64 = await unwrapThreadKey(ret.wrapped, pending.ephPriv);
     const creds = JSON.parse(new TextDecoder().decode(b64urlToBytes(credsB64)));
-    if (!creds || !creds.token || !creds.userPub || !creds.userPriv) { scrub(); return null; }
+    if (!creds || !creds.token || !creds.userPub || !creds.userPriv) return null;
     const session = { token: creds.token, name: creds.name || "", userPub: creds.userPub, userPriv: creds.userPriv };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    localStorage.removeItem(RESTORE_PENDING_KEY);
     // This session came straight from the backup, so this browser is already
     // backed up — don't nag with the "save securely" banner.
     localStorage.setItem(ENROLLED_KEY, "1");
-    scrub();
     return session;
   } catch {
-    scrub();
     return null;
+  } finally {
+    done();
   }
 }
