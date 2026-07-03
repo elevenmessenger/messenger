@@ -9,6 +9,9 @@ struct ThreadListView: View {
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
     @Binding var showServers: Bool
+    // Freezes this list's scroll while a finger that might be opening the drawer
+    // is down, so the panel slides in without the list scrolling under it.
+    var lockScroll: Bool = false
     @State private var showNew = false
     @State private var search = ""
 
@@ -26,6 +29,7 @@ struct ThreadListView: View {
             }
         }
         .listStyle(.plain)
+        .scrollDisabled(lockScroll)
         .searchable(text: $search, prompt: "Search chats")
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
@@ -38,7 +42,7 @@ struct ThreadListView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { withAnimation(.easeOut(duration: 0.22)) { showServers = true } } label: {
+                Button { showServers = true } label: {
                     Avatar(name: store.instanceName.isEmpty ? store.instance.displayName : store.instanceName,
                            size: 30)
                 }
