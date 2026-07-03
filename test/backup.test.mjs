@@ -1,6 +1,6 @@
 // Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
 import assert from "node:assert/strict";
-import { backupBannerState } from "../web/static/backup.js";
+import { backupBannerState, parseReturnNonce } from "../web/static/backup.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -38,6 +38,22 @@ await test("permanently dismissed → hidden", () => {
 
 await test("enrolled wins even if the snooze has expired", () => {
   assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: now - DAY, now }), "hidden");
+});
+
+// parseReturnNonce: pull our one-time nonce out of the /enroll return fragment.
+await test("return nonce parses from a lone marker", () => {
+  assert.equal(parseReturnNonce("#lchat_backup=abc123"), "abc123");
+});
+await test("return nonce is URL-decoded", () => {
+  assert.equal(parseReturnNonce("#lchat_backup=a%2Fb%2Bc"), "a/b+c");
+});
+await test("return nonce parses when not first in the fragment", () => {
+  assert.equal(parseReturnNonce("#foo=1&lchat_backup=xyz"), "xyz");
+});
+await test("no marker → empty", () => {
+  assert.equal(parseReturnNonce("#something-else"), "");
+  assert.equal(parseReturnNonce(""), "");
+  assert.equal(parseReturnNonce("#lchat_backupZZZ=nope"), "");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
