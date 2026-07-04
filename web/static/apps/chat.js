@@ -612,9 +612,12 @@ function toggleReaction(sid, emoji, ctx) {
   if (!host) return;
   const key = `${sid}|${emoji}`;
   const mine = myReactions.has(key);
+  // Only record the toggle locally once the frame is actually on the wire —
+  // host.react no-ops (returns false) on a closed/reconnecting socket, and a
+  // premature mine-flag flip would drift from the server until the next render.
+  if (!host.react(ctx.threadId, sid, emoji, !mine)) return;
   if (mine) myReactions.delete(key);
   else myReactions.add(key);
-  host.react(ctx.threadId, sid, emoji, !mine);
 }
 
 // The emoji picker over a message — the original .emoji-picker markup: the six
