@@ -11,7 +11,7 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem, keyedList } from "../apps.js";
 
 // A task is { id, text, done, by, byId, at }. `by`/`byId` are the adder's screen
 // name + uid (injected by the transport as e.name/e.uid) — attribution matters on
@@ -47,7 +47,8 @@ export const app = defineApp({
         const text = args.trim();
         if (!text) {
           // No args: open the existing list, or explain how to start one.
-          const items = (ctx.getState() && ctx.getState().items) || [];
+          const state = ctx.getState();
+          const items = (state && state.items) || [];
           if (items.length) {
             const open = items.filter((i) => !i.done).length;
             return ctx.reply({
@@ -103,85 +104,107 @@ export const app = defineApp({
 @media (pointer: coarse) { .tasks-remove { opacity: 1; } }
 `,
 
-  // Full-surface render (Interface view). An add row on top, a count line, then the
-  // shared checklist with author attribution. `me`/`meName` let it recognise your
-  // own items; anyone in the group can check off or remove any task (it's a shared
-  // list). The framework clears `el` and re-renders on every fold, so always build
-  // from state — no diffing.
+  // Incremental render: the skeleton (add-form + count + list) is built ONCE and
+  // kept; each state change only updates the count and reconciles the list via
+  // keyedList. This is load-bearing for a SHARED list — `renderActiveSurfaces`
+  // re-renders on every event on the thread (any member's chat message or task
+  // change), and a wipe-and-rebuild would blow away a half-typed "Add a task"
+  // entry, its focus, and the scroll position exactly when the group is busy.
+  // (Same reason poll.js and the chat app are incremental.) Handlers read the
+  // stashed `pane._ctx`, refreshed each render, so a retained row always emits into
+  // the active thread even though #interface-pane is reused across threads.
+  incremental: true,
   render(state, el, ctx) {
     const items = (state && state.items) || [];
 
-    const pane = document.createElement("div");
-    pane.className = "tasks-pane";
+    let pane = el.querySelector(":scope > .tasks-pane");
+    if (!pane) {
+      pane = document.createElement("div");
+      pane.className = "tasks-pane";
 
-    const form = document.createElement("form");
-    form.className = "tasks-add";
-    const input = document.createElement("input");
-    input.className = "tasks-input";
-    input.placeholder = "Add a task for the group…";
-    input.maxLength = 200;
-    const add = document.createElement("button");
-    add.type = "submit";
-    add.textContent = "Add";
-    form.append(input, add);
-    form.onsubmit = (ev) => {
-      ev.preventDefault();
-      const t = input.value.trim();
-      if (t) {
-        ctx.emit({ type: "tasks.add", id: ctx.id(), text: t });
-        input.value = "";
-      }
-      input.focus();
-    };
-    pane.appendChild(form);
+      const form = document.createElement("form");
+      form.className = "tasks-add";
+      const input = document.createElement("input");
+      input.className = "tasks-input";
+      input.placeholder = "Add a task for the group…";
+      input.maxLength = 200;
+      const add = document.createElement("button");
+      add.type = "submit";
+      add.textContent = "Add";
+      form.append(input, add);
+      form.onsubmit = (ev) => {
+        ev.preventDefault();
+        const t = input.value.trim();
+        if (t) {
+          pane._ctx.emit({ type: "tasks.add", id: pane._ctx.id(), text: t });
+          input.value = "";
+        }
+        input.focus();
+      };
+
+      pane._count = document.createElement("div");
+      pane._count.className = "tasks-count";
+      pane._list = document.createElement("ul");
+      pane._list.className = "tasks-list";
+
+      pane.append(form, pane._count, pane._list);
+      el.appendChild(pane);
+    }
+    // Refresh the ctx the (persistent) form and retained rows emit through.
+    pane._ctx = ctx;
 
     const open = items.filter((i) => !i.done).length;
-    const count = document.createElement("div");
-    count.className = "tasks-count";
-    count.textContent = items.length ? (open ? `${open} of ${items.length} left` : "all done 🎉") : "No tasks yet — add the first one above";
-    pane.appendChild(count);
+    pane._count.textContent = items.length ? (open ? `${open} of ${items.length} left` : "all done 🎉") : "No tasks yet — add the first one above";
 
-    const list = document.createElement("ul");
-    list.className = "tasks-list";
-    for (const item of items) {
-      const li = document.createElement("li");
-      li.className = "tasks-item" + (item.done ? " done" : "");
-
-      const check = document.createElement("button");
-      check.type = "button";
-      check.className = "tasks-check";
-      check.setAttribute("aria-label", item.done ? "Reopen" : "Mark done");
-      check.textContent = item.done ? "✓" : "";
-      check.onclick = () => ctx.emit({ type: item.done ? "tasks.reopen" : "tasks.done", id: item.id });
-
-      const body = document.createElement("div");
-      body.className = "tasks-body";
-      const text = document.createElement("span");
-      text.className = "tasks-text";
-      text.textContent = item.text; // textContent — never innerHTML for user content
-      body.appendChild(text);
-      const meta = metaLine(item, ctx);
-      if (meta) {
-        const m = document.createElement("span");
-        m.className = "tasks-meta";
-        m.textContent = meta;
-        body.appendChild(m);
-      }
-
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.className = "tasks-remove";
-      rm.setAttribute("aria-label", "Remove");
-      rm.textContent = "×";
-      rm.onclick = () => ctx.emit({ type: "tasks.remove", id: item.id });
-
-      li.append(check, body, rm);
-      list.appendChild(li);
-    }
-    pane.appendChild(list);
-    el.appendChild(pane);
+    // Reconcile the list: unchanged rows keep their nodes (scroll/focus survive);
+    // a row rebuilds only when its done-state or attribution changes (rev).
+    keyedList(pane._list, items, {
+      key: (i) => i.id,
+      rev: (i) => `${i.done ? 1 : 0}|${i.doneBy || ""}`,
+      render: (i) => buildRow(i, pane),
+    });
   },
 });
+
+// buildRow builds one task's row. Handlers read pane._ctx (refreshed every render)
+// rather than a build-time ctx, so a row retained by keyedList across renders — or
+// across a thread switch (the Interface pane is reused) — always targets the active
+// thread, mirroring how poll.js's card handlers read card._ctx.
+function buildRow(item, pane) {
+  const li = document.createElement("li");
+  li.className = "tasks-item" + (item.done ? " done" : "");
+
+  const check = document.createElement("button");
+  check.type = "button";
+  check.className = "tasks-check";
+  check.setAttribute("aria-label", item.done ? "Reopen" : "Mark done");
+  check.textContent = item.done ? "✓" : "";
+  check.onclick = () => pane._ctx.emit({ type: item.done ? "tasks.reopen" : "tasks.done", id: item.id });
+
+  const body = document.createElement("div");
+  body.className = "tasks-body";
+  const text = document.createElement("span");
+  text.className = "tasks-text";
+  text.textContent = item.text; // textContent — never innerHTML for user content
+  body.appendChild(text);
+  const meta = metaLine(item, pane._ctx);
+  if (meta) {
+    const m = document.createElement("span");
+    m.className = "tasks-meta";
+    m.textContent = meta;
+    body.appendChild(m);
+  }
+
+  const rm = document.createElement("button");
+  rm.type = "button";
+  rm.className = "tasks-remove";
+  rm.setAttribute("aria-label", "Remove");
+  rm.textContent = "×";
+  rm.onclick = () => pane._ctx.emit({ type: "tasks.remove", id: item.id });
+
+  li.append(check, body, rm);
+  return li;
+}
 
 // metaLine builds the small attribution under a task — "added by Ada", and once
 // it's checked off, "done by Ben". "you" replaces your own name so the list reads

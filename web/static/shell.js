@@ -2178,10 +2178,21 @@ function defaultAppView(id) {
 function syncInterfacePane(id) {
   if (threadApp[id]) return; // personal companion handles its own panes
   const iface = document.getElementById("interface-pane");
-  const ifaceApp = companionInterfaceFor(id);
   if (iface) {
+    const ifaceApp = companionInterfaceFor(id);
+    // #interface-pane is ONE element reused across threads. A full-surface shared
+    // app is incremental (it keeps its DOM so a half-typed add / scroll survives a
+    // co-member's live event), so renderApp won't wipe it — meaning we must clear
+    // the pane ourselves when its host (thread+app) changes, or the previous
+    // thread's list (or a personal companion's interface) would linger. Keyed on a
+    // host tag so SAME-thread re-renders (the common case) never clear — only a
+    // switch does.
+    const tag = ifaceApp ? id + "|" + ifaceApp : "";
+    if (iface.dataset.host !== tag) {
+      iface.textContent = "";
+      iface.dataset.host = tag;
+    }
     if (ifaceApp) renderMiniApp(id, ifaceApp, iface);
-    else iface.textContent = "";
   }
   applyAppThreadView(id);
   paintViewToggle(id);
@@ -2340,6 +2351,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     renderMiniApp(id, "chat", pane); // Chat view
     if (iface) {
       iface.textContent = "";
+      iface.dataset.host = id + "|" + ownerApp; // keep the shared-pane host tag in sync (see syncInterfacePane)
       renderMiniApp(id, ownerApp, iface); // Interface view
     }
     applyAppThreadView(id);
