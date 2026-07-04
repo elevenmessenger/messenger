@@ -129,6 +129,10 @@ func main() {
 	}
 	s.apns = newAPNsClient()
 
+	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
+	// call sweepDueScheduled directly, so only the real server runs the ticker.
+	go s.runScheduler()
+
 	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
 	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
 		log.Fatal(err)
@@ -181,6 +185,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+
+	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
+	// snapshots. Both carry only client-encrypted blobs; both are member-gated.
+	mux.HandleFunc("POST /api/schedule", s.postSchedule)
+	mux.HandleFunc("GET /api/schedule", s.getSchedules)
+	mux.HandleFunc("DELETE /api/schedule/{id}", s.deleteSchedule)
+	mux.HandleFunc("GET /api/threads/{id}/state", s.getThreadStateHandler)
+	mux.HandleFunc("PUT /api/threads/{id}/state", s.putThreadStateHandler)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.

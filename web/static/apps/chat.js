@@ -1,0 +1,2491 @@
+// Chat, as a mini-app — the existing chat retooled onto the framework, not a
+// parallel one. It speaks the wire protocol we already have (the composer
+// emits an original-shaped untyped payload) AND renders the original feed's exact
+// markup: every element uses the same class names and structure appendMessage
+// builds, so style.css styles both feeds identically — hover-revealed times
+// and action icons, reply quotes, separators, reactions — with no duplicated
+// CSS. If the two ever look different, it's a bug here, not a style fork.
+//
+// The host (chat.js) feeds the app everything the original feed consumes:
+//
+//   chat.msg     ← each stored message's decrypted payload (text, attachment
+//                  metadata, replyTo), history / live / scroll-back alike
+//   chat.react   ← the server's reaction frames / load-time reaction lists
+//   chat.edit    ← edit frames (server-verified author), decrypted
+//   chat.delete  ← delete frames (server-verified author, hard-deleted)
+//
+// Those four are hostEvents — host-only fold handlers, never wire types — so a
+// member cannot spoof a reaction/edit/delete by posting a typed message.
+// Everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
+// goes back through the original machinery via the narrow host bridge below.
+// Typing is the one wire type the app owns, as a relay-only ephemeral event.
+//
+// This is the DEFAULT chat experience for group/DM threads; a device can
+// switch back per-device (⋮ menu → "Use original chat" — see chat.js).
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
+import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
+import { emojify } from "../emoji.js";
+import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
+
+// The host bridge: chat.js injects the pieces that are server mechanisms,
+// key-holding machinery, or host state — the app never touches crypto/tokens.
+//   react(threadId, sid, emoji, on)      original react/unreact WS frames
+//   del(threadId, sid)                   original delete frame (server-verified)
+//   edit(threadId, sid, payload)         re-encrypt + original edit frame
+//   loadBlob(threadId, att) → url        fetch + decrypt an attachment blob
+//   upload(threadId, file) → att | null  downscale/allow-list/encrypt/upload
+//   unfurl(url) → preview | null         the OpenGraph card data
+//   loadOlder(threadId, beforeSid) → n   fold an older history page
+//   mentionNames() / mention(label, el)  roster labels + the member menu
+//   isGroup(threadId) / agentKind(name)  sender-name + AI/BOT-badge rules
+//   icons                                the original in-code SVG icon strings
+let host = null;
+export function setHost(h) {
+  host = h;
+}
+
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
+const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
+const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's separator rule
+// Typing beats, mirroring the original composer: while you're typing we re-emit a
+// beat every TYPING_INTERVAL_MS so the receiver's indicator survives a pause, and
+// each beat expires after TYPING_EXPIRY_S — comfortably longer than the interval,
+// so a single late/dropped beat doesn't blink the indicator out.
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
+const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+
+// Per-thread presence: name → epoch ms until which they count as typing.
+// Ephemeral events never fold, so this lives outside reducer state — it's
+// transient UI, allowed to differ between devices.
+const typing = new Map(); // threadId → Map(name → until)
+const refreshTyping = new Map(); // threadId → fn redrawing the typing row
+
+function typingNames(threadId, exceptName) {
+  const m = typing.get(threadId);
+  if (!m) return [];
+  const now = Date.now();
+  const out = [];
+  for (const [name, until] of m) {
+    if (until <= now) m.delete(name);
+    else if (name && name !== exceptName) out.push(name);
+  }
+  return out;
+}
+
+// Which reactions are mine, keyed "sid|emoji" — seeded from the load-time mine
+// flags and kept current by local toggles, exactly like the original feed's
+// myReactions set (live reaction frames carry counts only).
+const myReactions = new Set();
+
+// The composer controller for each mounted thread, so bubble actions (Reply,
+// Edit) can reach the composer they share a pane with.
+const composers = new Map(); // threadId → { refreshSend(), startReply(item), startEdit(item) }
+
+// Whether the socket is currently open. chat.js flips this on ws open/close so
+// each composer can grey its send button while a message can't reach the server
+// — a send while down is kept in the composer, never dropped (see compose.onsubmit).
+let connected = true;
+export function setConnected(v) {
+  connected = v;
+  for (const c of composers.values()) c.refreshSend();
+}
+
+// Successful unfurl results cached by URL so a bubble re-render doesn't
+// refetch; a failed or empty unfurl is evicted (see addLinkPreview) so a later
+// render retries rather than staying blank until a full reload.
+const unfurls = new Map(); // url → Promise<preview | null>
+
+// One document-level hotkey listener, dispatching to the currently-active
+// mount's handler. render() re-points this on every open — including the
+// instant-restore path where buildSkeleton is skipped — and only ever to a
+// connected root, so a parked/torn-down pane never hijacks the shortcuts.
+let hotkeys = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (hotkeys) hotkeys(e);
+  });
+}
+
+// ---- time helpers (the original feed's exact rules) -------------------------
+
+function formatTime(ms) {
+  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+function sameDay(a, b) {
+  const da = new Date(a);
+  const db = new Date(b);
+  return da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate();
+}
+// "Today" / "Yesterday" / a weekday (past week) / a date — the separator label.
+function dayLabel(ms) {
+  const now = Date.now();
+  if (sameDay(ms, now)) return "Today";
+  if (sameDay(ms, now - 86400000)) return "Yesterday";
+  const d = new Date(ms);
+  if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  return d.toLocaleDateString([], sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
+}
+
+// viewItems derives the render list from folded messages, with the original
+// feed's exact grouping rules: a .time-sep when a message opens the feed, the
+// calendar day changes (dated), or >15 min passed (time only); `cont` (tighter
+// spacing + hidden repeated name) for a same-sender run with no separator
+// between; and each message's reply tally. Pure and exported for tests.
+//
+// Two revs, so keyedList rebuilds a bubble only when it truly must: `vrev` is the
+// HARD rev — content (text/edit) and neighbour-derived layout (separator, run) —
+// and any change to it re-renders the whole bubble. `srev` is the SOFT rev —
+// reactions and the reply tally — and a change to it patches only those rows in
+// place (see patchBubble), never rebuilding, so a decrypted photo's <img> and a
+// playing YouTube embed survive a reaction or an incoming reply landing on it.
+export function viewItems(msgs) {
+  const replyCounts = new Map(); // parent sid → replies
+  for (const m of msgs) {
+    if (m.reply && m.reply.id) replyCounts.set(m.reply.id, (replyCounts.get(m.reply.id) || 0) + 1);
+  }
+  const out = [];
+  let prev = null;
+  for (const m of msgs) {
+    let timeSep = null;
+    if (!prev) timeSep = { withDay: true }; // the oldest message opens with a dated separator
+    else {
+      const newDay = !sameDay(m.ts, prev.ts);
+      if (newDay || m.ts - prev.ts > TIME_SEPARATOR_GAP_MS) timeSep = { withDay: newDay };
+    }
+    const cont = !timeSep && !!prev && prev.name === m.name;
+    const replyCount = replyCounts.get(m.sid) || 0;
+    // The soft rev is derived purely from reactions + tally (never myReactions —
+    // viewItems stays pure/exported/tested); a chip's count moves on every
+    // react/unreact, so this signature captures mine-flips too.
+    const reactSig = (m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",");
+    out.push({
+      ...m,
+      timeSep,
+      cont,
+      replyCount,
+      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
+      srev: `${reactSig}|${replyCount}`,
+    });
+    prev = m;
+  }
+  return out;
+}
+
+export const app = defineApp({
+  name: "chat",
+  title: "Chat",
+  glyph: "💬",
+  scope: "system", // mounted by the host for chat threads — never in the Apps menu
+  snapshot: false, // state IS the message log; snapshotting would duplicate it
+  incremental: true, // reconcile the pane in place — appends, not rebuilds
+
+  initialState: () => ({ msgs: [] }),
+
+  // The one wire type the app owns: typing, relay-only (handled by the
+  // ephemeral hook below). The no-op fold claims the type; if a hostile client
+  // stores one as a real message, it folds to nothing.
+  events: {
+    "chat.typing": (s) => s,
+  },
+
+  // Host-only folds: the existing protocol, translated. Messages key on the
+  // server message id (the original identity) and stay sorted by it, so a
+  // scroll-back page folded later still lands before newer messages. `raw`
+  // keeps the original payload fields (attachments with w/h, replyTo, name…)
+  // so an edit can rebuild the full payload exactly like the original composer
+  // ({ ...orig, text }). `rev` is the HARD rev: it bumps only on a content change
+  // (edit) so keyedList rebuilds that bubble. A reaction does NOT bump it —
+  // reactions ride viewItems' soft rev and patch the row in place (see patchBubble),
+  // so reacting never recreates the bubble's photo or its playing YouTube embed.
+  hostEvents: {
+    "chat.msg": (s, e, meta) => {
+      const text = typeof e.text === "string" ? e.text : "";
+      const atts = Array.isArray(e.attachments) ? e.attachments.filter((a) => a && a.id) : [];
+      const sid = (meta && meta.id) || 0;
+      if ((!text.trim() && !atts.length) || !sid) return s;
+      if (s.msgs.some((m) => m.sid === sid)) return s; // re-fold — already present
+      const raw = { name: e.name || "", text, ts: e.ts || ((meta && meta.ts) || 0) };
+      if (e.uid) raw.uid = e.uid;
+      if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
+      if (e.replyTo) raw.replyTo = { ...e.replyTo };
+      if (Array.isArray(e.actions) && e.actions.length) raw.actions = e.actions; // helper chips (host-whitelisted at render)
+      const msgs = [
+        ...s.msgs,
+        {
+          id: "m" + sid,
+          sid,
+          text,
+          name: raw.name,
+          uid: e.uid || "",
+          ts: raw.ts,
+          attachments: raw.attachments || [],
+          reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
+          actions: raw.actions || [],
+          reactions: [],
+          edited: false,
+          raw,
+          rev: 0,
+        },
+      ];
+      msgs.sort((a, b) => a.sid - b.sid);
+      return { msgs };
+    },
+    "chat.react": (s, e) => ({
+      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
+    }),
+    "chat.edit": (s, e) => ({
+      msgs: s.msgs.map((m) => {
+        if (m.sid !== e.msgId) return m;
+        const text = typeof e.text === "string" ? e.text : m.text;
+        return { ...m, text, raw: { ...m.raw, text }, edited: true, rev: m.rev + 1 };
+      }),
+    }),
+    "chat.delete": (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
+  },
+
+  // Typing: relay-only, never stored or folded. The server echoes your own beat
+  // back to you, so drop it here rather than at display time — matching by uid is
+  // robust even in a fresh thread, where myName() stays null until one of your
+  // messages folds into view. A uid-less legacy beat falls back to the screen
+  // name, mirroring the original feed's `payload.name === session.name` guard.
+  ephemeral(e, ctx) {
+    if (e.type !== "chat.typing" || !e.name) return;
+    if (e.uid ? e.uid === ctx.me : e.name === ctx.meName) return;
+    let m = typing.get(ctx.threadId);
+    if (!m) typing.set(ctx.threadId, (m = new Map()));
+    const secs = Math.min(Math.max(Number(e.expiry) || 0, 0), 60);
+    if (secs === 0) m.delete(e.name);
+    else m.set(e.name, Date.now() + secs * 1000);
+    const refresh = refreshTyping.get(ctx.threadId);
+    if (refresh) refresh();
+  },
+
+  // Almost no CSS of its own: the feed content is original markup styled by
+  // style.css. What remains is layout glue — the pane loses its app padding so
+  // the feed/composer sit exactly like the original ones, the item wrapper is
+  // display:contents so .msg/.time-sep participate in the feed's flex layout
+  // as if they were direct children, and .chatapp-feed mirrors the #feed rule
+  // (the one original selector that's id-based, so unreusable).
+  styles: `
+#app-pane:has(> .chatapp-root) { padding: 0; gap: 0; }
+.chatapp-root { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; width: 100%; position: relative; }
+.chatapp-item { display: contents; }
+/* Embedded in the native shell: the shell draws its own composer + banners, so
+   the app shows only the feed (mirrors the original .native-embed layout). */
+.chatapp-root.embed > .composer,
+.chatapp-root.embed > .typeahead,
+.chatapp-root.embed > .composer-reply,
+.chatapp-root.embed > .composer-edit { display: none; }
+/* Embedded: keep the attachment preview visible (a staged photo shows just above
+   the native composer) and give the feed the native safe-area insets — mirrors
+   the original feed's .native-embed rules. */
+.native-embed .chatapp-feed {
+  padding-top: calc(18px + var(--native-top-inset, 0px));
+  padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
+}
+.chatapp-feed {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 18px; display: flex; flex-direction: column; gap: 4px;
+}
+.chatapp-feed::before { content: ""; margin-top: auto; }
+`,
+
+  // Incremental render: the skeleton (feed / banners / composer) is built once
+  // and kept; each state change only reconciles the message list via keyedList
+  // (the composite vrev re-renders a bubble when its content or its
+  // neighbour-derived presentation changes). Scroll stays pinned to the bottom
+  // unless the reader scrolled up.
+  render(state, el, ctx) {
+    let root = el.querySelector(":scope > .chatapp-root");
+    if (!root) {
+      root = buildSkeleton(el, ctx);
+    }
+    // Point the single document-level hotkey listener at THIS mount. On the
+    // instant-restore path buildSkeleton is skipped, so this — not the build —
+    // is what keeps the shortcuts live after switching threads. Guard on
+    // isConnected so a parked thread re-rendering off-screen can't steal the
+    // active pane's shortcuts.
+    if (root.isConnected) hotkeys = root._hotkeys;
+    // Same for the native shell's composer bridge: registerNative sets one
+    // dispatcher in the host, so without re-pointing it here a native
+    // send/typing/attach after revisiting a chat would route to the last-built
+    // (now detached) thread. Guarded on isConnected — like the hotkeys re-point
+    // above — so a parked pane re-rendering off-screen can't grab the bridge.
+    if (root.isConnected && root._native && host && host.registerNative) {
+      host.registerNative(root._native);
+    }
+    // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
+    // feed's panel above the messages: same .app-surface mount, same framework
+    // renderer, so /poll shows the same card in the same place.
+    renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
+
+    const feed = root.querySelector(".chatapp-feed");
+    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
+
+    const msgs = (state && state.msgs) || [];
+    // A sender's message arriving means they've stopped typing — clear their
+    // row immediately rather than waiting out the beat expiry (original rule).
+    const last = msgs[msgs.length - 1];
+    if (last && last.name && Date.now() - last.ts < 10000) {
+      const tm = typing.get(ctx.threadId);
+      if (tm) tm.delete(last.name);
+    }
+    const firstBuild = !feed.childElementCount;
+    keyedList(feed, viewItems(msgs), {
+      key: (m) => m.id,
+      rev: (m) => m.vrev,
+      srev: (m) => m.srev,
+      render: (m) => renderItem(m, ctx),
+      update: (node, m) => patchBubble(node, m, ctx),
+    });
+    if (wasAtBottom) {
+      // History builds jump straight to the newest; a live append glides (the
+      // original ease), respecting reduced-motion.
+      if (firstBuild || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        feed.scrollTop = feed.scrollHeight;
+      } else {
+        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+      }
+    }
+
+    // The in-feed typing row, exactly like the original feed: a .typing element
+    // kept as the feed's last child (below the newest message). keyedList only
+    // manages keyed children, so it never touches this row.
+    const myName = () => {
+      const mine = msgs.find((m) => m.uid && m.uid === ctx.me);
+      return mine ? mine.name : null;
+    };
+    const drawTyping = () => {
+      const names = typingNames(ctx.threadId, myName());
+      let row = feed.querySelector(":scope > .typing");
+      if (!names.length) {
+        if (row) row.remove();
+        return;
+      }
+      if (!row) {
+        row = document.createElement("div");
+        row.setAttribute("aria-live", "polite");
+      }
+      const dm = !(host && host.isGroup && host.isGroup(ctx.threadId));
+      const label = typingSummary(names);
+      // Only rebuild the contents on a real change — recreating the dots on
+      // every ~10s beat would visibly restart their animation (original rule).
+      if (row.dataset.mode !== (dm ? "bubble" : "text") || row.dataset.label !== label) {
+        row.dataset.mode = dm ? "bubble" : "text";
+        row.dataset.label = label;
+        row.className = dm ? "typing typing-bubble" : "typing";
+        row.textContent = ""; // textContent: names are untrusted
+        if (dm) {
+          for (let i = 0; i < 3; i++) {
+            const dot = document.createElement("span");
+            dot.className = "dot";
+            row.appendChild(dot);
+          }
+          const sr = document.createElement("span"); // dots say nothing to a screen reader
+          sr.className = "sr-only";
+          sr.textContent = label;
+          row.appendChild(sr);
+        } else {
+          row.textContent = label;
+        }
+      }
+      const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      feed.appendChild(row); // (re-)appending keeps it below the newest message
+      if (atBottom) feed.scrollTop = feed.scrollHeight;
+    };
+    refreshTyping.set(ctx.threadId, drawTyping);
+    drawTyping();
+    ctx.interval(drawTyping, 1000);
+    ctx.onCleanup(() => {
+      if (refreshTyping.get(ctx.threadId) === drawTyping) refreshTyping.delete(ctx.threadId);
+    });
+    // Keep the composer's outbound typing beat alive across a mid-message pause.
+    // Like drawTyping this has to live on the render path, not in buildSkeleton:
+    // the framework clears every interval before each render, so a once-per-mount
+    // ticker would be torn down here and never re-armed (state lives in the
+    // composer, so re-registering the timer each draw is harmless).
+    const composer = composers.get(ctx.threadId);
+    if (composer && composer.tickTyping) ctx.interval(composer.tickTyping, 1000);
+  },
+});
+
+// ---- bubbles: the original feed's exact markup ------------------------------
+
+// renderItem builds one feed row inside a display:contents wrapper, so the
+// optional .time-sep and the .msg land in the feed's flex flow exactly like
+// original siblings. Structure and class names mirror appendMessage verbatim.
+function renderItem(m, ctx) {
+  const item = document.createElement("div");
+  item.className = "chatapp-item";
+
+  if (m.timeSep) {
+    const sep = document.createElement("div");
+    sep.className = "time-sep";
+    if (m.timeSep.withDay) {
+      const day = document.createElement("strong");
+      day.textContent = dayLabel(m.ts);
+      sep.appendChild(day);
+      sep.appendChild(document.createTextNode(" " + formatTime(m.ts)));
+    } else {
+      sep.textContent = formatTime(m.ts);
+    }
+    item.appendChild(sep);
+  }
+
+  // Mirror the original feed's attribution (ownMessage): prefer the inline uid,
+  // but fall back to a screen-name match so your own legacy (uid-less) messages
+  // still render as yours — right-aligned, name hidden in group runs, editable.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
+  const wrap = document.createElement("div");
+  wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
+  if (Date.now() - m.ts < 3000) wrap.classList.add("appear"); // live arrivals ease in, history doesn't
+  wrap.dataset.id = m.sid; // lets a reply quote scroll back to this message
+  wrap.dataset.t = m.ts;
+  wrap.dataset.sender = m.name;
+  if (m.reply && m.reply.id) wrap.dataset.replyTo = m.reply.id;
+
+  if (!mine && m.name && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
+    const nm = document.createElement("div");
+    nm.className = "name";
+    nm.style.display = "flex"; // center the name text with its AI/BOT badge
+    nm.style.alignItems = "center";
+    nm.textContent = m.name;
+    const kind = host.agentKind && host.agentKind(m.name);
+    if (kind) nm.appendChild(agentTag(kind));
+    wrap.appendChild(nm);
+  }
+
+  // The bubble + its quote/image/preview + hover icons live in .content (the
+  // positioning context for the hover affordances); reactions sit below it.
+  const content = document.createElement("div");
+  content.className = "content";
+
+  if (m.reply && (m.reply.name || m.reply.snippet)) {
+    const q = document.createElement("button");
+    q.type = "button";
+    q.className = "reply-quote";
+    const who = document.createElement("div");
+    who.className = "reply-quote-name";
+    who.textContent = m.reply.name;
+    const txt = document.createElement("div");
+    txt.className = "reply-quote-text";
+    txt.textContent = m.reply.snippet;
+    q.append(who, txt);
+    q.onclick = () => scrollToMessage(wrap, m.reply.id);
+    content.appendChild(q);
+  }
+
+  for (const a of m.attachments) {
+    if (a.type && a.type.startsWith("image/")) {
+      const img = document.createElement("img");
+      img.className = "msg-image";
+      img.alt = a.name || "photo";
+      // Reserve the image's final box before the blob decrypts (see the original
+      // appendMessage note) so the feed doesn't jump as photos pop in.
+      if (a.w && a.h) {
+        img.style.aspectRatio = `${a.w} / ${a.h}`;
+        const scale = Math.min(260 / a.w, 320 / a.h, 1);
+        img.style.width = Math.round(a.w * scale) + "px";
+      }
+      if (host) {
+        host.loadBlob(ctx.threadId, a).then((url) => {
+          if (!url) return;
+          img.src = url;
+          img.onclick = () => openLightbox(url, img);
+        });
+      }
+      content.appendChild(img);
+    } else {
+      content.appendChild(buildFileCard(a, ctx));
+    }
+  }
+
+  if (m.text.trim()) {
+    const bubble = document.createElement("div");
+    const jumbo = !m.attachments.length && emojiOnlyCount(m.text) > 0;
+    bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
+    renderRichText(bubble, m.text);
+    content.appendChild(bubble);
+    const link = firstLink(m.text);
+    const yt = link && youtubeId(link);
+    if (yt) content.appendChild(buildYouTubeCard(yt));
+    else if (link) addLinkPreview(content, link);
+  }
+
+  // Helper-proposed one-tap action chips ("Switch to dark" …): the host
+  // whitelists, labels, and runs them (they're host machinery — theme,
+  // profile); the app mounts the returned row in the original position.
+  if (m.actions && m.actions.length && host && host.actionChips) {
+    const chips = host.actionChips(m.actions);
+    if (chips) content.appendChild(chips);
+  }
+
+  if (!coarse) {
+    // Desktop: the hover strip beside the bubble — action icons + exact time,
+    // revealed on hover (see .msg-actions in style.css).
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    actions.appendChild(hoverBtn("react-hover", "React", icon("react"), (e) => openMessagePicker(m, ctx, e.currentTarget)));
+    actions.appendChild(
+      hoverBtn("reply-hover", "Reply", icon("reply"), () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startReply(m);
+      }),
+    );
+    const remaining = m.ts + EDIT_WINDOW_MS - Date.now();
+    if (mine && m.text.trim() && remaining > 0) {
+      const editBtn = hoverBtn("edit-hover", "Edit", icon("edit"), () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startEdit(m);
+      });
+      actions.appendChild(editBtn);
+      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
+    }
+    const timeEl = document.createElement("span");
+    timeEl.className = "msg-time";
+    timeEl.textContent = formatTime(m.ts);
+    actions.appendChild(timeEl);
+    content.appendChild(actions);
+  }
+
+  wrap.appendChild(content);
+
+  // Reactions below the bubble (buildReactionsRow seeds the load-time "mine"
+  // flags). It's the SAME builder patchBubble reuses, so a later reaction
+  // reconciles this row in place rather than rebuilding the whole bubble.
+  const reactions = buildReactionsRow(m, ctx);
+  if (reactions) wrap.appendChild(reactions);
+
+  if (m.replyCount) wrap.appendChild(buildReplyCount(m, wrap));
+
+  if (m.edited) {
+    const e = document.createElement("div");
+    e.className = "edited-tag";
+    e.textContent = "Edited";
+    wrap.appendChild(e);
+  }
+
+  // Gestures, per platform like the original feed: touch gets swipe-right to
+  // reply plus long-press / double-tap for the picker; desktop gets
+  // press-and-hold (the hover strip covers the rest).
+  if (coarse) {
+    attachSwipeReply(wrap, m, ctx);
+    attachTouchPicker(wrap, m, ctx);
+  } else {
+    attachPressHold(wrap, m, ctx);
+  }
+
+  item.appendChild(wrap);
+  return item;
+}
+
+// The reactions row below a bubble (or null when there are none). Seeds the
+// load-time "mine" flags first — add-only and idempotent (live frames carry
+// counts only, never a mine flag), so it's safe to run from BOTH the initial
+// render and the in-place reaction patch (patchBubble). Mirrors the original
+// feed's renderReactions, minus the direct wrap mutation.
+function buildReactionsRow(m, ctx) {
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
+  }
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const r of m.reactions || []) {
+    if (!r.count) continue;
+    const chip = document.createElement("button");
+    chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
+    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      toggleReaction(m.sid, r.emoji, ctx);
+    };
+    row.appendChild(chip);
+  }
+  return row.childElementCount ? row : null;
+}
+
+// The "N Replies" tally below a bubble, tappable to jump to the first reply.
+function buildReplyCount(m, wrap) {
+  const rc = document.createElement("div");
+  rc.className = "reply-count";
+  rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+  rc.onclick = () => {
+    const feed = wrap.closest(".chatapp-feed");
+    const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
+    if (first) scrollToMessage(wrap, first.dataset.id);
+  };
+  return rc;
+}
+
+// Patch a retained bubble's SOFT parts in place — the reactions row and the reply
+// tally, both siblings AFTER .content. keyedList calls this (never a rebuild) when
+// only the soft rev changed, so it MUST NOT descend into .content: that subtree
+// holds the decrypted <img> and the YouTube embed, and leaving it untouched is
+// precisely what stops a photo reloading and a playing video resetting when a
+// reaction lands or a reply tallies. Mirrors the original feed's renderReactions /
+// paintReplyCount, which likewise only ever touched these two rows.
+function patchBubble(node, m, ctx) {
+  const wrap = node.querySelector(":scope > .msg");
+  if (!wrap) return;
+  const content = wrap.querySelector(":scope > .content");
+  // Reactions: rebuild the row and reinsert it right after .content, so it stays
+  // above the reply/edited tags regardless of which of them are present.
+  const oldRow = wrap.querySelector(":scope > .reactions");
+  if (oldRow) oldRow.remove();
+  const newRow = buildReactionsRow(m, ctx);
+  if (newRow && content) content.after(newRow);
+  // Reply tally: create (0→N), update (N→M), or remove (N→0 — a reply can be
+  // deleted, dropping the parent's tally on the next viewItems).
+  let rc = wrap.querySelector(":scope > .reply-count");
+  if (m.replyCount) {
+    if (rc) rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+    else {
+      rc = buildReplyCount(m, wrap);
+      const edited = wrap.querySelector(":scope > .edited-tag");
+      if (edited) edited.before(rc);
+      else wrap.appendChild(rc);
+    }
+  } else if (rc) {
+    rc.remove();
+  }
+}
+
+function icon(name) {
+  return (host && host.icons && host.icons[name]) || "";
+}
+
+function hoverBtn(className, label, svg, onclick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = className;
+  b.innerHTML = svg; // static in-code SVG from the host (safe)
+  b.setAttribute("aria-label", label);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    onclick(e);
+  };
+  return b;
+}
+
+function agentTag(kind) {
+  const t = document.createElement("span");
+  const ai = kind === "ai";
+  t.textContent = ai ? "AI" : "BOT";
+  t.title = ai
+    ? "An AI helper — what you send it is sent to an AI provider to answer"
+    : "An automated helper (bot), not a person — it runs on this server";
+  // flex:none keeps it from shrinking, line-height:1 keeps the box tight — the
+  // name line is a flex row with align-items:center (see the call site).
+  t.style.cssText =
+    "flex:none;margin-left:6px;font-size:0.7em;line-height:1;font-weight:600;letter-spacing:0.03em;padding:2px 5px;border-radius:6px;vertical-align:middle;" +
+    "background:var(--border,#ddd);color:var(--muted,#666);";
+  return t;
+}
+
+function scrollToMessage(near, sid) {
+  const feed = near.closest(".chatapp-feed");
+  const target = feed && feed.querySelector(`.msg[data-id="${sid}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  target.classList.remove("flash");
+  void target.offsetWidth; // restart the animation if it's still mid-flash
+  target.classList.add("flash");
+}
+
+function toggleReaction(sid, emoji, ctx) {
+  if (!host) return;
+  const key = `${sid}|${emoji}`;
+  const mine = myReactions.has(key);
+  // Only record the toggle locally once the frame is actually on the wire —
+  // host.react no-ops (returns false) on a closed/reconnecting socket, and a
+  // premature mine-flag flip would drift from the server until the next render.
+  if (!host.react(ctx.threadId, sid, emoji, !mine)) return;
+  if (mine) myReactions.delete(key);
+  else myReactions.add(key);
+}
+
+// The emoji picker over a message — the original .emoji-picker markup: the six
+// reaction options, then icon actions (reply / edit / delete) and any actions
+// other mini-apps contribute (e.g. "Save link"), glyphs as textContent.
+function openMessagePicker(m, ctx, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  const action = (svg, label, run) => {
+    const b = document.createElement("button");
+    b.className = "picker-action";
+    b.innerHTML = svg; // static in-code SVG from the host (safe)
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    b.onclick = () => {
+      run();
+      pop.remove();
+    };
+    pop.appendChild(b);
+  };
+  action(icon("reply"), "Reply", () => {
+    const ctl = composers.get(ctx.threadId);
+    if (ctl) ctl.startReply(m);
+  });
+  // Copy — the original touch sheet's action; native selection is suppressed on
+  // bubbles (long-press opens this menu), so Copy must live here.
+  if (m.text.trim()) {
+    action(icon("copy"), "Copy", async () => {
+      // Mirror the classic feed's copyMessageText: await the write and confirm
+      // via the host's status pill so success and failure both show up.
+      try {
+        await navigator.clipboard.writeText(m.text);
+        if (host && host.toast) host.toast("Copied");
+      } catch {
+        if (host && host.toast) host.toast("Couldn't copy");
+      }
+    });
+  }
+  // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
+  // on your own legacy (uid-less) messages too.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
+  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
+    action(icon("edit"), "Edit", () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startEdit(m);
+    });
+  }
+  if (mine) {
+    action(icon("trash"), "Delete", () => {
+      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+    });
+  }
+  for (const act of messageActionsFor({ text: m.text, from: m.name })) {
+    const b = document.createElement("button");
+    b.className = "picker-action";
+    b.textContent = act.glyph; // app-supplied — textContent, never innerHTML
+    b.setAttribute("aria-label", act.label);
+    b.title = act.label;
+    b.onclick = () => {
+      act.run();
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const teardown = () => {
+    pop.remove();
+    document.removeEventListener("pointerdown", close, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const close = (e) => {
+    if (!pop.contains(e.target)) teardown();
+  };
+  // Keyboard: Escape dismisses; 1–6 toggles that reaction (mirrors the original
+  // feed's cmd-T flow, where the menu opens from the keyboard).
+  const onKey = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      teardown();
+      return;
+    }
+    const num = parseInt(e.key, 10);
+    if (num >= 1 && num <= REACTIONS.length) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      toggleReaction(m.sid, REACTIONS[num - 1], ctx);
+      teardown();
+    }
+  };
+  document.addEventListener("pointerdown", close, true);
+  document.addEventListener("keydown", onKey, true);
+}
+
+// The actions in the touch long-press sheet, in the original feed's order: Reply,
+// Copy, then app-contributed actions (Save link…), then your-own Edit (in-window)
+// and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
+// in the original chat.js.
+function sheetActions(m, ctx) {
+  const acts = [];
+  acts.push({
+    label: "Reply",
+    icon: icon("reply"),
+    run: () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    },
+  });
+  // Native selection is suppressed on bubbles (long-press opens this sheet), so
+  // Copy must live here.
+  if (m.text.trim()) {
+    acts.push({
+      label: "Copy",
+      icon: icon("copy"),
+      run: async () => {
+        // Mirror the classic feed's copyMessageText: await the write and confirm
+        // via the host's status pill so success and failure both show up.
+        try {
+          await navigator.clipboard.writeText(m.text);
+          if (host && host.toast) host.toast("Copied");
+        } catch {
+          if (host && host.toast) host.toast("Couldn't copy");
+        }
+      },
+    });
+  }
+  // Actions other mini-apps contribute (e.g. Bookmarks' "Save link") — each an
+  // emoji glyph rendered as textContent, never innerHTML.
+  for (const act of messageActionsFor({ text: m.text, from: m.name })) {
+    acts.push({ label: act.label, glyph: act.glyph, run: act.run });
+  }
+  const mine = !!m.uid && m.uid === ctx.me;
+  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
+    acts.push({
+      label: "Edit",
+      icon: icon("edit"),
+      run: () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startEdit(m);
+      },
+    });
+  }
+  if (mine) {
+    acts.push({
+      label: "Delete",
+      icon: icon("trash"),
+      danger: true,
+      run: () => {
+        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+      },
+    });
+  }
+  return acts;
+}
+
+// Touch long-press → the labelled message sheet (WhatsApp-style): a dim backdrop
+// with the emoji reactions floating above the lifted message and a labelled
+// Reply/Copy/Edit/Delete menu below it. Mirrors openMessageSheet in the original
+// feed and reuses its .msg-sheet CSS.
+function openMessageSheet(m, ctx, wrap) {
+  document.querySelector(".msg-sheet")?.remove();
+  const bubble = wrap.querySelector(".bubble") || wrap;
+  const brect = bubble.getBoundingClientRect(); // for horizontal alignment
+  const rect = wrap.getBoundingClientRect(); // the whole message (what we lift)
+  const mine = !!m.uid && m.uid === ctx.me;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "msg-sheet";
+
+  // A non-interactive copy of the message, lifted above the dim so it stays legible
+  // while the reactions float above it and the menu below — the whole cluster is
+  // repositioned vertically so both fit even when the message is at the screen edge.
+  const clone = wrap.cloneNode(true);
+  clone.classList.add("msg-sheet-clone");
+  clone.classList.remove("appear");
+  clone.style.transform = ""; // drop any residual swipe-to-reply translate
+  clone.style.left = rect.left + "px";
+  clone.style.width = rect.width + "px";
+
+  const reactions = document.createElement("div");
+  reactions.className = "msg-sheet-reactions";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "sheet-emoji";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      close();
+    };
+    reactions.appendChild(b);
+  }
+
+  const menu = document.createElement("div");
+  menu.className = "msg-sheet-menu";
+  for (const a of sheetActions(m, ctx)) {
+    const item = document.createElement("button");
+    item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
+    const label = document.createElement("span");
+    label.textContent = a.label;
+    const ic = document.createElement("span");
+    ic.className = "msg-sheet-icon";
+    if (a.glyph) ic.textContent = a.glyph; // app action: emoji glyph (textContent)
+    else ic.innerHTML = a.icon; // static in-code SVG from the host (safe)
+    item.appendChild(label);
+    item.appendChild(ic);
+    item.onclick = () => {
+      a.run();
+      close();
+    };
+    menu.appendChild(item);
+  }
+
+  backdrop.appendChild(clone);
+  backdrop.appendChild(reactions);
+  backdrop.appendChild(menu);
+  document.body.appendChild(backdrop);
+
+  const M = 8;
+  const GAP = 10;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const rH = reactions.offsetHeight;
+  const mH = menu.offsetHeight;
+  // Cap the lifted message so the reactions + menu always fit around it.
+  const maxMsgH = Math.max(60, vh - 2 * M - rH - mH - 2 * GAP);
+  const bH = Math.min(rect.height, maxMsgH);
+  if (rect.height > bH) {
+    clone.style.maxHeight = bH + "px";
+    clone.style.overflow = "hidden";
+  }
+  // Keep the message near where it was, but slide it just enough that the reactions
+  // fit above and the menu below.
+  const minTop = M + rH + GAP;
+  const maxTop = Math.max(minTop, vh - M - mH - GAP - bH);
+  const msgTop = Math.max(minTop, Math.min(rect.top, maxTop));
+  clone.style.top = msgTop + "px";
+
+  const placeX = (el) => {
+    const w = el.offsetWidth;
+    const left = mine ? brect.right - w : brect.left;
+    return Math.max(M, Math.min(left, vw - w - M));
+  };
+  reactions.style.top = msgTop - GAP - rH + "px";
+  reactions.style.left = placeX(reactions) + "px";
+  menu.style.top = msgTop + bH + GAP + "px";
+  menu.style.left = placeX(menu) + "px";
+
+  // Hide the original while its lifted copy is shown; restore on close.
+  wrap.style.visibility = "hidden";
+
+  function close() {
+    wrap.style.visibility = "";
+    backdrop.remove();
+    document.removeEventListener("pointerdown", onDoc, true);
+    document.removeEventListener("keydown", onEsc);
+  }
+  const onDoc = (e) => {
+    if (!reactions.contains(e.target) && !menu.contains(e.target)) close();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  // Deferred so the press that opened the sheet doesn't immediately close it.
+  setTimeout(() => {
+    document.addEventListener("pointerdown", onDoc, true);
+    document.addEventListener("keydown", onEsc);
+  }, 0);
+}
+
+// Touch double-tap → a quick emoji-only reactions bar. Just the emojis: the actions
+// (reply/copy/edit/delete) live in the long-press sheet. Reuses the compact
+// .emoji-picker, mirrors openReactionBar in the original feed.
+function openReactionBar(m, ctx, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
+// Desktop press-and-hold on the bubble opens the picker (the hover strip is
+// the discoverable path; this mirrors the original gesture).
+function attachPressHold(wrap, m, ctx) {
+  let timer = null;
+  wrap.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    timer = setTimeout(() => openMessagePicker(m, ctx, wrap), 500);
+  });
+  const cancel = () => clearTimeout(timer);
+  wrap.addEventListener("pointerup", cancel);
+  wrap.addEventListener("pointerleave", cancel);
+  wrap.addEventListener("pointermove", cancel);
+}
+
+// Touch: long-press (≈500ms) → the labelled message sheet; a quick double-tap →
+// the emoji-only reactions bar. Mirrors attachReactionGesture's coarse branch in
+// the original feed (a drag past 10px is a swipe/scroll, not a long-press).
+function attachTouchPicker(wrap, m, ctx) {
+  let timer = null;
+  let sx = 0;
+  let sy = 0;
+  let lastTap = 0;
+  let longFired = false;
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  wrap.addEventListener(
+    "touchstart",
+    (e) => {
+      cancel();
+      longFired = false;
+      if (e.touches.length !== 1) return;
+      sx = e.touches[0].clientX;
+      sy = e.touches[0].clientY;
+      timer = setTimeout(() => {
+        timer = null;
+        longFired = true;
+        openMessageSheet(m, ctx, wrap);
+      }, 500);
+    },
+    { passive: true },
+  );
+  wrap.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!timer) return;
+      const t = e.touches[0];
+      // A drag (swipe-to-reply or a scroll) isn't a long-press.
+      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) cancel();
+    },
+    { passive: true },
+  );
+  wrap.addEventListener("touchend", () => {
+    const wasLong = longFired;
+    cancel();
+    if (wasLong) {
+      lastTap = 0; // the long-press already opened the sheet — not a tap
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      lastTap = 0;
+      openReactionBar(m, ctx, wrap); // second quick tap
+    } else {
+      lastTap = now;
+    }
+  });
+  wrap.addEventListener("touchcancel", () => {
+    cancel();
+    lastTap = 0;
+  });
+}
+
+// Swipe a message right (touch) to reply — the original gesture: the message
+// follows the finger, a reply arrow fades in, release past the threshold replies.
+function attachSwipeReply(wrap, m, ctx) {
+  const TRIGGER = 56;
+  const MAX = 80;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let mode = ""; // "" undecided, "swipe", or "no"
+  let iconEl = null;
+  let raf = 0;
+
+  // Write the transform once per frame (rAF-batched) using translate3d, which
+  // keeps the bubble on a GPU compositor layer — no per-move repaint of the
+  // subtree, so the drag stays smooth even in the iOS webview.
+  const render = () => {
+    raf = 0;
+    const shift = Math.min(Math.max(dx, 0), MAX);
+    wrap.style.transform = `translate3d(${shift}px,0,0)`;
+    if (iconEl) iconEl.style.opacity = Math.min(shift / TRIGGER, 1);
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(render);
+  };
+
+  const cleanup = () => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (iconEl) {
+      iconEl.remove();
+      iconEl = null;
+    }
+    wrap.style.transition = "transform 0.18s ease";
+    wrap.style.transform = "";
+    setTimeout(() => {
+      wrap.style.transition = "";
+      wrap.style.willChange = "";
+    }, 200);
+  };
+  wrap.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      dx = 0;
+      mode = "";
+    },
+    { passive: true },
+  );
+  wrap.addEventListener(
+    "touchmove",
+    (e) => {
+      const t = e.touches[0];
+      dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (!mode) {
+        // Mirror the original feed's axis-lock: ignore tiny jitter, then only
+        // enter swipe when the horizontal drag clearly dominates the vertical
+        // (by ~1.3×) — a diagonal drag the original reads as a scroll must not
+        // trip the reply here either.
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          mode = "swipe";
+          wrap.style.willChange = "transform"; // promote the bubble to its own layer for the drag
+        } else {
+          mode = "no";
+        }
+      }
+      if (mode !== "swipe") return;
+      if (!iconEl) {
+        iconEl = document.createElement("span");
+        iconEl.className = "swipe-reply-icon";
+        iconEl.innerHTML = icon("reply");
+        wrap.appendChild(iconEl);
+      }
+      schedule();
+    },
+    { passive: true },
+  );
+  // A pointer swipe ends on touchend, but a system interruption (incoming
+  // call, notification) fires touchcancel with no touchend — route both
+  // through one path so an interrupted swipe still resets, instead of leaving
+  // the bubble stuck mid-transform until the next touch. Only a real release
+  // can trigger the reply; a cancel just resets.
+  const onEnd = (interrupted) => {
+    const trigger = !interrupted && mode === "swipe" && dx > TRIGGER;
+    cleanup();
+    mode = "";
+    if (trigger) {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    }
+  };
+  wrap.addEventListener("touchend", () => onEnd(false));
+  wrap.addEventListener("touchcancel", () => onEnd(true));
+}
+
+// Rich text exactly like the original feed: block structure first (``` fences,
+// > quotes), then inline links/marks, then @mentions inside the plain runs —
+// same class names (.mention / .mention-link), textContent everywhere.
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function renderRichText(el, text) {
+  const labels = host && host.mentionNames ? host.mentionNames() : [];
+  const mentionRe = labels.length
+    ? new RegExp("@(?:" + labels.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|") + ")(?![\\w])", "g")
+    : null;
+  const plain = (target, t) => {
+    if (!mentionRe) {
+      target.appendChild(document.createTextNode(t));
+      return;
+    }
+    mentionRe.lastIndex = 0;
+    let last = 0;
+    let mt;
+    while ((mt = mentionRe.exec(t))) {
+      const prevCh = t[mt.index - 1];
+      if (prevCh !== undefined && /[\w@.]/.test(prevCh)) continue; // mid-word / email → not a mention
+      if (mt.index > last) target.appendChild(document.createTextNode(t.slice(last, mt.index)));
+      const span = document.createElement("span");
+      span.className = "mention";
+      span.textContent = mt[0];
+      const label = mt[0].slice(1);
+      // Only OTHER members get the tappable link/menu; a self-mention (or an
+      // unresolved name) stays a plain bold chip, matching the classic feed.
+      if (host && host.mention && (!host.mentionable || host.mentionable(label))) {
+        span.classList.add("mention-link");
+        span.setAttribute("role", "button");
+        span.tabIndex = 0;
+        const open = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          host.mention(label, span);
+        };
+        span.addEventListener("click", open);
+        span.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") open(e);
+        });
+      }
+      target.appendChild(span);
+      last = mt.index + mt[0].length;
+    }
+    if (last < t.length) target.appendChild(document.createTextNode(t.slice(last)));
+  };
+  const inline = (target, t) => {
+    for (const tok of richTokens(t)) {
+      if (tok.href) {
+        const a = document.createElement("a");
+        a.href = tok.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = tok.text;
+        target.appendChild(a);
+      } else if (tok.mark) {
+        const w = document.createElement(MARK_TAG[tok.mark]);
+        w.textContent = tok.text;
+        target.appendChild(w);
+      } else {
+        plain(target, tok.text);
+      }
+    }
+  };
+  for (const b of blockTokens(text)) {
+    if (b.type === "code") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = b.text;
+      pre.appendChild(code);
+      el.appendChild(pre);
+    } else if (b.type === "quote") {
+      const q = document.createElement("blockquote");
+      inline(q, b.text);
+      el.appendChild(q);
+    } else {
+      inline(el, b.text);
+    }
+  }
+}
+
+// A download chip for a non-image attachment — the original .file-chip markup.
+function buildFileCard(a, ctx) {
+  const card = document.createElement("a");
+  card.className = "file-chip";
+  card.href = "#";
+  card.download = a.name || "file";
+  const ic = document.createElement("span");
+  ic.className = "file-icon";
+  ic.textContent = fileIcon(a.name);
+  const meta = document.createElement("span");
+  meta.className = "file-meta";
+  const nm = document.createElement("span");
+  nm.className = "file-name";
+  nm.textContent = a.name || "file";
+  meta.appendChild(nm);
+  if (a.size) {
+    const sz = document.createElement("span");
+    sz.className = "file-sub";
+    sz.textContent = formatBytes(a.size);
+    meta.appendChild(sz);
+  }
+  card.append(ic, meta);
+  card.addEventListener("click", (e) => {
+    if (card.getAttribute("href") === "#") e.preventDefault();
+  });
+  if (host) {
+    host.loadBlob(ctx.threadId, a).then((url) => {
+      if (url) card.href = url;
+    });
+  }
+  return card;
+}
+
+function openLightbox(url, source) {
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const back = document.createElement("div");
+  back.className = "lightbox";
+  // The dark backing is a separate layer so we can dim it by animating *opacity*
+  // (composited on the GPU, no repaint) instead of recomputing its color per move.
+  const backdrop = document.createElement("div");
+  backdrop.className = "lightbox-backdrop";
+  backdrop.style.opacity = "0"; // faded in by the open animation
+  const img = document.createElement("img");
+  img.src = url;
+  img.draggable = false;
+  img.style.visibility = "hidden"; // stays hidden until laid out, so the fly-in has no flash
+  back.appendChild(backdrop);
+  back.appendChild(img);
+
+  let tapTimer = 0; // pending single-tap-to-close, cancelled by a 2nd tap or a drag/pinch
+  let closing = false;
+  const close = () => {
+    clearTimeout(tapTimer);
+    back.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape") animateClose();
+  };
+  // Tapping empty space (not the photo) closes — unless a gesture just ran, whose
+  // synthesized click we swallow.
+  back.addEventListener("click", (e) => {
+    if (e.target === img) return;
+    if (suppressBackdropClick) {
+      suppressBackdropClick = false;
+      return;
+    }
+    animateClose();
+  });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(back);
+
+  // The photo's rounding is a fixed CSS radius, but the FLIP scales it — so a naive
+  // fly-out lands on a corner radius that doesn't match the thumbnail underneath it
+  // (a message's rounded corner, or a circular avatar) and snaps at the end. We
+  // animate border-radius across the transition so the corners line up at both
+  // ends: the source's radius at the thumbnail, the CSS radius at rest. Since the
+  // transform scales the element, the CSS radius that *renders* as `r` at scale `s`
+  // is `r / s`.
+  const restRadius = parseFloat(getComputedStyle(img).borderTopLeftRadius) || 8;
+  const sourceRadius = (rect) => {
+    if (!source) return restRadius;
+    const raw = getComputedStyle(source).borderTopLeftRadius;
+    const r = raw.endsWith("%") ? (parseFloat(raw) / 100) * Math.min(rect.width, rect.height) : parseFloat(raw);
+    return r || 0;
+  };
+
+  // --- gesture state -------------------------------------------------------
+  // One transform drives everything: translate3d + rotate + scale (GPU-composited).
+  // A single finger at 1× flick-dismisses; two fingers pinch-zoom-and-rotate about
+  // their midpoint; one finger while zoomed pans; double-tap toggles zoom.
+  const MIN_SCALE = 1;
+  const MAX_SCALE = 5;
+  const TAP_MS = 280; // double-tap window / lone-tap dismiss delay
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let rot = 0; // rotation °: free during a pinch (springs upright), or a 1× drag tumble
+  let mode = ""; // "drag" (1× dismiss) | "pan" (zoomed) | "pinch"
+  let pinched = false; // did this gesture involve a pinch? if so it settles, never dismisses
+  let suppressBackdropClick = false;
+  let raf = 0;
+
+  // The image's at-rest centre in screen coords — the anchor for all zoom math and
+  // the fly-in/out target. Measured whenever we sit at the identity transform.
+  let baseCX = 0;
+  let baseCY = 0;
+  let haveBase = false;
+  const setBase = () => {
+    const r = img.getBoundingClientRect();
+    baseCX = r.left + r.width / 2;
+    baseCY = r.top + r.height / 2;
+    haveBase = true;
+  };
+  const ensureBase = () => {
+    if (scale === 1 && tx === 0 && ty === 0) setBase();
+  };
+
+  const pointers = new Map(); // pointerId -> {x, y}
+  // single-finger drag/pan tracking
+  let sx = 0;
+  let sy = 0;
+  let panStartTx = 0;
+  let panStartTy = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let lastT = 0;
+  let vx = 0;
+  let vy = 0;
+  let moved = false;
+  // pinch anchors (captured when the second finger lands)
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let pinchStartAngle = 0;
+  let pinchStartRot = 0;
+  let pinchVX = 0;
+  let pinchVY = 0;
+  // double-tap tracking
+  let lastTapT = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
+  const render = () => {
+    raf = 0;
+    let t = `translate3d(${tx}px, ${ty}px, 0)`;
+    if (rot) t += ` rotate(${rot}deg)`;
+    if (scale !== 1) t += ` scale(${scale})`;
+    img.style.transform = t;
+    // The backdrop only dims while dragging a 1× image toward dismissal.
+    backdrop.style.opacity =
+      mode === "drag" && !pinched ? String(Math.max(0, 1 - Math.hypot(tx, ty) / 700)) : "1";
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(render);
+  };
+
+  // Fly the photo up from the thumbnail it was opened from, then ease to rest
+  // (a FLIP / shared-element transition). Runs once the image has a size.
+  let openStarted = false;
+  const runOpenAnim = () => {
+    if (openStarted) return;
+    openStarted = true;
+    img.style.visibility = "";
+    setBase();
+    const S = source && source.getBoundingClientRect();
+    if (!haveBase || !img.clientWidth || !S || !S.width || reduceMotion) {
+      backdrop.style.transition = reduceMotion ? "" : "opacity 0.2s";
+      backdrop.style.opacity = "1"; // no thumbnail to fly from — just appear
+      return;
+    }
+    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
+    const fromX = S.left + S.width / 2 - baseCX;
+    const fromY = S.top + S.height / 2 - baseCY;
+    img.style.transition = "none";
+    img.style.transform = `translate3d(${fromX}px, ${fromY}px, 0) scale(${s})`;
+    img.style.borderRadius = sourceRadius(S) / s + "px"; // match the thumbnail's rounding to start
+    void img.offsetWidth; // reflow so the changes below animate from here
+    img.style.transition = "transform 0.3s cubic-bezier(0.2,0.8,0.2,1), border-radius 0.3s ease";
+    img.style.transform = "translate3d(0,0,0)";
+    img.style.borderRadius = restRadius + "px";
+    backdrop.style.transition = "opacity 0.3s";
+    backdrop.style.opacity = "1";
+  };
+  if (img.complete && img.naturalWidth) runOpenAnim();
+  else {
+    img.addEventListener("load", runOpenAnim, { once: true });
+    img.addEventListener("error", runOpenAnim, { once: true });
+  }
+
+  // Reverse of the fly-in: shrink the photo back onto its thumbnail, then remove.
+  // Used by taps / Escape / backdrop closes; a fling instead hurls it off-screen.
+  const animateClose = () => {
+    if (closing) return;
+    closing = true;
+    clearTimeout(tapTimer);
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    const S = source && source.getBoundingClientRect();
+    if (!haveBase || !S || !S.width || reduceMotion) return close();
+    const s = Math.max(S.width / img.clientWidth, S.height / img.clientHeight);
+    const toX = S.left + S.width / 2 - baseCX;
+    const toY = S.top + S.height / 2 - baseCY;
+    img.style.transition = "transform 0.28s cubic-bezier(0.4,0,0.2,1), border-radius 0.28s ease";
+    img.style.transform = `translate3d(${toX}px, ${toY}px, 0) scale(${s})`;
+    img.style.borderRadius = sourceRadius(S) / s + "px"; // shrink to the thumbnail's rounding, no snap
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "0";
+    setTimeout(close, 300);
+  };
+
+  // Keep the transformed image within reach of the viewport when zoomed.
+  const clampPan = () => {
+    const maxX = Math.max(0, (img.clientWidth * scale - window.innerWidth) / 2 + 20);
+    const maxY = Math.max(0, (img.clientHeight * scale - window.innerHeight) / 2 + 20);
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
+  };
+
+  // Animate to a target scale anchored at a screen point (double-tap). Zooming
+  // out always recentres.
+  const zoomTo = (target, cx, cy) => {
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (target <= MIN_SCALE) {
+      scale = 1;
+      tx = 0;
+      ty = 0;
+    } else {
+      const vX = (cx - baseCX - tx) / scale;
+      const vY = (cy - baseCY - ty) / scale;
+      scale = Math.min(MAX_SCALE, target);
+      tx = cx - baseCX - scale * vX;
+      ty = cy - baseCY - scale * vY;
+      clampPan();
+    }
+    rot = 0;
+    img.style.transition = "transform 0.25s cubic-bezier(0.2,0.8,0.2,1)";
+    img.style.transform = scale === 1 ? "translate3d(0,0,0)" : `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    backdrop.style.transition = "opacity 0.25s";
+    backdrop.style.opacity = "1";
+  };
+
+  // Ease back to the identity transform (1×, centred, upright).
+  const springBack = () => {
+    scale = 1;
+    tx = 0;
+    ty = 0;
+    rot = 0;
+    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
+    img.style.transform = "translate3d(0,0,0)";
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "1";
+  };
+
+  // Settle a still-zoomed image: keep the zoom, clamp into view, straighten any
+  // rotation the pinch left behind.
+  const settleZoom = () => {
+    clampPan();
+    rot = 0;
+    img.style.transition = "transform 0.28s cubic-bezier(0.2,0.9,0.2,1)";
+    img.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${scale})`;
+    backdrop.style.transition = "opacity 0.28s";
+    backdrop.style.opacity = "1";
+  };
+
+  img.addEventListener("pointerdown", (e) => {
+    img.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    clearTimeout(tapTimer); // a new touch means this isn't a tap-and-wait dismiss
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    img.style.transition = "none";
+    backdrop.style.transition = "none";
+    ensureBase();
+    if (pointers.size >= 2) {
+      // Second finger down: start a pinch, anchoring the current midpoint + angle.
+      const [a, b] = [...pointers.values()];
+      pinchStartDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      pinchStartScale = scale;
+      pinchStartAngle = Math.atan2(b.y - a.y, b.x - a.x);
+      pinchStartRot = rot;
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      pinchVX = (midX - baseCX - tx) / scale;
+      pinchVY = (midY - baseCY - ty) / scale;
+      mode = "pinch";
+      moved = true;
+      pinched = true;
+      suppressBackdropClick = true;
+    } else {
+      // First finger of a fresh gesture: pan if zoomed, else a candidate dismiss drag.
+      pinched = false;
+      sx = e.clientX;
+      sy = e.clientY;
+      panStartTx = tx;
+      panStartTy = ty;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastT = e.timeStamp || performance.now();
+      vx = vy = 0;
+      moved = false;
+      rot = 0;
+      mode = scale > 1 ? "pan" : "drag";
+    }
+  });
+
+  img.addEventListener("pointermove", (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (mode === "pinch") {
+      const pts = [...pointers.values()];
+      if (pts.length < 2) return;
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, (pinchStartScale * dist) / pinchStartDist));
+      const ang = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+      rot = pinchStartRot + (ang - pinchStartAngle) * (180 / Math.PI); // free twist
+      tx = midX - baseCX - scale * pinchVX;
+      ty = midY - baseCY - scale * pinchVY;
+      clampPan();
+      schedule();
+      return;
+    }
+    if (mode === "pan") {
+      tx = panStartTx + (e.clientX - sx);
+      ty = panStartTy + (e.clientY - sy);
+      clampPan();
+      schedule();
+      return;
+    }
+    // mode === "drag": 1× dismiss drag with velocity sampling (px/ms).
+    tx = e.clientX - sx;
+    ty = e.clientY - sy;
+    if (Math.abs(tx) > 6 || Math.abs(ty) > 6) moved = true;
+    const now = e.timeStamp || performance.now();
+    const dt = now - lastT;
+    if (dt > 0) {
+      vx = (e.clientX - lastX) / dt;
+      vy = (e.clientY - lastY) / dt;
+    }
+    lastX = e.clientX;
+    lastY = e.clientY;
+    lastT = now;
+    rot = tx / 40;
+    schedule();
+  });
+
+  const armSuppress = () => {
+    suppressBackdropClick = true;
+    setTimeout(() => (suppressBackdropClick = false), 350);
+  };
+
+  const flingOrSettle = (e) => {
+    // A tap on the photo. A second tap within the window is a double-tap (toggle
+    // zoom); otherwise a lone tap dismisses at 1× — but only after the window
+    // elapses, so it can't fire before a double-tap is ruled out.
+    if (!moved) {
+      const now = e.timeStamp || performance.now();
+      if (now - lastTapT < TAP_MS && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 30) {
+        lastTapT = 0;
+        zoomTo(scale > 1 ? MIN_SCALE : 2.5, e.clientX, e.clientY);
+        armSuppress();
+        return;
+      }
+      lastTapT = now;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+      if (scale === 1) tapTimer = setTimeout(animateClose, TAP_MS); // lone tap → dismiss into place
+      return;
+    }
+    // Anything that involved a pinch, or ended zoomed, settles — it never dismisses,
+    // so pinching back down to 1× can't fling the photo away by accident.
+    if (pinched || mode === "pan" || scale > 1) {
+      if (scale <= 1.001) springBack();
+      else settleZoom();
+      armSuppress();
+      return;
+    }
+    // Clean 1× drag: spring back, or fling off with momentum.
+    const speed = Math.hypot(vx, vy); // px/ms
+    if (speed < 0.55 && Math.hypot(tx, ty) < 130) {
+      springBack();
+      return;
+    }
+    // Fling: continue in the release direction (fall back to the drag direction if it
+    // was a slow long drag), far enough to clear the screen, backdrop fading out.
+    let dx = vx;
+    let dy = vy;
+    if (speed < 0.05) {
+      dx = tx;
+      dy = ty;
+    }
+    const norm = Math.hypot(dx, dy) || 1;
+    const reach = Math.max(window.innerWidth, window.innerHeight) * 1.25;
+    const fx = tx + (dx / norm) * reach;
+    const fy = ty + (dy / norm) * reach;
+    const spin = Math.max(-65, Math.min(65, fx / 20)); // tumbles more as it leaves
+    closing = true;
+    img.style.transition = "transform 0.5s cubic-bezier(0.25,0.8,0.35,1)";
+    img.style.transform = `translate3d(${fx}px, ${fy}px, 0) rotate(${spin}deg)`;
+    backdrop.style.transition = "opacity 0.45s";
+    backdrop.style.opacity = "0";
+    setTimeout(close, 480);
+  };
+
+  const onUp = (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    img.releasePointerCapture?.(e.pointerId);
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    if (pointers.size === 1) {
+      // Dropped from a pinch to one finger — hand off to pan/drag without a jump.
+      const [rp] = [...pointers.values()];
+      sx = rp.x;
+      sy = rp.y;
+      panStartTx = tx;
+      panStartTy = ty;
+      lastX = rp.x;
+      lastY = rp.y;
+      lastT = e.timeStamp || performance.now();
+      vx = vy = 0;
+      moved = true; // came from a pinch; not a tap
+      mode = scale > 1 ? "pan" : "drag";
+      return;
+    }
+    if (pointers.size >= 1) return;
+    flingOrSettle(e);
+  };
+  img.addEventListener("pointerup", onUp);
+  img.addEventListener("pointercancel", onUp);
+}
+
+// The original click-to-play YouTube card (.yt-card): thumbnail from the video
+// id, swapped for the privacy-friendly nocookie embed on tap.
+function buildYouTubeCard(yt) {
+  const card = document.createElement("div");
+  card.className = "yt-card";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "yt-poster";
+  btn.setAttribute("aria-label", "Play video");
+  const img = document.createElement("img");
+  img.className = "yt-thumb";
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`;
+  img.onload = () => {
+    if (img.naturalWidth <= 120) card.classList.add("yt-bare"); // dead/private video placeholder
+  };
+  img.onerror = () => card.classList.add("yt-bare");
+  const play = document.createElement("span");
+  play.className = "yt-play";
+  play.innerHTML = icon("play"); // static in-code SVG from the host (safe)
+  btn.append(img, play);
+  btn.onclick = () => {
+    const frame = document.createElement("iframe");
+    frame.className = "yt-frame";
+    frame.src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` + (yt.start ? `&start=${yt.start}` : "");
+    frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
+    frame.allowFullscreen = true;
+    frame.title = "YouTube video";
+    btn.replaceWith(frame);
+  };
+  card.appendChild(btn);
+  return card;
+}
+
+// The OpenGraph card (.link-preview), fetched through the host. A successful
+// preview is cached per URL so a bubble re-render never refetches; a failed or
+// empty unfurl is evicted below so a later render retries (the original never
+// cached and refetched every time).
+function addLinkPreview(content, url) {
+  if (!host || !host.unfurl) return;
+  if (!unfurls.has(url)) unfurls.set(url, host.unfurl(url).catch(() => null));
+  unfurls.get(url).then((pv) => {
+    // A rejection resolves to null here, and the host itself may return null or
+    // {ok:false} for a transient failure. Don't cache that miss — drop it so a
+    // later render (e.g. reopening the thread) refetches and may show the card.
+    if (!pv || !pv.ok || (!pv.title && !pv.image)) {
+      unfurls.delete(url);
+      return;
+    }
+    // Usable preview but the bubble was torn down before it arrived: keep the
+    // cache entry so the next render of this URL reuses it.
+    if (!content.isConnected) return;
+    const card = document.createElement("a");
+    card.className = "link-preview";
+    card.href = url;
+    card.target = "_blank";
+    card.rel = "noopener noreferrer";
+    if (pv.image) {
+      const img = document.createElement("img");
+      img.className = "lp-image";
+      img.alt = "";
+      img.src = pv.image;
+      img.onerror = () => img.remove();
+      card.appendChild(img);
+    }
+    const body = document.createElement("div");
+    body.className = "lp-body";
+    if (pv.title) {
+      const t = document.createElement("div");
+      t.className = "lp-title";
+      t.textContent = pv.title;
+      body.appendChild(t);
+    }
+    if (pv.description) {
+      const d = document.createElement("div");
+      d.className = "lp-desc";
+      d.textContent = pv.description;
+      body.appendChild(d);
+    }
+    try {
+      const h = document.createElement("div");
+      h.className = "lp-host";
+      // .host (not .hostname) so an explicit non-default port shows, matching
+      // the original feed's link-preview label.
+      h.textContent = new URL(url).host;
+      body.appendChild(h);
+    } catch {}
+    card.appendChild(body);
+    content.appendChild(card);
+  });
+}
+
+// ---- skeleton: feed, banners, staging, composer (original markup) -----------
+
+// buildSkeleton constructs the once-per-mount frame with the original composer
+// structure and class names — .composer-reply / .composer-edit banners, the
+// floating .composer-preview staging strip, and the .composer form — so
+// style.css styles them identically to the original ones (which are hidden in
+// app-mode). Send emits the original untyped payload; editing re-sends the full
+// original payload with new text through the host bridge.
+function buildSkeleton(el, ctx) {
+  const root = document.createElement("div");
+  root.className = "chatapp-root";
+
+  // The shared-app panel (poll etc.) sits pinned above the feed, mirroring the
+  // original #app-surface position; render() fills it via renderSurfaces.
+  const surface = document.createElement("div");
+  surface.className = "app-surface";
+
+  const feed = document.createElement("div");
+  feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
+
+  const float = document.createElement("div");
+  float.className = "composer-float";
+  const preview = document.createElement("div");
+  preview.className = "composer-preview hidden";
+  float.appendChild(preview);
+
+  const taBox = document.createElement("div");
+  taBox.className = "typeahead hidden";
+  taBox.setAttribute("role", "listbox");
+
+  const replyBanner = document.createElement("div");
+  replyBanner.className = "composer-reply hidden";
+  const editBanner = document.createElement("div");
+  editBanner.className = "composer-edit hidden";
+
+  const compose = document.createElement("form");
+  compose.className = "composer";
+  compose.autocomplete = "off";
+  const attach = document.createElement("button");
+  attach.type = "button";
+  attach.className = "attach-btn";
+  attach.setAttribute("aria-label", "Add a photo or file");
+  attach.textContent = "＋";
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.multiple = true;
+  fileInput.accept = "image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
+  fileInput.hidden = true;
+  const field = document.createElement("div");
+  field.className = "composer-field";
+  const input = document.createElement("textarea");
+  input.placeholder = "Message";
+  input.rows = 1;
+  input.autocomplete = "off";
+  const send = document.createElement("button");
+  send.type = "submit";
+  send.className = "send-btn";
+  send.setAttribute("aria-label", "Send");
+  send.hidden = true;
+  send.innerHTML =
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="6 11 12 5 18 11"></polyline></svg>';
+  field.append(input, send);
+  compose.append(attach, fileInput, field);
+
+
+  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
+  el.appendChild(root);
+
+  // Keep the feed pinned to the newest message when the composer, its staged
+  // reply/edit banner, or the preview strip grows and steals vertical space —
+  // they're in-flow siblings, so the flex feed shrinks and this observer fires.
+  // (The original re-pins the same way; render() alone can't, since a resize
+  // isn't a state change.) Track "at bottom" from real scrolls so the decision
+  // reflects the state *before* the feed shrank — reading the gap inside the
+  // callback would already show it past the threshold and wrongly bail. The
+  // `< 60` matches render()'s pin check.
+  let feedAtBottom = true;
+  feed.addEventListener(
+    "scroll",
+    () => {
+      feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    },
+    { passive: true },
+  );
+  new ResizeObserver(() => {
+    if (!feedAtBottom) return;
+    feed.scrollTop = feed.scrollHeight;
+    // WebKit restores the pre-resize scrollTop *after* observers run, undoing
+    // the line above (Chrome doesn't); re-assert next frame, once that
+    // restoration has happened — unconditionally, since the was-at-bottom call
+    // was made above and the restoration's own scroll event may have already
+    // flipped feedAtBottom false.
+    requestAnimationFrame(() => {
+      feed.scrollTop = feed.scrollHeight;
+    });
+  }).observe(feed);
+
+  // ---- composer state (per mount; a fresh open rebuilds it clean) ----
+  let replyTo = null; // { id, name, snippet } — the original payload shape
+  let editing = null; // the item being edited
+  let pending = []; // staged attachments: { att | null (uploading), name, isImage }
+
+  const refreshBanners = () => {
+    replyBanner.textContent = "";
+    replyBanner.classList.add("hidden");
+    editBanner.textContent = "";
+    editBanner.classList.add("hidden");
+    if (editing) {
+      editBanner.append("Editing message");
+      const x = document.createElement("button");
+      x.className = "banner-x";
+      x.type = "button";
+      x.textContent = "×";
+      x.onclick = cancelEdit;
+      editBanner.appendChild(x);
+      editBanner.classList.remove("hidden");
+    } else if (replyTo) {
+      const bar = document.createElement("div");
+      bar.className = "reply-bar";
+      const ic = document.createElement("span");
+      ic.className = "reply-bar-icon";
+      ic.innerHTML = icon("reply");
+      const body = document.createElement("div");
+      body.className = "reply-bar-body";
+      const who = document.createElement("div");
+      who.className = "reply-bar-name";
+      who.textContent = "Replying to " + (replyTo.name || "");
+      const txt = document.createElement("div");
+      txt.className = "reply-bar-text";
+      txt.textContent = replyTo.snippet || "";
+      body.append(who, txt);
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "reply-bar-cancel";
+      x.innerHTML = icon("x");
+      x.setAttribute("aria-label", "Cancel reply");
+      x.onclick = cancelReply;
+      bar.append(ic, body, x);
+      replyBanner.appendChild(bar);
+      replyBanner.classList.remove("hidden");
+    }
+  };
+  const inEmbed = !!(host && host.embed);
+  if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
+
+  const cancelReply = () => {
+    replyTo = null;
+    refreshBanners();
+    if (inEmbed) host.native({ replying: null });
+  };
+  const cancelEdit = () => {
+    editing = null;
+    refreshBanners();
+    if (inEmbed) host.native({ editing: null });
+  };
+
+  // Staged attachments as original .preview-chip tiles: a spinner while
+  // uploading, then a thumbnail (image) or a file chip, each with its remove.
+  const refreshStaged = () => {
+    if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
+    preview.textContent = "";
+    preview.classList.toggle("hidden", pending.length === 0);
+    for (const p of pending) {
+      const chip = document.createElement("div");
+      chip.className = "preview-chip";
+      if (!p.att) {
+        const spin = document.createElement("span");
+        spin.className = "preview-spinner";
+        spin.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.className = "preview-name";
+        label.textContent = p.isImage ? "Adding photo…" : "Adding file…";
+        chip.append(spin, label);
+      } else if (p.isImage) {
+        const img = document.createElement("img");
+        img.alt = p.att.name || "photo";
+        if (host) host.loadBlob(ctx.threadId, p.att).then((url) => url && (img.src = url));
+        chip.appendChild(img);
+      } else {
+        const ic = document.createElement("span");
+        ic.className = "preview-file";
+        ic.textContent = fileIcon(p.att.name);
+        const nm = document.createElement("span");
+        nm.className = "preview-name";
+        nm.textContent = p.att.name || "file";
+        chip.append(ic, nm);
+      }
+      const x = document.createElement("button");
+      x.className = "preview-remove";
+      x.type = "button";
+      x.setAttribute("aria-label", "Remove attachment");
+      x.innerHTML = icon("x");
+      x.onclick = () => {
+        pending = pending.filter((q) => q !== p);
+        refreshStaged();
+        refreshSend();
+      };
+      chip.appendChild(x);
+      preview.appendChild(chip);
+    }
+  };
+  // The send button shows with text or staged files, and disables while an
+  // upload is in flight — the original rules exactly. It also greys while the
+  // socket is down (a send would be dropped), mirroring the original composer.
+  const refreshSend = () => {
+    send.hidden = input.value.trim() === "" && pending.length === 0;
+    send.disabled = pending.some((p) => !p.att) || !connected;
+  };
+
+  composers.set(ctx.threadId, {
+    refreshSend,
+    startReply(m) {
+      editing = null;
+      replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
+      refreshBanners();
+      // Embedded: the native shell draws the reply banner and focuses its own
+      // composer (this one is hidden).
+      if (inEmbed) host.native({ replying: { name: replyTo.name || "", snippet: replyTo.snippet || "" } });
+      else input.focus();
+    },
+    startEdit(m) {
+      replyTo = null;
+      editing = m;
+      input.value = m.text;
+      input.dispatchEvent(new Event("input")); // resize + reveal send
+      refreshBanners();
+      if (inEmbed) host.native({ editing: { text: m.text } });
+      if (!inEmbed) input.focus();
+    },
+  });
+
+  // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
+  // only to word the "too big" message; the host bridge does the real limiting.
+  const MAX_UPLOAD = 25 * 1024 * 1024;
+  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, PDFs, text, CSV, JSON, and Office documents.";
+  // alert() would freeze an embedded webview (modal blocks the native message
+  // channel) — route the error to the shell instead.
+  const stageError = (msg) => {
+    if (inEmbed) host.native({ error: msg });
+    else alert(msg);
+  };
+  // One staging path — attach button, paste, and drag-drop all land here.
+  const stageFiles = async (files) => {
+    if (!host || !host.upload) return;
+    for (const file of files) {
+      const isImage = !!(file.type && file.type.startsWith("image/"));
+      // Reject unsupported types before staging so no loading chip flashes for a
+      // file we were never going to accept (the same allow-list the bridge uses).
+      if (!isImage && !fileAllowed(file.name)) {
+        stageError(UNSUPPORTED_TYPE);
+        continue;
+      }
+      const entry = { att: null, isImage };
+      pending.push(entry);
+      refreshStaged();
+      refreshSend();
+      const att = await host.upload(ctx.threadId, file);
+      if (!pending.includes(entry)) continue; // removed while uploading
+      if (att && typeof att === "object") entry.att = att;
+      else {
+        pending = pending.filter((q) => q !== entry);
+        // The bridge returns a reason string (not a bare null) so each rejection
+        // gets the original composer's distinct wording.
+        const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
+          : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
+          : att === "type" ? UNSUPPORTED_TYPE
+          : "Couldn't add that file.";
+        stageError(msg);
+      }
+      refreshStaged();
+      refreshSend();
+    }
+  };
+  attach.onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const files = [...(fileInput.files || [])];
+    fileInput.value = "";
+    stageFiles(files);
+  };
+  input.addEventListener("paste", (e) => {
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (files.length) {
+      e.preventDefault();
+      stageFiles(files);
+    }
+    // Blockquote continuation: pasting multi-line text onto a bare "> " line
+    // prefixes every line after the first with "> " so the whole quote stays a
+    // quote — matches the original composer's paste behaviour.
+    if (!files.length) {
+      const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
+      if (textItem) {
+        const start = input.selectionStart;
+        const beforeCursor = input.value.substring(0, start);
+        const currentLine = beforeCursor.split("\n").pop();
+        if (/^>\s*$/.test(currentLine)) {
+          e.preventDefault();
+          textItem.getAsString((pastedText) => {
+            const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
+            const end = input.selectionEnd;
+            const before = input.value.substring(0, start);
+            const after = input.value.substring(end);
+            input.value = before + blockquoted + after;
+            input.selectionStart = input.selectionEnd = start + blockquoted.length;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        }
+      }
+    }
+  });
+  // Drag-drop with the original overlay affordance (.drop-overlay — the same
+  // class the original pane uses, so it looks identical). The native macOS
+  // wrapper (Eleven) intercepts Finder file-drops itself — a WKWebView doesn't
+  // hand the page the dropped files on macOS, and merely *registering* a web
+  // drop handler makes WebKit claim the drop, bypassing the native path, so
+  // nothing uploads. Skip the web drop listeners in the native app (html.native).
+  if (!document.documentElement.classList.contains("native")) {
+    const overlay = document.createElement("div");
+    overlay.className = "drop-overlay hidden";
+    overlay.textContent = "Drop a photo or file to send";
+    root.appendChild(overlay);
+    let dragDepth = 0;
+    root.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+      dragDepth++;
+      overlay.classList.remove("hidden");
+    });
+    root.addEventListener("dragleave", () => {
+      if (--dragDepth <= 0) {
+        dragDepth = 0;
+        overlay.classList.add("hidden");
+      }
+    });
+    root.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    root.addEventListener("drop", (e) => {
+      dragDepth = 0;
+      overlay.classList.add("hidden");
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+      if (files.length) {
+        e.preventDefault();
+        stageFiles(files);
+      }
+    });
+  }
+
+  // ---- :emoji / @mention typeahead — the original menu, verbatim ----
+  // composerToken (pure) detects the in-progress token at the caret; the host
+  // ranks the candidates (host.typeaheadItems — the same function that feeds
+  // the original menu and the native strip, so all three rank identically).
+  let typeahead = null; // { kind, start, items, index } or null
+  const closeTypeahead = () => {
+    typeahead = null;
+    taBox.classList.add("hidden");
+    taBox.innerHTML = "";
+  };
+  const acceptTypeahead = () => {
+    if (!typeahead) return;
+    const it = typeahead.items[typeahead.index];
+    const caret = input.selectionStart;
+    const before = input.value.slice(0, typeahead.start);
+    const after = input.value.slice(caret);
+    input.value = before + it.insert + after;
+    const pos = before.length + it.insert.length;
+    input.setSelectionRange(pos, pos);
+    closeTypeahead();
+    input.dispatchEvent(new Event("input")); // resize + send-visibility + re-check token
+    input.focus();
+  };
+  const renderTa = () => {
+    if (!typeahead) return;
+    taBox.innerHTML = "";
+    typeahead.items.forEach((it, i) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "ta-item" + (i === typeahead.index ? " active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(i === typeahead.index));
+      if (typeahead.kind === "emoji") {
+        const g = document.createElement("span");
+        g.className = "ta-emoji";
+        g.textContent = it.glyph;
+        const c = document.createElement("span");
+        c.className = "ta-code";
+        c.textContent = ":" + it.code + ":";
+        row.append(g, c);
+      } else {
+        if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.name;
+        row.appendChild(n);
+      }
+      // pointerdown fires before the textarea blurs, so the tap isn't lost.
+      row.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        typeahead.index = i;
+        acceptTypeahead();
+      });
+      taBox.appendChild(row);
+    });
+    taBox.classList.remove("hidden");
+  };
+  const moveTypeahead = (dir) => {
+    if (!typeahead) return;
+    const n = typeahead.items.length;
+    typeahead.index = (typeahead.index + dir + n) % n;
+    renderTa();
+    taBox.children[typeahead.index]?.scrollIntoView({ block: "nearest" });
+  };
+  const updateTypeahead = () => {
+    const tok = composerToken(input.value, input.selectionStart);
+    if (!tok || !host || !host.typeaheadItems) return closeTypeahead();
+    const items = host.typeaheadItems(tok);
+    if (!items.length) return closeTypeahead();
+    typeahead = { kind: tok.kind, start: tok.start, items, index: 0 };
+    renderTa();
+  };
+
+  // Auto-grow + send-button reveal + typing beats. Emitting only on keystrokes
+  // let the receiver's indicator lapse during a mid-message pause, so we mirror
+  // the original composer: `lastBeat` tracks the last keystroke (while there's
+  // text), and tickTyping — driven by a render-scoped interval (see render) —
+  // re-emits a beat every TYPING_INTERVAL_MS through a pause and issues the idle
+  // stop once the keystrokes dry up. Each beat carries TYPING_EXPIRY_S, so a
+  // single one outlives the interval. An explicit expiry-0 beat clears the
+  // indicator now on empty / send / idle.
+  let lastBeat = 0; // ms timestamp of the last keystroke while text was present (0 = not typing)
+  let lastEmit = 0; // ms timestamp of the last beat we actually sent
+  let beating = false; // a beat receivers are currently showing
+  const sendBeat = (expiry) => {
+    lastEmit = Date.now();
+    ctx.emitEphemeral({ type: "chat.typing", expiry });
+  };
+  const beatTyping = () => {
+    lastBeat = Date.now();
+    // First keystroke of a burst beats now (once per burst, not per keystroke —
+    // the old 4s throttle's intent); the ticker sustains it through the pause.
+    if (!beating) {
+      beating = true;
+      sendBeat(TYPING_EXPIRY_S);
+    }
+  };
+  const stopTypingBeat = () => {
+    lastBeat = 0;
+    if (!beating) return; // nothing in flight — don't emit a spurious expiry-0
+    beating = false;
+    sendBeat(0);
+  };
+  // Keyed off absolute timestamps (not fire-count), so render() re-registering
+  // this interval every draw can't break it — it just has to fire once past the
+  // threshold to re-beat, or to stop once the keystrokes have gone idle.
+  const tickTyping = () => {
+    if (!beating) return;
+    const now = Date.now();
+    if (now - lastBeat >= TYPING_INTERVAL_MS) stopTypingBeat(); // idle since the last keystroke
+    else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
+  };
+  composers.get(ctx.threadId).tickTyping = tickTyping; // render() re-arms the ticker each draw
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+    refreshSend();
+    updateTypeahead();
+    if (input.value) beatTyping();
+    else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
+  });
+  // The original keyboard-inset rule (.composer.editing on coarse pointers)
+  // keys off focus — mirror it so the composer sits on the keyboard while typing.
+  input.addEventListener("focus", () => compose.classList.add("editing"));
+  input.addEventListener("blur", () => compose.classList.remove("editing"));
+  // Caret moves (click / arrows) can enter or leave a token too — re-check.
+  input.addEventListener("keyup", (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
+  });
+  input.addEventListener("click", updateTypeahead);
+  input.addEventListener("blur", () => setTimeout(closeTypeahead, 100));
+  input.onkeydown = (e) => {
+    // The typeahead grabs the nav keys first when it's open (original order).
+    if (typeahead) {
+      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
+      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
+      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
+      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
+    }
+    // Desktop Enter sends (Shift+Enter newlines); touch Enter newlines.
+    if (shouldSend(e, coarse)) {
+      e.preventDefault();
+      compose.requestSubmit();
+      return;
+    }
+    if (e.key === "Escape" && (editing || replyTo)) {
+      const wasEditing = !!editing;
+      cancelReply();
+      cancelEdit();
+      if (wasEditing) {
+        input.value = "";
+        refreshSend();
+      }
+    }
+    // ↑ on an empty composer edits your latest still-editable message.
+    if (e.key === "ArrowUp" && !input.value && !editing) {
+      const state = ctx.getState();
+      const mine = ((state && state.msgs) || [])
+        .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
+        .pop();
+      if (mine) {
+        e.preventDefault();
+        composers.get(ctx.threadId).startEdit(mine);
+      }
+    }
+    // ↓ undoes an accidental ↑-to-edit: only while unchanged and with no line
+    // below the cursor to navigate to (the original rule).
+    if (e.key === "ArrowDown" && editing) {
+      const afterCursor = input.value.slice(input.selectionEnd);
+      if (input.value === editing.text && !afterCursor.includes("\n")) {
+        e.preventDefault();
+        input.value = "";
+        cancelEdit();
+        refreshSend();
+      }
+    }
+  };
+
+  compose.onsubmit = (ev) => {
+    ev.preventDefault();
+    if (pending.some((p) => !p.att)) return; // still uploading
+    const text = emojify(input.value.trim()); // :tada: → 🎉, like the original composer
+    const resetInput = () => {
+      input.value = "";
+      input.style.height = "auto";
+      refreshSend();
+      stopTypingBeat(); // command / edit / send all clear the field — end the beat now
+    };
+    // A slash command handled by a mini-app emits its event instead of sending
+    // a chat message — skipped while editing, exactly like the original composer.
+    if (!editing && runCommand(text, ctx.threadId)) {
+      resetInput();
+      return;
+    }
+    if (editing) {
+      // An empty edit just cancels; otherwise only clear once the edit actually
+      // reaches the server — host.edit resolves false on a down socket, so the
+      // typed changes survive to be resent after reconnecting.
+      if (!text || !host || !host.edit) {
+        resetInput();
+        cancelEdit();
+        return;
+      }
+      Promise.resolve(host.edit(ctx.threadId, editing.sid, { ...editing.raw, text })).then((sent) => {
+        if (!sent) return;
+        resetInput();
+        cancelEdit();
+      });
+      return;
+    }
+    if (!text && !pending.length) return;
+    const payload = { text };
+    if (pending.length) payload.attachments = pending.map((p) => p.att);
+    if (replyTo) payload.replyTo = replyTo;
+    // Only clear the composer once the send actually reaches the server: ctx.emit
+    // resolves false when the socket is down/reconnecting, so keep the text, staged
+    // files, and reply target intact to resend — never silently drop what was typed.
+    ctx.emit(payload).then((sent) => {
+      if (!sent) return;
+      resetInput();
+      pending = [];
+      cancelReply();
+      refreshStaged();
+      input.focus();
+    });
+  };
+
+  // Scroll-back pagination: nearing the top folds the previous history page
+  // (through the host, which owns tokens + decryption), then restores the
+  // reader's place by anchoring the scroll offset across the prepend.
+  let loadingOlder = false;
+  let exhausted = false;
+  feed.addEventListener("scroll", async () => {
+    if (loadingOlder || exhausted || feed.scrollTop > 60) return;
+    const state = ctx.getState();
+    const oldest = state && state.msgs.length ? state.msgs[0].sid : 0;
+    if (!oldest || !host || !host.loadOlder) return;
+    loadingOlder = true;
+    const prevHeight = feed.scrollHeight;
+    const n = await host.loadOlder(ctx.threadId, oldest);
+    if (n === 0) exhausted = true;
+    feed.scrollTop += feed.scrollHeight - prevHeight;
+    loadingOlder = false;
+  });
+
+  // Keyboard shortcuts, mirroring the original feed: with an empty composer,
+  // cmd/ctrl-T opens the message menu on the latest message from someone else
+  // (number keys then toggle reactions, Escape dismisses — openMessagePicker)
+  // and cmd/ctrl-R starts a reply to the latest message. Escape also cancels
+  // an armed reply/edit even when the composer isn't focused.
+  const latest = (othersOnly) => {
+    const msgs = (ctx.getState() || {}).msgs || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (othersOnly && msgs[i].uid && msgs[i].uid === ctx.me) continue;
+      return msgs[i];
+    }
+    return null;
+  };
+  // Stashed on the root so render() can re-point the shared dispatcher at
+  // whichever mount is live now — including the instant-restore path, which
+  // re-attaches this parked root without rebuilding the skeleton.
+  root._hotkeys = (e) => {
+    if (!root.isConnected) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !input.value) {
+      e.preventDefault();
+      const m = latest(true);
+      if (m) openMessagePicker(m, ctx, feed.querySelector(`.msg[data-id="${m.sid}"]`) || feed);
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !input.value) {
+      e.preventDefault();
+      const m = latest(false);
+      if (m) composers.get(ctx.threadId).startReply(m);
+    }
+    if (e.key === "Escape" && document.activeElement !== input && (replyTo || editing) && !document.querySelector(".emoji-picker")) {
+      e.preventDefault();
+      const wasEditing = !!editing;
+      cancelReply();
+      cancelEdit();
+      if (wasEditing) {
+        input.value = "";
+        refreshSend();
+      }
+    }
+  };
+
+  // Desktop opens ready to type, like the original feed.
+  if (!coarse && !inEmbed) input.focus();
+
+  // Embedded: the native composer drives THIS composer through the shell's
+  // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
+  // typing beats, staged photos, and reply cancels all land in the same code
+  // paths the hidden web composer uses, so behaviour can't fork.
+  //
+  // Stashed on the root (like _hotkeys) rather than registered here: the host
+  // keeps a SINGLE native dispatcher, so render() re-points it at whichever
+  // mount is live now — including the instant-restore path that re-attaches a
+  // parked root without rebuilding — so a stale thread never gets the events.
+  if (inEmbed && host.registerNative) {
+    root._native = {
+      sendText(text) {
+        if (pending.some((p) => !p.att)) return false; // still uploading
+        input.value = text || "";
+        if (!input.value.trim() && !pending.length) return false;
+        compose.requestSubmit();
+        stopTypingBeat();
+        return true;
+      },
+      typing(hasText) {
+        if (hasText) beatTyping();
+        else stopTypingBeat();
+      },
+      stage(file) {
+        stageFiles([file]);
+      },
+      cancelReply,
+      cancelEdit() {
+        cancelEdit();
+      },
+      didAttach(force) {
+        const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+        if (force || atBottom) feed.scrollTop = feed.scrollHeight;
+      },
+    };
+  }
+
+  return root;
+}

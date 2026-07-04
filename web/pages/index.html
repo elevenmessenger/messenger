@@ -75,6 +75,7 @@
             <div class="menu hidden" id="menu" role="menu">
               <button class="menu-item" id="menu-notif" role="menuitem">Notifications</button>
               <button class="menu-item" id="menu-theme" role="menuitem">Theme</button>
+              <button class="menu-item" id="menu-original-chat" role="menuitem">Use original chat</button>
               <button class="menu-item" id="menu-add-device" role="menuitem">Add a device / back up</button>
               <button class="menu-item" id="menu-rename" role="menuitem">Edit profile</button>
               <button class="menu-item danger" id="menu-leave" role="menuitem">Leave</button>
@@ -122,6 +123,12 @@
             </div>
           </div>
         </header>
+        <!-- Shared-app panel surfaces (e.g. a poll) mount here, above the feed.
+             Collapses to nothing when no app has state (see .app-surface). -->
+        <div class="app-surface" id="app-surface"></div>
+        <!-- A personal app-thread renders full-pane here instead of the chat feed
+             (shown only in .app-mode; see the framework CSS). -->
+        <div class="app-pane" id="app-pane"></div>
         <div class="feed" id="feed"></div>
         <div class="drop-overlay hidden" id="drop-overlay">Drop a photo or file to send</div>
         <!-- Zero-height anchor at the top of the composer stack: the staged-

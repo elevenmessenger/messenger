@@ -1,0 +1,386 @@
+// The Reminders mini-app: nudge yourself about something later. From any chat,
+//   /remind Call the plumber in 2h
+//   /remind Standup at 9:00
+//   /remind Renew passport | 2026-08-01
+// files a reminder into your own reminders thread (its own sidebar spot), where
+// it lives as a normal encrypted event — the server sees ciphertext, never the
+// text or the time.
+//
+// Firing is server-scheduled (ctx.schedule): the due `remind.fire` event is
+// encrypted NOW and held by the server, which delivers it into the thread at
+// the right moment — so it alerts reliably on every device, closed or open (the
+// service worker shows the event's encrypted `notice`; a live client toasts it).
+// The server learns only (thread, time), never the text — the accepted timing
+// trade-off of real alerts. Dismissing an unfired reminder cancels its schedule
+// via the sid recorded on remind.add, from any device. If scheduling failed
+// (offline), the reminder has no sid and the render ticker fires it best-effort
+// client-side, like the earliest version of this app.
+//
+// Relative import (not "/static/apps.js") so the parser + reducer are exercisable
+// in Node tests while still resolving to /static/apps.js in the browser.
+import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
+
+// ---- time parsing (pure, unit-tested) -----------------------------------
+
+// Milliseconds for a relative unit word ("m"/"min"/"minutes" → 60000, etc).
+function unitMs(u) {
+  u = u.toLowerCase();
+  if (/^(seconds?|secs?|s)$/.test(u)) return 1000;
+  if (/^(minutes?|mins?|m)$/.test(u)) return 60000;
+  if (/^(hours?|hrs?|h)$/.test(u)) return 3600000;
+  if (/^(days?|d)$/.test(u)) return 86400000;
+  if (/^(weeks?|w)$/.test(u)) return 604800000;
+  return 0;
+}
+
+// The next wall-clock occurrence of h:m — today if it's still ahead, else
+// tomorrow. Built in local time so "at 9:00" means the user's 9am.
+function nextClockTime(h, m, now) {
+  if (h > 23 || m > 59) return null;
+  const d = new Date(now);
+  d.setHours(h, m, 0, 0);
+  let t = d.getTime();
+  if (t <= now) t += 86400000;
+  return t;
+}
+
+// An explicit "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" (T or space), in local time. A
+// bare date defaults to 09:00 so a day-only reminder lands in the morning.
+function parseAbsolute(str) {
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?$/);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const h = m[4] ? +m[4] : 9, min = m[5] ? +m[5] : 0;
+  // Reject out-of-range parts rather than letting Date silently roll them over
+  // (month 13 → next year, 24:00 → next day) — the same rigor nextClockTime uses.
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || min > 59) return null;
+  const dt = new Date(y, mo - 1, d, h, min, 0, 0);
+  // A day past its month's end still slides forward (2026-06-31 → Jul 1,
+  // 2026-02-29 off-leap → Mar 1), so confirm Date kept every field we asked for.
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  const t = dt.getTime();
+  return isNaN(t) ? null : t;
+}
+
+// parseReminder splits "<text> <when>" into { text, when(epoch ms) }, or null if
+// no time expression is found. Three shapes, tried in order:
+//   "… | 2026-08-01[ 14:00]"   explicit date/time after a bar
+//   "… in 2h" / "in 45m" / …   relative from now
+//   "… at 15:30"               next occurrence of that clock time
+// `now` is injectable so the parser is deterministic in tests.
+export function parseReminder(raw, now = Date.now()) {
+  const s = (raw || "").trim();
+  if (!s) return null;
+
+  const bar = s.indexOf("|");
+  if (bar >= 0) {
+    const text = s.slice(0, bar).trim();
+    const when = parseAbsolute(s.slice(bar + 1).trim());
+    return text && when ? { text, when } : null;
+  }
+
+  let m = s.match(/^(.*?)\s+in\s+(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)\s*$/i);
+  if (m && m[1].trim()) {
+    const ms = unitMs(m[3]);
+    return ms ? { text: m[1].trim(), when: now + +m[2] * ms } : null;
+  }
+
+  m = s.match(/^(.*?)\s+at\s+(\d{1,2}):(\d{2})\s*$/i);
+  if (m && m[1].trim()) {
+    const when = nextClockTime(+m[2], +m[3], now);
+    return when ? { text: m[1].trim(), when } : null;
+  }
+
+  return null;
+}
+
+// ---- view helpers -------------------------------------------------------
+
+// A short human gap like "in 2h", "in 3d", "5m ago", or "now" for a target time
+// relative to `now`. Past-due (but not yet fired) reminders read "… ago".
+function relTime(when, now) {
+  let diff = when - now;
+  const past = diff < 0;
+  diff = Math.abs(diff);
+  const mins = Math.round(diff / 60000);
+  let s;
+  if (mins < 1) return "now";
+  if (mins < 60) s = mins + "m";
+  else if (mins < 1440) s = Math.round(mins / 60) + "h";
+  else s = Math.round(mins / 1440) + "d";
+  return past ? s + " ago" : "in " + s;
+}
+
+// The absolute time, shown under the relative one for reminders more than a day
+// out (where "in 3d" alone is vague). Locale short date + time.
+function absTime(when) {
+  try {
+    return new Date(when).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+// addReminder is the one write path (command + form): schedule the future
+// remind.fire FIRST — its encrypted notice is what alerts every device, even
+// with the app closed — then record the reminder (with the schedule id, so any
+// device can cancel it). A failed schedule (offline) still records the
+// reminder, sid-less; the render ticker fires those best-effort.
+async function addReminder(ctx, text, when) {
+  const id = ctx.id();
+  const sid = await ctx.schedule(
+    { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+    when,
+  );
+  ctx.emit({ type: "remind.add", id, text, when, sid: sid || "" });
+}
+
+// dismiss removes a reminder; an unfired one also cancels its server schedule
+// (sid) so the alert never arrives. Cancel-then-emit: if the cancel races the
+// delivery, the late remind.fire folds onto a removed id — a no-op.
+function dismiss(ctx, item) {
+  if (!item.fired && item.sid) ctx.unschedule(item.sid);
+  ctx.emit({ type: "remind.done", id: item.id });
+}
+
+// A reminder is { id, text, when, ts, sid, fired }, folded soonest-first.
+// addItem dedupes by id and returns a fresh array (so the sort is always safe);
+// remind.fire flags one as already alerted (so reopening won't re-notify);
+// remind.done removes it. `sid` is the server schedule id ("" when scheduling
+// failed and the client owns best-effort firing).
+export const app = defineApp({
+  name: "remind",
+  title: "Reminders",
+  glyph: "⏰",
+  scope: "personal",
+  initialState: () => ({ items: [] }),
+  events: {
+    "remind.add": (s, e) => {
+      if (!e.id || !e.text || !e.when) return s;
+      const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, sid: e.sid || "", fired: false });
+      items.sort((a, b) => a.when - b.when);
+      return { items };
+    },
+    "remind.fire": (s, e) => ({ items: updateItem(s.items, e.id, { fired: true }) }),
+    "remind.done": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
+  commands: {
+    "/remind": (args, ctx) => {
+      const p = parseReminder(args);
+      if (p) addReminder(ctx, p.text, p.when);
+    },
+  },
+
+  notify(e, ctx) {
+    if (e.type !== "remind.fire") return null;
+    // The offline fallback fire() below already showed a system Notification on
+    // THIS device, then emitted remind.fire; its echo lands here. Consume the id
+    // so we don't double-alert. Other devices never populated the set, so they
+    // still speak (this is a personal app — every device shares our uid, so a
+    // uid check couldn't tell the firing device apart).
+    if (firedLocally.delete(e.id)) return null;
+    const state = ctx.getState();
+    const item = state && state.items ? state.items.find((x) => x.id === e.id) : null;
+    if (item) return { title: "⏰ Reminder", body: item.text };
+    // Not folded on this device yet (fresh open, delivery race) — the scheduled
+    // event carries its own notice, so the alert still speaks.
+    return e.notice && e.notice.title ? e.notice : null;
+  },
+
+  preview(e) {
+    // The reminder text rides in the scheduled event's encrypted notice.
+    if (e.type === "remind.fire") return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
+    return null;
+  },
+
+  unread(e) {
+    return e.type === "remind.fire";
+  },
+
+  styles: `
+.remind-pane { max-width: 560px; margin: 0 auto; padding: 16px; width: 100%; box-sizing: border-box; }
+.remind-form { display: flex; gap: 6px; margin-bottom: 6px; }
+.remind-input {
+  flex: 1 1 auto; min-width: 0; padding: 7px 10px; font: inherit; font-size: 14px;
+  color: var(--ink); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.remind-input::placeholder { color: var(--muted); }
+.remind-input:focus { outline: none; border-color: var(--accent); }
+.remind-add {
+  flex: 0 0 auto; padding: 7px 14px; font: inherit; font-size: 14px; font-weight: 600;
+  color: var(--accent-ink); background: var(--accent);
+  border: none; border-radius: 8px; cursor: var(--ui-cursor, pointer);
+}
+.remind-hint { font-size: 12px; color: var(--muted); margin: 0 2px 14px; }
+.remind-enable {
+  display: block; width: 100%; margin-bottom: 14px; padding: 8px; font: inherit; font-size: 13px;
+  color: var(--ink); background: var(--bubble-them); border: 1px solid var(--border);
+  border-radius: 8px; cursor: var(--ui-cursor, pointer);
+}
+.remind-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.remind-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 2px; border-bottom: 1px solid var(--border);
+}
+.remind-item:last-child { border-bottom: none; }
+.remind-main { flex: 1 1 auto; min-width: 0; }
+.remind-text { font-size: 14px; color: var(--ink); overflow-wrap: anywhere; }
+.remind-item.fired .remind-text { color: var(--muted); text-decoration: line-through; }
+.remind-when { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.remind-when.due { color: var(--accent); font-weight: 600; }
+.remind-abs { margin-top: 1px; font-size: 12px; color: var(--muted); }
+.remind-remove {
+  flex: 0 0 auto; border: none; background: transparent; color: var(--muted);
+  font-size: 18px; line-height: 1; cursor: var(--ui-cursor, pointer); padding: 0 2px;
+  opacity: 0; transition: opacity 0.12s;
+}
+.remind-item:hover .remind-remove, .remind-remove:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .remind-remove { opacity: 1; } }
+.remind-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 18px 0; line-height: 1.5; }
+`,
+
+  // Personal scope: el is the full thread pane. Add form (mirrors the command),
+  // then reminders soonest-first. A 1s ticker keeps the relative labels live and
+  // fires anything now due — best-effort, while this pane is on screen.
+  render(state, el, ctx) {
+    const items = (state && state.items) || [];
+
+    const pane = document.createElement("div");
+    pane.className = "remind-pane";
+
+    const form = document.createElement("form");
+    form.className = "remind-form";
+    const input = document.createElement("input");
+    input.className = "remind-input";
+    input.type = "text";
+    input.placeholder = "Call the plumber in 2h";
+    input.setAttribute("aria-label", "Reminder");
+    const add = document.createElement("button");
+    add.type = "submit";
+    add.className = "remind-add";
+    add.textContent = "Add";
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      const p = parseReminder(input.value);
+      if (!p) return;
+      addReminder(ctx, p.text, p.when);
+      input.value = "";
+    };
+    form.append(input, add);
+    pane.appendChild(form);
+
+    const hint = document.createElement("p");
+    hint.className = "remind-hint";
+    hint.textContent = "e.g. “… in 30m”, “… at 9:00”, or “… | 2026-08-01 14:00”";
+    pane.appendChild(hint);
+
+    // Offer to turn on browser notifications if they're allowable but not yet
+    // granted — without them a due reminder can only mark itself done, silently.
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      const enable = document.createElement("button");
+      enable.type = "button";
+      enable.className = "remind-enable";
+      enable.textContent = "🔔 Enable reminder alerts";
+      enable.onclick = () => Notification.requestPermission().then(() => enable.remove());
+      pane.appendChild(enable);
+    }
+
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "remind-empty";
+      empty.textContent = "No reminders yet. Add one above, or type /remind in any chat.";
+      pane.appendChild(empty);
+    } else {
+      const list = document.createElement("ul");
+      list.className = "remind-list";
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.className = "remind-item" + (item.fired ? " fired" : "");
+        li.dataset.id = item.id;
+        li.dataset.when = item.when;
+
+        const main = document.createElement("div");
+        main.className = "remind-main";
+
+        const text = document.createElement("div");
+        text.className = "remind-text";
+        text.textContent = item.text; // user content — textContent, never innerHTML
+        main.appendChild(text);
+
+        const when = document.createElement("div");
+        when.className = "remind-when";
+        main.appendChild(when);
+
+        // Absolute time for anything more than a day out (relative alone is vague).
+        if (item.when - Date.now() > 86400000) {
+          const abs = document.createElement("div");
+          abs.className = "remind-abs";
+          abs.textContent = absTime(item.when);
+          main.appendChild(abs);
+        }
+
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "remind-remove";
+        rm.setAttribute("aria-label", "Remove reminder");
+        rm.textContent = "×";
+        rm.onclick = () => dismiss(ctx, item);
+
+        li.append(main, rm);
+        list.appendChild(li);
+      }
+      pane.appendChild(list);
+    }
+
+    el.appendChild(pane);
+
+    // Live ticker: refresh the relative labels. Firing is the server's job now
+    // (the scheduled remind.fire arrives like any event); the ticker only
+    // client-fires the sid-less stragglers whose scheduling failed. Started via
+    // ctx.interval, so the framework stops it on redraw / thread reset.
+    const fired = new Set(); // guard against re-firing within this render's lifetime
+    const tick = () => {
+      const now = Date.now();
+      for (const li of pane.querySelectorAll(".remind-item")) {
+        const id = li.dataset.id;
+        const when = +li.dataset.when;
+        const whenEl = li.querySelector(".remind-when");
+        const isFired = li.classList.contains("fired");
+        const due = now >= when;
+        if (whenEl) {
+          whenEl.textContent = isFired ? "Reminded" : relTime(when, now);
+          whenEl.classList.toggle("due", due && !isFired);
+        }
+        if (due && !isFired && !fired.has(id)) {
+          fired.add(id);
+          const it = items.find((x) => x.id === id);
+          if (it && !it.sid) fire(it, ctx); // no server schedule — client fallback
+        }
+      }
+    };
+    tick();
+    ctx.interval(tick, 1000);
+  },
+});
+
+// remind.fire ids we've already surfaced locally via the offline-fallback fire()
+// below. Device-local (module scope) on purpose: it discriminates the firing
+// device from the user's other devices, which a shared-uid check cannot.
+const firedLocally = new Set();
+
+// fire is the offline fallback: a best-effort local notification for a due
+// reminder that has no server schedule, recording that it fired (idempotent —
+// reduce flags it, so reopening won't alert again).
+function fire(item, ctx) {
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification("⏰ Reminder", { body: item.text, tag: "lchat-remind-" + item.id });
+      // We just alerted locally; mark it so notify() swallows the incoming echo
+      // (only set when we actually showed a Notification — otherwise the echo's
+      // toast is this device's only alert and must not be suppressed).
+      firedLocally.add(item.id);
+    }
+  } catch {}
+  ctx.emit({ type: "remind.fire", id: item.id });
+}

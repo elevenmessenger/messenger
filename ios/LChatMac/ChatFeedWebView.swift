@@ -335,6 +335,20 @@ struct ChatFeedWebView: NSViewRepresentable {
             completionHandler()
         }
 
+        // confirm() ("Delete this message for everyone?" …) needs a real answer:
+        // without this hook WKWebView resolves it to false silently, so the tap
+        // looks dead — the same failure alert() had above.
+        func webView(_ webView: WKWebView,
+                     runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (Bool) -> Void) {
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
+        }
+
         // macOS WKWebView needs this hook or the composer's "+" file picker does
         // nothing (unlike iOS).
         func webView(_ webView: WKWebView,

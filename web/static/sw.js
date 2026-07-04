@@ -85,15 +85,26 @@ async function handlePush(event) {
       const t = data.thread && threads[data.thread];
       if (data.blob && t && t.key) {
         const msg = await decryptBlob(data.blob, t.key);
-        const sender = msg.name || "";
-        let text = msg.text || "";
-        if (!text && Array.isArray(msg.attachments) && msg.attachments.length) {
-          const a = msg.attachments[0];
-          text = a.type && a.type.startsWith("image/") ? "📷 Photo" : "📎 " + (a.name || "File");
+        if (msg.notice && msg.notice.title) {
+          // A mini-app event carrying its own (encrypted) notification — e.g. a
+          // reminder the server just delivered. The app wrote the words.
+          title = String(msg.notice.title);
+          body = msg.notice.body ? String(msg.notice.body) : "";
+        } else if (msg.type && msg.type !== "chat" && !msg.text) {
+          // A mini-app event with nothing to say (a vote, a todo tick): stay
+          // silent rather than showing an empty "New message".
+          return;
+        } else {
+          const sender = msg.name || "";
+          let text = msg.text || "";
+          if (!text && Array.isArray(msg.attachments) && msg.attachments.length) {
+            const a = msg.attachments[0];
+            text = a.type && a.type.startsWith("image/") ? "📷 Photo" : "📎 " + (a.name || "File");
+          }
+          title = t.name || sender || "New message";
+          // In groups, prefix the sender; a DM's title is already the person.
+          body = t.kind === "group" && sender ? `${sender}: ${text}` : text;
         }
-        title = t.name || sender || "New message";
-        // In groups, prefix the sender; a DM's title is already the person.
-        body = t.kind === "group" && sender ? `${sender}: ${text}` : text;
       }
     } catch (e) {
       // fall back to the generic notification

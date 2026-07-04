@@ -1,0 +1,1 @@
+Tapping a reaction while you're offline or reconnecting no longer leaves your reaction stuck in the wrong state — the tap now only counts once it actually reaches the server, so what you see matches everyone else after you're back online.

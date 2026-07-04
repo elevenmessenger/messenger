@@ -1,0 +1,1 @@
+Fixed older messages you sent showing up as if they were someone else's in the newer chat — left-aligned, with your name on them, and not editable. The chat now recognises your own earlier messages by name (as it always did), so they line up on your side again and stay editable.

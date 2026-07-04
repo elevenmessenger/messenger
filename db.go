@@ -225,6 +225,31 @@ CREATE TABLE IF NOT EXISTS bot_configs (
   docs          TEXT NOT NULL DEFAULT '',
   updated_at    INTEGER NOT NULL
 );
+-- Mini-app scheduling (docs: web/static/apps/README.md): a "future message" —
+-- client-encrypted ciphertext the server holds until deliver_at, then inserts
+-- into the thread's message log and fans out exactly like a posted message.
+-- The server learns only (thread, time); the payload stays opaque.
+CREATE TABLE IF NOT EXISTS scheduled_messages (
+  id         TEXT PRIMARY KEY,
+  thread_id  TEXT NOT NULL,
+  deliver_at INTEGER NOT NULL,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,          -- creator's user id (delivery attribution)
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_deliver ON scheduled_messages(deliver_at);
+-- Mini-app state snapshots: one client-encrypted blob per (thread, slot), with a
+-- version counter for optimistic concurrency (two devices saving concurrently —
+-- the loser gets a conflict and refolds). The server can't read it; it's the same
+-- trust boundary as the thread's messages.
+CREATE TABLE IF NOT EXISTS thread_state (
+  thread_id  TEXT NOT NULL,
+  slot       TEXT NOT NULL,
+  blob       TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, slot)
+);
 -- One optional per-instance avatar: an admin-set branding photo shown where a
 -- person first meets the instance (onboarding, native add-chat, the home
 -- Save-passkey card). Like the group name, this is plaintext instance branding
@@ -1751,6 +1776,193 @@ func (db *DB) getBlob(id string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// ---- scheduled messages (mini-app "future messages") ---------------------
+//
+// A scheduled message is client-encrypted ciphertext the server holds until
+// deliver_at, then moves into the thread's message log (one transaction, so a
+// crash can't deliver twice) and fans out like any posted message. The server
+// only ever learns (thread, time) — never what is scheduled.
+
+type ScheduledMessage struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	DeliverAt int64  `json:"deliver_at"`
+	Blob      string `json:"blob"`
+	AuthorID  string `json:"-"`
+}
+
+func (db *DB) createScheduledMessage(threadID, blob, authorID string, deliverAt int64) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO scheduled_messages(id, thread_id, deliver_at, blob, author_id, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, threadID, deliverAt, blob, authorID, time.Now().Unix(),
+	)
+	return id, err
+}
+
+// scheduledMessageThread returns which thread a pending schedule belongs to, so
+// the cancel handler can check the caller's membership of THAT thread. A missing
+// row reports (found=false, nil); a real DB failure is propagated as an error so
+// the caller can't mistake an outage for "already cancelled" and skip the delete.
+func (db *DB) scheduledMessageThread(id string) (string, bool, error) {
+	var tid string
+	err := db.sql.QueryRow("SELECT thread_id FROM scheduled_messages WHERE id = ?", id).Scan(&tid)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return tid, true, nil
+}
+
+func (db *DB) deleteScheduledMessage(id string) error {
+	_, err := db.sql.Exec("DELETE FROM scheduled_messages WHERE id = ?", id)
+	return err
+}
+
+// listScheduledMessages returns a thread's pending schedules (soonest first) so a
+// client can reconcile — e.g. a fresh device matching schedule ids to app items.
+func (db *DB) listScheduledMessages(threadID string) ([]ScheduledMessage, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, thread_id, deliver_at, blob FROM scheduled_messages WHERE thread_id = ? ORDER BY deliver_at ASC",
+		threadID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduledMessage{}
+	for rows.Next() {
+		var sm ScheduledMessage
+		if err := rows.Scan(&sm.ID, &sm.ThreadID, &sm.DeliverAt, &sm.Blob); err != nil {
+			return nil, err
+		}
+		out = append(out, sm)
+	}
+	return out, rows.Err()
+}
+
+// countScheduledMessages caps runaway scheduling per thread (see postSchedule).
+func (db *DB) countScheduledMessages(threadID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM scheduled_messages WHERE thread_id = ?", threadID).Scan(&n)
+	return n
+}
+
+// dueScheduledMessages returns schedules whose time has come, oldest first.
+func (db *DB) dueScheduledMessages(now int64, limit int) ([]ScheduledMessage, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, thread_id, deliver_at, blob, author_id FROM scheduled_messages WHERE deliver_at <= ? ORDER BY deliver_at ASC LIMIT ?",
+		now, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduledMessage{}
+	for rows.Next() {
+		var sm ScheduledMessage
+		if err := rows.Scan(&sm.ID, &sm.ThreadID, &sm.DeliverAt, &sm.Blob, &sm.AuthorID); err != nil {
+			return nil, err
+		}
+		out = append(out, sm)
+	}
+	return out, rows.Err()
+}
+
+// deliverScheduledMessage moves one due schedule into the message log: insert the
+// message and delete the schedule row in a single transaction, so a crash between
+// the two can't deliver the same schedule twice on restart. The WHERE-guarded
+// delete also makes concurrent sweeps safe: only the sweep that actually removes
+// the row (ok=true) broadcasts.
+func (db *DB) deliverScheduledMessage(sm ScheduledMessage) (Message, bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return Message{}, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("DELETE FROM scheduled_messages WHERE id = ?", sm.ID)
+	if err != nil {
+		return Message{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Message{}, false, tx.Commit() // another sweep won the race
+	}
+	now := time.Now().Unix()
+	ins, err := tx.Exec(
+		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)",
+		now, sm.Blob, sm.AuthorID, sm.ThreadID,
+	)
+	if err != nil {
+		return Message{}, false, err
+	}
+	id, err := ins.LastInsertId()
+	if err != nil {
+		return Message{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, false, err
+	}
+	// New activity reopens the thread for anyone who'd closed it (best-effort),
+	// mirroring insertMessage.
+	_ = db.clearThreadHidden(sm.ThreadID)
+	return Message{ID: id, CreatedAt: now, Blob: sm.Blob}, true, nil
+}
+
+// ---- thread state (mini-app snapshots) ------------------------------------
+
+// getThreadState returns a slot's blob + version (ok=false when none saved yet).
+func (db *DB) getThreadState(threadID, slot string) (string, int64, bool, error) {
+	var blob string
+	var version int64
+	err := db.sql.QueryRow(
+		"SELECT blob, version FROM thread_state WHERE thread_id = ? AND slot = ?", threadID, slot,
+	).Scan(&blob, &version)
+	if err == sql.ErrNoRows {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	return blob, version, true, nil
+}
+
+// putThreadState writes a slot iff the caller's expected version matches what's
+// stored (0 = create). Returns the new version, or ok=false on a version
+// conflict — the caller reloads, refolds, and retries. Both branches enforce the
+// check in the statement itself, so two racing writers can't both win.
+func (db *DB) putThreadState(threadID, slot, blob string, expect int64) (int64, bool, error) {
+	now := time.Now().Unix()
+	if expect == 0 {
+		res, err := db.sql.Exec(
+			"INSERT INTO thread_state(thread_id, slot, blob, version, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(thread_id, slot) DO NOTHING",
+			threadID, slot, blob, now,
+		)
+		if err != nil {
+			return 0, false, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return 0, false, nil // someone created it first
+		}
+		return 1, true, nil
+	}
+	res, err := db.sql.Exec(
+		"UPDATE thread_state SET blob = ?, version = version + 1, updated_at = ? WHERE thread_id = ? AND slot = ? AND version = ?",
+		blob, now, threadID, slot, expect,
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, false, nil // stale version — conflict
+	}
+	return expect + 1, true, nil
 }
 
 // ---- reactions ----------------------------------------------------------
