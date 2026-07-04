@@ -86,6 +86,9 @@ func main() {
 		case "router":
 			runRouter(os.Args[2:])
 			return
+		case "bootstrap":
+			runBootstrap(os.Args[2:])
+			return
 		case "add-instance":
 			runAddInstance(os.Args[2:])
 			return
