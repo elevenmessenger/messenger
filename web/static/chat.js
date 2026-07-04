@@ -3142,13 +3142,17 @@ setChatAppHost({
     if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
   },
   // Presentation facts the app needs to render the CLASSIC markup exactly:
-  // sender names show only in groups; bot senders get the BOT badge; the hover
-  // icons are the same static in-code SVGs the original feed uses.
+  // sender names show only in groups; helper senders get the AI/BOT badge; the
+  // hover icons are the same static in-code SVGs the original feed uses.
   isGroup: (threadId) => {
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "group";
   },
-  isAgent: (name) => roster.some((e) => e.is_agent && e.label === name),
+  // Returns "ai" / "bot" for a helper sender's display name, null for a person.
+  agentKind: (name) => {
+    const e = roster.find((x) => x.is_agent && x.label === name);
+    return e ? e.kind || "bot" : null;
+  },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.

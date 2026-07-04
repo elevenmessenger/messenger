@@ -37,7 +37,7 @@ import { fileIcon, shouldSend, composerToken } from "../ui.js";
 //   unfurl(url) → preview | null         the OpenGraph card data
 //   loadOlder(threadId, beforeSid) → n   fold an older history page
 //   mentionNames() / mention(label, el)  roster labels + the member menu
-//   isGroup(threadId) / isAgent(name)    sender-name + BOT-badge rules
+//   isGroup(threadId) / agentKind(name)  sender-name + AI/BOT-badge rules
 //   icons                                the original in-code SVG icon strings
 let host = null;
 export function setHost(h) {
@@ -389,8 +389,11 @@ function renderItem(m, ctx) {
   if (!mine && m.name && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
     const nm = document.createElement("div");
     nm.className = "name";
+    nm.style.display = "flex"; // center the name text with its AI/BOT badge
+    nm.style.alignItems = "center";
     nm.textContent = m.name;
-    if (host.isAgent && host.isAgent(m.name)) nm.appendChild(agentTag());
+    const kind = host.agentKind && host.agentKind(m.name);
+    if (kind) nm.appendChild(agentTag(kind));
     wrap.appendChild(nm);
   }
 
@@ -560,12 +563,17 @@ function hoverBtn(className, label, svg, onclick) {
   return b;
 }
 
-function agentTag() {
+function agentTag(kind) {
   const t = document.createElement("span");
-  t.textContent = "BOT";
-  t.title = "This is an agent (bot), not a person";
+  const ai = kind === "ai";
+  t.textContent = ai ? "AI" : "BOT";
+  t.title = ai
+    ? "An AI helper — what you send it is sent to an AI provider to answer"
+    : "An automated helper (bot), not a person — it runs on this server";
+  // flex:none keeps it from shrinking, line-height:1 keeps the box tight — the
+  // name line is a flex row with align-items:center (see the call site).
   t.style.cssText =
-    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;" +
+    "flex:none;margin-left:6px;font-size:0.7em;line-height:1;font-weight:600;letter-spacing:0.03em;padding:2px 5px;border-radius:6px;vertical-align:middle;" +
     "background:var(--border,#ddd);color:var(--muted,#666);";
   return t;
 }
