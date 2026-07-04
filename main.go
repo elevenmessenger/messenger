@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/apns"
 )
 
 // maxUploadBytes caps an encrypted attachment upload: ~25 MB of plaintext (the
@@ -59,7 +61,7 @@ type Server struct {
 	homeOrigin string
 	vapidPub   string
 	vapidPriv  string
-	apns       *apnsClient // nil unless LCHAT_APNS_* env is configured
+	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -2049,7 +2051,7 @@ func (s *Server) apnsSubscribe(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	if body.APNsToken == "" || len(body.APNsToken) > 200 {
+	if !apns.ValidDeviceToken(body.APNsToken) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
