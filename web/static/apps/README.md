@@ -150,6 +150,11 @@ That's a whole app. Everything below is reference detail and the optional hooks.
   and never given a shared panel. This is how chat-as-an-app is delivered
   (example: `chat.js`, the chat feed itself); you almost certainly want the other two.
 
+Not every full-pane thread surface should be an app, though — a pending (not-yet-
+joined) DM shows a waiting card instead of the chat app's pane, but that's a
+host-level concern, not a fourth scope. See `docs/mini-apps-architecture.html`
+§5 for why, and the design question to revisit once the classic feed is retired.
+
 ## The events map & the reducer
 
 Each handler is `(state, event, meta) => newState`. Rules:

@@ -293,7 +293,47 @@ ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });</code>
   …
 })</code></pre>
 
-  <h2>5 · How apps integrate with the shared shell</h2>
+  <h2>5 · Inviting into a DM: a feature that deliberately isn't an app</h2>
+  <p>One more flow is worth tracing end to end, precisely <em>because</em> it stays outside the app model even though it lives entirely inside a chat thread. A member (or the admin) can invite a brand-new person straight into a DM — before that person has ever joined the instance. Following it shows where the line between "host" and "app" actually falls.</p>
+
+  <ol class="life diagram">
+    <li><span class="who">Inviter's browser · mint</span>
+      <p>Picks "Invite someone" from New Chat, generates an invite secret <code>T</code> the same way instance invites do (<code>docs/invite-redesign.md</code>), and wraps a fresh thread key under it. <code>POST /api/invites</code> creates, in one transaction: a placeholder <code>users</code> row (no <code>public_key</code> yet), a real <code>dm</code> thread, both members, and a <code>thread_keys</code> row — but <strong>only for the inviter</strong>. The invitee's copy doesn't exist until they claim the invite.</p></li>
+    <li><span class="who">Every device of the inviter · render immediately</span>
+      <p>The DM shows up right away, like any other thread — the server never "waits" for the second party. <code>pendingInvitee(thread)</code> is a plain roster lookup: <em>does this DM's other member still have no <code>public_key</code>?</em> Nothing about that fact is stored, replicated, or folded — it's derived fresh from the roster on every render.</p></li>
+    <li><span class="who">The pane · waiting card, not the feed</span>
+      <p>While pending, the thread view shows a centered card (name, share link, copy/re-send/cancel) instead of a feed and composer nobody but the inviter could use. Once the invitee opens the link and claims their own <code>thread_keys</code> row, the next message (or the next reconnect) clears the pending flag and the pane becomes a normal DM.</p></li>
+  </ol>
+
+  <p>Steps 2 and 3 are where this stays a <strong>host</strong> concern rather than an app. <code>chat</code> (§4) is the flagship example of a full-pane thread surface built as an app — so why doesn't <em>this</em> full-pane surface work the same way?</p>
+
+  <div class="diagram doorways" role="img" aria-label="Waiting-card: shell-owned facts and actions vs whichever engine renders the pane">
+    <div class="door in">
+      <h4>Shell owns (chat.js)</h4>
+      <div class="flowrow"><span class="src">roster + thread_members</span><span class="arr">→</span><span class="dst">pendingInvitee(t)</span></div>
+      <div class="flowrow"><span class="src">key-invite wrap/re-wrap</span><span class="arr">→</span><span class="dst">Copy link / Resend</span></div>
+      <div class="flowrow"><span class="src">POST /api/invites</span><span class="arr">→</span><span class="dst">Cancel invite</span></div>
+    </div>
+    <div class="door out">
+      <h4>Either engine renders the pane</h4>
+      <div class="flowrow"><span class="dst">classic feed</span><span class="arr">↔</span><span class="dst warn">.feed / .composer hidden</span></div>
+      <div class="flowrow"><span class="dst">chat app (§4)</span><span class="arr">↔</span><span class="dst warn">.app-pane hidden</span></div>
+      <div class="flowrow"><span class="src">.thread-view.waiting</span><span class="arr">→</span><span class="dst">one <code>#pending-banner</code>, either way</span></div>
+    </div>
+  </div>
+  <p class="caption">The same fact has to suppress whichever surface happens to be mounted underneath — the classic feed for a device on <code>useOriginalChat</code>, or the chat app's <code>.app-pane</code> for everyone else. That's genuinely a shell-level concern: it sits <em>above</em> the choice of engine, not inside one of them.</p>
+
+<pre><code>/* style.css — one flag, two possible surfaces underneath it */
+.thread-view.waiting .feed,
+.thread-view.waiting .app-pane,   /* added when chatAppFor() stopped excluding pending DMs */
+.thread-view.waiting .composer,
+.thread-view.waiting .typing { display: none !important; }</code></pre>
+
+  <p>That <code>.app-pane</code> line is recent. Originally <code>chatAppFor()</code> special-cased a pending DM back to the classic feed outright — the CSS only knew how to hide <code>.feed</code>/<code>.composer</code>, so the chat app's pane would have shown a live composer nobody could use. Rather than teach the chat app about pending state, the fix taught the <em>hide rule</em> about the chat app's mount point, and dropped the special case — pending DMs now render through whichever engine is default, exactly like every other thread.</p>
+
+  <div class="note"><strong>Why not fold this into <code>chat</code>'s own render, the way §4 folds reactions and edits?</strong> Because it isn't event-sourced state. Nothing was <em>posted</em> — there's no wire event, no fold, no two-devices-converge story to write a reducer for. It's a live-computed fact about the roster, exactly as available to a thread using the classic feed as one using the chat app. Modeling it as an app would mean an <code>events: {}</code> app that owns no wire type and exists purely to read ambient host state — the framework's model (replicated log → pure fold → surface) buys nothing there. The one thing worth revisiting: once the classic feed is retired and there's only one engine left to keep in sync with, this could move <em>from</em> a shell-level flag <em>into</em> a branch at the top of the chat app's own <code>render()</code> — reading a new <code>host.pendingInvitee(threadId)</code> fact the same way it already reads <code>host.isGroup</code>/<code>host.agentKind</code> — which would delete the <code>.waiting</code> CSS axis entirely rather than maintain it. Deferred, not done, because it only pays for itself once the classic feed has nothing left to share it with.</div>
+
+  <h2>6 · How apps integrate with the shared shell</h2>
   <p>Apps aren't islands — the framework gives them defined sockets into the surrounding product. Every pin below is a hook an app can (but needn't) implement:</p>
 
   <div class="diagram mock" role="img" aria-label="Annotated lchat UI showing where apps plug into the shell">
@@ -325,7 +365,7 @@ ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });</code>
     <li><span class="pin">6</span><div><strong>Native shell.</strong> In the iOS/macOS webview the shell draws the composer and speaks <code>window.lchatNative</code>; an app that owns a thread's pane (chat) registers handlers via the bridge and posts <code>{replying}/{staged}/{error}</code> back. Same contract, two composers, one code path.</div></li>
   </ul>
 
-  <h2>6 · The trust ledger</h2>
+  <h2>7 · The trust ledger</h2>
   <p>Everything an app can reach goes through <code>ctx</code> or the host bridge; this is what each capability costs in metadata. Blobs are always encrypted client-side under the thread key.</p>
 
   <div class="tablewrap">
@@ -343,7 +383,7 @@ ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });</code>
 
   <div class="note"><strong>Design rule:</strong> don't add an app capability chat couldn't use, and prefer generalising an existing chat mechanism over inventing an app-only parallel — the <code>ephemeral</code> flag generalised the typing frame; <code>hostEvents</code> generalised “server-enforced mutation”. Chat stopped being a special case <em>because</em> the primitives were shaped this way.</div>
 
-  <h2>7 · Invariants that keep it all true</h2>
+  <h2>8 · Invariants that keep it all true</h2>
   <p>Short version (the full list lives in <code>web/static/apps/README.md</code>): reducers are pure and idempotent — the window re-folds on every open, so the same add twice must be one item; never set <code>name/ts/uid</code> on emit (the transport injects them); validate events in the reducer, not the emitter — anything a member can send is a legal input and must fold to a no-op at worst; user content renders via <code>textContent</code>, never <code>innerHTML</code>; and an app never touches keys, tokens, or the server — if you're reaching for <code>fetch</code>, the design took a wrong turn.</p>
 
   <footer>
