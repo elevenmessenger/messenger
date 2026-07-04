@@ -189,14 +189,18 @@ export const app = defineApp({
     },
   },
 
-  notify(e, ctx) {
-    if (e.type !== "remind.fire") return null;
-    const state = ctx.getState();
-    const item = state && state.items ? state.items.find((x) => x.id === e.id) : null;
-    if (item) return { title: "⏰ Reminder", body: item.text };
-    // Not folded on this device yet (fresh open, delivery race) — the scheduled
-    // event carries its own notice, so the alert still speaks.
-    return e.notice && e.notice.title ? e.notice : null;
+  // The bot's chat-view line for one event: an app-thread opens as a conversation
+  // with its bot (Change 3), so its events read as messages. null = no line.
+  // No `notify` hook: a fired reminder isn't a floating toast — it arrives here as
+  // a message in the Reminders thread (with a sidebar unread + push when you're
+  // elsewhere), which is the whole point of the DM model.
+  chatMessage(e) {
+    if (e.type === "remind.fire") return `You asked me to remind you: “${(e.notice && e.notice.body) || ""}”`;
+    if (e.type === "remind.add") {
+      const at = absTime(e.when);
+      return `Okay — I'll remind you: “${e.text}”${at ? " — " + at : ""}`;
+    }
+    return null;
   },
 
   preview(e) {
