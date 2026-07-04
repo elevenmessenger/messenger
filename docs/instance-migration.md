@@ -1,0 +1,108 @@
+# Migrating an instance from one server to another
+
+Status: **procedure** (validated once in practice). Moving a running messenger
+instance to a new box is **data movement + a DNS flip**, done so it's reversible:
+copy the DB, keep the old instance running as a fallback, and only cut DNS over
+once the new box is verified. The flip itself is reversible too.
+
+The key property: **keep the hostname the same**. Browser keys (and passkeys, for
+the home server) are per-origin, so an unchanged origin means members' keys,
+sessions, and history are all unaffected — only the DNS record moves.
+
+## Before you start
+
+- SSH to both the source and destination boxes.
+- The destination is already bootstrapped (`lchat bootstrap`; router running).
+- Know the instance's **admin token** and any per-instance config (see step 1).
+
+## Steps
+
+### 1. Recover the instance's config from the source
+
+The instance's DB stores only the **hash** of the admin token — the plaintext
+lives in the source's deploy env / secret store. Recover it, plus any per-instance
+config the instance reads (`LCHAT_PUSH_RELAY_URL`/`_TOKEN`, `LCHAT_HOME_ORIGIN`,
+`LCHAT_APP_STORE_URL`, APNs vars, …). You'll write these into the destination's
+EnvironmentFile in step 4. **Preserve the admin token** — minting a new one
+invalidates every saved admin link.
+
+### 2. Snapshot the DB consistently
+
+Use SQLite's `VACUUM INTO` — it produces a single, compacted, transaction-consistent
+file and is **safe on a live DB** (no need to stop the instance):
+
+```sh
+sqlite3 /path/to/lchat.db "VACUUM INTO '/tmp/snapshot.db'"
+sqlite3 /tmp/snapshot.db "PRAGMA integrity_check"   # expect: ok
+```
+
+If the source hides the DB behind an opaque store (many identically-named DB files),
+identify the right one by **content** — e.g. grep the files for the instance's
+`admin_token_hash` (`hex(sha256(admin token))`), which is unique per instance.
+
+### 3. Copy the snapshot to the destination
+
+Copy `/tmp/snapshot.db` to the destination as `/data/<host>.db` and verify it
+landed intact (`integrity_check` + a couple of row counts against the source).
+
+### 4. Import on the destination (preserve token + config)
+
+This is an **import**, not a fresh `add-instance` (which would mint a *new* token
+and a *new* DB). With the DB already in place:
+
+- write `/data/<host>.env` (mode `0600`) with the **existing** `LCHAT_ADMIN_TOKEN`
+  + the recovered config vars;
+- register the route (`routes` row: host, kind `instance`, socket, db_path,
+  status `ready`);
+- `systemctl enable --now lchat@<host>` and reload the router.
+
+Verify **before any DNS change**, over the instance's unix socket: `GET /` → 200,
+an admin-token request → 200, and the row counts match the source.
+
+> Tooling gap worth closing: `add-instance` mints fresh; there's no first-class
+> "import existing DB + token" command yet, so step 4 is done by hand. A `--admin-token`
+> flag (or an `import-instance` command) would make this one command.
+
+### 5. Gap check
+
+Confirm nothing was written to the source between the snapshot and the cutover
+(compare a row count, e.g. `messages`, source-now vs snapshot). For a busy
+instance, freeze writes or take the snapshot at cutover time — writes that land on
+the source after the snapshot are **not** on the destination.
+
+### 6. Cut over DNS
+
+Flip the host's A record to the destination's IP. **Lower the record's TTL ahead of
+time** (to ~60s, ideally a TTL-worth before the cutover) so the flip propagates
+fast; otherwise resolvers that cached the old IP keep hitting the old box until the
+old TTL expires (harmless while the old box is still up as a fallback).
+
+The TLS cert **can't be pre-issued**: autocert's HTTP-01 validates by resolving the
+host over public DNS, so the cert only issues once DNS points at the destination.
+Authoritative DNS updates in seconds (only resolver *caches* lag), so the cert
+issues on the first HTTPS hit right after the flip.
+
+### 7. Verify + keep the fallback
+
+`GET https://<host>/` → 200 with a valid (Let's Encrypt) cert, serving the migrated
+data. **Leave the source instance running** until you're confident — the migration
+is a copy, so flipping DNS back is an instant rollback. Retire the source only
+afterward.
+
+## Bots (sidecars)
+
+The instance's **bot agent-users migrate with the DB** (they're rows), but the
+**sidecar** — the Node process and its session files (the bots' identities) — is
+separate and does *not* come across in the DB copy. Do **not** re-run `add-bot` on
+the destination: that mints a *new* set of agent identities (duplicate bots in the
+Helpers catalog). Instead either copy the sidecar's session files to the
+destination and start `lchat-bot@<host>` there, or point the existing sidecar at
+the destination (it follows the host over DNS and reconnects with its persisted
+token). Plan the bot move as its own step.
+
+## What makes this safe
+
+- **Reversible**: the source is copied, never moved; DNS flip is reversible; the
+  cert issues automatically post-flip.
+- **No key churn**: same origin ⇒ per-origin browser keys/passkeys untouched.
+- **Consistent snapshot**: `VACUUM INTO` captures a clean point-in-time DB.

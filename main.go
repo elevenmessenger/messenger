@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -13,12 +14,15 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"lchat/internal/apns"
@@ -73,7 +77,44 @@ type Server struct {
 }
 
 func main() {
+	// Subcommands: `lchat router` runs the multi-instance front door and the
+	// add-instance/instances/admin-link commands manage it; anything else (bare
+	// `lchat` plus all existing flags) runs a single instance, so existing
+	// invocations are unchanged. See docs/instance-router.md.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "router":
+			runRouter(os.Args[2:])
+			return
+		case "bootstrap":
+			runBootstrap(os.Args[2:])
+			return
+		case "add-instance":
+			runAddInstance(os.Args[2:])
+			return
+		case "deploy":
+			runDeploy(os.Args[2:])
+			return
+		case "add-service":
+			runAddService(os.Args[2:])
+			return
+		case "add-bot":
+			runAddBot(os.Args[2:])
+			return
+		case "remove":
+			runRemove(os.Args[2:])
+			return
+		case "instances":
+			runInstances(os.Args[2:])
+			return
+		case "admin-link":
+			runAdminLink(os.Args[2:])
+			return
+		}
+	}
+
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
+	socket := flag.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts an instance")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
 	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
@@ -133,10 +174,64 @@ func main() {
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
 	go s.runScheduler()
 
-	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
-	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
-		log.Fatal(err)
+	ln, where, err := listen(*addr, *socket)
+	if err != nil {
+		log.Fatalf("listen: %v", err)
 	}
+	log.Printf("lchat listening on %s (db: %s)", where, *dbPath)
+
+	srv := &http.Server{Handler: s.handler()}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("serve: %v", err)
+		}
+	}()
+
+	// Graceful shutdown on SIGTERM/SIGINT (systemd stop/restart during a deploy):
+	// stop accepting + drain in-flight HTTP, then close WebSockets so clients
+	// reconnect to the new process. The router retries dials across the brief gap,
+	// so no request is dropped. See docs/instance-router.md.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	<-sigCh
+	log.Printf("lchat: draining and shutting down")
+	// Drain in-flight HTTP (e.g. a large upload) before exiting. Kept below the
+	// router's dial-retry window so the socket-absent gap during a deploy stays
+	// within what the router masks.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	hub.shutdown()
+}
+
+// listen returns the instance's listener. With -socket set it serves on a unix
+// domain socket (how the router fronts an instance — see docs/instance-router.md);
+// otherwise it's a TCP listener on addr (the standalone default, unchanged). A
+// stale socket left by a crashed process is removed first (but a socket another
+// process is still serving on refuses to start), and the socket is chmod 0600 so
+// only the router (same user) can dial it.
+func listen(addr, socketPath string) (net.Listener, string, error) {
+	if socketPath == "" {
+		ln, err := net.Listen("tcp", addr)
+		return ln, addr, err
+	}
+	// Don't clobber a live socket: only a stale one (nothing listening) is removed.
+	if c, err := net.DialTimeout("unix", socketPath, 200*time.Millisecond); err == nil {
+		c.Close()
+		return nil, "", fmt.Errorf("socket %s is already in use by another process", socketPath)
+	}
+	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+		return nil, "", fmt.Errorf("remove stale socket %s: %w", socketPath, err)
+	}
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		ln.Close()
+		return nil, "", fmt.Errorf("chmod socket %s: %w", socketPath, err)
+	}
+	return ln, "unix:" + socketPath, nil
 }
 
 // handler wires up all routes. It's a method so tests can exercise the full

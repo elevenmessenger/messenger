@@ -37,6 +37,7 @@ type Hub struct {
 	register   chan *client
 	unregister chan *client
 	broadcast  chan outbound
+	control    chan func() // runs fn on the hub goroutine (safe map access)
 	clients    map[*client]bool
 }
 
@@ -45,6 +46,7 @@ func newHub() *Hub {
 		register:   make(chan *client),
 		unregister: make(chan *client),
 		broadcast:  make(chan outbound, 256),
+		control:    make(chan func()),
 		clients:    make(map[*client]bool),
 	}
 }
@@ -52,6 +54,8 @@ func newHub() *Hub {
 func (h *Hub) run() {
 	for {
 		select {
+		case fn := <-h.control:
+			fn()
 		case c := <-h.register:
 			h.clients[c] = true
 		case c := <-h.unregister:
@@ -74,6 +78,23 @@ func (h *Hub) run() {
 			}
 		}
 	}
+}
+
+// shutdown closes every connected client so their browsers reconnect — to the
+// new process, after a zero-downtime deploy (see docs/instance-router.md). It
+// runs the close on the hub goroutine so it can't race broadcast/register. The
+// closed send ends each client's writer, which closes the socket; the client's
+// read loop then unregisters (a no-op, already removed).
+func (h *Hub) shutdown() {
+	done := make(chan struct{})
+	h.control <- func() {
+		for c := range h.clients {
+			delete(h.clients, c)
+			close(c.send)
+		}
+		close(done)
+	}
+	<-done
 }
 
 // broadcastToThread fans data out to the members of threadID only.
