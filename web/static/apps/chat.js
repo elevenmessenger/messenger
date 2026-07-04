@@ -318,6 +318,15 @@ export const app = defineApp({
     if (root.isConnected && root._native && host && host.registerNative) {
       host.registerNative(root._native);
     }
+    // Same again for the native macOS shell's Finder file-drop: it fills the
+    // page's single static #file-input and fires `change`, so point that input at
+    // the thread on screen (not the last-built one). Idempotent .onchange = so
+    // re-rendering doesn't stack listeners. (The classic composer that used to own
+    // #file-input is gone, so nothing else is listening.)
+    if (root.isConnected && root._dropFiles) {
+      const fileDropInput = document.getElementById("file-input");
+      if (fileDropInput) fileDropInput.onchange = root._dropFiles;
+    }
     // Note: the notices strip is NOT cleared on re-render — a command reply owns
     // its own lifecycle now (auto-dismiss countdown + ✕), and clearing here wiped
     // the reply the instant its own event folded a bubble into this thread's feed
@@ -2200,6 +2209,21 @@ function buildSkeleton(el, ctx) {
       }
     });
   }
+  // The native macOS shell (LChatMac) can't hand Finder file-drops to the page —
+  // a WKWebView doesn't deliver them and the web drop listeners above are skipped
+  // in native mode — so it fills the page's static #file-input and dispatches
+  // `change` (see ChatFeedWebView's __lchatAddFiles). The live composer uses its
+  // own input, so expose a handler that pulls the files off that static input
+  // into this thread's staging path; render() wires it to #file-input for the
+  // thread on screen. (A plain browser never reaches this — its drops land on the
+  // web listeners above.)
+  root._dropFiles = () => {
+    const el = document.getElementById("file-input");
+    if (!el) return;
+    const files = [...(el.files || [])];
+    el.value = "";
+    if (files.length) stageFiles(files);
+  };
 
   // ---- :emoji / @mention typeahead — the original menu, verbatim ----
   // composerToken (pure) detects the in-progress token at the caret; the host
