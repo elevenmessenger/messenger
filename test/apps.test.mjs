@@ -568,6 +568,19 @@ await test("todo: chatMessage renders an add as an action line, others silent", 
   assert.equal(todoApp.chatMessage({ type: "todo.done", id: "t1" }), null);
 });
 
+await test("one message folds into TWO apps (owner state + chat action bubble)", () => {
+  resetThread("dual");
+  // The SAME server message id (70) folds into the owning app (state) AND the chat
+  // app (an action-line bubble). De-dupe must be per-app, or the chat fold is
+  // silently dropped (the bug: the Interface updated but no action line appeared).
+  foldEvent("dual", { type: "todo.add", id: "x1", text: "milk" }, { id: 70 });
+  foldHostEvent("dual", "chat", { type: "chat.msg", name: "To-do", text: "added milk", uid: "app:todo", action: true }, { id: 70 });
+  assert.equal(appStateFor("dual", "todo").items.length, 1, "owner app folded the event");
+  const chat = appStateFor("dual", "chat");
+  assert.equal(chat.msgs.length, 1, "chat app also folded the same message id");
+  assert.equal(chat.msgs[0].action, true, "and it's flagged as an action line");
+});
+
 // ---- chat as an app (the lab) --------------------------------------------
 // The chat app consumes the EXISTING protocol: original-shaped messages fold as host
 // events keyed by server message id, and reactions/edits/deletes are host-only

@@ -222,7 +222,7 @@ export function isAppType(type) {
 // ---- per-thread state: threadId → (appName → reducerState) --------------
 
 const store = new Map();
-const foldedIds = new Map(); // threadId → Set(server message id) already folded
+const foldedIds = new Map(); // threadId → Map(appName → Set(server message id) folded)
 const seededUpTo = new Map(); // threadId → snapshot horizon (see seedThread)
 const maxFolded = new Map(); // threadId → highest server message id folded
 const dirty = new Set(); // threads with folded state newer than the last snapshot
@@ -366,9 +366,15 @@ export function foldHostEvent(threadId, appName, event, meta) {
 function foldInto(threadId, app, event, meta) {
   const mid = meta && meta.id;
   if (mid != null) {
-    let seen = foldedIds.get(threadId);
-    if (!seen) foldedIds.set(threadId, (seen = new Set()));
-    if (seen.has(mid)) return null; // already folded this message — skip (no dup)
+    // De-dupe is PER APP, not per thread: one server message can legitimately fold
+    // into two apps at once — e.g. an app-thread event folds into its owning app
+    // (state) AND into the chat app (an action-line bubble). A per-thread set would
+    // let the first fold "win" and silently drop the second.
+    let byApp = foldedIds.get(threadId);
+    if (!byApp) foldedIds.set(threadId, (byApp = new Map()));
+    let seen = byApp.get(app.name);
+    if (!seen) byApp.set(app.name, (seen = new Set()));
+    if (seen.has(mid)) return null; // already folded this message into THIS app — skip (no dup)
     seen.add(mid);
     if (app.snapshot !== false && mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
   }
