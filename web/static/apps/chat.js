@@ -47,6 +47,12 @@ export function setHost(h) {
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's separator rule
+// Typing beats, mirroring the original composer: while you're typing we re-emit a
+// beat every TYPING_INTERVAL_MS so the receiver's indicator survives a pause, and
+// each beat expires after TYPING_EXPIRY_S — comfortably longer than the interval,
+// so a single late/dropped beat doesn't blink the indicator out.
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
@@ -351,6 +357,13 @@ export const app = defineApp({
     ctx.onCleanup(() => {
       if (refreshTyping.get(ctx.threadId) === drawTyping) refreshTyping.delete(ctx.threadId);
     });
+    // Keep the composer's outbound typing beat alive across a mid-message pause.
+    // Like drawTyping this has to live on the render path, not in buildSkeleton:
+    // the framework clears every interval before each render, so a once-per-mount
+    // ticker would be torn down here and never re-armed (state lives in the
+    // composer, so re-registering the timer each draw is harmless).
+    const composer = composers.get(ctx.threadId);
+    if (composer && composer.tickTyping) ctx.interval(composer.tickTyping, 1000);
   },
 });
 
@@ -1782,21 +1795,46 @@ function buildSkeleton(el, ctx) {
     renderTa();
   };
 
-  // Auto-grow + send-button reveal + throttled typing beats (8s expiry, like
-  // the original composer; receivers expire them on their own; an explicit
-  // expiry-0 beat clears immediately — used when the field empties).
-  let lastBeat = 0;
+  // Auto-grow + send-button reveal + typing beats. Emitting only on keystrokes
+  // let the receiver's indicator lapse during a mid-message pause, so we mirror
+  // the original composer: `lastBeat` tracks the last keystroke (while there's
+  // text), and tickTyping — driven by a render-scoped interval (see render) —
+  // re-emits a beat every TYPING_INTERVAL_MS through a pause and issues the idle
+  // stop once the keystrokes dry up. Each beat carries TYPING_EXPIRY_S, so a
+  // single one outlives the interval. An explicit expiry-0 beat clears the
+  // indicator now on empty / send / idle.
+  let lastBeat = 0; // ms timestamp of the last keystroke while text was present (0 = not typing)
+  let lastEmit = 0; // ms timestamp of the last beat we actually sent
+  let beating = false; // a beat receivers are currently showing
+  const sendBeat = (expiry) => {
+    lastEmit = Date.now();
+    ctx.emitEphemeral({ type: "chat.typing", expiry });
+  };
   const beatTyping = () => {
-    const now = Date.now();
-    if (now - lastBeat > 4000) {
-      lastBeat = now;
-      ctx.emitEphemeral({ type: "chat.typing", expiry: 8 });
+    lastBeat = Date.now();
+    // First keystroke of a burst beats now (once per burst, not per keystroke —
+    // the old 4s throttle's intent); the ticker sustains it through the pause.
+    if (!beating) {
+      beating = true;
+      sendBeat(TYPING_EXPIRY_S);
     }
   };
   const stopTypingBeat = () => {
     lastBeat = 0;
-    ctx.emitEphemeral({ type: "chat.typing", expiry: 0 });
+    if (!beating) return; // nothing in flight — don't emit a spurious expiry-0
+    beating = false;
+    sendBeat(0);
   };
+  // Keyed off absolute timestamps (not fire-count), so render() re-registering
+  // this interval every draw can't break it — it just has to fire once past the
+  // threshold to re-beat, or to stop once the keystrokes have gone idle.
+  const tickTyping = () => {
+    if (!beating) return;
+    const now = Date.now();
+    if (now - lastBeat >= TYPING_INTERVAL_MS) stopTypingBeat(); // idle since the last keystroke
+    else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
+  };
+  composers.get(ctx.threadId).tickTyping = tickTyping; // render() re-arms the ticker each draw
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
@@ -1870,6 +1908,7 @@ function buildSkeleton(el, ctx) {
       input.value = "";
       input.style.height = "auto";
       refreshSend();
+      stopTypingBeat(); // command / edit / send all clear the field — end the beat now
     };
     // A slash command handled by a mini-app emits its event instead of sending
     // a chat message — skipped while editing, exactly like the original composer.
