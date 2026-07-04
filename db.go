@@ -1764,13 +1764,19 @@ func (db *DB) createScheduledMessage(threadID, blob, authorID string, deliverAt 
 }
 
 // scheduledMessageThread returns which thread a pending schedule belongs to, so
-// the cancel handler can check the caller's membership of THAT thread.
-func (db *DB) scheduledMessageThread(id string) (string, bool) {
+// the cancel handler can check the caller's membership of THAT thread. A missing
+// row reports (found=false, nil); a real DB failure is propagated as an error so
+// the caller can't mistake an outage for "already cancelled" and skip the delete.
+func (db *DB) scheduledMessageThread(id string) (string, bool, error) {
 	var tid string
-	if db.sql.QueryRow("SELECT thread_id FROM scheduled_messages WHERE id = ?", id).Scan(&tid) != nil {
-		return "", false
+	err := db.sql.QueryRow("SELECT thread_id FROM scheduled_messages WHERE id = ?", id).Scan(&tid)
+	if err == sql.ErrNoRows {
+		return "", false, nil
 	}
-	return tid, true
+	if err != nil {
+		return "", false, err
+	}
+	return tid, true, nil
 }
 
 func (db *DB) deleteScheduledMessage(id string) error {

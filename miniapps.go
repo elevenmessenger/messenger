@@ -115,7 +115,13 @@ func (s *Server) getSchedules(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	id := r.PathValue("id")
-	tid, found := s.db.scheduledMessageThread(id)
+	tid, found, err := s.db.scheduledMessageThread(id)
+	if err != nil {
+		// A real DB failure must not masquerade as "already cancelled": a false
+		// 200 would let the client drop the reminder while it still fires.
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	if found {
 		if _, ok := s.memberOfThread(token, tid); !ok {
 			httpError(w, http.StatusForbidden, "not a thread member")

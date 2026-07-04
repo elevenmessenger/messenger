@@ -179,6 +179,28 @@ func TestScheduleCancel(t *testing.T) {
 	}
 }
 
+// A real DB failure while resolving the schedule's thread must surface as 5xx,
+// never a false 200 — otherwise the client believes the reminder was cancelled
+// while it still fires. Dropping the table forces a non-ErrNoRows lookup error.
+func TestScheduleCancelDBError(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Sam")
+	future := time.Now().Add(time.Hour).Unix()
+
+	r := postJSON(t, ts.URL+"/api/schedule", fmt.Sprintf(`{"token":"%s","thread_id":"%s","deliver_at":%d,"blob":"x"}`, tok, tid, future))
+	var out struct {
+		ID string `json:"id"`
+	}
+	decodeJSON(t, r, &out)
+
+	if _, err := srv.db.sql.Exec("DROP TABLE scheduled_messages"); err != nil {
+		t.Fatalf("drop table: %v", err)
+	}
+	if r := doReq(t, "DELETE", ts.URL+"/api/schedule/"+out.ID+"?token="+tok, ""); r.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("cancel during db error: want 500, got %d", r.StatusCode)
+	}
+}
+
 // State snapshots: member-gated read/write with optimistic versioning.
 func TestThreadState(t *testing.T) {
 	ts, srv := newTestServer(t)
