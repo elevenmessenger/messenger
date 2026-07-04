@@ -25,7 +25,16 @@ trap 'rm -rf "$TMP"' EXIT
 # The Dockerfile and app.toml live under home/ (keeping the messenger's
 # defaults untouched); stage them where Miren expects them.
 cp -R "$REPO"/. "$TMP"/
-rm -rf "$TMP/.git"
+# Trim the context before Miren uploads it (same reasoning as deploy-instance.sh:
+# Miren uploads this dir FIRST, so a fat working tree makes every deploy slow).
+# Drop what the home image never needs: the native ios/ build output (~700MB),
+# node_modules, VCS/editor/agent dirs, the local binary, and *.db — the local
+# SQLite holding user data, which must never leave the machine. home/ is kept
+# (it's the app being built). The build only compiles ./home from the shared
+# module, so none of these are needed.
+rm -rf "$TMP/.git" "$TMP/ios" "$TMP/.claude" "$TMP/lchat" \
+       "$TMP"/*.db "$TMP"/*.db-wal "$TMP"/*.db-shm
+find "$TMP" -name node_modules -type d -prune -exec rm -rf {} + 2>/dev/null || true
 cp "$REPO/home/Dockerfile" "$TMP/Dockerfile.home"
 sed -e "s/^name = \"home\"\$/name = \"$INSTANCE\"/" \
     -e "s/^name = \"home-data\"\$/name = \"${INSTANCE}-data\"/" \
