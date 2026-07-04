@@ -194,11 +194,15 @@ export const app = defineApp({
   // No `notify` hook: a fired reminder isn't a floating toast — it arrives here as
   // a message in the Reminders thread (with a sidebar unread + push when you're
   // elsewhere), which is the whole point of the DM model.
+  chatIntro:
+    "This is the start of your chat history with Reminders. Type /remind me in 10 minutes to Something — e.g. /remind me in 10 minutes to call mum. You can see and manage your reminders in the Interface view.",
+
   chatMessage(e) {
+    // Firing is the bot messaging YOU (a bubble); setting one is an action you took.
     if (e.type === "remind.fire") return `You asked me to remind you: “${(e.notice && e.notice.body) || ""}”`;
     if (e.type === "remind.add") {
       const at = absTime(e.when);
-      return `Okay — I'll remind you: “${e.text}”${at ? " — " + at : ""}`;
+      return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };
     }
     return null;
   },

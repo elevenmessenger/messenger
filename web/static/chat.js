@@ -1862,10 +1862,10 @@ function paintThreadHeader(id) {
   paintHeaderAvatar(id);
 }
 
-// The [Chat | Interface] view toggle sits beside the kebab, but ONLY for
-// app-threads. Chat = the conversation (always the default view); Interface = the
-// app's interactive UI. The Interface button wears the app's own glyph (⏰ for
-// Reminders). This is the seed of a fuller view picker (a dropdown) later.
+// The [Chat | Split | Interface] view toggle sits beside the kebab, but ONLY for
+// app-threads. Chat = the conversation; Split = both side by side (desktop only —
+// there's no room to split on mobile); Interface = the app's interactive UI (its
+// glyph, ⏰ for Reminders). Seed of a fuller view picker (a dropdown) later.
 function paintViewToggle(id) {
   const head = document.querySelector(".thread-head");
   const menuWrap = document.getElementById("thread-menu-wrap");
@@ -1883,27 +1883,31 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] === "interface" ? "interface" : "chat";
+  const view = appThreadView[id] || "split";
   const glyph = (appByName(owner) || {}).glyph || "▦";
+  // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
+  // active and the (desktop-only) Split button is hidden.
+  const narrow = matchMedia("(max-width: 720px)").matches;
+  const active = narrow && view === "split" ? "chat" : view;
   toggle.textContent = "";
-  const mk = (v, label, sym) => {
+  const mk = (v, label, sym, splitOnly) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "view-toggle-btn" + (view === v ? " active" : "");
+    b.className = "view-toggle-btn" + (v === active ? " active" : "") + (splitOnly ? " split-only" : "");
     b.title = label;
     b.setAttribute("aria-label", label);
-    b.setAttribute("aria-pressed", String(view === v));
+    b.setAttribute("aria-pressed", String(v === active));
     b.textContent = sym;
     b.onclick = () => setAppThreadView(id, v);
     return b;
   };
-  toggle.append(mk("chat", "Chat", "💬"), mk("interface", "Interface", glyph));
+  toggle.append(mk("chat", "Chat", "💬", false), mk("split", "Split", "◫", true), mk("interface", "Interface", glyph, false));
 }
 
-// Switch an app-thread's view. Both panes are already mounted (split), so this
-// only flips the layout class — instant, no re-render or re-fetch.
+// Switch an app-thread's view (chat | split | interface). Both panes are already
+// mounted, so this only flips the layout — instant, no re-render or re-fetch.
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] === "interface" ? "interface" : "chat";
+  const cur = appThreadView[id] || "split";
   if (cur === view || !threadApp[id]) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
@@ -3229,6 +3233,15 @@ setChatAppHost({
     const e = roster.find((x) => x.is_agent && x.label === name);
     return e ? e.kind || "bot" : null;
   },
+  // The empty-state intro for an app-thread's chat ("This is the start of your
+  // chat history with To-do…") — the owning app's chatIntro, or null for a normal
+  // chat (no intro).
+  chatIntro: (threadId) => {
+    const owner = threadApp[threadId];
+    if (!owner) return null;
+    const a = appByName(owner);
+    return (a && a.chatIntro) || null;
+  },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
   // labelled, and run by the host — the app just mounts the returned row.
@@ -3545,17 +3558,27 @@ function renderAppFor(id) {
   return chatAppFor(id);
 }
 
-// Fold one of an app-thread's own events into the chat view as a bot bubble: the
-// app's chatMessage() turns the event into a line "from" the app (uid app:<name>,
-// so it renders as the bot's, on the left). No text → no bubble (e.g. remind.done).
+// Fold one of an app-thread's own events into the chat view. The app's
+// chatMessage() turns the event into either a bot MESSAGE (a string → a bubble
+// "from" the app, e.g. a reminder firing) or an ACTION (return { text, action:true }
+// → a centered /me-style line, e.g. "added 'milk'"). No text → nothing (e.g. a
+// housekeeping event). uid app:<name> so a bubble renders as the bot's, on the left.
 function foldAppEventBubble(threadId, ownerApp, event, meta) {
   const owner = appByName(ownerApp);
-  const text = owner && owner.chatMessage ? owner.chatMessage(event) : null;
+  const line = owner && owner.chatMessage ? owner.chatMessage(event) : null;
+  const text = typeof line === "string" ? line : line && line.text;
   if (!text) return;
   foldHostEvent(
     threadId,
     "chat",
-    { type: "chat.msg", name: owner.title || ownerApp, text, uid: "app:" + ownerApp, ts: event.ts || (meta && meta.ts) || Date.now() },
+    {
+      type: "chat.msg",
+      name: owner.title || ownerApp,
+      text,
+      uid: "app:" + ownerApp,
+      ts: event.ts || (meta && meta.ts) || Date.now(),
+      action: typeof line === "object" && !!line.action,
+    },
     meta,
   );
 }
@@ -3655,10 +3678,12 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
 // swaps the visible pane.
 function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
-  // Must be a real boolean: classList.toggle(x, undefined) FLIPS rather than
-  // removes, so a group/DM (threadApp[id] undefined) would wrongly gain .iface and
-  // hide its chat pane. Coerce so a non-app-thread always clears it.
-  if (tv) tv.classList.toggle("iface", !!threadApp[id] && appThreadView[id] === "interface");
+  if (!tv) return;
+  // A data-attribute drives the split CSS across the three views (chat | split |
+  // interface). App-threads default to split; a normal chat has NO view attribute
+  // (→ chat pane fills, interface pane hidden), so it can never inherit a stale one.
+  if (threadApp[id]) tv.dataset.appView = appThreadView[id] || "split";
+  else delete tv.dataset.appView;
 }
 
 // Re-draw whatever the active thread hosts: an app full-pane (personal
