@@ -25,7 +25,7 @@
 import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend, composerToken } from "../ui.js";
+import { fileIcon, shouldSend, composerToken, ownMessage } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -377,7 +377,10 @@ function renderItem(m, ctx) {
     item.appendChild(sep);
   }
 
-  const mine = !!m.uid && m.uid === ctx.me;
+  // Mirror the original feed's attribution (ownMessage): prefer the inline uid,
+  // but fall back to a screen-name match so your own legacy (uid-less) messages
+  // still render as yours — right-aligned, name hidden in group runs, editable.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
   if (Date.now() - m.ts < 3000) wrap.classList.add("appear"); // live arrivals ease in, history doesn't
@@ -639,7 +642,9 @@ function openMessagePicker(m, ctx, anchor) {
       } catch {}
     });
   }
-  const mine = !!m.uid && m.uid === ctx.me;
+  // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
+  // on your own legacy (uid-less) messages too.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
   if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
     action(icon("edit"), "Edit", () => {
       const ctl = composers.get(ctx.threadId);
@@ -1842,7 +1847,7 @@ function buildSkeleton(el, ctx) {
     if (e.key === "ArrowUp" && !input.value && !editing) {
       const state = ctx.getState();
       const mine = ((state && state.msgs) || [])
-        .filter((m) => m.uid && m.uid === ctx.me && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
+        .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
         .pop();
       if (mine) {
         e.preventDefault();

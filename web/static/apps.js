@@ -410,8 +410,10 @@ export function deliverEphemeral(threadId, event) {
 // resolver that finds-or-creates the user's app-thread for a personal app, and a
 // toast fn for the "filed into your list" confirmation.
 let currentUser = null;
-export function setCurrentUser(uid) {
+let currentUserName = null; // your screen name — the fallback for uid-less legacy messages
+export function setCurrentUser(uid, name) {
   currentUser = uid;
+  currentUserName = name || null;
 }
 let resolveAppThread = null; // (appName) → Promise<threadId>
 export function setAppThreadResolver(fn) {
@@ -435,6 +437,9 @@ function makeCtx(threadId, app) {
     id: () => crypto.randomUUID(),
     // The current user's id — for per-user logic (whose vote, etc).
     me: currentUser,
+    // Your screen name — lets an app recognise your own legacy (uid-less)
+    // messages by name, mirroring ownMessage()'s fallback in the original feed.
+    meName: currentUserName,
     // Latest state: a derived read over the app's folded event log. No second
     // store — two devices folding the same events converge by construction.
     getState: () => appStateFor(threadId, app.name),
