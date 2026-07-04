@@ -928,7 +928,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .typing.typing-bubble {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   padding: 13px 14px;
   border-radius: var(--radius);
   border-bottom-left-radius: 6px;
@@ -1213,6 +1213,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .card.onboard .row { justify-content: center; }
 .card.onboard p { margin-bottom: 14px; }
 .onboard-icon { font-size: 46px; line-height: 1; margin-bottom: 10px; }
+/* the instance branding photo, when set — replaces the emoji on onboarding cards */
+.onboard-photo {
+  width: 72px; height: 72px; border-radius: 18px; object-fit: cover;
+  margin: 0 auto 12px; display: block;
+}
 /* the browser-only caveat on the welcome card: present but quiet */
 .welcome-caveat { font-size: 13px; margin: 12px 0 0; }
 .steps {

@@ -27,6 +27,11 @@ import (
 // ciphertext — the server can't tell an image from a document.
 const maxUploadBytes = 26 << 20
 
+// maxServerAvatarBytes caps the admin-set instance branding photo. It's tiny by
+// design (the admin console downscales it to ~400px first), so a small cap is
+// plenty and keeps this plaintext asset from being abused as bulk storage.
+const maxServerAvatarBytes = 1 << 20
+
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
 
@@ -214,6 +219,12 @@ func (s *Server) handler() http.Handler {
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
+	// Server avatar: per-instance branding photo. Public read (shown in onboarding,
+	// the home Save-passkey card, and native add-chat — all before any key exists);
+	// admin write/clear. Served in the clear like the group name (see getServerAvatar).
+	mux.HandleFunc("GET /api/server-avatar", s.getServerAvatar)
+	mux.HandleFunc("POST /api/admin/server-avatar", s.setServerAvatar)
+	mux.HandleFunc("DELETE /api/admin/server-avatar", s.deleteServerAvatar)
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
@@ -1857,7 +1868,83 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 // ---- group name ---------------------------------------------------------
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName()})
+	// `avatar` lets clients decide whether to render /api/server-avatar without a
+	// speculative image fetch (used by the join cards, home Save-passkey card, and
+	// the native add-chat screens).
+	_, _, _, hasAvatar := s.db.getInstanceAvatar()
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar})
+}
+
+// ---- server avatar (instance branding photo) ----------------------------
+//
+// A per-instance branding photo, admin-set and served in the clear like the
+// group name — it must render before any key exists (onboarding) and to the
+// instance-agnostic home server, so it can't be E2E-encrypted. Never user
+// content; message/profile-photo E2E is untouched.
+
+// getServerAvatar serves the branding photo unauthenticated (like getGroup). 404
+// when unset so clients fall back to the built-in app icon.
+func (s *Server) getServerAvatar(w http.ResponseWriter, r *http.Request) {
+	data, mime, updatedAt, ok := s.db.getInstanceAvatar()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	// ETag from the update stamp so an admin's change propagates but unchanged
+	// photos revalidate cheaply. X-Content-Type-Options: nosniff is set globally.
+	etag := fmt.Sprintf(`"%d"`, updatedAt)
+	if match := r.Header.Get("If-None-Match"); match == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	w.Write(data)
+}
+
+// setServerAvatar (admin) stores a new branding photo. The body is the raw image
+// bytes; the type is sniffed from the content, not trusted from a header.
+func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxServerAvatarBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		httpError(w, http.StatusRequestEntityTooLarge, "image too large (max 1 MB)")
+		return
+	}
+	if len(data) == 0 {
+		httpError(w, http.StatusBadRequest, "empty upload")
+		return
+	}
+	// Sniff the real type rather than trusting the client. Only raster images we
+	// know are safe to serve inline — no SVG (it can carry script).
+	mime := http.DetectContentType(data)
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		httpError(w, http.StatusUnsupportedMediaType, "must be a PNG, JPEG, or WebP image")
+		return
+	}
+	if err := s.db.setInstanceAvatar(data, mime, time.Now().Unix()); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// deleteServerAvatar (admin) clears the branding photo (reverts to the app icon).
+func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.db.clearInstanceAvatar(); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,11 @@ function init() {
 // claiming/adopting). Set once in start(); read by finish()/adoptExisting().
 let inviteClaimSecret = "";
 
+// Whether this instance has a branding photo (public, unencrypted — like the
+// group name). Fetched in start() and shown on the onboarding cards in place of
+// the generic emoji. See docs/onboarding-and-home-server.md.
+let serverHasAvatar = false;
+
 async function start() {
   let id, wrapKey, info;
   try {
@@ -41,6 +46,12 @@ async function start() {
   if (!info.ok) {
     return showError("This invite has been used or is no longer valid. Ask for a new one.");
   }
+
+  // Note whether this instance has a branding photo (a public flag), so the
+  // onboarding cards below can show it instead of the placeholder emoji.
+  try {
+    serverHasAvatar = !!(await (await fetch("/api/group")).json()).avatar;
+  } catch {}
 
   // Everything below only *decides* what continuing means for this link — the
   // claim itself waits for an explicit choice on the welcome card. Claiming on
@@ -108,6 +119,7 @@ function showWelcome(kind, onContinue) {
   card.innerHTML = "";
   const tpl = document.getElementById("welcome-tpl");
   card.appendChild(tpl.content.cloneNode(true));
+  applyServerPhoto(card);
   if (kind === "device") {
     // document.title carries the substituted group name.
     card.querySelector("#welcome-title").textContent = `Sign in to ${document.title} on this device`;
@@ -217,10 +229,24 @@ function loadSession() {
 
 // ---- views --------------------------------------------------------------
 
+// Reveal the instance branding photo on a freshly-rendered onboarding card (and
+// hide the placeholder emoji) when one is set. The <img> src is our own
+// same-origin endpoint — never fragment or user input.
+function applyServerPhoto(root) {
+  if (!serverHasAvatar) return;
+  const img = root.querySelector(".onboard-photo");
+  if (!img) return;
+  img.src = "/api/server-avatar";
+  img.classList.remove("hidden");
+  const emoji = root.querySelector(".onboard-icon");
+  if (emoji) emoji.classList.add("hidden");
+}
+
 function showForm(defaultName, onSubmit) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
+  applyServerPhoto(card);
   const input = card.querySelector("#name");
   if (defaultName) input.value = defaultName;
   input.focus();
