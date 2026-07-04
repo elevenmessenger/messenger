@@ -923,6 +923,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* Make the row behave like an incoming .msg — the feed is a flex column, so a
+     bare row misbehaves two ways. flex-shrink:0: with overflow:hidden a flex
+     item's auto min-height is 0, so the feed (once it overflows) shrinks this
+     row to nothing — the group "X is typing…" line was present but 0px tall.
+     position:relative: like .msg, it makes the row its own containing block so
+     the bubble's overflow:visible (the dots bobbing out of the box) can't
+     propagate up and give the whole app a second scrollbar. */
+  flex-shrink: 0;
+  position: relative;
 }
 /* DM variant: an iMessage-style incoming bubble with pulsing dots — the typer
    can only be the one other person, so no name (groups keep the line above). */
