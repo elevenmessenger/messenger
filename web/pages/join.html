@@ -65,6 +65,7 @@
 </template>
 
 <template id="form-tpl">
+  <img id="form-photo" class="onboard-photo hidden" alt="" />
   <h1>Pick a screen name</h1>
   <p>This is what everyone in the chat will see. You can use your first name or a nickname.</p>
   <form id="join-form" autocomplete="off">
@@ -85,7 +86,8 @@
      the URL fragment. data-store-url is per-instance config (LCHAT_APP_STORE_URL),
      empty when no app link is configured. -->
 <template id="welcome-tpl" data-store-url="__APP_STORE_URL__">
-  <div class="onboard-icon">💬</div>
+  <img id="welcome-photo" class="onboard-photo hidden" alt="" />
+  <div class="onboard-icon" id="welcome-icon">💬</div>
   <h1 id="welcome-title">You're invited to __GROUP_NAME__</h1>
   <p id="welcome-sub">Private, end-to-end encrypted chat.</p>
   <div class="row"><button id="welcome-app">Open in the app</button></div>

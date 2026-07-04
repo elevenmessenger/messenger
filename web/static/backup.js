@@ -67,6 +67,41 @@ function groupName() {
   return t || location.host;
 }
 
+// The instance branding photo as a small data: URI, prefetched when the backup
+// banner renders so launchEnrol can hand it to the home server *synchronously*
+// (awaiting a fetch inside launchEnrol would risk the click gesture the native
+// window.open relies on). Stays null when this instance has no photo set.
+let serverIconDataURI = null;
+
+async function prefetchServerIcon() {
+  if (serverIconDataURI) return;
+  try {
+    const g = await (await fetch("/api/group")).json();
+    if (!g.avatar) return;
+    const blob = await (await fetch("/api/server-avatar")).blob();
+    serverIconDataURI = await shrinkToDataURI(blob, 96);
+  } catch {}
+}
+
+// Shrink an image blob to a small JPEG data: URI for the handoff fragment (kept
+// tiny so the URL stays short — it's display-only chrome). Returns null on any
+// failure, so the icon is simply omitted.
+async function shrinkToDataURI(blob, maxDim) {
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const w = Math.round(bitmap.width * scale);
+    const h = Math.round(bitmap.height * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", 0.8);
+  } catch {
+    return null;
+  }
+}
+
 function bannerEl() {
   return document.getElementById("backup-banner");
 }
@@ -99,6 +134,7 @@ export function initBackupBanner(session, opts = {}) {
 
 function renderBanner(el, session) {
   el.textContent = "";
+  prefetchServerIcon(); // ready the branding photo before the user taps "Save securely"
 
   const title = document.createElement("div");
   title.className = "backup-banner-title";
@@ -161,6 +197,10 @@ export function launchEnrol(session) {
     entry: {
       url: location.origin, // the instance being enrolled
       name: groupName(), // best-effort, for the confirmation UI
+      // Small data: URI of the instance photo for the confirmation card. Omitted
+      // when unset/not-yet-prefetched (JSON.stringify drops undefined). Display
+      // only — enroll.js strips it before persisting the backup blob.
+      icon: serverIconDataURI || undefined,
       credentials: {
         token: session.token,
         userPub: session.userPub,

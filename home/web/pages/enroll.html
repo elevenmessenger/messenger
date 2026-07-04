@@ -19,9 +19,11 @@
   /* The card names exactly what's about to be added, so an injected/spoofed
      entry is visible before anything is written (the confirmation gate). */
   .entry {
+    display: flex; align-items: center; gap: 12px;
     border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
     border-radius: 12px; padding: 14px 16px; margin-bottom: 16px;
   }
+  .entry .icon { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; flex: none; }
   .entry .name { font-weight: 600; font-size: 1.05rem; }
   .entry .host { opacity: .7; font-size: .9rem; overflow-wrap: anywhere; }
   .actions { display: flex; flex-direction: column; gap: .6rem; }
@@ -48,8 +50,11 @@
     read your backup.</p>
 
   <div class="entry" id="entry">
-    <div class="name" id="entry-name">This chat</div>
-    <div class="host" id="entry-host"></div>
+    <img class="icon hidden" id="entry-icon" alt="" />
+    <div>
+      <div class="name" id="entry-name">This chat</div>
+      <div class="host" id="entry-host"></div>
+    </div>
   </div>
 
   <div class="actions" id="actions">

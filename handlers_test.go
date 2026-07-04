@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -485,6 +486,117 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 	if !strings.Contains(string(body), "&lt;script&gt;") {
 		t.Fatal("expected escaped group name in page")
 	}
+}
+
+// adminReq issues a request with a raw body and the admin bearer token.
+func adminReq(t *testing.T, method, url, contentType string, body []byte) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admintok")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	return resp
+}
+
+// The server avatar is admin-set, public plaintext branding: set/clear are admin
+// only; read is unauthenticated and reports the stored bytes + type, and the
+// group endpoint flags its presence so clients know whether to fetch it.
+func TestServerAvatar(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// A minimal payload that http.DetectContentType recognises as a PNG.
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+
+	groupAvatarFlag := func() bool {
+		resp, _ := http.Get(ts.URL + "/api/group")
+		var g struct{ Avatar bool }
+		json.NewDecoder(resp.Body).Decode(&g)
+		return g.Avatar
+	}
+
+	// Unset: 404 on read, and the group endpoint reports no avatar.
+	if resp, _ := http.Get(ts.URL + "/api/server-avatar"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unset read: want 404, got %d", resp.StatusCode)
+	}
+	if groupAvatarFlag() {
+		t.Fatal("group avatar flag true before any upload")
+	}
+
+	// Set requires admin.
+	if resp := adminReqNoAuth(t, "POST", ts.URL+"/api/admin/server-avatar", png); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("set without auth: want 401, got %d", resp.StatusCode)
+	}
+	// Non-image bytes are rejected (type sniffed, not trusted).
+	if resp := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar", "", []byte("just text, not an image")); resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("non-image: want 415, got %d", resp.StatusCode)
+	}
+	// Oversize is rejected before storage.
+	if resp := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar", "", make([]byte, maxServerAvatarBytes+16)); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize: want 413, got %d", resp.StatusCode)
+	}
+
+	// A valid PNG stores.
+	if resp := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar", "", png); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set avatar: %d", resp.StatusCode)
+	}
+
+	// Read serves the exact bytes, the sniffed type, and an ETag; group flags it.
+	resp, _ := http.Get(ts.URL + "/api/server-avatar")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read: %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content-type = %q", ct)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if !bytes.Equal(got, png) {
+		t.Fatal("served bytes differ from stored")
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag")
+	}
+	if !groupAvatarFlag() {
+		t.Fatal("group avatar flag false after upload")
+	}
+
+	// A matching If-None-Match revalidates to 304.
+	req, _ := http.NewRequest("GET", ts.URL+"/api/server-avatar", nil)
+	req.Header.Set("If-None-Match", etag)
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match: want 304, got %d", resp.StatusCode)
+	}
+
+	// Clear requires admin, then read 404s again and the flag clears.
+	if resp := adminReqNoAuth(t, "DELETE", ts.URL+"/api/admin/server-avatar", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("clear without auth: want 401, got %d", resp.StatusCode)
+	}
+	if resp := adminReq(t, "DELETE", ts.URL+"/api/admin/server-avatar", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear: %d", resp.StatusCode)
+	}
+	if resp, _ := http.Get(ts.URL + "/api/server-avatar"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("read after clear: want 404, got %d", resp.StatusCode)
+	}
+	if groupAvatarFlag() {
+		t.Fatal("group avatar flag true after clear")
+	}
+}
+
+// adminReqNoAuth issues a raw-body request WITHOUT the admin token (to prove the gate).
+func adminReqNoAuth(t *testing.T, method, url string, body []byte) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, bytes.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	return resp
 }
 
 // Starting a DM you already have must reopen the same thread, not spawn a

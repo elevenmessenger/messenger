@@ -36,6 +36,7 @@ async function init() {
   document.getElementById("copyMaster").onclick = () =>
     copy(`${location.origin}/admin#token=${adminToken}`, "Admin link copied");
   wireGroupName();
+  wireServerAvatar();
   wireUserInvites();
   wireTestPush();
   wireCreate();
@@ -76,6 +77,94 @@ async function wireGroupName() {
     const res = await api("POST", "/api/admin/group", { name });
     toast(res.ok ? "Group name saved" : "Couldn't save name");
   };
+}
+
+// ---- server photo -------------------------------------------------------
+
+// The instance branding photo (public, unencrypted — like the group name). The
+// admin picks an image; we downscale it in-browser (small + EXIF-stripped) and
+// POST the raw bytes to /api/admin/server-avatar. Feedback is inline (no toast).
+function wireServerAvatar() {
+  const preview = document.getElementById("serverAvatarPreview");
+  const pick = document.getElementById("serverAvatarPick");
+  const remove = document.getElementById("serverAvatarRemove");
+  const file = document.getElementById("serverAvatarFile");
+  const status = document.getElementById("serverAvatarStatus");
+
+  const setStatus = (msg, isError = false) => {
+    status.textContent = msg || "";
+    status.style.color = isError ? "#c0392b" : "";
+  };
+
+  // Reflect current state: show the photo (cache-busted) + Remove when one is set.
+  async function refresh() {
+    let has = false;
+    try {
+      has = !!(await (await fetch("/api/group")).json()).avatar;
+    } catch {}
+    if (has) {
+      preview.src = "/api/server-avatar?t=" + Date.now();
+      preview.classList.remove("hidden");
+      remove.classList.remove("hidden");
+      pick.textContent = "Change photo";
+    } else {
+      preview.removeAttribute("src");
+      preview.classList.add("hidden");
+      remove.classList.add("hidden");
+      pick.textContent = "Upload photo";
+    }
+  }
+  refresh();
+
+  pick.onclick = () => file.click();
+  file.onchange = async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    setStatus("Uploading…");
+    try {
+      const bytes = await downscaleImage(f, 400);
+      const res = await fetch("/api/admin/server-avatar", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + adminToken },
+        body: bytes,
+      });
+      if (!res.ok) throw new Error("upload");
+      setStatus("Server photo saved.");
+      await refresh();
+    } catch {
+      setStatus("Couldn't save that photo. Try a different image.", true);
+    }
+  };
+  remove.onclick = async () => {
+    setStatus("Removing…");
+    const res = await fetch("/api/admin/server-avatar", {
+      method: "DELETE",
+      headers: { Authorization: "Bearer " + adminToken },
+    });
+    if (res.ok) {
+      setStatus("Server photo removed.");
+      await refresh();
+    } else {
+      setStatus("Couldn't remove the photo.", true);
+    }
+  };
+}
+
+// Downscale + re-encode an image to a small JPEG (caps the long edge, strips
+// EXIF/GPS) — mirrors chat.js processImage, kept local so the admin console needs
+// no shared module. Returns the encoded bytes.
+async function downscaleImage(file, maxDim) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+  const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+  return await blob.arrayBuffer();
 }
 
 // ---- notifications ------------------------------------------------------

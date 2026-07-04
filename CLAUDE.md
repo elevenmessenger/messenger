@@ -34,6 +34,15 @@ fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
 message text). This was an explicit, accepted trade-off and is easy to gate
 behind a setting later.
 
+Instance **branding** is plaintext by design and doesn't count against the rule —
+it's admin-set, never user content. Two things: the **group name** (`config`
+`group_name`), and the optional **server avatar** (`instance_avatar` table, served
+in the clear at `GET /api/server-avatar`). Both must render where no key exists
+yet — the join/onboarding cards, the native add-chat screens, and the home
+Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
+Keep branding to this narrow set; anything that is *user* content still gets
+encrypted client-side.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
@@ -61,7 +70,7 @@ Frontend module layout:
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
 - `push.js` / `sw.js` — push subscription + service worker.
-- `admin.js` — admin console (invites, group name, encryption key).
+- `admin.js` — admin console (invites, group name, server photo, encryption key).
 
 ## Conventions
 
