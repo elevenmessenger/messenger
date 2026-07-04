@@ -14,5 +14,9 @@
 .idea/
 .vscode/
 
+# Xcode build output (device / simulator / mac archives + DerivedData)
+/ios/build/
+/ios/build-*/
+
 # Local, machine/operator-specific notes (server, secret locations, etc.)
 CLAUDE.local.md
