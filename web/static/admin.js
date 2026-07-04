@@ -152,7 +152,7 @@ function wireServerAvatar() {
 }
 
 // Downscale + re-encode an image to a small JPEG (caps the long edge, strips
-// EXIF/GPS) — mirrors chat.js processImage, kept local so the admin console needs
+// EXIF/GPS) — mirrors shell.js processImage, kept local so the admin console needs
 // no shared module. Returns the encoded bytes.
 async function downscaleImage(file, maxDim) {
   const bitmap = await createImageBitmap(file);

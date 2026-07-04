@@ -220,7 +220,7 @@ export function keyedList(el, items, opts) {
   for (const gone of existing.values()) gone.remove();
 }
 
-// appByName / personalApps let chat.js render an app by id and list the apps a
+// appByName / personalApps let shell.js render an app by id and list the apps a
 // user can start (the "Apps" section of the New-chat dialog).
 export function appByName(name) {
   return apps.find((a) => a.name === name) || null;
@@ -364,7 +364,7 @@ export function takeSnapshot(threadId) {
   return { states, upTo };
 }
 
-// After a fold changes state, tell the host (chat.js) so it can persist a fresh
+// After a fold changes state, tell the host (shell.js) so it can persist a fresh
 // snapshot. Debounced per thread: bursts of events (catch-up) save once.
 let stateSaver = null; // (threadId) => void — host loads takeSnapshot itself
 export function setStateSaver(fn) {
@@ -405,7 +405,7 @@ export function foldEvent(threadId, event, meta) {
 }
 
 // foldHostEvent folds a HOST-SYNTHESIZED event into a named app, reaching its
-// hostEvents handlers — the doorway chat.js uses to feed chat messages and
+// hostEvents handlers — the doorway shell.js uses to feed chat messages and
 // server-enforced mutations (reactions, edits, deletes) into the chat app.
 // Deliberately not reachable from wire payloads: foldEvent routes only by owned
 // wire type, so a member can't spoof these by posting a typed message.
@@ -442,7 +442,7 @@ function foldInto(threadId, app, event, meta) {
 }
 
 // ---- emit transport: how an app event reaches the wire ------------------
-// chat.js owns the keys/socket, so it injects the transport rather than apps.js
+// shell.js owns the keys/socket, so it injects the transport rather than apps.js
 // reaching into crypto/ws. transport(threadId, event) → Promise<boolean>.
 
 let transport = null;
@@ -453,7 +453,7 @@ export function setEmitTransport(fn) {
 // Scheduling: the server holds an encrypted "future message" and delivers it
 // into the thread at the due time — it arrives exactly like any other event
 // (folded, notified, pushed to closed apps), the server knowing only (thread,
-// time). chat.js injects { schedule(threadId, event, whenMs) → Promise<sid>,
+// time). shell.js injects { schedule(threadId, event, whenMs) → Promise<sid>,
 // cancel(sid) → Promise<boolean> } since it owns the keys and the token.
 let schedTransport = null;
 export function setScheduleTransport(t) {
@@ -470,7 +470,7 @@ export function setEphemeralTransport(fn) {
 }
 
 // deliverEphemeral hands a live relay-only event to its owning app's hook.
-// Called by chat.js when an `ephemeral` frame arrives. Note: the sender gets its
+// Called by shell.js when an `ephemeral` frame arrives. Note: the sender gets its
 // own echo too — a hook that shouldn't react to itself checks e.uid !== ctx.me.
 export function deliverEphemeral(threadId, event) {
   const app = typeOwner.get(event && event.type);
@@ -480,7 +480,7 @@ export function deliverEphemeral(threadId, event) {
   } catch {}
 }
 
-// chat.js injects: the current user's id (for per-user logic like "your vote"), a
+// shell.js injects: the current user's id (for per-user logic like "your vote"), a
 // resolver that finds-or-creates the user's app-thread for a personal app, and a
 // toast fn for the "filed into your list" confirmation.
 let currentUser = null;
@@ -497,7 +497,7 @@ let toastFn = null;
 export function setToast(fn) {
   toastFn = fn;
 }
-// The default bot an unknown-command reply is attributed to (Eleven). chat.js
+// The default bot an unknown-command reply is attributed to (Eleven). shell.js
 // resolves it from the roster and returns { name, kind } (kind "ai"/"bot" → the
 // badge) or null when there's no bot to name.
 let defaultBotFn = null;
@@ -506,7 +506,7 @@ export function setDefaultBot(fn) {
 }
 // Open a thread — used ONLY by an action chip a command offers, never by the
 // command itself (a command answers in place; leaving the context is the user's
-// tap — see CLAUDE.md). chat.js injects openThread.
+// tap — see CLAUDE.md). shell.js injects openThread.
 let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
@@ -625,7 +625,7 @@ export function runCommand(text, activeThreadId, respond) {
 
 // The registered commands as { name, desc, args, bot } — feeds the "/" typeahead.
 // App commands (client-run) come first, then bot commands (sent to the bot). The
-// caller may hide `bot` ones in threads with no bot (see chat.js typeaheadItems).
+// caller may hide `bot` ones in threads with no bot (see shell.js typeaheadItems).
 export function commandCatalog() {
   const out = [...commandOwner.entries()].map(([name, app]) => ({
     name,
@@ -647,7 +647,7 @@ export function commandNames() {
 // reload (like Slack's ephemeral replies). Attributed to the answering bot/app,
 // with optional trusted action chips ({ label, run }): they reuse the message
 // action-chip look but bypass the untrusted-payload whitelist, since we mint
-// them locally. Both feeds (chat.js's #feed, the chat app's .chatapp-feed)
+// them locally. Both feeds (shell.js's #feed, the chat app's .chatapp-feed)
 // append the returned node into their own feed and scroll to it.
 export function buildLocalNotice({ sender, text, actions } = {}) {
   const row = document.createElement("div");
@@ -770,7 +770,7 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
 // the server ever learning what (or that anything) was saved.
 //
 // messageActionsFor returns the applicable actions across all apps, each already
-// bound to resolve + emit into the right app-thread and toast on success. chat.js
+// bound to resolve + emit into the right app-thread and toast on success. shell.js
 // appends these to both message menus.
 export function messageActionsFor(msg) {
   const out = [];
