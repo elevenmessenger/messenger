@@ -34,6 +34,39 @@ final class ThreadStore: ObservableObject {
     /// member profile photos. nil until loaded / if we haven't been granted it.
     func instanceKey() -> String? { instanceKeyB64 }
 
+    /// The photo source for a roster member — their profile photo (instance-key
+    /// encrypted), or nil if they have none / we lack the key or address. For the
+    /// new-chat picker. Mirrors avatarFor in web/static/chat.js.
+    func avatarSource(for entry: RosterEntry) -> AvatarSource? {
+        memberAvatar(entry.avatar)
+    }
+
+    // A member's profile photo (instance key), from their blob id. Shared by the
+    // picker and the DM/self thread rows built in refresh().
+    private func memberAvatar(_ blobID: String?) -> AvatarSource? {
+        guard let blobID, !blobID.isEmpty, let key = instanceKeyB64,
+              let base = instance.baseURL else { return nil }
+        return AvatarSource(blobID: blobID, keyB64: key, baseURL: base, token: instance.deviceToken)
+    }
+
+    // A thread row's avatar: a group's own photo (thread key) or, for a DM/self
+    // chat, the person's profile photo (instance key) — the web list's
+    // group→threadAvatarFor, dm/self→avatarFor split (web/static/chat.js).
+    private func avatarSource(kind: String, threadAvatar: String?, threadKey: Data,
+                              members: [String], rosterAvatars: [String: String]) -> AvatarSource? {
+        switch kind {
+        case "group":
+            guard let blob = threadAvatar, !blob.isEmpty, let base = instance.baseURL else { return nil }
+            return AvatarSource(blobID: blob, keyB64: threadKey.base64urlEncodedString(),
+                                baseURL: base, token: instance.deviceToken)
+        case "self":
+            return memberAvatar(rosterAvatars[myUserId])
+        default: // dm
+            let other = members.first { $0 != myUserId } ?? ""
+            return memberAvatar(rosterAvatars[other])
+        }
+    }
+
     func refresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
@@ -67,6 +100,11 @@ final class ThreadStore: ObservableObject {
         }
         roster = people
         rosterLabels = Dictionary(people.map { ($0.user_id, $0.label) }, uniquingKeysWith: { a, _ in a })
+        // Member profile-photo blob ids, for DM/self avatars (decrypted under the
+        // instance key, like the labels above). Groups use their own thread key.
+        let rosterAvatars = Dictionary(
+            people.compactMap { e in e.avatar.map { (e.user_id, $0) } },
+            uniquingKeysWith: { a, _ in a })
 
         instanceName = await api.groupName()
 
@@ -107,7 +145,9 @@ final class ThreadStore: ObservableObject {
                 pinned: t.pinned ?? false,
                 hidden: t.hidden ?? false,
                 members: t.members ?? [],
-                threadKeyB64: raw.base64urlEncodedString()
+                threadKeyB64: raw.base64urlEncodedString(),
+                avatar: avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
+                                     members: t.members ?? [], rosterAvatars: rosterAvatars)
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.

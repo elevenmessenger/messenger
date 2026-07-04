@@ -64,7 +64,7 @@ struct NewChatView: View {
     private func personRow(_ person: RosterEntry) -> some View {
         Button { startDM(person) } label: {
             HStack(spacing: 12) {
-                Avatar(name: person.label, size: 36)
+                Avatar(name: person.label, size: 36, source: store.avatarSource(for: person))
                 Text(person.label).foregroundStyle(.primary)
                 if person.isAgent { BotBadge() }
                 Spacer()
@@ -113,7 +113,7 @@ struct NewGroupView: View {
                 ForEach(others, id: \.user_id) { person in
                     Button { toggle(person.user_id) } label: {
                         HStack(spacing: 12) {
-                            Avatar(name: person.label, size: 32)
+                            Avatar(name: person.label, size: 32, source: store.avatarSource(for: person))
                             Text(person.label).foregroundStyle(.primary)
                             if person.isAgent { BotBadge() }
                             Spacer()

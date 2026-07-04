@@ -73,7 +73,7 @@ struct ChatView: View {
     // pill's material + explicit colour keep the name legible over any message.
     private var chatHeader: some View {
         VStack(spacing: -5) {
-            Avatar(name: thread.title, size: 54)
+            Avatar(name: thread.title, size: 54, source: thread.avatar)
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1) // sit on top where it overlaps the pill
             Text(thread.title)
