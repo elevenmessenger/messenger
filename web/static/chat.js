@@ -424,6 +424,11 @@ const threadKeys = {}; // thread id -> CryptoKey
 const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
 const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
+// A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
+// view; an app-thread also offers the "interface" view (its interactive UI). More
+// views (custom, per-thread) are planned — a view dropdown, not just this toggle.
+// Sticks per thread for the session. Only meaningful when threadApp[id] is set.
+const appThreadView = {}; // thread id -> "chat" | "interface"
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
@@ -1849,7 +1854,61 @@ function paintThreadHeader(id) {
     if (el) el.style.display = isGroup ? "" : "none";
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  paintViewToggle(id);
   paintHeaderAvatar(id);
+}
+
+// The [Chat | Interface] view toggle sits beside the kebab, but ONLY for
+// app-threads. Chat = the conversation (always the default view); Interface = the
+// app's interactive UI. The Interface button wears the app's own glyph (⏰ for
+// Reminders). This is the seed of a fuller view picker (a dropdown) later.
+function paintViewToggle(id) {
+  const head = document.querySelector(".thread-head");
+  const menuWrap = document.getElementById("thread-menu-wrap");
+  let toggle = document.getElementById("view-toggle");
+  const owner = threadApp[id];
+  if (!owner || !head) {
+    if (toggle) toggle.remove();
+    return;
+  }
+  if (!toggle) {
+    toggle = document.createElement("div");
+    toggle.id = "view-toggle";
+    toggle.className = "view-toggle";
+    toggle.setAttribute("role", "group");
+    toggle.setAttribute("aria-label", "View");
+    head.insertBefore(toggle, menuWrap);
+  }
+  const view = appThreadView[id] === "interface" ? "interface" : "chat";
+  const glyph = (appByName(owner) || {}).glyph || "▦";
+  toggle.textContent = "";
+  const mk = (v, label, sym) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "view-toggle-btn" + (view === v ? " active" : "");
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.setAttribute("aria-pressed", String(view === v));
+    b.textContent = sym;
+    b.onclick = () => setAppThreadView(id, v);
+    return b;
+  };
+  toggle.append(mk("chat", "Chat", "💬"), mk("interface", "Interface", glyph));
+}
+
+// Switch an app-thread between its chat and interface views. Both fold live from
+// the same event log, so this just re-renders the pane from state — no re-fetch.
+function setAppThreadView(id, view) {
+  const cur = appThreadView[id] === "interface" ? "interface" : "chat";
+  if (cur === view || !threadApp[id]) return;
+  appThreadView[id] = view;
+  const pane = document.getElementById("app-pane");
+  if (pane) {
+    pane.textContent = ""; // the parked DOM is the other view — mount the new one fresh
+    renderMiniApp(id, renderAppFor(id), pane);
+  }
+  appPaneCache[id] = { root: null, scrollTop: null, loaded: true }; // keep the park/restore invariant
+  paintViewToggle(id);
 }
 
 async function openThread(id) {
@@ -1889,11 +1948,12 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
-  // A personal app-thread (or a chat-app thread) renders its app full-pane
-  // (no original feed / composer).
-  const fullPaneApp = activeAppFor(id);
-  if (fullPaneApp) {
-    await openAppThreadView(id, myOpen, fullPaneApp);
+  // A personal app-thread (chat or interface view) or a chat-app thread renders
+  // full-pane (no original feed / composer). An app-thread defaults to its chat
+  // view — a DM with its bot — with the header toggle switching to the interface view.
+  const renderApp = renderAppFor(id);
+  if (renderApp) {
+    await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null);
     return;
   }
   setAppThreadMode(false); // a normal chat: restore feed + composer
@@ -3465,12 +3525,51 @@ function activeAppFor(id) {
   return threadApp[id] || chatAppFor(id);
 }
 
+// The app to RENDER for a thread, honouring its chosen view: an app-thread
+// defaults to the chat view (a DM with its bot), or its own interactive UI in the
+// "interface" view; a normal group/dm renders the chat app. null = no full-pane.
+function renderAppFor(id) {
+  const owner = threadApp[id];
+  if (owner) return appThreadView[id] === "interface" ? owner : "chat";
+  return chatAppFor(id);
+}
+
+// Fold one of an app-thread's own events into the chat view as a bot bubble: the
+// app's chatMessage() turns the event into a line "from" the app (uid app:<name>,
+// so it renders as the bot's, on the left). No text → no bubble (e.g. remind.done).
+function foldAppEventBubble(threadId, ownerApp, event, meta) {
+  const owner = appByName(ownerApp);
+  const text = owner && owner.chatMessage ? owner.chatMessage(event) : null;
+  if (!text) return;
+  foldHostEvent(
+    threadId,
+    "chat",
+    { type: "chat.msg", name: owner.title || ownerApp, text, uid: "app:" + ownerApp, ts: event.ts || (meta && meta.ts) || Date.now() },
+    meta,
+  );
+}
+
+// Fold one stored message of an app-thread for BOTH views at once: the owning
+// app's state (App view) and a bot bubble (Chat view). A plain untyped note you
+// typed in the chat view folds as an ordinary chat message.
+async function foldAppThreadMessage(threadId, ownerApp, m) {
+  try {
+    const data = await decrypt(threadKeys[threadId], m.blob);
+    if (isAppType(data.type)) {
+      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      foldAppEventBubble(threadId, ownerApp, data, { id: m.id, ts: data.ts });
+    } else if (!data.type && (data.text || data.attachments)) {
+      foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    }
+  } catch {}
+}
+
 // Open an app full-pane: fold the thread's event log and render. Used for
 // personal app-threads (their own dedicated log) and chat-app threads (where
 // original, untyped messages are folded in synthetically as chat.msg — they
 // predate typed events). getState() is exactly this fold — one source of
 // truth, no separate state store.
-async function openAppThreadView(id, gen, appName = threadApp[id]) {
+async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = null) {
   setAppThreadMode(true);
   const pane = document.getElementById("app-pane");
   if (!pane) return;
@@ -3512,8 +3611,10 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
       // The lab consumes the CLASSIC protocol: each stored message folds as a
       // host event with its server-side trimmings (chatAppFoldMessage); a personal
       // app-thread folds only its own typed events.
-      if (appName === "chat") await chatAppFoldMessage(id, m);
-      else {
+      if (appName === "chat") {
+        if (ownerApp) await foldAppThreadMessage(id, ownerApp, m); // app-thread chat view: its events → bot bubbles
+        else await chatAppFoldMessage(id, m);
+      } else {
         try {
           const data = await decrypt(threadKeys[id], m.blob);
           if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
@@ -3532,7 +3633,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
 // app-thread or the chat app), or the shared-app panel above a normal chat feed.
 // Called after each folded event.
 function renderActiveSurfaces() {
-  const appName = activeAppFor(activeId);
+  const appName = renderAppFor(activeId);
   if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
   else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
@@ -4499,8 +4600,19 @@ function connectWS() {
     // light the dot. Apps that opt out of all three stay silent, the old
     // hardcoded behaviour.
     if (payload && isAppType(payload.type)) {
-      if (tid === activeId) await appendMessage(tid, msg, true);
-      else foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+      const owner = threadApp[tid];
+      if (owner) {
+        // An app-thread's own event: fold into its app (App view) AND as a bot
+        // bubble (Chat view), then re-render whichever view is open. This is the
+        // "reminder arrives as a DM" path — the bubble is the alert (no toast).
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        foldAppEventBubble(tid, owner, payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) renderActiveSurfaces();
+      } else if (tid === activeId) {
+        await appendMessage(tid, msg, true);
+      } else {
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+      }
       notifyLive(tid, payload);
       const pv = appPreview(payload);
       if (pv) threadPreview[tid] = pv;

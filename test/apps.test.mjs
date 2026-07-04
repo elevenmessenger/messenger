@@ -563,19 +563,16 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
   assert.equal(toasts.length, 1);
 });
 
-await test("remind: notify prefers the folded item, falls back to the event's notice", () => {
-  const toasts = [];
-  setToast((m) => toasts.push(m));
-  resetThread("nr");
-  foldEvent("nr", { type: "remind.add", id: "r1", text: "Call mom", when: 99 }, { id: 70 });
-  notifyLive("nr", { type: "remind.fire", id: "r1" });
-  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"], "wording from the folded item");
-  // Not folded on this device (fresh open / race): the event's own notice speaks.
-  notifyLive("nr", { type: "remind.fire", id: "ghost", notice: { title: "⏰ Reminder", body: "From the notice" } });
-  assert.equal(toasts[1], "⏰ Reminder — From the notice");
-  // No item AND no notice → silence, not a crash.
-  notifyLive("nr", { type: "remind.fire", id: "ghost2" });
-  assert.equal(toasts.length, 2);
+await test("remind: chatMessage renders fire + set as bot lines, others silent", () => {
+  // A fired reminder is a message from the bot, not a toast (the DM model).
+  assert.equal(
+    remindApp.chatMessage({ type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mom" } }),
+    "You asked me to remind you: “Call mom”",
+  );
+  // Setting one confirms in the same conversation.
+  assert.match(remindApp.chatMessage({ type: "remind.add", id: "r1", text: "Call mom", when: 99 }), /^Okay — I'll remind you: “Call mom”/);
+  // Housekeeping events produce no line.
+  assert.equal(remindApp.chatMessage({ type: "remind.done", id: "r1" }), null);
 });
 
 // ---- chat as an app (the lab) --------------------------------------------

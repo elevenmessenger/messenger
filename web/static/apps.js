@@ -617,6 +617,17 @@ export function commandNames() {
 export function buildLocalNotice({ sender, text, actions } = {}) {
   const row = document.createElement("div");
   row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  // How long it stays before auto-dismissing: enough to read (a little longer for
+  // longer text), and paused while hovered/focused so it never vanishes mid-read.
+  // The ring around the ✕ shows this visually; screen readers hear it first, from
+  // the sr-only line below — that timing is never shown on screen.
+  const ttl = Math.min(20000, Math.max(8000, (text || "").length * 90));
+  const srNote = document.createElement("span");
+  srNote.className = "sr-only";
+  srNote.textContent = `Dismisses automatically in about ${Math.round(ttl / 1000)} seconds.`;
+  row.appendChild(srNote);
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -641,6 +652,18 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
   tag.className = "local-notice-tag";
   tag.textContent = "Only visible to you";
   head.appendChild(tag);
+  // Dismiss ✕ with a radial countdown ring around it (SVG; static in-code markup,
+  // so innerHTML is safe). The ring depletes over `ttl` (duration set below).
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "local-notice-dismiss";
+  dismissBtn.setAttribute("aria-label", "Dismiss");
+  dismissBtn.innerHTML =
+    '<svg class="local-notice-ring" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<circle class="ln-track" cx="12" cy="12" r="10"></circle>' +
+    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle></svg>' +
+    '<span class="local-notice-x" aria-hidden="true">✕</span>';
+  head.appendChild(dismissBtn);
   row.appendChild(head);
   const body = document.createElement("div");
   body.className = "local-notice-body";
@@ -666,6 +689,32 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
     }
     row.appendChild(chipRow);
   }
+  // Auto-dismiss on a pausable timer; the ring's CSS animation pauses in step on
+  // hover/focus (see .local-notice:hover .ln-prog), so what you see matches when
+  // it actually goes. A tap on ✕ dismisses immediately.
+  const prog = dismissBtn.querySelector(".ln-prog");
+  if (prog) prog.style.animationDuration = ttl + "ms";
+  let remaining = ttl;
+  let startedAt = Date.now();
+  let timer;
+  const dismiss = () => {
+    clearTimeout(timer);
+    row.remove();
+  };
+  const pause = () => {
+    clearTimeout(timer);
+    remaining -= Date.now() - startedAt;
+  };
+  const resume = () => {
+    startedAt = Date.now();
+    timer = setTimeout(dismiss, Math.max(0, remaining));
+  };
+  timer = setTimeout(dismiss, remaining);
+  dismissBtn.onclick = dismiss;
+  row.addEventListener("pointerenter", pause);
+  row.addEventListener("pointerleave", resume);
+  row.addEventListener("focusin", pause);
+  row.addEventListener("focusout", resume);
   return row;
 }
 
