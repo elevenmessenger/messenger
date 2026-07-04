@@ -75,7 +75,16 @@ const myReactions = new Set();
 
 // The composer controller for each mounted thread, so bubble actions (Reply,
 // Edit) can reach the composer they share a pane with.
-const composers = new Map(); // threadId → { startReply(item), startEdit(item) }
+const composers = new Map(); // threadId → { refreshSend(), startReply(item), startEdit(item) }
+
+// Whether the socket is currently open. chat.js flips this on ws open/close so
+// each composer can grey its send button while a message can't reach the server
+// — a send while down is kept in the composer, never dropped (see compose.onsubmit).
+let connected = true;
+export function setConnected(v) {
+  connected = v;
+  for (const c of composers.values()) c.refreshSend();
+}
 
 // Unfurl results cached by URL so a bubble re-render doesn't refetch.
 const unfurls = new Map(); // url → Promise<preview | null>
@@ -1616,13 +1625,15 @@ function buildSkeleton(el, ctx) {
     }
   };
   // The send button shows with text or staged files, and disables while an
-  // upload is in flight — the original rules exactly.
+  // upload is in flight — the original rules exactly. It also greys while the
+  // socket is down (a send would be dropped), mirroring the original composer.
   const refreshSend = () => {
     send.hidden = input.value.trim() === "" && pending.length === 0;
-    send.disabled = pending.some((p) => !p.att);
+    send.disabled = pending.some((p) => !p.att) || !connected;
   };
 
   composers.set(ctx.threadId, {
+    refreshSend,
     startReply(m) {
       editing = null;
       replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
@@ -1878,21 +1889,36 @@ function buildSkeleton(el, ctx) {
       return;
     }
     if (editing) {
-      if (text && host && host.edit) host.edit(ctx.threadId, editing.sid, { ...editing.raw, text });
-      resetInput();
-      cancelEdit();
+      // An empty edit just cancels; otherwise only clear once the edit actually
+      // reaches the server — host.edit resolves false on a down socket, so the
+      // typed changes survive to be resent after reconnecting.
+      if (!text || !host || !host.edit) {
+        resetInput();
+        cancelEdit();
+        return;
+      }
+      Promise.resolve(host.edit(ctx.threadId, editing.sid, { ...editing.raw, text })).then((sent) => {
+        if (!sent) return;
+        resetInput();
+        cancelEdit();
+      });
       return;
     }
     if (!text && !pending.length) return;
     const payload = { text };
     if (pending.length) payload.attachments = pending.map((p) => p.att);
     if (replyTo) payload.replyTo = replyTo;
-    ctx.emit(payload); // original wire shape — no type, one protocol
-    resetInput();
-    pending = [];
-    cancelReply();
-    refreshStaged();
-    input.focus();
+    // Only clear the composer once the send actually reaches the server: ctx.emit
+    // resolves false when the socket is down/reconnecting, so keep the text, staged
+    // files, and reply target intact to resend — never silently drop what was typed.
+    ctx.emit(payload).then((sent) => {
+      if (!sent) return;
+      resetInput();
+      pending = [];
+      cancelReply();
+      refreshStaged();
+      input.focus();
+    });
   };
 
   // Scroll-back pagination: nearing the top folds the previous history page

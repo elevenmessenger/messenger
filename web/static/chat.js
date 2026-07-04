@@ -70,7 +70,7 @@ import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
-import { setHost as setChatAppHost } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
@@ -4268,6 +4268,7 @@ function connectWS() {
     showConnStatus("");
     wsConnected = true;
     updateSendVisibility(); // re-enable the send button now the socket's back
+    setChatAppConnected(true); // and the mini-app composer's send button
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
     // The server ignores unknown frame types (see hub.go).
@@ -4508,6 +4509,7 @@ function connectWS() {
   ws.onclose = () => {
     wsConnected = false;
     updateSendVisibility(); // grey out send — a message now would be dropped
+    setChatAppConnected(false); // and grey the mini-app composer's send button too
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
