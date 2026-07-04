@@ -66,6 +66,11 @@ in, so deploy is one file (no cgo).
   safe.
 - `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` / `react` /
   `unreact`; ignores unknown types (e.g. the client keepalive `ping`).
+- `miniapps.go` — the mini-app server surface: scheduled "future messages"
+  (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
+  and per-thread encrypted state snapshots with optimistic versioning.
+  **Authoring guide: `web/static/apps/README.md`** — read it before writing or
+  changing a mini-app.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
@@ -75,12 +80,68 @@ in, so deploy is one file (no cgo).
 Frontend module layout:
 - `crypto.js` — AES-GCM helpers (`encrypt`/`decrypt` for JSON, `encryptBytes`/
   `decryptBytes` for binary). Format is base64url/`iv(12)||ciphertext`.
-- `chat.js` — the chat page (render, WebSocket, composer, reactions, attachments,
-  link previews).
+- `shell.js` — the chat page **host/shell**: sidebar, thread list, WebSocket,
+  crypto/keys, uploads, unfurl, push, and the bridge that mounts the app chat
+  engine. ⚠️ It also still holds the **retired original-chat feed** — the dead,
+  unreachable classic `#feed` renderer (`appendMessage`, `renderItem`,
+  `sendMessage`, `renderTyping`, `toggleReaction`, `openMessageSheet`,
+  `buildFileCard`, `openLightbox`, the classic composer/message-action wiring, …).
+  **Ignore that code — don't read it as a reference, edit it, or extend it. All
+  chat behaviour lives in `apps/chat.js`.** It is pending deletion (phase 2 of
+  retiring the original chat).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
+  self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.
 - `admin.js` — admin console (invites, group name, server photo, encryption key).
+
+## Commands & mini-apps: familiar first, delightful on top
+
+We're building a slash-command + mini-app layer. Hold this bar — the failure
+mode is being too clever.
+
+- **Familiar before novel.** Commands should feel instantly recognisable to
+  anyone who's used Slack or Discord: `/command args`, a `/` typeahead of what's
+  available, a reply when something's off. Match those conventions; don't invent
+  our own.
+- **A command invokes a *response*, in place.** Running a command produces a
+  reply — in almost every case a message from a bot, public or private ("only
+  visible to you") depending on context — **not** a UI change and **not** a jump
+  elsewhere. The default is: stay in the current context and answer. If a command
+  needs to move you or change the UI, offer that as an **action chip** on the
+  response, so leaving the current context is always the user's tap, never the
+  command's side effect. (Personal commands that navigate in the app are a
+  possible *later* addition — never the default.)
+- **Apps can live *alongside* the chat — but never must.** A mini-app may present
+  as a second view onto the same thread (a Chat conversation *and* an Interface,
+  toggled in the header), or it may take over the thread's full surface. The
+  companion shape is a *choice an app makes*, never something the platform imposes.
+- **Delight rides on top.** The payoff is a delightful layer over plain chat —
+  beautiful pre-baked UI, or the expressive, reshape-it-on-demand power AI brings
+  — earned only once the familiar basics feel right.
+
+### Views: takeover by default, companion by opt-in
+
+A personal app-thread is presented one of two ways, and **the app chooses** —
+`shell.js` no longer decides for every app:
+
+- **Takeover (default).** The app's `render` *is* the whole thread — its full
+  interactive surface, no chat pane, no toggle. This is the original full-pane
+  model; anything from a whiteboard to a game wants it.
+- **Companion (opt-in).** The thread offers a **Chat** view (a DM-style
+  conversation with the app's bot) *and* an **Interface** view, switched from a
+  header toggle (`Chat | Split | Interface`; Split is desktop-only). To-do and
+  Reminders use this. Both views fold from the **same event log** — one source of
+  truth, no separate state — so an action in one shows in the other.
+
+An app opts into companion **simply by implementing `chatMessage(event)`** — the
+hook that projects each of its events into the Chat view (a bot bubble, or a
+`/me`-style action line via `{ text, action:true }`); its state renders in
+Interface via `render`. No `chatMessage` → takeover. So "wants a chat view" and
+"knows how to project into chat" are the same declaration, and the companion split
+is opt-in, not mandatory. The gate is `appWantsChatView(name)` in `apps.js`; the
+decision lives there, not spread through `shell.js`.
 
 ## Conventions
 
@@ -124,7 +185,7 @@ Frontend module layout:
 go build -o lchat .          # or: CGO_ENABLED=0 go build ./...
 go test ./...                # db_test, handlers_test, unfurl_test (httptest)
 npm test                     # node test/{crypto,ui,format}.test.mjs
-node --check web/static/chat.js   # JS isn't run by tests; syntax-check edits
+node --check web/static/shell.js   # JS isn't run by tests; syntax-check edits
 ```
 
 Add tests as you go. Go handler tests use `newTestServer(t)` which returns

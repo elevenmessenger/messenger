@@ -73,7 +73,7 @@ struct ChatView: View {
     // pill's material + explicit colour keep the name legible over any message.
     private var chatHeader: some View {
         VStack(spacing: -5) {
-            Avatar(name: thread.title, size: 54)
+            Avatar(name: thread.title, size: 54, source: thread.avatar)
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1) // sit on top where it overlaps the pill
             Text(thread.title)
@@ -549,6 +549,41 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         applyKeyboardDismiss() // the inner scroller now exists + is on screen
         webView?.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach(\(force))")
+    }
+
+    // WKUIDelegate shows nothing for window.confirm()/alert() unless we implement
+    // these — chat.js's "Delete this message" confirm (reachable here since embed mode
+    // still shares renderApp()/openThread() with the full app) silently no-ops without
+    // them. The Mac app had the identical gap; see ChatFeedWebView.swift there.
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard let vc = Self.topViewController() else { return false }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        return await withCheckedContinuation { continuation in
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in continuation.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in continuation.resume(returning: true) })
+            vc.present(alert, animated: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        guard let vc = Self.topViewController() else { return }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in continuation.resume() })
+            vc.present(alert, animated: true)
+        }
+    }
+
+    private static func topViewController() -> UIViewController? {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+            let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return nil }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        return top
     }
 
     // Whether the web composer currently has a photo staged. Drives the native send

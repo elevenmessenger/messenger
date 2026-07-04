@@ -54,7 +54,7 @@
 <div id="app"></div>
 <!-- Full-screen cover shown until the app's first meaningful paint (theme bg is
      already set pre-paint above), so a refresh doesn't flash an empty shell and
-     then jump as messages load + scroll. chat.js removes it once ready. -->
+     then jump as messages load + scroll. shell.js removes it once ready. -->
 <div id="app-loading" class="app-loading"><div class="spinner" aria-label="Loading"></div></div>
 <div id="toast" class="toast"></div>
 
@@ -122,6 +122,18 @@
             </div>
           </div>
         </header>
+        <!-- Shared-app panel surfaces (e.g. a poll) mount here, above the feed.
+             Collapses to nothing when no app has state (see .app-surface). -->
+        <div class="app-surface" id="app-surface"></div>
+        <!-- App view surfaces (shown only in .app-mode). A personal app-thread is
+             two Views of one thread: the Chat pane (a DM with its bot) and the
+             Interface pane (its interactive UI) — side by side on desktop, one at a
+             time on mobile (see the split CSS). A normal chat thread uses only the
+             chat pane; #interface-pane stays empty (and hidden). -->
+        <div class="app-split" id="app-split">
+          <div class="app-pane" id="app-pane"></div>
+          <div class="app-pane interface-pane" id="interface-pane"></div>
+        </div>
         <div class="feed" id="feed"></div>
         <div class="drop-overlay hidden" id="drop-overlay">Drop a photo or file to send</div>
         <!-- Zero-height anchor at the top of the composer stack: the staged-
@@ -200,4 +212,4 @@
   </div>
 </template>
 
-<script type="module" src="/static/chat.js"></script>
+<script type="module" src="/static/shell.js"></script>

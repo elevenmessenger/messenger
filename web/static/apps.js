@@ -1,0 +1,903 @@
+// Mini-apps: small client-side programs that trade typed events over the same
+// end-to-end-encrypted thread stream chat uses. The server only ever sees
+// ciphertext, so it can't route or run app logic — an app lives entirely in the
+// browser and derives its state by folding the thread's event stream. In other
+// words: the encrypted thread log IS the app's database.
+//
+// An app is four small things:
+//   - an events map — `{ "todo.add": (state, event) => state }`. Its KEYS are the
+//     event types the app owns (`todo.add`), carried as `type` inside the payload
+//     exactly like a chat message's type (old clients that don't know the app just
+//     ignore them); its VALUES fold each event into new state. One declaration is
+//     the whole model — the owned types and the reducer are both derived from it,
+//     so there's no separate `types` array to keep in sync.
+//   - an initialState factory — `() => ({ items: [] })`, the empty state.
+//   - commands it registers (`/todo …`) that emit events.
+//   - a surface where its state renders (full-pane for a personal app, a panel
+//     above the feed for a shared one; plus an optional inline stream line).
+//
+// State is folded from the messages currently loaded for a thread (the "window"
+// the client already holds). That's enough to prove the model; a later snapshot
+// blob can make state survive reload/late-join without re-folding history — the
+// reducer shape here is deliberately snapshot-ready.
+
+import { BOT_COMMANDS } from "./bot-commands.js";
+
+const apps = [];
+const typeOwner = new Map(); // event type → owning app
+const commandOwner = new Map(); // "/todo" → owning app (app commands; bot commands live in BOT_COMMANDS)
+
+// injectStyles adds a <style> once, keyed so re-registration never duplicates
+// it. This is how an app ships its own CSS *inside its own file* — no edits to
+// the shared stylesheet, so a mini-app is a single self-contained module. Runs
+// only in the browser (guarded so apps.js stays importable in Node tests).
+function injectStyles(key, css) {
+  if (!css || typeof document === "undefined") return;
+  const id = "app-style-" + key;
+  if (document.getElementById(id)) return;
+  const el = document.createElement("style");
+  el.id = id;
+  el.textContent = css;
+  document.head.appendChild(el);
+}
+
+// The framework's own chrome: the panel mount + per-app section, and the generic
+// stream line. Everything app-specific ships in the app's own `styles`. Injected
+// on load so nothing mini-app-related has to live in the shared style.css.
+injectStyles(
+  "framework",
+  `.app-surface { display: flex; flex-direction: column; flex: 0 0 auto; }
+.app-panel {
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+  background: var(--panel); max-height: 40vh; overflow-y: auto;
+}
+.app-panel:empty { display: none; }
+.app-line { align-self: center; font-size: 12px; color: var(--muted); padding: 4px 0; text-align: center; }
+/* Personal app-thread: the app renders full-pane instead of the chat feed.
+   The hides target the CLASSIC elements only (direct children of the thread
+   view), so an app is free to reuse the same class names — e.g. the chat app
+   builds a .feed/.composer of its own inside the pane and inherits the original feed's
+   stylesheet wholesale. */
+.app-pane { display: none; }
+.thread-view.app-mode > .feed,
+.thread-view.app-mode > .app-surface,
+.thread-view.app-mode > .composer,
+.thread-view.app-mode > .composer-float,
+.thread-view.app-mode > .typing,
+.thread-view.app-mode > .typeahead,
+.thread-view.app-mode > .composer-reply,
+.thread-view.app-mode > .composer-edit,
+.thread-view.app-mode > .drop-overlay { display: none !important; }
+.thread-view.app-mode .app-pane {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; padding: 16px; gap: 10px;
+}
+/* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
+.app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
+.app-badge {
+  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--muted); background: var(--bubble-them); border-radius: 6px;
+  padding: 1px 5px; margin-left: 6px; vertical-align: middle;
+}`,
+);
+
+// defineApp registers a mini-app. Called at module load by each app file. Fields:
+//   name, title, glyph — identity (title/glyph shown in the sidebar + header)
+//   scope: "personal" (its own single-member app-thread, rendered full-pane) |
+//          "shared" (runs in the current chat, rendered as a panel above the feed) |
+//          "system" (mounted explicitly by the host, e.g. the chat feed —
+//          never listed in the Apps menu, never given a shared panel)
+//   events        — the fold, as { "<type>": (state, event) => state }
+//   initialState  — () => the empty state (seeded on the first event)
+//   commands     — slash commands the app owns, as
+//          { "/todo": (args, ctx) => {…} } or, to feed the "/" typeahead,
+//          { "/todo": { run, desc: "Add a to-do", args: "<task>" } }
+//   render, styles (styles injected once → self-contained)
+//   snapshot: false — opt out of state snapshots (for an app whose state IS the
+//          log, like chat, where snapshotting would duplicate the whole thread)
+//   incremental: true — the framework does NOT clear the surface before render;
+//          the app reconciles its own DOM (see keyedList) so appends are cheap
+//          and scroll position survives re-renders
+//   ephemeral(event, ctx) — handler for relay-only events (ctx.emitEphemeral):
+//          never stored, never folded — presence traffic like typing
+// The owned event types (app.types) and the reducer (app.reduce) are derived from
+// `events` — one source of truth, so a type can never drift out of sync.
+export function defineApp(spec) {
+  const app = { scope: "personal", commands: {}, ...spec };
+  // Normalise each command to { run, desc, args } so a bare handler function and
+  // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
+  app.commands = normalizeCommands(app.commands);
+  // Wire types (events) are registered in typeOwner, so anything a member posts
+  // can reach them. hostEvents fold identically but are HOST-ONLY: never
+  // registered, so no wire payload can trigger them — for state mutations the
+  // server enforces elsewhere (chat's react/edit/delete) that a member must not
+  // be able to spoof by posting a typed message.
+  app.types = Object.keys(app.events || {});
+  app.reduce = makeReducer({ ...(app.hostEvents || {}), ...(app.events || {}) }, app.initialState);
+  apps.push(app);
+  for (const t of app.types) typeOwner.set(t, app);
+  for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
+  injectStyles(app.name, app.styles);
+  return app;
+}
+
+function normalizeCommands(cmds) {
+  const out = {};
+  for (const [name, v] of Object.entries(cmds || {})) {
+    out[name] = typeof v === "function" ? { run: v, desc: "", args: "" } : { run: v.run, desc: v.desc || "", args: v.args || "" };
+  }
+  return out;
+}
+
+// makeReducer turns an events map + initialState factory into a fold function
+// (state, event) → state. It seeds the empty state on the first event, dispatches
+// each event to its handler by type, and returns state UNCHANGED for any type the
+// app doesn't handle — so an app never writes a `default` case (the usual place a
+// fold silently goes wrong). Handlers must be pure: return new state, never mutate
+// the old (two devices fold the same events and must converge) — the collection
+// helpers below make that the easy path.
+function makeReducer(events, initialState) {
+  const seed = typeof initialState === "function" ? initialState : () => initialState || {};
+  return (state, event, meta) => {
+    const s = state === undefined ? seed() : state;
+    const handler = events[event.type];
+    return handler ? handler(s, event, meta || {}) : s;
+  };
+}
+
+// ---- collection helpers: immutable list ops for reducers ----------------
+// Most apps fold into a list of { id, … } items. These three encode the two
+// invariants a hand-written reducer keeps getting subtly wrong: every op returns
+// a NEW array (never mutate prior state), and addItem is idempotent (an item id
+// already present is a no-op — the message window is re-folded on every thread
+// reopen, so the same add MUST NOT duplicate). Build a list reducer from these
+// and it's correct by construction; sort the result freely, it's always a copy.
+export function addItem(list, item) {
+  return list.some((i) => i.id === item.id) ? list.slice() : [...list, item];
+}
+export function updateItem(list, id, patch) {
+  return list.map((i) => (i.id === id ? { ...i, ...patch } : i));
+}
+export function removeItem(list, id) {
+  return list.filter((i) => i.id !== id);
+}
+
+// ---- keyedList: incremental DOM reconciliation for list surfaces ---------
+// Renders `items` into `el`, reusing existing DOM nodes by key: unchanged items
+// keep their exact nodes (scroll position, focus, loaded images survive), new
+// items are built, removed items leave, and an item whose `rev` changed is
+// re-rendered in place. The container must be fully managed by keyedList —
+// don't append other children to it. Pair with `incremental: true` so the
+// framework doesn't wipe the container between renders.
+//   keyedList(el, items, {
+//     key:    (item) => string      — stable identity
+//     rev:    (item) => any         — rebuild the item when this changes (optional)
+//     srev:   (item) => any         — a "soft" rev: when it changes but `rev` doesn't,
+//                                     update() patches the node in place (optional)
+//     update: (node, item) => void  — reconcile a retained node's soft parts without
+//                                     rebuilding it, keeping loaded images/embeds (optional)
+//     render: (item) => Node        — build one item's DOM
+//   })
+// The rev/srev split keeps expensive, stateful subtrees (a decrypted image, a
+// playing embed) alive across changes that only touch peripheral chrome: bump
+// `rev` for a content change (full rebuild), but move a peripheral signal into
+// `srev` and reconcile it in update() so the node itself is never re-rendered.
+export function keyedList(el, items, opts) {
+  const { key, render, rev = () => "", srev = () => "", update } = opts;
+  const existing = new Map();
+  for (const child of [...el.children]) {
+    if (child.dataset && child.dataset.k !== undefined) existing.set(child.dataset.k, child);
+  }
+  let cursor = null; // the last placed node; the next item belongs right after it
+  for (const item of items) {
+    const k = String(key(item));
+    const r = String(rev(item));
+    const sr = String(srev(item));
+    let node = existing.get(k);
+    existing.delete(k);
+    if (node && node.dataset.rev !== r) {
+      const fresh = render(item);
+      fresh.dataset.k = k;
+      fresh.dataset.rev = r;
+      fresh.dataset.srev = sr;
+      node.replaceWith(fresh);
+      node = fresh;
+    } else if (!node) {
+      node = render(item);
+      node.dataset.k = k;
+      node.dataset.rev = r;
+      node.dataset.srev = sr;
+    } else if (update && node.dataset.srev !== sr) {
+      // Retained node, hard rev unchanged: patch only its soft parts in place —
+      // never a rebuild, so any loaded image / live embed inside it survives.
+      update(node, item);
+      node.dataset.srev = sr;
+    }
+    const want = cursor ? cursor.nextSibling : el.firstChild;
+    if (node !== want) el.insertBefore(node, want);
+    cursor = node;
+  }
+  for (const gone of existing.values()) gone.remove();
+}
+
+// appByName / personalApps let shell.js render an app by id and list the apps a
+// user can start (the "Apps" section of the New-chat dialog).
+export function appByName(name) {
+  return apps.find((a) => a.name === name) || null;
+}
+export function personalApps() {
+  return apps.filter((a) => a.scope === "personal");
+}
+
+// appWantsChatView decides how a personal app-thread presents. An app that
+// implements chatMessage(event) — the hook projecting its events into chat
+// bubbles / action lines — opts into the COMPANION view: a Chat conversation of
+// the thread alongside its Interface, toggled in the header (the To-do / Reminders
+// experience). An app WITHOUT chatMessage TAKES OVER the thread's full surface:
+// its render() is the whole thread, no chat view and no toggle (the original
+// full-pane model). "Wants a chat view" and "knows how to project into chat" are
+// the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+export function appWantsChatView(name) {
+  const app = appByName(name);
+  return !!(app && typeof app.chatMessage === "function");
+}
+
+// isAppType reports whether some app owns this payload type — i.e. this message
+// is an app event to fold, not a chat bubble to render.
+export function isAppType(type) {
+  return type != null && typeOwner.has(type);
+}
+
+// ---- per-thread state: threadId → (appName → reducerState) --------------
+
+const store = new Map();
+const foldedIds = new Map(); // threadId → Map(appName → Set(server message id) folded)
+const seededUpTo = new Map(); // threadId → snapshot horizon (see seedThread)
+const maxFolded = new Map(); // threadId → highest server message id folded
+const dirty = new Set(); // threads with folded state newer than the last snapshot
+
+function threadStore(threadId) {
+  let m = store.get(threadId);
+  if (!m) {
+    m = new Map();
+    store.set(threadId, m);
+  }
+  return m;
+}
+
+// ---- render teardown: ctx.interval / ctx.onCleanup ----------------------
+// A render can start things that outlive the DOM it built — chiefly a ticker
+// (setInterval). Rather than have each app stash a timer on a node and clear it
+// by hand, the framework tracks per-(thread,app) cleanups: they run before the
+// surface is redrawn and when the thread is reset. Keyed so two apps or two
+// threads never clear each other's.
+const cleanups = new Map(); // "threadId appName" → fn[]
+function cleanupKey(threadId, appName) {
+  return threadId + " " + appName;
+}
+function addCleanup(threadId, appName, fn) {
+  const k = cleanupKey(threadId, appName);
+  let arr = cleanups.get(k);
+  if (!arr) cleanups.set(k, (arr = []));
+  arr.push(fn);
+}
+function runCleanups(threadId, appName) {
+  const fns = cleanups.get(cleanupKey(threadId, appName));
+  if (!fns) return;
+  cleanups.delete(cleanupKey(threadId, appName));
+  for (const fn of fns) {
+    try {
+      fn();
+    } catch {}
+  }
+}
+
+// resetThread drops a thread's folded state (and the folded-id set) so its window
+// can be re-folded from scratch — called before a fresh feed build (openThread).
+// It also runs any pending render cleanups for the thread (e.g. stops tickers).
+export function resetThread(threadId) {
+  store.delete(threadId);
+  foldedIds.delete(threadId);
+  seededUpTo.delete(threadId);
+  maxFolded.delete(threadId);
+  dirty.delete(threadId);
+  for (const app of apps) runCleanups(threadId, app.name);
+}
+
+// ---- state snapshots: fold state that outlives the message window --------
+// The fold's source of truth is the encrypted event log, but the client only
+// holds a window of it (the last ~100 messages). A snapshot is the folded state
+// as of message id `upTo`, saved encrypted to the server (thread_state) and
+// loaded on open: seed the snapshot, then fold only events NEWER than upTo.
+// Because folds are pure and deterministic, snapshot + newer events ≡ folding
+// the whole history — nothing is lost when old events fall out of the window.
+
+// seedThread installs a loaded snapshot: per-app states plus the horizon it
+// covers. Events with meta.id <= upTo are already inside it, so foldEvent skips
+// re-reducing them.
+//
+// The snapshot at `upTo` is the AUTHORITATIVE floor for a thread's state, so we
+// install it even when the thread already carries folded state. The old code
+// skipped a re-seed ("a thread that already has state keeps it"), which lost data
+// in a race: openThread does resetThread(id) then `await seedAppState(id)`, and a
+// live app event arriving during the snapshot-load await folds into store[id]
+// first. Returning early then dropped every item the interim events don't re-cover,
+// and — because maxFolded had advanced to the interim id — persisted that truncated
+// state at an advanced horizon, after which foldInto's `mid <= upTo` skip drops the
+// pre-horizon history forever (it never self-heals).
+//
+// So reinstall the snapshot as the base and clear the forward-fold bookkeeping:
+// below-horizon interim folds are superseded by the snapshot, and ABOVE-horizon
+// interim events are restored by the caller's catch-up (seedAppState re-reads
+// everything after upTo immediately after this). That restore is load-bearing —
+// seedThread's only caller runs that catch-up; a future caller that seeds WITHOUT
+// one would silently drop interim events. Clearing foldedIds/maxFolded is safe
+// because dedupe is an optimization, not the correctness boundary: every reducer is
+// idempotent by entity id (Invariant #1), so re-folding the interim + window events
+// converges. Clearing maxFolded + dirty also closes the second half of the bug — a
+// debounced save firing between seed and catch-up can no longer anchor base-only
+// state at the interim horizon.
+export function seedThread(threadId, states, upTo) {
+  const m = new Map();
+  for (const [app, state] of Object.entries(states || {})) m.set(app, state);
+  store.set(threadId, m);
+  seededUpTo.set(threadId, upTo || 0);
+  foldedIds.delete(threadId);
+  maxFolded.delete(threadId);
+  dirty.delete(threadId);
+}
+
+// takeSnapshot returns { states, upTo } when the thread has folded anything new
+// since the last snapshot/seed, else null. Taking it marks the thread clean; the
+// caller is expected to save it (a failed save just means the next fold re-dirties).
+export function takeSnapshot(threadId) {
+  if (!dirty.has(threadId)) return null;
+  const upTo = Math.max(maxFolded.get(threadId) || 0, seededUpTo.get(threadId) || 0);
+  if (!upTo) return null; // only events with real server ids can anchor a snapshot
+  dirty.delete(threadId);
+  const states = {};
+  for (const [name, state] of threadStore(threadId)) {
+    const a = appByName(name);
+    if (a && a.snapshot === false) continue; // log-backed apps (chat) never snapshot
+    states[name] = state;
+  }
+  return { states, upTo };
+}
+
+// After a fold changes state, tell the host (shell.js) so it can persist a fresh
+// snapshot. Debounced per thread: bursts of events (catch-up) save once.
+let stateSaver = null; // (threadId) => void — host loads takeSnapshot itself
+export function setStateSaver(fn) {
+  stateSaver = fn;
+}
+const saveTimers = new Map();
+function scheduleSnapshotSave(threadId) {
+  if (!stateSaver || typeof setTimeout === "undefined") return;
+  clearTimeout(saveTimers.get(threadId));
+  saveTimers.set(
+    threadId,
+    setTimeout(() => {
+      saveTimers.delete(threadId);
+      stateSaver(threadId);
+    }, 3000),
+  );
+}
+
+export function appStateFor(threadId, appName) {
+  return threadStore(threadId).get(appName);
+}
+
+// foldEvent routes a decrypted app-event payload into its owning app's reducer and
+// stores the new state. Returns the owning app (so the caller can refresh its
+// surface / render an inline line), or null if no app owns the type OR this exact
+// message was already folded. Dedup is keyed on the unique server message id
+// (meta.id): the message window gets re-read on every thread re-open (catch-up),
+// so folding MUST be idempotent — otherwise each reopen re-adds every item.
+// An event at or below the thread's snapshot horizon is already inside the seeded
+// state — it's recognised (the app is returned, so e.g. its inline line renders)
+// but not re-reduced. That skip only applies to snapshotting apps: a snapshot
+// never contains a snapshot:false app's state, so its events below another
+// app's horizon must still fold.
+export function foldEvent(threadId, event, meta) {
+  const app = typeOwner.get(event.type);
+  if (!app || !app.reduce) return null;
+  return foldInto(threadId, app, event, meta);
+}
+
+// foldHostEvent folds a HOST-SYNTHESIZED event into a named app, reaching its
+// hostEvents handlers — the doorway shell.js uses to feed chat messages and
+// server-enforced mutations (reactions, edits, deletes) into the chat app.
+// Deliberately not reachable from wire payloads: foldEvent routes only by owned
+// wire type, so a member can't spoof these by posting a typed message.
+export function foldHostEvent(threadId, appName, event, meta) {
+  const app = appByName(appName);
+  if (!app || !app.reduce) return null;
+  return foldInto(threadId, app, event, meta);
+}
+
+function foldInto(threadId, app, event, meta) {
+  const mid = meta && meta.id;
+  if (mid != null) {
+    // De-dupe is PER APP, not per thread: one server message can legitimately fold
+    // into two apps at once — e.g. an app-thread event folds into its owning app
+    // (state) AND into the chat app (an action-line bubble). A per-thread set would
+    // let the first fold "win" and silently drop the second.
+    let byApp = foldedIds.get(threadId);
+    if (!byApp) foldedIds.set(threadId, (byApp = new Map()));
+    let seen = byApp.get(app.name);
+    if (!seen) byApp.set(app.name, (seen = new Set()));
+    if (seen.has(mid)) return null; // already folded this message into THIS app — skip (no dup)
+    seen.add(mid);
+    if (app.snapshot !== false && mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
+  }
+  const states = threadStore(threadId);
+  const prev = states.has(app.name) ? states.get(app.name) : undefined;
+  states.set(app.name, app.reduce(prev, event, meta || {}));
+  if (mid != null && app.snapshot !== false) {
+    maxFolded.set(threadId, Math.max(maxFolded.get(threadId) || 0, mid));
+    dirty.add(threadId);
+    scheduleSnapshotSave(threadId);
+  }
+  return app;
+}
+
+// ---- emit transport: how an app event reaches the wire ------------------
+// shell.js owns the keys/socket, so it injects the transport rather than apps.js
+// reaching into crypto/ws. transport(threadId, event) → Promise<boolean>.
+
+let transport = null;
+export function setEmitTransport(fn) {
+  transport = fn;
+}
+
+// Scheduling: the server holds an encrypted "future message" and delivers it
+// into the thread at the due time — it arrives exactly like any other event
+// (folded, notified, pushed to closed apps), the server knowing only (thread,
+// time). shell.js injects { schedule(threadId, event, whenMs) → Promise<sid>,
+// cancel(sid) → Promise<boolean> } since it owns the keys and the token.
+let schedTransport = null;
+export function setScheduleTransport(t) {
+  schedTransport = t;
+}
+
+// Ephemeral transport: relay-only delivery for presence traffic (typing, live
+// cursors). The server fans the encrypted blob out to the thread's members and
+// forgets it — never stored, never pushed, never folded. Receivers dispatch it
+// to the owning app's `ephemeral(event, ctx)` hook via deliverEphemeral.
+let ephemeralTransport = null;
+export function setEphemeralTransport(fn) {
+  ephemeralTransport = fn;
+}
+
+// deliverEphemeral hands a live relay-only event to its owning app's hook.
+// Called by shell.js when an `ephemeral` frame arrives. Note: the sender gets its
+// own echo too — a hook that shouldn't react to itself checks e.uid !== ctx.me.
+export function deliverEphemeral(threadId, event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.ephemeral) return;
+  try {
+    app.ephemeral(event, makeCtx(threadId, app));
+  } catch {}
+}
+
+// shell.js injects: the current user's id (for per-user logic like "your vote"), a
+// resolver that finds-or-creates the user's app-thread for a personal app, and a
+// toast fn for the "filed into your list" confirmation.
+let currentUser = null;
+let currentUserName = null; // your screen name — the fallback for uid-less legacy messages
+export function setCurrentUser(uid, name) {
+  currentUser = uid;
+  currentUserName = name || null;
+}
+let resolveAppThread = null; // (appName) → Promise<threadId>
+export function setAppThreadResolver(fn) {
+  resolveAppThread = fn;
+}
+let toastFn = null;
+export function setToast(fn) {
+  toastFn = fn;
+}
+// The default bot an unknown-command reply is attributed to (Eleven). shell.js
+// resolves it from the roster and returns { name, kind } (kind "ai"/"bot" → the
+// badge) or null when there's no bot to name.
+let defaultBotFn = null;
+export function setDefaultBot(fn) {
+  defaultBotFn = fn;
+}
+// Open a thread — used ONLY by an action chip a command offers, never by the
+// command itself (a command answers in place; leaving the context is the user's
+// tap — see CLAUDE.md). shell.js injects openThread.
+let openThreadFn = null;
+export function setThreadOpener(fn) {
+  openThreadFn = fn;
+}
+
+function makeCtx(threadId, app) {
+  return {
+    threadId,
+    // Emit a typed event into the thread (encrypted + sent as a normal message).
+    // The transport injects `name` (your screen name), `ts` (send time) and `uid`
+    // (your user id) onto every event, so a handler can read e.name/e.ts/e.uid
+    // without the emitter setting them.
+    emit: (event) => (transport ? transport(threadId, event) : Promise.resolve(false)),
+    // A stable unique id for app entities (todo items, etc). Mint one per new
+    // entity in the emit; later events (done/remove) reuse that id.
+    id: () => crypto.randomUUID(),
+    // The current user's id — for per-user logic (whose vote, etc).
+    me: currentUser,
+    // Your screen name — lets an app recognise your own legacy (uid-less)
+    // messages by name, mirroring ownMessage()'s fallback in the original feed.
+    meName: currentUserName,
+    // Latest state: a derived read over the app's folded event log. No second
+    // store — two devices folding the same events converge by construction.
+    getState: () => appStateFor(threadId, app.name),
+    // Schedule an event for future delivery BY THE SERVER: at `whenMs` (epoch
+    // ms) the event arrives in this thread like any other — folded everywhere,
+    // notified via the app's notify hook, pushed to closed apps (give the event
+    // a `notice: {title, body}` for that). Returns a schedule id to cancel with,
+    // or null. Store the id in an emitted event so ANY device can cancel it.
+    schedule: (event, whenMs) =>
+      schedTransport ? schedTransport.schedule(threadId, event, whenMs) : Promise.resolve(null),
+    // Cancel a pending scheduled event by the id schedule() returned.
+    unschedule: (sid) => (schedTransport && sid ? schedTransport.cancel(sid) : Promise.resolve(false)),
+    // Emit a relay-only event: delivered live to the thread's members (including
+    // your own echo), never stored or folded. For presence traffic — the
+    // receiving app handles it in its `ephemeral(event, ctx)` hook.
+    emitEphemeral: (event) =>
+      ephemeralTransport ? ephemeralTransport(threadId, event) : Promise.resolve(false),
+    // Start a ticker the framework stops for you when the surface is redrawn or
+    // the thread is reset — no timer bookkeeping in the app (used by render only).
+    interval: (fn, ms) => {
+      if (typeof setInterval === "undefined") return null;
+      const id = setInterval(fn, ms);
+      addCleanup(threadId, app.name, () => clearInterval(id));
+      return id;
+    },
+    // Register any teardown to run before the next render / on thread reset.
+    onCleanup: (fn) => addCleanup(threadId, app.name, fn),
+    // Navigate to this app's thread — for an action chip a command offers, so
+    // moving out of the current context is always the user's tap.
+    open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
+  };
+}
+
+// ---- commands -----------------------------------------------------------
+
+// parseCommand pulls the command out of "/todo buy milk" → {name:"/todo",
+// args:"buy milk", app}. `app` is the owning app, or null when the text is
+// "/word" but no app owns it (a FAILED command — the caller answers with an
+// "unknown command" reply rather than broadcasting it). Returns null only when
+// the text isn't a command attempt at all: no leading "/", or a bare "/" / "/ …"
+// (a lone slash is punctuation, sent as normal text).
+export function parseCommand(text) {
+  if (!text || text[0] !== "/") return null;
+  const m = /^\/(\S+)/.exec(text);
+  if (!m) return null; // "/" alone or "/ …" → literal text, not a command
+  const name = "/" + m[1];
+  return { name, args: text.slice(name.length).trim(), app: commandOwner.get(name) || null };
+}
+
+// runCommand executes a slash command, answering IN PLACE via respond(response)
+// — a private "only visible to you" reply the caller renders in the CURRENT
+// thread's feed (see buildLocalNotice). Returns true synchronously whenever the
+// text was a command attempt (registered OR not), so the composer clears and a
+// mistyped "/foo" is never broadcast to the thread. A personal app's command is
+// routed to the user's own app-thread (created on first use) no matter which
+// chat it was typed in; a shared app's command targets the current chat. The
+// handler answers with ctx.reply(...); it never navigates — moving out of
+// context is only ever an action chip the user taps (see CLAUDE.md).
+export function runCommand(text, activeThreadId, respond) {
+  const cmd = parseCommand(text);
+  if (!cmd) return false; // not a command attempt → let the composer send it
+  const reply = (r) => {
+    try {
+      respond && respond(r);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  if (!cmd.app) {
+    // A bot command (e.g. /help, /theme — owned by Eleven, not a client app) is
+    // SENT so the bot answers it: return false to let the composer post it. Only a
+    // truly unknown "/word" is caught and answered privately.
+    if (BOT_COMMANDS[cmd.name]) return false;
+    reply({ sender: defaultBotFn ? defaultBotFn() : null, text: `${cmd.name} isn't a command. Type / to see what's available.` });
+    return true; // swallow — a failed command is answered, not broadcast
+  }
+  const app = cmd.app;
+  (async () => {
+    let target = activeThreadId;
+    if (app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    if (!target) return;
+    const ctx = makeCtx(target, app);
+    // ctx.reply is the private "only visible to you" confirmation, rendered where
+    // you TYPED. Skip it when you're already IN the app's thread: there the event
+    // itself lands as a visible action line in the history, so a separate ephemeral
+    // reply would be redundant. From another chat, it confirms where the action went.
+    ctx.reply = (r) => {
+      if (target === activeThreadId) return;
+      reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
+    };
+    await app.commands[cmd.name].run(cmd.args, ctx);
+  })();
+  return true;
+}
+
+// The registered commands as { name, desc, args, bot } — feeds the "/" typeahead.
+// App commands (client-run) come first, then bot commands (sent to the bot). The
+// caller may hide `bot` ones in threads with no bot (see shell.js typeaheadItems).
+export function commandCatalog() {
+  const out = [...commandOwner.entries()].map(([name, app]) => ({
+    name,
+    desc: (app.commands[name] && app.commands[name].desc) || "",
+    args: (app.commands[name] && app.commands[name].args) || "",
+    bot: false,
+  }));
+  for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: true });
+  return out;
+}
+
+// The registered command names (e.g. ["/todo"]).
+export function commandNames() {
+  return [...commandOwner.keys()];
+}
+
+// buildLocalNotice renders a command's private "only visible to you" reply as a
+// CLIENT-ONLY feed row — never sent to the server or other members, gone on
+// reload (like Slack's ephemeral replies). Attributed to the answering bot/app,
+// with optional trusted action chips ({ label, run }): they reuse the message
+// action-chip look but bypass the untrusted-payload whitelist, since we mint
+// them locally. Both feeds (shell.js's #feed, the chat app's .chatapp-feed)
+// append the returned node into their own feed and scroll to it.
+export function buildLocalNotice({ sender, text, actions } = {}) {
+  const row = document.createElement("div");
+  row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  // How long it stays before auto-dismissing: enough to read (a little longer for
+  // longer text), and paused while hovered/focused so it never vanishes mid-read.
+  // The ring around the ✕ shows this visually; screen readers hear it first, from
+  // the sr-only line below — that timing is never shown on screen.
+  const ttl = Math.min(20000, Math.max(8000, (text || "").length * 90));
+  const srNote = document.createElement("span");
+  srNote.className = "sr-only";
+  srNote.textContent = `Dismisses automatically in about ${Math.round(ttl / 1000)} seconds.`;
+  row.appendChild(srNote);
+  const head = document.createElement("div");
+  head.className = "local-notice-head";
+  if (sender && sender.name) {
+    if (sender.glyph) {
+      const g = document.createElement("span");
+      g.className = "local-notice-glyph";
+      g.textContent = sender.glyph;
+      head.appendChild(g);
+    }
+    const nm = document.createElement("span");
+    nm.className = "local-notice-from";
+    nm.textContent = sender.name;
+    head.appendChild(nm);
+    if (sender.kind === "ai" || sender.kind === "bot") {
+      const badge = document.createElement("span");
+      badge.className = "local-notice-badge";
+      badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
+      head.appendChild(badge);
+    }
+  }
+  const tag = document.createElement("span");
+  tag.className = "local-notice-tag";
+  tag.textContent = "Only visible to you";
+  head.appendChild(tag);
+  // Dismiss ✕ with a radial countdown ring around it (SVG; static in-code markup,
+  // so innerHTML is safe). The ring depletes over `ttl` (duration set below).
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "local-notice-dismiss";
+  dismissBtn.setAttribute("aria-label", "Dismiss");
+  // The ✕ is drawn as SVG lines (not a text glyph) so it's geometrically centred
+  // on the ring's 12,12 — a text ✕ never centres reliably. The whole SVG rotates
+  // -90° (so the ring depletes from the top); an ✕ is symmetric under that, so it
+  // stays a centred ✕.
+  dismissBtn.innerHTML =
+    '<svg class="local-notice-ring" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<circle class="ln-track" cx="12" cy="12" r="10"></circle>' +
+    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle>' +
+    '<line class="ln-x" x1="8.7" y1="8.7" x2="15.3" y2="15.3"></line>' +
+    '<line class="ln-x" x1="15.3" y1="8.7" x2="8.7" y2="15.3"></line>' +
+    "</svg>";
+  head.appendChild(dismissBtn);
+  row.appendChild(head);
+  const body = document.createElement("div");
+  body.className = "local-notice-body";
+  body.textContent = text || "";
+  row.appendChild(body);
+  if (Array.isArray(actions) && actions.length) {
+    const chipRow = document.createElement("div");
+    chipRow.className = "chip-row";
+    for (const a of actions) {
+      if (!a || !a.label) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "action-chip";
+      b.textContent = a.label;
+      b.onclick = () => {
+        try {
+          a.run && a.run();
+        } catch (e) {
+          console.error(e);
+        }
+      };
+      chipRow.appendChild(b);
+    }
+    row.appendChild(chipRow);
+  }
+  // Auto-dismiss on a pausable timer; the ring's CSS animation pauses in step on
+  // hover/focus (see .local-notice:hover .ln-prog), so what you see matches when
+  // it actually goes. A tap on ✕ dismisses immediately.
+  const prog = dismissBtn.querySelector(".ln-prog");
+  if (prog) prog.style.animationDuration = ttl + "ms";
+  let remaining = ttl;
+  let startedAt = Date.now();
+  let timer;
+  const dismiss = () => {
+    clearTimeout(timer);
+    row.remove();
+  };
+  const pause = () => {
+    clearTimeout(timer);
+    remaining -= Date.now() - startedAt;
+  };
+  const resume = () => {
+    startedAt = Date.now();
+    timer = setTimeout(dismiss, Math.max(0, remaining));
+  };
+  timer = setTimeout(dismiss, remaining);
+  dismissBtn.onclick = dismiss;
+  row.addEventListener("pointerenter", pause);
+  row.addEventListener("pointerleave", resume);
+  row.addEventListener("focusin", pause);
+  row.addEventListener("focusout", resume);
+  return row;
+}
+
+// ---- message actions ----------------------------------------------------
+
+// An app can contribute an action to the chat message menu (long-press on touch,
+// hover/press-hold on desktop) via a `messageAction(msg)` hook. Given a decrypted
+// message ({ text, from }), it returns { label, glyph, run(ctx) } to offer the
+// action, or null to sit this message out. Like a slash command, the action is
+// routed into the app's own personal app-thread — created on first use — so, e.g.,
+// saving a link someone posted files it into YOUR bookmarks, encrypted, without
+// the server ever learning what (or that anything) was saved.
+//
+// messageActionsFor returns the applicable actions across all apps, each already
+// bound to resolve + emit into the right app-thread and toast on success. shell.js
+// appends these to both message menus.
+export function messageActionsFor(msg) {
+  const out = [];
+  for (const app of apps) {
+    if (!app.messageAction) continue;
+    let spec = null;
+    try {
+      spec = app.messageAction(msg);
+    } catch {}
+    if (!spec || !spec.run) continue;
+    out.push({
+      label: spec.label,
+      glyph: spec.glyph,
+      run: async () => {
+        const target = resolveAppThread ? await resolveAppThread(app.name) : null;
+        if (!target) return;
+        await spec.run(makeCtx(target, app));
+        if (toastFn) toastFn(`Added to ${app.title || app.name}`);
+      },
+    });
+  }
+  return out;
+}
+
+// ---- sidebar presence: previews + unread dots -----------------------------
+
+// An app decides how its events appear in the chat list: `preview(event)`
+// returns the sidebar preview line (or null to leave the existing preview),
+// and `unread(event)` says whether a live event should light the thread's
+// unread dot. Defaults preserve the old behaviour — app events are silent in
+// the sidebar — so an app opts IN to presence (e.g. poll shows "📊 <question>"
+// and marks unread when someone starts a poll). This removes the host's
+// hardcoded "app events never preview/unread" special case: the app decides.
+export function appPreview(event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.preview) return null;
+  try {
+    return app.preview(event) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function appUnread(event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app || !app.unread) return false;
+  try {
+    return !!app.unread(event);
+  } catch {
+    return false;
+  }
+}
+
+// ---- spontaneous app → user communication --------------------------------
+
+// notifyLive gives an app a voice when one of its events arrives LIVE (over the
+// WebSocket — including a scheduled event the server just delivered), no matter
+// which thread the user is looking at. Two ways to speak:
+//   - the event carries a `notice: { title, body }` (encrypted like the rest of
+//     the payload) — the ONE field that alerts everywhere: the service worker
+//     shows it when the app is closed, this shows it when the app is open;
+//   - or the app defines a `notify(event, ctx)` hook returning { title, body }
+//     (or null for silence) — for wording that depends on current state.
+// The framework shows a toast (in-app) plus a system notification when permitted
+// and the page is hidden. Never called during history refolds: replaying the
+// past must not re-alert it.
+export function notifyLive(threadId, event) {
+  const app = typeOwner.get(event && event.type);
+  if (!app) return;
+  let spec = null;
+  if (app.notify) {
+    try {
+      spec = app.notify(event, makeCtx(threadId, app));
+    } catch {}
+  } else if (event.notice && event.notice.title) {
+    spec = event.notice;
+  }
+  if (!spec || !spec.title) return;
+  if (toastFn) toastFn(spec.body ? `${spec.title} — ${spec.body}` : spec.title);
+  try {
+    if (
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted" &&
+      typeof document !== "undefined" &&
+      document.visibilityState !== "visible"
+    ) {
+      new Notification(spec.title, { body: spec.body || "", tag: "lchat-app-" + app.name });
+    }
+  } catch {}
+}
+
+// ---- surfaces -----------------------------------------------------------
+
+// renderInline asks the owning app for a stream line (a DOM node) representing an
+// event, or null if the event should be silent in the feed. Used by appendMessage
+// to give app events an optional presence in the message stream.
+export function renderInline(app, event, meta) {
+  if (!app || !app.renderEvent) return null;
+  return app.renderEvent(event, meta || {});
+}
+
+// renderSurfaces (re)draws every SHARED app for a thread into `mount` (the
+// #app-surface panel above a chat feed). Each app gets its own container; an app
+// that has no state renders nothing, so the container (and surface) collapse.
+export function renderSurfaces(threadId, mount) {
+  if (!mount) return;
+  for (const app of apps) {
+    if (app.scope !== "shared" || !app.render) continue;
+    let el = mount.querySelector(`.app-panel[data-app="${app.name}"]`);
+    if (!el) {
+      el = document.createElement("section");
+      el.className = "app-panel";
+      el.dataset.app = app.name;
+      mount.appendChild(el);
+    }
+    runCleanups(threadId, app.name);
+    if (!app.incremental) el.textContent = "";
+    app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
+  }
+}
+
+// renderApp draws a single (personal) app full-pane into `el` — the whole thread
+// view when you open the app from the sidebar. State is the folded event log.
+export function renderApp(threadId, appName, el) {
+  const app = appByName(appName);
+  if (!app || !app.render || !el) return;
+  runCleanups(threadId, app.name);
+  if (!app.incremental) el.textContent = "";
+  app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
+}

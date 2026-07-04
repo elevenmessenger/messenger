@@ -659,6 +659,57 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .action-chip:hover:not(:disabled) { background: var(--bubble-them); }
 .action-chip:disabled { color: var(--muted); cursor: default; }
 
+/* Local notice: a command's private "only visible to you" reply — a client-only
+   feed row (never sent, gone on reload). A dashed, muted card sets it apart from
+   real message bubbles; the "Only visible to you" tag makes the privacy explicit. */
+.local-notice {
+  align-self: stretch; margin: 8px 10px; padding: 10px 12px;
+  background: var(--bubble-them); border: 1px dashed var(--border); border-radius: 14px;
+}
+.local-notice-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+.local-notice-glyph { font-size: 15px; line-height: 1; }
+.local-notice-from { font-weight: 600; font-size: 14px; color: var(--ink); }
+.local-notice-badge {
+  font-size: 10px; font-weight: 600; letter-spacing: 0.03em; line-height: 1;
+  padding: 2px 5px; border-radius: 6px; background: var(--accent); color: #fff;
+}
+.local-notice-tag { margin-left: auto; font-size: 11px; color: var(--muted); }
+/* Dismiss ✕ with a radial countdown ring: the ring depletes over the notice's
+   auto-dismiss window (duration set inline per-notice), and pauses on hover/focus
+   in step with the actual timer. Reduced-motion drops the animation (still auto-
+   dismisses, just without the sweep). */
+.local-notice-dismiss {
+  position: relative; flex: none; width: 24px; height: 24px; margin-left: 8px; padding: 0;
+  border: none; background: transparent; color: var(--muted); cursor: var(--ui-cursor, pointer);
+}
+.local-notice-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.local-notice-ring .ln-track { fill: none; stroke: var(--border); stroke-width: 2; }
+.local-notice-ring .ln-prog {
+  fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round;
+  stroke-dasharray: 62.83; stroke-dashoffset: 0; /* 2πr, r=10 */
+  animation-name: lnCountdown; animation-timing-function: linear; animation-fill-mode: forwards;
+}
+@keyframes lnCountdown { to { stroke-dashoffset: 62.83; } }
+.local-notice:hover .ln-prog, .local-notice:focus-within .ln-prog { animation-play-state: paused; }
+.local-notice-ring .ln-x { stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; }
+@media (prefers-reduced-motion: reduce) { .local-notice-ring .ln-prog { animation: none; } }
+.local-notice-body { font-size: 15px; color: var(--ink); white-space: pre-wrap; }
+.local-notice .chip-row { margin-top: 8px; }
+/* Chat mini-app: command replies sit in this strip below the feed (the feed is a
+   keyedList container we can't append into). Collapses when there's no reply. */
+/* App-thread action line: a centered, muted /me-style record of an interaction
+   ("added 'milk'") — deliberately unlike a chat bubble. */
+.chatapp-action { align-self: center; text-align: center; color: var(--muted); font-size: 13px; padding: 3px 14px; max-width: 90%; }
+/* The "start of your chat history" intro: a calm, centered explainer pinned at
+   the top of a bot's chat (a persistent first row that scrolls up with history). */
+.chatapp-intro {
+  align-self: center; max-width: 40ch; text-align: center;
+  color: var(--muted); font-size: 14px; line-height: 1.5; padding: 18px 16px 22px;
+}
+.chatapp-notices { flex: none; }
+.chatapp-notices:empty { display: none; }
+.chatapp-notices .local-notice { margin: 8px 10px 0; }
+
 /* Text selection works everywhere now: desktop reacts with a stationary hold
    (drag-select cancels it) and touch reacts with a double-tap, so long-press is
    free for native selection/copy on mobile. */
@@ -712,7 +763,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* mobile long-press message menu (WhatsApp-style): a dim backdrop, the emoji
    reactions floating above the message, and a labelled action menu below it
-   (see openMessageSheet in chat.js). */
+   (see openMessageSheet in shell.js). */
 .msg-sheet {
   position: fixed;
   inset: 0;
@@ -857,7 +908,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-bar-cancel:hover { background: var(--bubble-them); }
 
 /* Subtle "… is typing" line. It renders INSIDE the feed, below the newest
-   message (chat.js appends/removes it), not in a band between feed and
+   message (shell.js appends/removes it), not in a band between feed and
    composer: a band resized the feed as it toggled — jolting the stream — and
    the native shells float their composer over the page bottom, which covered
    it entirely. In-stream it scrolls with the messages, like an incoming one. */
@@ -872,6 +923,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* Make the row behave like an incoming .msg — the feed is a flex column, so a
+     bare row misbehaves two ways. flex-shrink:0: with overflow:hidden a flex
+     item's auto min-height is 0, so the feed (once it overflows) shrinks this
+     row to nothing — the group "X is typing…" line was present but 0px tall.
+     position:relative: like .msg, it makes the row its own containing block so
+     the bubble's overflow:visible (the dots bobbing out of the box) can't
+     propagate up and give the whole app a second scrollbar. */
+  flex-shrink: 0;
+  position: relative;
 }
 /* DM variant: an iMessage-style incoming bubble with pulsing dots — the typer
    can only be the one other person, so no name (groups keep the line above). */
@@ -939,6 +999,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .ta-emoji { font-size: 20px; width: 24px; text-align: center; flex: none; }
 .ta-code { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ta-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Command typeahead: the "/todo" name, then a muted one-line description after it. */
+.ta-desc { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* an @mention inside a message — just bold; it inherits the bubble ink, so it
    stays legible in both the grey "them" and accent "me" bubbles. */
 .mention { font-weight: 600; }
@@ -988,7 +1050,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .composer.editing { padding-bottom: 0; }
   /* Long-press opens the message menu, so suppress the native selection/callout that
      would otherwise fight it (Copy lives in the menu instead). */
-  .feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .feed .bubble, .chatapp-feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   /* A phone is held further from the eye than a laptop screen sits — bump the
      core reading + typing text up a notch so messages are comfortable. Desktop
      (fine pointer) keeps its sizes. Composer stays ≥16px so iOS doesn't
@@ -1180,17 +1242,20 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* admin: a labelled checkbox row (e.g. "let members invite people") */
 .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
-/* BOT badge on admin People rows (chat.js has its own inline-styled agentTag) */
+/* BOT badge on admin People rows (shell.js has its own inline-styled agentTag) */
 .bot-tag {
   margin-left: 6px; font-size: 0.7em; font-weight: 600; letter-spacing: 0.03em;
   padding: 1px 5px; border-radius: 6px; background: var(--accent, #888); color: #fff; vertical-align: middle;
 }
 .toggle-row input { width: 18px; height: 18px; }
 
-/* pending DM: waiting for an invited person to join (web/static/chat.js). While
+/* pending DM: waiting for an invited person to join (web/static/shell.js). While
    waiting there's no one to talk to, so the feed + composer are hidden and a single
-   centered card fills the pane. It clears once the invitee joins and chats. */
+   centered card fills the pane. It clears once the invitee joins and chats.
+   .app-pane is included so the chat mini-app's full-pane feed/composer (which
+   mount there instead of .feed/.composer) get the same treatment. */
 .thread-view.waiting .feed,
+.thread-view.waiting .app-pane,
 .thread-view.waiting .composer,
 .thread-view.waiting .composer-reply,
 .thread-view.waiting .composer-edit,
@@ -1350,6 +1415,38 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .thread-view { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; width: 100%; position: relative; }
 .thread-head { display: flex; align-items: center; gap: 6px; }
 .thread-head-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+/* App-thread view toggle: a small segmented [💬 | ⏰] control beside the kebab —
+   Chat (the DM with the app's bot) vs App (the interactive UI). */
+.view-toggle { display: flex; gap: 2px; flex: none; background: var(--bubble-them); border-radius: 10px; padding: 2px; }
+.view-toggle-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 30px; border: none; border-radius: 8px; background: transparent;
+  font-size: 15px; line-height: 1; color: var(--ink); cursor: var(--ui-cursor, pointer);
+}
+.view-toggle-btn.active { background: var(--panel); box-shadow: 0 1px 4px var(--shadow); }
+
+/* App-thread Views: the Chat pane (#app-pane) + the Interface pane
+   (#interface-pane). A normal chat thread has only the chat pane — the interface
+   pane stays empty and hidden, so it fills the width unchanged. Shown only in
+   .app-mode; the framework CSS already gives each .app-pane its display/flex. */
+.app-split { display: none; flex: 1 1 auto; min-height: 0; }
+.thread-view.app-mode #app-split { display: flex; }
+#interface-pane:empty { display: none; } /* a normal chat has no interface pane */
+.view-toggle-btn.split-only { display: none; } /* Split is desktop-only (revealed below) */
+@media (min-width: 721px) {
+  /* Desktop: three views — chat | split (both, the default) | interface. */
+  #app-split { flex-direction: row; }
+  #interface-pane { border-left: 1px solid var(--border); }
+  .view-toggle-btn.split-only { display: inline-flex; }
+  .thread-view[data-app-view="chat"] #interface-pane { display: none; }
+  .thread-view[data-app-view="interface"] #app-pane { display: none; }
+}
+@media (max-width: 720px) {
+  /* Mobile: one pane, no split — chat/split → Chat, interface → Interface. */
+  .thread-view.app-mode #interface-pane { display: none; }
+  .thread-view[data-app-view="interface"] #app-pane { display: none; }
+  .thread-view[data-app-view="interface"] #interface-pane { display: flex; }
+}
 .thread-title { font-family: var(--font-display); font-weight: 700; font-size: 16px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .back-btn { display: none; font-size: 24px; padding: 0 8px; }
@@ -1369,6 +1466,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .sheet-input { margin-bottom: 10px; }
 /* full-bleed list inside the sheet: rows span the card edges (which pads 28px) */
 .pick-list { margin: 4px -28px 0; max-height: 56vh; overflow-y: auto; }
+/* Picker sheets (new chat / add people) had nested scrolling — the sheet AND the
+   .pick-list both scrolled — plus a stray horizontal scrollbar (overflow-y:auto
+   promotes overflow-x to auto, so a sub-pixel overflow showed a bar). Make the
+   sheet a clipped flex column so its head, search, and Apps footer stay put and
+   ONLY the list scrolls: one clean scroll region. :has() scopes this to sheets
+   that actually hold a pick-list, leaving every other modal untouched. */
+.sheet:has(.pick-list) { display: flex; flex-direction: column; overflow: hidden; }
+.sheet:has(.pick-list) > * { flex: none; }
+.sheet:has(.pick-list) .pick-list {
+  flex: 0 1 auto; min-height: 0; max-height: none;
+  overflow-y: auto; overflow-x: hidden;
+}
 .list-row {
   display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
   background: transparent; color: var(--ink); border: none; border-bottom: 1px solid var(--border);
@@ -1443,7 +1552,7 @@ html.native .thread-head {
 /* Native shell (iOS/macOS) embeds ONE thread's feed — the app draws its own
    sidebar, title bar, and composer. Hide the web sidebar / thread header / composer
    and let the feed fill the view (overriding the mobile one-pane-at-a-time rules).
-   Gated on body.native-embed, which only chat.js sets when window.__lchatEmbed is
+   Gated on body.native-embed, which only shell.js sets when window.__lchatEmbed is
    injected; browsers are unaffected. */
 .native-embed .sidebar { display: none !important; }
 .native-embed .thread-pane { display: flex !important; }

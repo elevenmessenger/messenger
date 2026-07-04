@@ -7,6 +7,7 @@
 // "/dark" (no AI) reach the identical chip. Pure + dependency-light so it's
 // unit-testable in Node (test/commands.test.mjs).
 import { THEMES, APPEARANCES } from "./actions.mjs";
+import { BOT_COMMANDS } from "../web/static/bot-commands.js";
 
 // Human-friendly theme names for the reply text (the chip itself carries the id).
 const THEME_LABELS = {
@@ -30,22 +31,23 @@ function appearanceCmd(mode) {
   return { text: `Here you go — tap to switch to ${mode} mode.`, actions: [{ type: "set_appearance", appearance: mode }] };
 }
 
-// name -> { help, run(args, ctx) -> { text, actions? } }. `run` is pure: no I/O,
-// no model. `ctx.aiEnabled` only tweaks the /help wording (it never gates a chip).
-export const COMMANDS = {
-  "/help": { help: "what I can do", run: (_args, ctx) => ({ text: helpText(ctx) }) },
-  "/theme": { help: "switch colour theme, e.g. /theme lagoon", run: themeCmd },
-  "/themes": {
-    help: "browse the theme picker",
-    run: () => ({ text: "Here you go — tap to browse themes.", actions: [{ type: "open_theme_picker" }] }),
-  },
-  "/dark": { help: "switch to dark mode", run: () => appearanceCmd("dark") },
-  "/light": { help: "switch to light mode", run: () => appearanceCmd("light") },
-  "/profile": {
-    help: "edit your screen name & photo",
-    run: () => ({ text: "Here you go — tap to open your profile.", actions: [{ type: "open_profile" }] }),
-  },
+// The deterministic run(args, ctx) -> { text, actions? } for each command. Pure:
+// no I/O, no model. `ctx.aiEnabled` only tweaks the /help wording (never gates a
+// chip). Keyed by the shared BOT_COMMANDS name list (web/static/bot-commands.js),
+// which the client also registers — so bot + client can't drift.
+const RUN = {
+  "/help": (_args, ctx) => ({ text: helpText(ctx) }),
+  "/theme": themeCmd,
+  "/themes": () => ({ text: "Here you go — tap to browse themes.", actions: [{ type: "open_theme_picker" }] }),
+  "/dark": () => appearanceCmd("dark"),
+  "/light": () => appearanceCmd("light"),
+  "/profile": () => ({ text: "Here you go — tap to open your profile.", actions: [{ type: "open_profile" }] }),
 };
+
+// name -> { help, run } — help from the shared list, run from above.
+export const COMMANDS = Object.fromEntries(
+  Object.entries(BOT_COMMANDS).map(([name, help]) => [name, { help, run: RUN[name] }]),
+);
 
 // A bullet list of the commands and what they do — shared by /help and Eleven's
 // own reference (eleven.mjs), so the LLM side knows the commands its bot side

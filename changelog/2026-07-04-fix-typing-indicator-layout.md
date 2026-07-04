@@ -1,0 +1,1 @@
+Fixed two typing-indicator glitches: in group chats the "X is typing…" line now actually shows (it was there but collapsed to zero height, so you never saw it), and in one-to-one chats the typing bubble no longer gives the whole app a second scrollbar that let the screen scroll out of view.

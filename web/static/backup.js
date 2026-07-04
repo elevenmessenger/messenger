@@ -21,7 +21,7 @@
 // — and in Node unit tests that import it from web/static/.
 import { bytesToB64url, b64urlToBytes, generateUserKeypair, unwrapThreadKey } from "./crypto.js";
 
-const SESSION_KEY = "lchat_session"; // where chat.js keeps the signed-in session
+const SESSION_KEY = "lchat_session"; // where shell.js keeps the signed-in session
 
 // localStorage keys. localStorage is already per-origin, so "enrolled" naturally
 // means "this instance is backed up" without us keying by origin ourselves.
@@ -60,7 +60,7 @@ function snoozedUntil() {
   return Number.isFinite(n) ? n : 0;
 }
 
-// The group name rides along for the home server's confirmation UI. chat.js puts
+// The group name rides along for the home server's confirmation UI. shell.js puts
 // the (substituted) group name in the page title; fall back to the host.
 function groupName() {
   const t = (document.title || "").trim();

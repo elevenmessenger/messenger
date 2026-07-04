@@ -36,6 +36,46 @@ import {
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
+import {
+  setEmitTransport,
+  setScheduleTransport,
+  setEphemeralTransport,
+  setStateSaver,
+  setCurrentUser,
+  setAppThreadResolver,
+  setToast,
+  setDefaultBot,
+  setThreadOpener,
+  runCommand,
+  commandCatalog,
+  buildLocalNotice,
+  isAppType,
+  foldEvent,
+  foldHostEvent,
+  deliverEphemeral,
+  appPreview,
+  appUnread,
+  resetThread,
+  seedThread as seedAppThread,
+  takeSnapshot,
+  notifyLive,
+  renderSurfaces,
+  renderApp as renderMiniApp,
+  appByName,
+  appWantsChatView,
+  personalApps,
+  messageActionsFor,
+  renderInline as renderAppLine,
+} from "/static/apps.js";
+// Register the mini-apps (side-effect imports). Each is a single self-contained
+// file (JS + its own CSS). Personal apps get their own sidebar thread; shared
+// apps run inside a chat; system apps (the chat feed) are mounted explicitly.
+import "/static/apps/todo.js";
+import "/static/apps/remind.js";
+import "/static/apps/bookmarks.js";
+import "/static/apps/poll.js";
+import "/static/apps/board.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
@@ -384,6 +424,12 @@ let threads = []; // server Thread objects (id, kind, name_blob, members, wrappe
 const threadKeys = {}; // thread id -> CryptoKey
 const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
+const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
+// A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
+// view; an app-thread also offers the "interface" view (its interactive UI). More
+// views (custom, per-thread) are planned — a view dropdown, not just this toggle.
+// Sticks per thread for the session. Only meaningful when threadApp[id] is set.
+const appThreadView = {}; // thread id -> "chat" | "interface"
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
@@ -447,9 +493,6 @@ async function boot() {
     // Reveal only once the initial feed is loaded + scrolled — so the first paint
     // is the finished layout, not an empty feed that then jumps to the bottom.
     await opened;
-    // With the open thread in place, warm the other visible chats in the background
-    // so the first tap into any of them is instant (no fetch flash).
-    prebuildVisibleThreads();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -477,6 +520,7 @@ async function bootEmbed() {
   document.body.classList.add("native-embed");
   try {
     myUserId = embed.myUserId || "";
+    setCurrentUser(myUserId, session.name);
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -511,23 +555,22 @@ async function bootEmbed() {
 }
 
 // The bridge the native composer drives: forward typed text and staged photos into
-// the one crypto/WebSocket path (chat.js). Mirrors the hooks ChatView's WebBridge
+// the one crypto/WebSocket path (shell.js). Mirrors the hooks ChatView's WebBridge
 // calls; staged-attachment state + errors are posted back on the "lchat" handler.
 function installNativeBridge() {
   window.lchatNative = {
     // Returns whether the text was accepted (socket open + something to send), so
-    // the native field knows whether to clear itself.
+    // the native field knows whether to clear itself. When the chat app drives
+    // this thread, the app's composer handlers take over (same contract).
     sendText(text) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      const t = (text || "").trim();
-      if (!t && !pending.length) return false;
-      sendMessage(t);
-      stopTyping(); // sending means you've stopped typing (mirrors the web submit)
-      return true;
+      if (chatAppNative) return chatAppNative.sendText(text);
+      return false;
     },
     // The native composer's keystrokes: beat "typing" to the thread while there's
     // text, stop when it empties (mirrors the web composer's input handler).
     typing(hasText) {
+      if (chatAppNative) return chatAppNative.typing(hasText);
       if (hasText) noteTyping();
       else stopTyping();
     },
@@ -542,7 +585,9 @@ function installNativeBridge() {
         const bin = atob(att.b64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        addAttachment(new File([bytes], att.name || "photo.jpg", { type: att.type }));
+        const file = new File([bytes], att.name || "photo.jpg", { type: att.type });
+        if (chatAppNative) chatAppNative.stage(file);
+        else addAttachment(file);
       } catch {
         nativePost({ error: "Couldn't attach that photo." });
       }
@@ -550,11 +595,12 @@ function installNativeBridge() {
     // The native reply banner's ✕ — clears the staged reply on both sides
     // (cancelReply posts {replying: null} back).
     cancelReply() {
-      cancelReply();
+      if (chatAppNative) return chatAppNative.cancelReply();
     },
     // The native edit banner's ✕ — drops edit mode (cancelEdit posts
     // {editing: null} back so the native banner + prefilled composer clear).
     cancelEdit() {
+      if (chatAppNative) return chatAppNative.cancelEdit();
       cancelEdit();
     },
     // Composer typeahead for the native input: same token detection + ranking
@@ -581,6 +627,7 @@ function installNativeBridge() {
     // pinged about is the newest one, so jump to it even if the parked feed
     // had been scrolled up.
     didAttach(force) {
+      if (chatAppNative) return chatAppNative.didAttach(force);
       const feed = document.getElementById("feed");
       if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
@@ -606,6 +653,7 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
+  setCurrentUser(myUserId, session.name); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -941,7 +989,22 @@ function maybeNativeNotify(tid, data, preview) {
 }
 
 async function displayName(t) {
-  if (t.kind === "self") return "Notes";
+  if (t.kind === "self") {
+    // A self thread may be a mini-app: its app id rides encrypted in name_blob
+    // (the server can't tell a todo from a poll from plain "Notes"). Decrypt to
+    // find out which app to render; a bare self thread is "Notes".
+    if (t.name_blob && threadKeys[t.id]) {
+      try {
+        const d = await decrypt(threadKeys[t.id], t.name_blob);
+        if (d && d.app) {
+          threadApp[t.id] = d.app;
+          const a = appByName(d.app);
+          return a ? a.title || a.name : d.app;
+        }
+      } catch {}
+    }
+    return "Notes";
+  }
   if (t.kind === "dm") {
     const other = (t.members || []).find((id) => id !== myUserId);
     return rosterLabel(other);
@@ -1096,256 +1159,6 @@ function renderApp() {
     leaveGroup();
   };
 
-  const text = document.getElementById("text");
-  const sendBtn = document.getElementById("send-btn");
-  const composer = document.getElementById("composer");
-  // Touch: while the keyboard is up the composer sits above it, so the home-indicator
-  // safe-area inset below would just be dead space — drop it while focused.
-  text.addEventListener("focus", () => composer.classList.add("editing"));
-  text.addEventListener("blur", () => composer.classList.remove("editing"));
-  // Tapping the conversation dismisses the keyboard (it otherwise stays up across sends).
-  const feedForBlur = document.getElementById("feed");
-  if (feedForBlur)
-    feedForBlur.addEventListener("pointerdown", () => {
-      if (document.activeElement === text) text.blur();
-    });
-  // Keep the feed pinned to the bottom when its viewport resizes. The stack
-  // below it — autogrowing textarea, :emoji/@mention typeahead, reply/edit
-  // banners, the keyboard inset — sits in normal flow, so any of it growing
-  // shrinks the feed *without firing a scroll event*, leaving the chat wedged
-  // not-quite-at-bottom while you type. `feedAtBottom` is refreshed on scroll,
-  // so at resize time it reflects where the user was before the change; the
-  // re-pin fires its own scroll event, which keeps the flag true.
-  if (feedForBlur) {
-    feedForBlur.addEventListener(
-      "scroll",
-      () => {
-        feedAtBottom = feedForBlur.scrollHeight - feedForBlur.scrollTop - feedForBlur.clientHeight < 80;
-      },
-      { passive: true },
-    );
-    new ResizeObserver(() => {
-      if (!feedAtBottom) return;
-      feedForBlur.scrollTop = feedForBlur.scrollHeight;
-      // WebKit restores the pre-resize scroll position *after* observers run,
-      // undoing the line above (Chrome doesn't). Re-assert on the next frame,
-      // once its restoration has happened — unconditionally: the was-at-bottom
-      // decision was made above, and the restoration's own scroll event may
-      // have already pushed the gap past the threshold (e.g. the 216px
-      // typeahead), flipping feedAtBottom false. A user can't scroll within
-      // the same frame, so this never fights a real scroll-away.
-      requestAnimationFrame(() => {
-        feedForBlur.scrollTop = feedForBlur.scrollHeight;
-      });
-    }).observe(feedForBlur);
-  }
-  // A tap on the composer's own blank padding must never close the keyboard.
-  // The .send-btn::after hit extension is clipped by the field's overflow:hidden,
-  // so the gutter just right of Send falls through to here — treat a near-miss
-  // at Send's height as a send; anything else only keeps focus where it is.
-  composer.addEventListener("pointerdown", (e) => {
-    if (e.target !== composer) return;
-    e.preventDefault(); // don't blur the field
-    if (sendBtn.hidden || sendBtn.disabled) return;
-    const r = sendBtn.getBoundingClientRect();
-    if (e.clientX >= r.left - 8 && Math.abs(e.clientY - (r.top + r.height / 2)) <= r.height) {
-      sendBtn.click();
-    }
-  });
-  text.addEventListener("input", () => {
-    updateSendVisibility();
-    // Autogrow, keeping the feed pinned. The height:auto + scrollHeight-read
-    // dance forces an intermediate layout with a *shorter* textarea — the feed
-    // is momentarily taller there, and WebKit clamps its scrollTop down during
-    // that layout (every keystroke), which is what used to strand the chat a
-    // line short of the bottom while typing. Judge "was at bottom" before the
-    // dance, re-pin after: the last write in the turn wins.
-    const feedEl = document.getElementById("feed");
-    const atBottom = feedEl && feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
-    text.style.height = "auto";
-    text.style.height = Math.min(text.scrollHeight, 140) + "px";
-    if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
-    if (text.value.trim()) noteTyping();
-    else stopTyping();
-    updateTypeahead(); // :emoji / @mention autocomplete
-  });
-  text.addEventListener("keydown", (e) => {
-    // The typeahead grabs the nav keys first when it's open.
-    if (typeahead) {
-      if (e.key === "ArrowDown") return e.preventDefault(), moveTypeahead(1);
-      if (e.key === "ArrowUp") return e.preventDefault(), moveTypeahead(-1);
-      if (e.key === "Enter" || e.key === "Tab") return e.preventDefault(), acceptTypeahead();
-      if (e.key === "Escape") return e.preventDefault(), closeTypeahead();
-    }
-    if (e.key === "Enter" && shouldSend(e, isCoarse)) {
-      e.preventDefault();
-      composer.requestSubmit();
-    }
-    // ↑ on an empty composer edits your most recent still-editable message (à la
-    // iMessage/Slack). Only when empty so it doesn't fight cursor movement.
-    if (e.key === "ArrowUp" && editing == null && text.value === "") {
-      const id = lastEditableMine();
-      if (id != null) {
-        e.preventDefault();
-        startEdit(id);
-      }
-    }
-    // ↓ undoes an accidental ↑-to-edit: only when nothing was typed (still the
-    // original message) and there's no line below the cursor to navigate to.
-    if (e.key === "ArrowDown" && editing != null) {
-      const original = msgData[editing]?.data?.text ?? "";
-      const afterCursor = text.value.slice(text.selectionEnd);
-      if (text.value === original && !afterCursor.includes("\n")) {
-        e.preventDefault();
-        cancelEdit();
-      }
-    }
-  });
-  // Caret moves (click / arrows) can enter or leave a token too — re-check.
-  text.addEventListener("keyup", (e) => {
-    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateTypeahead();
-  });
-  text.addEventListener("click", () => updateTypeahead());
-  text.addEventListener("blur", () => setTimeout(closeTypeahead, 100)); // let a tap land first
-  composer.onsubmit = (e) => {
-    e.preventDefault();
-    if (!sendMessage(text.value)) return; // still uploading — keep what's typed
-    stopTyping(); // sending means you've stopped typing this message
-    text.value = "";
-    text.style.height = "auto";
-    sendBtn.hidden = true;
-    closeTypeahead();
-    if (isCoarse) text.focus(); // keep the on-screen keyboard up after sending
-  };
-
-  // Keyboard shortcuts: cmd-T opens message menu, cmd-R starts quick reply.
-  // When the menu is open, number keys trigger reactions or actions.
-  let reactionSheetKeyListener = null;
-
-  function getLatestMessage(othersOnly = false) {
-    const feed = document.getElementById("feed");
-    if (!feed) return null;
-    const messages = feed.querySelectorAll(".msg");
-    if (!messages.length) return null;
-    // Find the latest message, optionally filtering to exclude own messages
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msgId = messages[i].dataset.id;
-      if (!msgId) continue;
-      if (othersOnly && msgData[msgId]?.mine) continue;
-      return { id: msgId, el: messages[i] };
-    }
-    return null;
-  }
-
-  function attachReactionSheetKeyHandler(msgId, wrap) {
-    // Wait a tick for the sheet to be in the DOM
-    setTimeout(() => {
-      const sheet = document.querySelector(".msg-sheet");
-      if (!sheet) return;
-
-      if (reactionSheetKeyListener) {
-        document.removeEventListener("keydown", reactionSheetKeyListener, true);
-        reactionSheetKeyListener = null;
-      }
-
-      reactionSheetKeyListener = (e) => {
-        const num = parseInt(e.key, 10);
-        if (isNaN(num) || num < 1 || num > 6) return;
-
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const emoji = REACTIONS[num - 1];
-        if (emoji) {
-          toggleReaction(msgId, emoji);
-          const currentSheet = document.querySelector(".msg-sheet");
-          if (currentSheet) currentSheet.remove();
-          wrap.style.visibility = "";
-          document.removeEventListener("keydown", reactionSheetKeyListener, true);
-          reactionSheetKeyListener = null;
-        }
-      };
-
-      // Attach to document with capture, but also to the sheet itself
-      document.addEventListener("keydown", reactionSheetKeyListener, true);
-      sheet.addEventListener("keydown", reactionSheetKeyListener);
-    }, 0);
-  }
-
-  document.addEventListener("keydown", (e) => {
-    // Cmd/Ctrl+T: open message menu on latest message from someone else
-    if ((e.metaKey || e.ctrlKey) && e.key === "t" && !text.value) {
-      e.preventDefault();
-      const msg = getLatestMessage(true); // othersOnly=true
-      if (msg) {
-        openMessageSheet(msg.id, msg.el);
-        attachReactionSheetKeyHandler(msg.id, msg.el);
-      }
-    }
-    // Cmd/Ctrl+R: start reply to latest message (including own)
-    if ((e.metaKey || e.ctrlKey) && e.key === "r" && !text.value) {
-      e.preventDefault();
-      const msg = getLatestMessage(false); // othersOnly=false (all messages)
-      if (msg && msgData[msg.id]?.replyMeta) {
-        startReply(msgData[msg.id].replyMeta);
-      }
-    }
-  });
-
-  // Attachments: pick / drag-drop / paste an image into the open thread.
-  const fileInput = document.getElementById("file-input");
-  document.getElementById("attach-btn").onclick = () => fileInput.click();
-  fileInput.onchange = () => {
-    for (const f of fileInput.files) addAttachment(f);
-    fileInput.value = "";
-  };
-  const pane = document.getElementById("thread-view");
-  const dropOverlay = document.getElementById("drop-overlay");
-  // The native macOS wrapper (Eleven) intercepts Finder file-drops itself — a
-  // WKWebView doesn't hand the page the dropped files on macOS. Merely *registering*
-  // a web drop handler here makes WebKit claim the drop, bypassing the native path,
-  // so nothing uploads. Skip the web drop listeners in the native app (html.native).
-  if (!document.documentElement.classList.contains("native")) {
-    pane.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      if (dropOverlay) dropOverlay.classList.remove("hidden");
-    });
-    pane.addEventListener("dragleave", (e) => {
-      // Hide only when the cursor truly leaves the pane — dragleave also fires when
-      // crossing onto a child element, so check relatedTarget.
-      if (dropOverlay && !pane.contains(e.relatedTarget)) dropOverlay.classList.add("hidden");
-    });
-    pane.addEventListener("drop", (e) => {
-      e.preventDefault();
-      if (dropOverlay) dropOverlay.classList.add("hidden");
-      for (const f of e.dataTransfer.files || []) addAttachment(f);
-    });
-  }
-  text.addEventListener("paste", (e) => {
-    const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith("image/"));
-    if (item) {
-      addAttachment(item.getAsFile());
-      return;
-    }
-    const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
-    if (textItem) {
-      const start = text.selectionStart;
-      const beforeCursor = text.value.substring(0, start);
-      const currentLine = beforeCursor.split("\n").pop();
-      if (/^>\s*$/.test(currentLine)) {
-        e.preventDefault();
-        textItem.getAsString((pastedText) => {
-          const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
-          const end = text.selectionEnd;
-          const before = text.value.substring(0, start);
-          const after = text.value.substring(end);
-          text.value = before + blockquoted + after;
-          text.selectionStart = text.selectionEnd = start + blockquoted.length;
-          text.dispatchEvent(new Event("input", { bubbles: true }));
-        });
-      }
-    }
-  });
-
   renderThreadList();
   // Embed mode opens its one thread explicitly (bootEmbed); don't auto-pick here.
   if (embed) return Promise.resolve();
@@ -1418,17 +1231,26 @@ function renderThreadList() {
   for (const t of shown) {
     const row = document.createElement("button");
     row.className = "thread-row" + (t.id === activeId ? " active" : "");
-    row.dataset.id = t.id; // lets prebuildVisibleThreads map a visible row to its thread
+    row.dataset.id = t.id;
 
     // DM/self rows show the person's profile photo; groups use initials (group
-    // photos are thread-scoped — phase 2).
-    let loader = null;
-    if (t.kind === "group") loader = () => threadAvatarFor(t.id);
-    else {
-      const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
-      loader = () => avatarFor(u);
+    // photos are thread-scoped — phase 2). An app-thread shows the app's glyph.
+    const appName = threadApp[t.id];
+    if (appName) {
+      const app = appByName(appName);
+      const av = document.createElement("span");
+      av.className = "avatar app-avatar";
+      av.textContent = (app && app.glyph) || "▦";
+      row.appendChild(av);
+    } else {
+      let loader = null;
+      if (t.kind === "group") loader = () => threadAvatarFor(t.id);
+      else {
+        const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
+        loader = () => avatarFor(u);
+      }
+      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
     }
-    row.appendChild(avatarEl(threadName[t.id] || "?", loader));
 
     const body = document.createElement("span");
     body.className = "thread-row-body";
@@ -1448,6 +1270,12 @@ function renderThreadList() {
       if (e && e.is_agent) name.appendChild(agentTag(true, e.kind));
     }
     body.appendChild(name);
+    if (appName) {
+      const badge = document.createElement("span");
+      badge.className = "app-badge";
+      badge.textContent = "app";
+      name.appendChild(badge);
+    }
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
       prev.className = "thread-row-preview";
@@ -1692,6 +1520,36 @@ function stashFeed(id) {
   c.nodes = frag;
 }
 
+// Per-thread full-pane app cache — the app-thread analogue of feedCache. A chat-app
+// or personal-app thread renders full-pane into #app-pane; opening one used to wipe
+// the pane and re-fetch + re-fold its whole history before anything painted, so
+// every open flashed blank for the network round-trip (the "rebuilt/reduced every
+// time" regression). Instead we park each opened app-thread's rendered root when you
+// leave, and on return re-attach it and reconcile from the already-folded state —
+// which live WS keeps current even for backgrounded threads — so the reopen is
+// instant, then a background catch-up folds anything missed while the socket was down.
+const appPaneCache = {}; // threadId -> { root, scrollTop, loaded }
+
+// Detach the open app-thread's rendered root into its cache entry (saving the feed's
+// scroll offset, which detaching would otherwise zero) so another thread can take the
+// #app-pane slot. No-op unless the outgoing thread was a loaded app-thread — a normal
+// chat leaves #app-pane empty.
+function stashAppPane(id) {
+  // The interface pane is re-rendered on open (not parked), so clear it here — a
+  // normal chat opened next relies on #interface-pane:empty to hide/full-width.
+  const iface = document.getElementById("interface-pane");
+  if (iface) iface.textContent = "";
+  const pane = document.getElementById("app-pane");
+  const entry = appPaneCache[id];
+  if (!pane || !entry) return;
+  const root = pane.firstElementChild;
+  if (!root) return;
+  const feed = root.querySelector(".chatapp-feed");
+  entry.scrollTop = feed ? feed.scrollTop : pane.scrollTop;
+  entry.root = root;
+  root.remove();
+}
+
 // Paint the thread header (title, member-count subtitle, kebab). Separate from
 // openThread so membership changes (add/remove people) can refresh it in place —
 // openThread now early-returns for the already-open thread (feed cache), so it
@@ -1724,7 +1582,62 @@ function paintThreadHeader(id) {
     if (el) el.style.display = isGroup ? "" : "none";
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  paintViewToggle(id);
   paintHeaderAvatar(id);
+}
+
+// The [Chat | Split | Interface] view toggle sits beside the kebab, but ONLY for
+// app-threads. Chat = the conversation; Split = both side by side (desktop only —
+// there's no room to split on mobile); Interface = the app's interactive UI (its
+// glyph, ⏰ for Reminders). Seed of a fuller view picker (a dropdown) later.
+function paintViewToggle(id) {
+  const head = document.querySelector(".thread-head");
+  const menuWrap = document.getElementById("thread-menu-wrap");
+  let toggle = document.getElementById("view-toggle");
+  const owner = threadApp[id];
+  // Only a companion app-thread has more than one view to switch between; a
+  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
+  if (!owner || !head || !appWantsChatView(owner)) {
+    if (toggle) toggle.remove();
+    return;
+  }
+  if (!toggle) {
+    toggle = document.createElement("div");
+    toggle.id = "view-toggle";
+    toggle.className = "view-toggle";
+    toggle.setAttribute("role", "group");
+    toggle.setAttribute("aria-label", "View");
+    head.insertBefore(toggle, menuWrap);
+  }
+  const view = appThreadView[id] || "split";
+  const glyph = (appByName(owner) || {}).glyph || "▦";
+  // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
+  // active and the (desktop-only) Split button is hidden.
+  const narrow = matchMedia("(max-width: 720px)").matches;
+  const active = narrow && view === "split" ? "chat" : view;
+  toggle.textContent = "";
+  const mk = (v, label, sym, splitOnly) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "view-toggle-btn" + (v === active ? " active" : "") + (splitOnly ? " split-only" : "");
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.setAttribute("aria-pressed", String(v === active));
+    b.textContent = sym;
+    b.onclick = () => setAppThreadView(id, v);
+    return b;
+  };
+  toggle.append(mk("chat", "Chat", "💬", false), mk("split", "Split", "◫", true), mk("interface", "Interface", glyph, false));
+}
+
+// Switch an app-thread's view (chat | split | interface). Both panes are already
+// mounted, so this only flips the layout — instant, no re-render or re-fetch.
+function setAppThreadView(id, view) {
+  const cur = appThreadView[id] || "split";
+  if (cur === view || !threadApp[id]) return;
+  appThreadView[id] = view;
+  applyAppThreadView(id);
+  paintViewToggle(id);
 }
 
 async function openThread(id) {
@@ -1737,7 +1650,10 @@ async function openThread(id) {
   }
   stopTyping(); // stop beating into the thread we're leaving
   resetTyping(); // clear any "X is typing…" carried over from another thread
-  if (activeId) stashFeed(activeId); // park the outgoing thread's feed before the swap
+  if (activeId) {
+    stashFeed(activeId); // park the outgoing thread's feed before the swap
+    stashAppPane(activeId); // and its full-pane app root, if it was an app-thread
+  }
 
   const myOpen = ++openSeq;
   activeId = id;
@@ -1754,6 +1670,7 @@ async function openThread(id) {
   }
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
+  applyAppThreadView(id); // set/clear the split's .iface class for this thread (never let it linger)
   paintThreadHeader(id);
   // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
   // share link; a normal chat clears any stale banner.
@@ -1761,59 +1678,14 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
-  // The composer is never carried between threads: a staged photo is encrypted to
-  // the old thread's key, and a half-typed line belongs to the thread you left.
-  clearPending();
-  cancelEdit();
-  cancelReply();
-  const composerText = document.getElementById("text");
-  if (composerText) {
-    composerText.value = "";
-    composerText.dispatchEvent(new Event("input"));
-  }
-
-  const feed = document.getElementById("feed");
-  const cached = feedCache[id];
-  if (cached && cached.loaded) {
-    // Instant restore: re-attach the parked nodes, no fetch, no flash, scroll kept.
-    bindThreadState(cached);
-    feed.innerHTML = "";
-    if (cached.nodes) feed.appendChild(cached.nodes);
-    cached.nodes = null;
-    feed.scrollTop = cached.scrollTop != null ? cached.scrollTop : feed.scrollHeight;
-    // Judge at-bottom from the restored offset right away — the scroll event the
-    // assignment fires is async, so without this the *previous* thread's flag
-    // could leak into this thread's catch-up pin decision below.
-    feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-    if (!isCoarse) composerText.focus();
-    catchUpActiveMessages(); // background: append anything that arrived while it was away
+  // A personal app-thread (chat or interface view) or a chat-app thread renders
+  // full-pane (no original feed / composer). An app-thread defaults to its chat
+  // view — a DM with its bot — with the header toggle switching to the interface view.
+  const renderApp = renderAppFor(id);
+  if (renderApp) {
+    await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null);
     return;
   }
-
-  // First open of this thread: build the feed from scratch.
-  const cache = (feedCache[id] = newFeedCache());
-  bindThreadState(cache);
-  feed.innerHTML = "";
-  try {
-    const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
-    ).json();
-    if (myOpen !== openSeq) return; // switched threads while loading — abandon this load
-    // Build the history off-DOM, then attach it in one shot. Appending live (one
-    // node per awaited decrypt) reflowed #feed on every message and left it pinned
-    // to the top until the whole load finished, then snapped to the bottom — a
-    // cascade of visible layout shift on first open. A detached fragment never
-    // paints mid-build, so the feed appears complete, already at the latest message.
-    const frag = document.createDocumentFragment();
-    for (const m of r.messages || []) await appendMessage(id, m, false, frag, cache);
-    if (myOpen !== openSeq) return; // switched away mid-build — don't attach a stale feed
-    feed.appendChild(frag);
-    cache.loaded = true;
-  } catch (e) {
-    console.error("load messages", e);
-  }
-  if (myOpen === openSeq) pinFeedToBottom(feed, myOpen);
-  if (!isCoarse) document.getElementById("text").focus();
 }
 
 // Pin the feed to the bottom, and keep it pinned for a short settle window as
@@ -1844,496 +1716,6 @@ function pinFeedToBottom(feed, gen) {
   requestAnimationFrame(tick);
 }
 
-const PREBUILD_MAX = 10; // cap on chats warmed on load (a safety net over "visible")
-
-// Build a thread's feed off-screen into its feedCache entry, so the *first* tap
-// into it is the instant-restore path in openThread — no fetch round-trip, no
-// flash. Idempotent, and isolated from the open thread: it writes only into this
-// thread's own cache entry (the explicit `cache` arg threaded through
-// appendMessage), never the active-thread globals, so it's safe to run in the
-// background while another chat is open.
-async function prebuildThread(id) {
-  if (id === activeId || feedCache[id] || !threadKeys[id]) return;
-  const cache = (feedCache[id] = newFeedCache()); // claim the slot so nothing double-builds
-  try {
-    const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
-    ).json();
-    if (feedCache[id] !== cache) return; // opened for real meanwhile — let that build win
-    const frag = document.createDocumentFragment();
-    for (const m of r.messages || []) await appendMessage(id, m, false, frag, cache);
-    if (feedCache[id] !== cache) return; // superseded while decrypting
-    cache.nodes = frag; // parked; openThread re-attaches it instantly
-    cache.scrollTop = null; // null → pin to bottom on first show
-    cache.loaded = true;
-  } catch {
-    if (feedCache[id] === cache) delete feedCache[id]; // failed — let a real open retry cleanly
-  }
-}
-
-// After first paint, warm the chats visible in the list so tapping any of them is
-// instant. Only above-the-fold rows (the flash the user sees is the initial fetch),
-// one at a time at idle so it never competes with the open thread or first paint.
-function prebuildVisibleThreads() {
-  const run = async () => {
-    for (const id of visibleThreadIds()) await prebuildThread(id);
-  };
-  if (typeof requestIdleCallback === "function") requestIdleCallback(() => run());
-  else setTimeout(run, 200);
-}
-
-// Thread ids whose list rows are on-screen (capped). Falls back to the top rows
-// when the list isn't laid out — e.g. mobile currently showing a thread.
-function visibleThreadIds() {
-  const list = document.getElementById("thread-list");
-  if (!list) return [];
-  const rows = [...list.querySelectorAll(".thread-row")];
-  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  const onScreen = [];
-  for (const row of rows) {
-    const b = row.getBoundingClientRect();
-    if (b.width === 0 && b.height === 0) continue; // not laid out (hidden pane)
-    if (b.bottom > 0 && b.top < vh) onScreen.push(row.dataset.id);
-  }
-  const ids = onScreen.length ? onScreen : rows.map((r) => r.dataset.id);
-  return ids.filter(Boolean).slice(0, PREBUILD_MAX);
-}
-
-// `container` lets the first open build the whole history into a detached fragment
-// (see openThread) so there's no per-message reflow; live appends omit it and
-// target the real #feed. Scroll/query still resolve against #feed either way.
-async function appendMessage(threadId, m, scroll = true, container = null, cache = null) {
-  // A live append (no container) must target the open thread. Off-DOM builds — the
-  // first-open fragment and prebuildThread — pass a container and write into an
-  // explicit cache entry, so they're allowed to run for any thread.
-  if (!container && threadId !== activeId) return;
-  const key = threadKeys[threadId];
-  if (!key) return;
-  let data;
-  try {
-    data = await decrypt(key, m.blob);
-  } catch {
-    return; // can't decrypt — skip
-  }
-  if (!container && threadId !== activeId) return; // switched mid-decrypt — don't bleed into the new feed
-  // The state maps this message registers into: an explicit entry for off-DOM
-  // builds, else the active thread's — whose maps ARE the globals (bindThreadState),
-  // so live/catch-up appends behave exactly as before.
-  const st = cache || feedCache[threadId];
-  if (!st) return;
-  // Their message just arrived → they're no longer typing. Clear it immediately
-  // rather than waiting out the typing-beat expiry (the guaranteed signal). A
-  // background prebuild (cache set) must never touch the open thread's typing.
-  if (!cache && data.name && typingUntil.delete(data.name)) renderTyping();
-  const feed = document.getElementById("feed");
-  const target = container || feed; // where the node lands; feed for live appends
-  const mine = ownMessage(data, myUserId, session.name);
-  const t = threads.find((x) => x.id === threadId);
-  const wrap = document.createElement("div");
-  wrap.className = "msg " + (mine ? "me" : "them");
-  wrap.dataset.id = m.id; // lets a reply quote scroll back to this message
-  wrap.dataset.t = data.ts || m.created_at * 1000; // drives the time separators
-  wrap.dataset.sender = data.name || ""; // drives sender-name collapse
-  if (data.replyTo && data.replyTo.id) wrap.dataset.replyTo = data.replyTo.id;
-  if (!mine && t && t.kind === "group") {
-    const nm = document.createElement("div");
-    nm.className = "name";
-    nm.style.display = "flex"; // center the name text with its AI/BOT badge
-    nm.style.alignItems = "center";
-    nm.textContent = data.name || "";
-    // Badge bot senders on the name label itself, so "who's a bot" is visible
-    // on every message, not just in the picker. Sender names aren't signed, so
-    // this is matched against the roster's agent labels (same trust level as
-    // the name shown beside it).
-    const ag = roster.find((e) => e.is_agent && e.label === data.name);
-    if (ag) nm.appendChild(agentTag(true, ag.kind));
-    wrap.appendChild(nm);
-  }
-  // The bubble + its quote/image/preview + hover icons + exact time live in
-  // .content, which is the positioning context for the hover affordances.
-  // Reactions sit OUTSIDE it (below), so the reply/edit icons and the hover time
-  // center on the bubble, not on the bubble-plus-reactions.
-  const content = document.createElement("div");
-  content.className = "content";
-  // A reply shows a tappable quote of its parent above everything else.
-  if (data.replyTo) content.appendChild(buildReplyQuote(data.replyTo));
-  // Attachments render above the text bubble: images inline, other files as a
-  // download chip. A text-less attachment has no bubble.
-  for (const a of data.attachments || []) {
-    if (a.type && a.type.startsWith("image/")) {
-      const img = document.createElement("img");
-      img.className = "msg-image";
-      img.alt = a.name || "photo";
-      // Reserve the image's final box *before* the blob decrypts. aspect-ratio
-      // alone can't do it: an unloaded <img> has no intrinsic width, so with only
-      // a max-width it lays out 0×0 and the bubble collapses until the photo pops
-      // in — the "bubbles run into each other then jump" shift on first open. Give
-      // it a definite width (the same 260×320 cap as .msg-image, scaled to the
-      // real dimensions, never upscaled) so the height is reserved up front.
-      if (a.w && a.h) {
-        img.style.aspectRatio = `${a.w} / ${a.h}`;
-        const scale = Math.min(260 / a.w, 320 / a.h, 1);
-        img.style.width = Math.round(a.w * scale) + "px";
-      }
-      loadBlob(a.id, threadId).then((url) => {
-        if (url) {
-          img.src = url;
-          img.onclick = () => openLightbox(url, img);
-          if (scroll) feed.scrollTop = feed.scrollHeight;
-        }
-      });
-      content.appendChild(img);
-    } else {
-      content.appendChild(buildFileCard(a, threadId));
-    }
-  }
-  if (data.text) {
-    const bubble = document.createElement("div");
-    // A message that's nothing but a few emoji renders large and bubble-less
-    // (à la Messages). Anything alongside it — an attachment — makes it a
-    // normal captioned message, so it keeps its bubble.
-    const hasAttachments = Array.isArray(data.attachments) && data.attachments.length > 0;
-    const jumbo = !hasAttachments && emojiOnlyCount(data.text) > 0;
-    bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
-    renderText(bubble, data.text);
-    content.appendChild(bubble);
-    const link = firstLink(data.text);
-    // A YouTube link gets a click-to-play video card instead of the OG unfurl —
-    // built purely from the URL, so the server never sees it (unlike unfurl).
-    const yt = link && youtubeId(link);
-    if (yt) content.appendChild(buildYouTubeCard(yt));
-    else if (link) addLinkPreview(content, link);
-  }
-  // Helper-proposed one-tap actions render as chips under the bubble (both the
-  // history and live paths come through here). sanitizeActions whitelists.
-  const chips = sanitizeActions(data.actions);
-  if (chips.length) content.appendChild(buildActionChips(chips));
-  // Reply/edit affordances: desktop hover icons (reply on any message; edit on
-  // your own in-window ones), touch swipe-right to reply. The press-hold /
-  // double-tap picker also offers both, via the replyMeta stored in msgData.
-  const replyMeta = { id: m.id, name: data.name, snippet: replySnippet(data) };
-  if (isCoarse) {
-    attachSwipeReply(wrap, replyMeta);
-  } else {
-    // Desktop: a full-height strip beside the bubble with the action icons and the
-    // exact time, all revealed on hover (see .msg-actions). Full height so the
-    // pointer can travel from anywhere in the bubble straight to an icon.
-    const actions = document.createElement("div");
-    actions.className = "msg-actions";
-    actions.appendChild(buildHoverReact(m.id));
-    actions.appendChild(buildHoverReply(replyMeta));
-    const remaining = m.created_at * 1000 + EDIT_WINDOW_MS - Date.now();
-    if (mine && data.text && remaining > 0) {
-      const editBtn = buildHoverEdit(m.id);
-      actions.appendChild(editBtn);
-      setTimeout(() => editBtn.remove(), remaining); // drop it when the window lapses
-    }
-    const timeEl = document.createElement("span");
-    timeEl.className = "msg-time";
-    timeEl.textContent = formatTime(data.ts || m.created_at * 1000);
-    actions.appendChild(timeEl);
-    content.appendChild(actions);
-  }
-  wrap.appendChild(content);
-  // Reactions: track which are mine (server's per-message flag), render the chips
-  // below the bubble (outside .content), and wire the press-hold / double-tap picker.
-  for (const r of m.reactions || []) {
-    if (r.mine) st.myReactions.add(`${m.id}|${r.emoji}`);
-  }
-  renderReactions(wrap, m.id, m.reactions || [], st.myReactions);
-  attachReactionGesture(wrap, m.id);
-  // Count this reply against its parent, so the parent's tag can show "N Replies".
-  if (data.replyTo && data.replyTo.id) bumpReplyCount(data.replyTo.id, st);
-  // A persistent "N Replies" tag below the message, tappable to jump to the first
-  // reply. Hidden until a reply arrives.
-  const replyCount = document.createElement("div");
-  replyCount.className = "reply-count";
-  replyCount.hidden = true;
-  replyCount.onclick = () => {
-    const first = feed.querySelector(`.msg[data-reply-to="${m.id}"]`);
-    if (first) scrollToMessage(first.dataset.id);
-  };
-  wrap.appendChild(replyCount);
-  st.replyCountEls[m.id] = replyCount;
-  paintReplyCount(m.id, st); // reflect replies that may already have arrived
-  if (m.edited_at) markEdited(wrap); // persistent "Edited" label below the bubble
-  st.msgEls[m.id] = wrap;
-  st.msgData[m.id] = { mine, createdAt: m.created_at, data, replyMeta };
-  if (scroll) wrap.classList.add("appear"); // live send/receive eases in; history doesn't
-  // A live append lands above the in-feed typing row (someone else may still be
-  // typing) so the indicator stays glued below the newest message.
-  if (target === feed && typingEl && typingEl.parentNode === feed) feed.insertBefore(wrap, typingEl);
-  else target.appendChild(wrap);
-  refreshSeparator(wrap); // centered time separator above, if the gap warrants
-  refreshSenderName(wrap); // hide a repeated "them" name within a run
-  if (scroll) {
-    // A live send/receive glides the feed up so the new bubble eases into view.
-    // Reduced-motion falls back to an instant jump.
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      feed.scrollTop = feed.scrollHeight;
-    } else {
-      feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
-    }
-  }
-}
-
-// A click-to-play YouTube card: thumbnail + play button, swapped for the real
-// player only on tap — so nothing loads from YouTube (beyond the thumbnail
-// image) unless someone chooses to play. The embed uses youtube-nocookie.com
-// (YouTube's reduced-tracking domain) with rel=0 (related videos limited to the
-// same channel). yt is youtubeId()'s validated { id, start } — an 11-char id
-// and integer seconds — so the URL is safe by construction.
-function buildYouTubeCard(yt) {
-  const card = document.createElement("div");
-  card.className = "yt-card";
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "yt-poster";
-  btn.setAttribute("aria-label", "Play video");
-  const img = document.createElement("img");
-  img.className = "yt-thumb";
-  img.alt = "";
-  img.loading = "lazy";
-  img.src = `https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg`;
-  // A dead/private video serves a grey 120px placeholder; drop to a plain card.
-  img.onload = () => {
-    if (img.naturalWidth <= 120) card.classList.add("yt-bare");
-  };
-  img.onerror = () => card.classList.add("yt-bare");
-  const play = document.createElement("span");
-  play.className = "yt-play";
-  play.innerHTML = ICON_PLAY; // static in-code SVG (safe)
-  btn.appendChild(img);
-  btn.appendChild(play);
-  btn.onclick = () => {
-    const frame = document.createElement("iframe");
-    frame.className = "yt-frame";
-    frame.src =
-      `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` +
-      (yt.start ? `&start=${yt.start}` : "");
-    frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
-    frame.allowFullscreen = true;
-    frame.title = "YouTube video";
-    btn.replaceWith(frame);
-  };
-  card.appendChild(btn);
-  return card;
-}
-
-// Fetch an OpenGraph preview for a URL and append a card below the bubble. The
-// server briefly sees the URL to build the card (the one documented exception);
-// the card image loads from its origin (no proxy).
-async function addLinkPreview(wrap, url) {
-  let pv;
-  try {
-    pv = await (
-      await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
-    ).json();
-  } catch {
-    return;
-  }
-  if (!pv || !pv.ok || (!pv.title && !pv.image)) return;
-  const card = document.createElement("a");
-  card.className = "link-preview";
-  card.href = url;
-  card.target = "_blank";
-  card.rel = "noopener noreferrer";
-  if (pv.image) {
-    const img = document.createElement("img");
-    img.className = "lp-image";
-    img.alt = "";
-    img.src = pv.image;
-    img.onerror = () => img.remove();
-    card.appendChild(img);
-  }
-  const body = document.createElement("div");
-  body.className = "lp-body";
-  if (pv.title) {
-    const t = document.createElement("div");
-    t.className = "lp-title";
-    t.textContent = pv.title;
-    body.appendChild(t);
-  }
-  if (pv.description) {
-    const d = document.createElement("div");
-    d.className = "lp-desc";
-    d.textContent = pv.description;
-    body.appendChild(d);
-  }
-  const host = document.createElement("div");
-  host.className = "lp-host";
-  try {
-    host.textContent = new URL(url).host;
-  } catch {}
-  body.appendChild(host);
-  card.appendChild(body);
-  const reactions = wrap.querySelector(".reactions");
-  if (reactions) wrap.insertBefore(card, reactions);
-  else wrap.appendChild(card);
-}
-
-// Append a persistent "Edited" label below a message (once).
-function markEdited(wrap) {
-  if (wrap.querySelector(".edited-tag")) return;
-  const e = document.createElement("div");
-  e.className = "edited-tag";
-  e.textContent = "Edited";
-  wrap.appendChild(e);
-}
-
-// Bump (and repaint) the reply tally for a parent message as replies to it arrive.
-// `st` targets a specific thread's cache entry (prebuild / first-open); omitted, it
-// falls back to the active thread's globals.
-function bumpReplyCount(parentId, st) {
-  const counts = st ? st.replyCounts : replyCounts;
-  counts[parentId] = (counts[parentId] || 0) + 1;
-  paintReplyCount(parentId, st);
-}
-
-function paintReplyCount(parentId, st) {
-  const el = (st ? st.replyCountEls : replyCountEls)[parentId];
-  if (!el) return; // parent older than the loaded window — nothing to mark
-  const n = (st ? st.replyCounts : replyCounts)[parentId] || 0;
-  el.textContent = n === 1 ? "1 Reply" : n + " Replies";
-  el.hidden = n === 0;
-}
-
-// Render a message's reaction chips (rebuilds the row in place). "Mine" chips are
-// highlighted; tapping a chip toggles that reaction. `mineSet` targets a specific
-// thread's reaction set (prebuild / first-open); omitted, it uses the active one.
-function renderReactions(wrap, msgId, reactions, mineSet) {
-  const mine = mineSet || myReactions;
-  const old = wrap.querySelector(".reactions");
-  if (old) old.remove();
-  if (!reactions || !reactions.length) return;
-  const row = document.createElement("div");
-  row.className = "reactions";
-  for (const r of reactions) {
-    if (!r.count) continue;
-    const chip = document.createElement("button");
-    chip.className = "reaction-chip" + (mine.has(`${msgId}|${r.emoji}`) ? " mine" : "");
-    chip.textContent = `${r.emoji} ${r.count}`;
-    chip.onclick = (e) => {
-      e.stopPropagation();
-      toggleReaction(msgId, r.emoji);
-    };
-    row.appendChild(chip);
-  }
-  // Keep chips above the reply/edited tags even when re-rendered on a live update.
-  const anchor = wrap.querySelector(".reply-count");
-  if (anchor) wrap.insertBefore(row, anchor);
-  else wrap.appendChild(row);
-}
-
-function toggleReaction(msgId, emoji) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  const key = `${msgId}|${emoji}`;
-  const mine = myReactions.has(key);
-  if (mine) myReactions.delete(key);
-  else myReactions.add(key);
-  ws.send(JSON.stringify({ type: mine ? "unreact" : "react", thread_id: activeId, message_id: Number(msgId), emoji }));
-}
-
-// Open the emoji picker over a message; press-and-hold (desktop) or double-tap
-// (touch) trigger it. Tapping an emoji toggles that reaction.
-function openReactionPicker(msgId, anchor) {
-  document.querySelector(".emoji-picker")?.remove();
-  const pop = document.createElement("div");
-  pop.className = "emoji-picker";
-  for (const emoji of REACTIONS) {
-    const b = document.createElement("button");
-    b.className = "emoji-opt";
-    b.textContent = emoji;
-    b.onclick = () => {
-      toggleReaction(msgId, emoji);
-      pop.remove();
-    };
-    pop.appendChild(b);
-  }
-  const d = msgData[msgId];
-  // Reply to any message (icon, set off from the emoji row).
-  if (d && d.replyMeta) {
-    const reply = document.createElement("button");
-    reply.className = "picker-action";
-    reply.innerHTML = ICON_REPLY; // static in-code SVG (safe)
-    reply.setAttribute("aria-label", "Reply");
-    reply.title = "Reply";
-    reply.onclick = () => {
-      startReply(d.replyMeta);
-      pop.remove();
-    };
-    pop.appendChild(reply);
-  }
-  // Edit, for your own messages still within the edit window (server enforces it).
-  if (d && d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS) {
-    const edit = document.createElement("button");
-    edit.className = "picker-action";
-    edit.innerHTML = ICON_EDIT; // static in-code SVG (safe)
-    edit.setAttribute("aria-label", "Edit");
-    edit.title = "Edit";
-    edit.onclick = () => {
-      startEdit(msgId);
-      pop.remove();
-    };
-    pop.appendChild(edit);
-  }
-  // Delete (unsend), for your own messages — any time.
-  if (d && d.mine) {
-    const del = document.createElement("button");
-    del.className = "picker-action";
-    del.innerHTML = ICON_TRASH; // static in-code SVG (safe)
-    del.setAttribute("aria-label", "Delete");
-    del.title = "Delete";
-    del.onclick = () => {
-      pop.remove();
-      if (confirm("Delete this message for everyone? This can't be undone.")) deleteMessage(msgId);
-    };
-    pop.appendChild(del);
-  }
-  document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
-  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
-  const close = (e) => {
-    if (!pop.contains(e.target)) {
-      pop.remove();
-      document.removeEventListener("pointerdown", close, true);
-    }
-  };
-  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
-}
-
-// The actions in the mobile long-press menu, in a sensible order: Reply, Copy, then
-// your-own Edit (in-window) and Delete. Each: { label, icon, danger?, run }.
-function messageActions(msgId) {
-  const d = msgData[msgId];
-  if (!d) return [];
-  const acts = [];
-  if (d.replyMeta) acts.push({ label: "Reply", icon: ICON_REPLY, run: () => startReply(d.replyMeta) });
-  if (d.data && d.data.text) acts.push({ label: "Copy", icon: ICON_COPY, run: () => copyMessageText(d.data.text) });
-  if (d.mine && d.data && d.data.text && Date.now() - d.createdAt * 1000 < EDIT_WINDOW_MS)
-    acts.push({ label: "Edit", icon: ICON_EDIT, run: () => startEdit(msgId) });
-  if (d.mine)
-    acts.push({
-      label: "Delete",
-      icon: ICON_TRASH,
-      danger: true,
-      run: () => {
-        if (confirm("Delete this message for everyone? This can't be undone.")) deleteMessage(msgId);
-      },
-    });
-  return acts;
-}
-
-async function copyMessageText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("Copied");
-  } catch {
-    toast("Couldn't copy");
-  }
-}
-
 // A brief status pill (reuses the #toast element).
 let toastTimer;
 function toast(msg) {
@@ -2345,513 +1727,639 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
 }
 
-// Mobile long-press menu (WhatsApp-style): a dim backdrop with the emoji reactions
-// floating above the message and a labelled action menu below it.
-function openMessageSheet(msgId, wrap) {
-  document.querySelector(".msg-sheet")?.remove();
-  const bubble = wrap.querySelector(".bubble") || wrap;
-  const brect = bubble.getBoundingClientRect(); // for horizontal alignment
-  const rect = wrap.getBoundingClientRect(); // the whole message (what we lift)
-  const mine = !!(msgData[msgId] && msgData[msgId].mine);
-
-  const backdrop = document.createElement("div");
-  backdrop.className = "msg-sheet";
-
-  // A non-interactive copy of the message, lifted above the dim so it stays legible
-  // while the reactions float above it and the menu below — the whole cluster is
-  // repositioned vertically so both fit even when the message is at the screen edge.
-  const clone = wrap.cloneNode(true);
-  clone.classList.add("msg-sheet-clone");
-  clone.classList.remove("appear");
-  clone.style.left = rect.left + "px";
-  clone.style.width = rect.width + "px";
-
-  const reactions = document.createElement("div");
-  reactions.className = "msg-sheet-reactions";
-  for (const emoji of REACTIONS) {
-    const b = document.createElement("button");
-    b.className = "sheet-emoji";
-    b.textContent = emoji;
-    b.onclick = () => {
-      toggleReaction(msgId, emoji);
-      close();
-    };
-    reactions.appendChild(b);
-  }
-
-  const menu = document.createElement("div");
-  menu.className = "msg-sheet-menu";
-  for (const a of messageActions(msgId)) {
-    const item = document.createElement("button");
-    item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
-    const label = document.createElement("span");
-    label.textContent = a.label;
-    const icon = document.createElement("span");
-    icon.className = "msg-sheet-icon";
-    icon.innerHTML = a.icon; // static in-code SVG (safe)
-    item.appendChild(label);
-    item.appendChild(icon);
-    item.onclick = () => {
-      a.run();
-      close();
-    };
-    menu.appendChild(item);
-  }
-
-  backdrop.appendChild(clone);
-  backdrop.appendChild(reactions);
-  backdrop.appendChild(menu);
-  document.body.appendChild(backdrop);
-
-  const M = 8;
-  const GAP = 10;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const rH = reactions.offsetHeight;
-  const mH = menu.offsetHeight;
-  // Cap the lifted message so the reactions + menu always fit around it.
-  const maxMsgH = Math.max(60, vh - 2 * M - rH - mH - 2 * GAP);
-  const bH = Math.min(rect.height, maxMsgH);
-  if (rect.height > bH) {
-    clone.style.maxHeight = bH + "px";
-    clone.style.overflow = "hidden";
-  }
-  // Keep the message near where it was, but slide it just enough that the reactions
-  // fit above and the menu below.
-  const minTop = M + rH + GAP;
-  const maxTop = Math.max(minTop, vh - M - mH - GAP - bH);
-  const msgTop = Math.max(minTop, Math.min(rect.top, maxTop));
-  clone.style.top = msgTop + "px";
-
-  const placeX = (el) => {
-    const w = el.offsetWidth;
-    const left = mine ? brect.right - w : brect.left;
-    return Math.max(M, Math.min(left, vw - w - M));
-  };
-  reactions.style.top = msgTop - GAP - rH + "px";
-  reactions.style.left = placeX(reactions) + "px";
-  menu.style.top = msgTop + bH + GAP + "px";
-  menu.style.left = placeX(menu) + "px";
-
-  // Hide the original while its lifted copy is shown; restore on close.
-  wrap.style.visibility = "hidden";
-
-  function close() {
-    wrap.style.visibility = "";
-    backdrop.remove();
-    document.removeEventListener("pointerdown", onDoc, true);
-    document.removeEventListener("keydown", onEsc);
-  }
-  const onDoc = (e) => {
-    if (!reactions.contains(e.target) && !menu.contains(e.target)) close();
-  };
-  const onEsc = (e) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      close();
-    }
-  };
-  // Deferred so the press that opened the sheet doesn't immediately close it.
-  setTimeout(() => {
-    document.addEventListener("pointerdown", onDoc, true);
-    document.addEventListener("keydown", onEsc);
-  }, 0);
-}
-
-// Double-tap (touch) → a quick emoji reactions bar. Just the emojis: the actions
-// (reply/copy/edit/delete) live in the long-press menu. Reuses the compact picker.
-function openReactionBar(msgId, anchor) {
-  document.querySelector(".emoji-picker")?.remove();
-  const pop = document.createElement("div");
-  pop.className = "emoji-picker";
-  for (const emoji of REACTIONS) {
-    const b = document.createElement("button");
-    b.className = "emoji-opt";
-    b.textContent = emoji;
-    b.onclick = () => {
-      toggleReaction(msgId, emoji);
-      pop.remove();
-    };
-    pop.appendChild(b);
-  }
-  document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
-  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
-  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
-  const close = (e) => {
-    if (!pop.contains(e.target)) {
-      pop.remove();
-      document.removeEventListener("pointerdown", close, true);
-    }
-  };
-  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
-}
-
-// Touch: long-press → the message menu (reactions + reply/copy/edit/delete); a quick
-// double-tap → the reactions bar. Desktop keeps press-and-hold (≈450ms) opening the
-// emoji/action picker + the hover strip.
-function attachReactionGesture(wrap, msgId) {
-  if (isCoarse) {
-    let timer = null;
-    let sx = 0;
-    let sy = 0;
-    let lastTap = 0;
-    let longFired = false;
-    const cancel = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    wrap.addEventListener(
-      "touchstart",
-      (e) => {
-        cancel();
-        longFired = false;
-        if (e.touches.length !== 1) return;
-        sx = e.touches[0].clientX;
-        sy = e.touches[0].clientY;
-        timer = setTimeout(() => {
-          timer = null;
-          longFired = true;
-          openMessageSheet(msgId, wrap);
-        }, 500);
-      },
-      { passive: true }
-    );
-    wrap.addEventListener(
-      "touchmove",
-      (e) => {
-        if (!timer) return;
-        const t = e.touches[0];
-        // A drag (swipe-to-reply or a scroll) isn't a long-press.
-        if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) cancel();
-      },
-      { passive: true }
-    );
-    wrap.addEventListener("touchend", () => {
-      const wasLong = longFired;
-      cancel();
-      if (wasLong) {
-        lastTap = 0; // the long-press already opened the menu — not a tap
-        return;
-      }
-      const now = Date.now();
-      if (now - lastTap < 300) {
-        lastTap = 0;
-        openReactionBar(msgId, wrap); // second quick tap
-      } else {
-        lastTap = now;
-      }
-    });
-    wrap.addEventListener("touchcancel", () => {
-      cancel();
-      lastTap = 0;
-    });
-  } else {
-    let timer = null;
-    const cancel = () => {
-      clearTimeout(timer);
-      timer = null;
-    };
-    wrap.addEventListener("mousedown", () => {
-      timer = setTimeout(() => openReactionPicker(msgId, wrap), 450);
-    });
-    wrap.addEventListener("mouseup", cancel);
-    wrap.addEventListener("mouseleave", cancel);
-    wrap.addEventListener("mousemove", cancel);
-  }
-}
-
-// ---- replies ------------------------------------------------------------
-// The reply link rides inside the encrypted payload (payload.replyTo =
-// {id, name, snippet}); the server never learns who replied to whom.
-
-// Scroll to the replied-to message and flash it, if it's still loaded.
-function scrollToMessage(id) {
-  const target = document.querySelector(`.msg[data-id="${id}"]`);
-  if (!target) return;
-  target.scrollIntoView({ behavior: "smooth", block: "center" });
-  target.classList.remove("flash");
-  void target.offsetWidth; // restart the animation if it's still mid-flash
-  target.classList.add("flash");
-}
-
-// A tappable quote of the message being replied to, shown above the reply.
-function buildReplyQuote(rt) {
-  const q = document.createElement("button");
-  q.type = "button";
-  q.className = "reply-quote";
-  const who = document.createElement("div");
-  who.className = "reply-quote-name";
-  who.textContent = rt.name || "";
-  const txt = document.createElement("div");
-  txt.className = "reply-quote-text";
-  txt.textContent = rt.snippet || "";
-  q.appendChild(who);
-  q.appendChild(txt);
-  q.onclick = () => scrollToMessage(rt.id);
-  return q;
-}
-
-// Desktop-only: a reply icon revealed beside the bubble on hover, so reply is
-// discoverable without the press-and-hold. (Touch uses swipe-right instead.)
-function buildHoverReply(meta) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "reply-hover";
-  b.innerHTML = ICON_REPLY;
-  b.setAttribute("aria-label", "Reply");
-  b.onclick = (e) => {
-    e.stopPropagation();
-    startReply(meta);
-  };
-  return b;
-}
-
-// Desktop-only edit icon, mirroring buildHoverReply — only for your own in-window
-// messages, so editing is discoverable without the press-and-hold picker.
-function buildHoverEdit(id) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "edit-hover";
-  b.innerHTML = ICON_EDIT;
-  b.setAttribute("aria-label", "Edit");
-  b.onclick = (e) => {
-    e.stopPropagation();
-    startEdit(id);
-  };
-  return b;
-}
-
-// Desktop-only react icon beside the reply icon; opens the emoji picker anchored
-// to itself.
-function buildHoverReact(id) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "react-hover";
-  b.innerHTML = ICON_REACT;
-  b.setAttribute("aria-label", "React");
-  b.onclick = (e) => {
-    e.stopPropagation();
-    openReactionPicker(id, b);
-  };
-  return b;
-}
-
-// Swipe a message to the right (touch) to reply — à la Messages/WhatsApp. The
-// message follows the finger; release past the threshold opens the reply.
-// touch-action: pan-y (CSS) keeps vertical scrolling native while we take the
-// horizontal drag; a small reply arrow fades in as you drag.
-function attachSwipeReply(el, meta) {
-  const TRIGGER = 56;
-  const MAX = 80;
-  let startX = 0,
-    startY = 0,
-    dx = 0,
-    mode = "", // "" undecided, "swipe", or "no" (vertical/other)
-    icon = null,
-    raf = 0;
-
-  // Write the transform once per frame (rAF-batched) using translate3d, which
-  // keeps the bubble on a GPU compositor layer — no per-move repaint of the
-  // subtree, so the drag stays smooth even in the iOS webview.
-  const render = () => {
-    raf = 0;
-    el.style.transform = "translate3d(" + dx + "px,0,0)";
-    if (icon) icon.style.opacity = Math.min(1, dx / TRIGGER);
-  };
-  const schedule = () => {
-    if (!raf) raf = requestAnimationFrame(render);
-  };
-
-  const cleanup = (animate) => {
-    if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-    if (icon) {
-      icon.remove();
-      icon = null;
-    }
-    if (animate) {
-      el.style.transition = "transform 0.18s ease";
-      el.style.transform = "translate3d(0,0,0)";
-      const done = () => {
-        el.style.transition = "";
-        el.style.transform = "";
-        el.style.willChange = "";
-        el.removeEventListener("transitionend", done);
-      };
-      el.addEventListener("transitionend", done);
-    } else {
-      el.style.transition = "";
-      el.style.transform = "";
-      el.style.willChange = "";
-    }
-  };
-
-  el.addEventListener("pointerdown", (e) => {
-    if (e.pointerType !== "touch") return;
-    startX = e.clientX;
-    startY = e.clientY;
-    dx = 0;
-    mode = "";
-  });
-  el.addEventListener("pointermove", (e) => {
-    if (e.pointerType !== "touch") return;
-    const ax = e.clientX - startX;
-    const ay = e.clientY - startY;
-    if (mode === "") {
-      if (Math.abs(ax) < 10 && Math.abs(ay) < 10) return;
-      mode = ax > 0 && Math.abs(ax) > Math.abs(ay) * 1.3 ? "swipe" : "no";
-      if (mode === "swipe") {
-        el.style.willChange = "transform"; // promote the bubble to its own layer for the drag
-        icon = document.createElement("div");
-        icon.className = "swipe-reply-icon";
-        icon.innerHTML = ICON_REPLY;
-        el.appendChild(icon);
-      }
-    }
-    if (mode !== "swipe") return;
-    dx = Math.max(0, Math.min(ax, MAX));
-    schedule();
-  });
-  const onEnd = (e) => {
-    if (e.pointerType && e.pointerType !== "touch") return;
-    if (mode === "swipe") {
-      const trigger = dx >= TRIGGER;
-      cleanup(true);
-      if (trigger) startReply(meta);
-    }
-    mode = "";
-  };
-  el.addEventListener("pointerup", onEnd);
-  el.addEventListener("pointercancel", onEnd);
-}
-
-// Begin replying: stage the parent and show a cancelable banner above the
-// composer. Replying and editing are mutually exclusive.
-function startReply(meta) {
-  if (!meta) return;
-  cancelEdit();
-  replyingTo = meta;
-  const feed = document.getElementById("feed");
-  const atBottom = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  const box = document.getElementById("composer-reply");
-  box.innerHTML = "";
-  const bar = document.createElement("div");
-  bar.className = "reply-bar";
-  const icon = document.createElement("span");
-  icon.className = "reply-bar-icon";
-  icon.innerHTML = ICON_REPLY;
-  const body = document.createElement("div");
-  body.className = "reply-bar-body";
-  const who = document.createElement("div");
-  who.className = "reply-bar-name";
-  who.textContent = "Replying to " + (meta.name || "");
-  const txt = document.createElement("div");
-  txt.className = "reply-bar-text";
-  txt.textContent = meta.snippet || "";
-  body.appendChild(who);
-  body.appendChild(txt);
-  const x = document.createElement("button");
-  x.type = "button";
-  x.className = "reply-bar-cancel";
-  x.innerHTML = ICON_X;
-  x.setAttribute("aria-label", "Cancel reply");
-  x.onclick = cancelReply;
-  bar.appendChild(icon);
-  bar.appendChild(body);
-  bar.appendChild(x);
-  box.appendChild(bar);
-  box.classList.remove("hidden");
-  if (atBottom && feed) feed.scrollTop = feed.scrollHeight;
-  // The native shell draws its own reply banner (this one is display:none in
-  // embed mode) and focuses its own composer.
-  if (embed) nativePost({ replying: { name: meta.name || "", snippet: meta.snippet || "" } });
-  else document.getElementById("text").focus();
-  // ESC key cancels reply but preserves text
-  const replyEscHandler = (e) => {
-    if (e.key === "Escape" && replyingTo) {
-      e.preventDefault();
-      cancelReply();
-    }
-  };
-  document.addEventListener("keydown", replyEscHandler);
-  // Store handler so it can be removed if a new reply starts or edit begins
-  replyEscHandler._bound = true;
-  cancelReply._escHandler = replyEscHandler;
-}
-
-function cancelReply() {
-  if (cancelReply._escHandler) {
-    document.removeEventListener("keydown", cancelReply._escHandler);
-    cancelReply._escHandler = null;
-  }
-  replyingTo = null;
-  const box = document.getElementById("composer-reply");
-  if (box) {
-    box.innerHTML = "";
-    box.classList.add("hidden");
-  }
-  if (embed) nativePost({ replying: null });
-}
-
-// Returns true when the composer should be reset (message sent, or nothing to
-// send), and false when it should be left intact — i.e. an attachment is still
-// uploading, so the caller keeps the typed text rather than wiping it.
-function sendMessage(raw) {
-  const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
-  // Can't send right now (no open thread, or the socket is down / reconnecting) —
-  // return false so the composer keeps what's typed rather than clearing it. The
-  // send button is greyed meanwhile, but Enter can still land here.
-  if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
-
-  // Editing an existing message: re-encrypt the original payload with new text
-  // (preserving its name + any attachments) and send an edit.
-  if (editing != null) {
-    // Capture the id before cancelEdit() (below) resets `editing` to null — the
-    // encrypt().then() send is async, so reading `editing` inside it would race
-    // and ship message_id: null, which the server drops.
-    const id = editing;
-    const orig = msgData[id] && msgData[id].data;
-    if (text && orig) {
-      encrypt(threadKeys[activeId], { ...orig, text }).then((blob) => {
-        ws.send(JSON.stringify({ type: "edit", thread_id: activeId, message_id: id, blob }));
-      });
-    }
-    cancelEdit();
-    return true;
-  }
-
-  // Don't send while any attachment is still uploading — the send button is
-  // disabled meanwhile, but Enter can still reach here. Bail so the typed text
-  // is kept; the user sends once every chip resolves.
-  if (pending.some((p) => p.loading)) return false;
-  if (!text && !pending.length) return true;
-  // The sender's user id rides inside the ciphertext (never as server metadata):
-  // it's what lets your other devices recognise the message as yours.
-  const payload = { name: session.name, text, ts: Date.now() };
+// ---- mini-apps ----------------------------------------------------------
+// Mini-app events ride the exact same encrypted-message path as chat: the app
+// only produces a typed payload, and the transport wraps it with the same
+// envelope (name/uid/ts) chat uses, encrypts to the thread key, and sends it.
+setEmitTransport((threadId, event) => {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+  const payload = { ...event, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
-  if (pending.length) {
-    // The name/type/size ride inside the encrypted payload; strip local-only fields.
-    payload.attachments = pending.map((a) => {
-      const out = { id: a.id, name: a.name, type: a.type };
-      if (a.w) out.w = a.w;
-      if (a.h) out.h = a.h;
-      if (a.size) out.size = a.size;
-      return out;
-    });
-  }
-  // Carry the reply link inside the encrypted payload (the server stays blind).
-  if (replyingTo) payload.replyTo = replyingTo;
-  clearPending();
-  cancelReply();
-  encrypt(threadKeys[activeId], payload).then((blob) => {
-    ws.send(JSON.stringify({ type: "msg", thread_id: activeId, blob }));
+  return encrypt(key, payload).then((blob) => {
+    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+    return true;
   });
-  return true;
+});
+
+// Scheduling transport (ctx.schedule / ctx.unschedule): encrypt the event NOW —
+// the server holds only ciphertext + (thread, time) — and let it deliver the
+// blob into the thread at the due moment, where it arrives as a normal message.
+setScheduleTransport({
+  schedule: async (threadId, event, whenMs) => {
+    const key = threadKeys[threadId];
+    if (!key) return null;
+    const payload = { ...event, name: session.name, ts: Date.now() };
+    if (myUserId) payload.uid = myUserId;
+    const blob = await encrypt(key, payload);
+    try {
+      const r = await fetch("/api/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: session.token,
+          thread_id: threadId,
+          deliver_at: Math.floor(whenMs / 1000),
+          blob,
+        }),
+      });
+      if (!r.ok) return null;
+      return (await r.json()).id || null;
+    } catch {
+      return null;
+    }
+  },
+  cancel: async (sid) => {
+    try {
+      const r = await fetch(`/api/schedule/${encodeURIComponent(sid)}?token=${encodeURIComponent(session.token)}`, {
+        method: "DELETE",
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+});
+
+// The chat app's host bridge: everything that is a server mechanism or needs
+// the keys/token rather than an event. Reactions/unsend/edit ride the exact WS
+// frames the original feed sends (so author-verification and per-user dedupe
+// apply identically); blobs, uploads, unfurls, and history pages reuse the
+// original machinery — the app itself never touches crypto or tokens.
+setChatAppHost({
+  react: (threadId, messageId, emoji, on) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
+    return true;
+  },
+  del: (threadId, messageId) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
+  },
+  // Status pill for app-side actions (e.g. Copy) — reuses the classic feed's
+  // toast so confirmations look identical to the original chat.
+  toast: (msg) => toast(msg),
+  // Re-encrypt the full payload (the app passes { ...orig, text }, exactly like
+  // the original edit path) and send the original edit frame.
+  edit: (threadId, messageId, payload) => {
+    const key = threadKeys[threadId];
+    if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+    return encrypt(key, payload).then((blob) => {
+      ws.send(JSON.stringify({ type: "edit", thread_id: threadId, message_id: messageId, blob }));
+      return true;
+    });
+  },
+  // Fetch + decrypt an attachment blob (cached object URL — same path the
+  // original feed uses for thumbnails and downloads).
+  loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type),
+  upload: (threadId, file) => chatAppUpload(threadId, file),
+  unfurl: async (url) => {
+    try {
+      return await (
+        await fetch(`/api/unfurl?token=${encodeURIComponent(session.token)}&url=${encodeURIComponent(url)}`)
+      ).json();
+    } catch {
+      return null;
+    }
+  },
+  loadOlder: (threadId, beforeSid) => chatAppLoadOlder(threadId, beforeSid),
+  // Mentions: the roster's (client-decrypted) display names, and the original
+  // tap-a-mention member menu (Message them …).
+  mentionNames: () => roster.map((e) => e.label).filter(Boolean),
+  mention: (label, anchor) => {
+    const entry = roster.find((e) => e.label === label);
+    if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
+  },
+  // Renderers gate the tappable @mention affordance on this so a self-mention
+  // stays a plain bold chip (no link, no menu) — matching the classic feed.
+  mentionable: (label) => {
+    const entry = roster.find((e) => e.label === label);
+    return !!entry && entry.user_id !== myUserId;
+  },
+  // Presentation facts the app needs to render the CLASSIC markup exactly:
+  // sender names show only in groups; helper senders get the AI/BOT badge; the
+  // hover icons are the same static in-code SVGs the original feed uses.
+  isGroup: (threadId) => {
+    const t = threads.find((x) => x.id === threadId);
+    return !!t && t.kind === "group";
+  },
+  // Returns "ai" / "bot" for a helper sender's display name, null for a person.
+  agentKind: (name) => {
+    const e = roster.find((x) => x.is_agent && x.label === name);
+    return e ? e.kind || "bot" : null;
+  },
+  // The empty-state intro for an app-thread's chat ("This is the start of your
+  // chat history with To-do…") — the owning app's chatIntro, or null for a normal
+  // chat (no intro).
+  chatIntro: (threadId) => {
+    const owner = threadApp[threadId];
+    if (!owner) return null;
+    const a = appByName(owner);
+    return (a && a.chatIntro) || null;
+  },
+  icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
+  // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
+  // labelled, and run by the host — the app just mounts the returned row.
+  actionChips: (actions) => {
+    const chips = sanitizeActions(actions);
+    return chips.length ? buildActionChips(chips) : null;
+  },
+  // Typeahead: the original candidate ranking (emoji + roster mentions) and the
+  // original avatar element for mention rows — one source, identical results.
+  typeaheadItems: (tok) => typeaheadItems(tok),
+  taAvatar: (name, userId) => avatarEl(name, () => avatarFor(userId)),
+  // Native shell (iOS/macOS webview) integration: whether we're embedded, the
+  // channel back to the shell (reply banner / staged / error state), and the
+  // registration point for the app's composer handlers — installNativeBridge
+  // routes window.lchatNative through these when the lab is active.
+  embed: !!embed,
+  native: (msg) => nativePost(msg),
+  registerNative: (handlers) => {
+    chatAppNative = handlers;
+  },
+});
+
+// The lab app's native-composer handlers (registered via the bridge when the
+// app mounts in an embedded webview); null while original drives.
+let chatAppNative = null;
+
+// chatAppUpload stages one file for the chat app: the same downscale / extension
+// allow-list / client-side encryption path as the original composer. On success
+// it returns the attachment metadata that rides inside the encrypted payload; on
+// failure it returns a reason string ("type" / "photo" / "size" / "generic") so
+// the app can restore the original composer's three distinct error messages.
+async function chatAppUpload(threadId, file) {
+  const key = threadKeys[threadId];
+  if (!key || !file) return "generic";
+  const isImage = !!(file.type && file.type.startsWith("image/"));
+  if (!isImage && !fileAllowed(file.name)) return "type";
+  try {
+    const post = async (bytes) => {
+      const enc = await encryptBytes(key, bytes);
+      const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      if (!res.ok) throw new Error("upload");
+      return (await res.json()).id;
+    };
+    if (isImage) {
+      const { bytes, type, w, h } = await processImage(file);
+      if (bytes.length > MAX_UPLOAD) return "photo";
+      const id = await post(bytes);
+      return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length > MAX_UPLOAD) return "size";
+    const id = await post(bytes);
+    return { id, name: file.name || "file", type: fileMime(file.name, file.type), size: bytes.length };
+  } catch {
+    return "generic";
+  }
+}
+
+// chatAppLoadOlder folds one older history page into the chat app (scroll-back
+// pagination). Messages arrive ascending; each folds with its reactions and
+// edited flag, and any mini-app events in the page fold to their own apps too.
+// Returns how many messages the page held (0 = start of history).
+async function chatAppLoadOlder(threadId, beforeSid) {
+  const key = threadKeys[threadId];
+  if (!key) return 0;
+  let msgs = [];
+  try {
+    const r = await (
+      await fetch(
+        `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&before=${beforeSid}&limit=100`,
+      )
+    ).json();
+    msgs = r.messages || [];
+  } catch {
+    return 0;
+  }
+  for (const m of msgs) await chatAppFoldMessage(threadId, m);
+  if (threadId === activeId) renderActiveSurfaces();
+  return msgs.length;
+}
+
+// Ephemeral transport (ctx.emitEphemeral): same encryption as emit, but the
+// envelope's `ephemeral` flag asks the server to relay-and-forget — no store,
+// no push, no message id. Presence traffic only.
+setEphemeralTransport((threadId, event) => {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false);
+  const payload = { ...event, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  return encrypt(key, payload).then((blob) => {
+    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob, ephemeral: true }));
+    return true;
+  });
+});
+
+// ---- app state snapshots (thread_state) ----------------------------------
+// The fold source is the encrypted event log, but the client only holds the
+// last ~100 messages — so folded app state is periodically saved as ONE
+// encrypted blob per thread (slot "apps": { states, upTo }) and re-seeded on
+// open. Version-checked writes stop two devices clobbering each other; on a
+// conflict we just drop ours (the winner's snapshot + a refold converge).
+
+const appStateVersion = {}; // threadId → last seen thread_state version
+
+async function loadAppSnapshot(threadId) {
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const r = await fetch(
+      `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=apps`,
+    );
+    if (!r.ok) return null;
+    const { blob, version } = await r.json();
+    appStateVersion[threadId] = version || 0;
+    if (!blob) return null;
+    return await decrypt(key, blob);
+  } catch {
+    return null;
+  }
+}
+
+// seedAppState loads a thread's snapshot and folds forward from its horizon, so
+// app state covers the FULL history even when the feed window doesn't. Fold-only
+// (no DOM): the feed build that follows re-reads recent messages, and foldEvent's
+// per-message-id dedup makes the overlap harmless. Called on each fresh fold
+// build (right after resetThread); seedThread itself is a no-op if the thread
+// already has live folded state.
+async function seedAppState(threadId) {
+  if (!threadKeys[threadId]) return;
+  const snap = await loadAppSnapshot(threadId);
+  if (!snap || !snap.states) return;
+  seedAppThread(threadId, snap.states, snap.upTo || 0);
+  // Catch up: fold events the snapshot doesn't cover. Pages of 200, bounded —
+  // a thread that somehow accrued more unfolded pages just waits for next open.
+  let after = snap.upTo || 0;
+  for (let page = 0; page < 20; page++) {
+    let msgs = [];
+    try {
+      const r = await (
+        await fetch(
+          `/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}&after=${after}&limit=200`,
+        )
+      ).json();
+      msgs = r.messages || [];
+    } catch {
+      return;
+    }
+    for (const m of msgs) {
+      after = Math.max(after, m.id);
+      try {
+        const data = await decrypt(threadKeys[threadId], m.blob);
+        if (isAppType(data.type)) foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      } catch {}
+    }
+    if (msgs.length < 200) break;
+  }
+}
+
+// Persist a fresh snapshot when folds made new state (debounced by apps.js).
+setStateSaver(async (threadId) => {
+  const key = threadKeys[threadId];
+  if (!key) return;
+  const snap = takeSnapshot(threadId);
+  if (!snap) return;
+  try {
+    const blob = await encrypt(key, snap);
+    const r = await fetch(`/api/threads/${encodeURIComponent(threadId)}/state`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, slot: "apps", blob, version: appStateVersion[threadId] || 0 }),
+    });
+    if (r.ok) {
+      appStateVersion[threadId] = (await r.json()).version || 0;
+    } else if (r.status === 409) {
+      // Another device saved first. Refresh our version so the NEXT save (after
+      // future folds) wins; their snapshot + our refold converge regardless.
+      const g = await fetch(
+        `/api/threads/${encodeURIComponent(threadId)}/state?token=${encodeURIComponent(session.token)}&slot=apps`,
+      );
+      if (g.ok) appStateVersion[threadId] = (await g.json()).version || 0;
+    }
+  } catch {}
+});
+
+setToast((msg) => toast(msg));
+// An unknown command ("/blahblah") is answered by a bot, private + in place.
+// Attribute it to Eleven if present, else any AI agent, else any bot; null when
+// there's no bot to name (the reply then reads as a plain "only visible to you").
+setDefaultBot(() => {
+  const e =
+    roster.find((x) => x.is_agent && /eleven/i.test(x.label || "")) ||
+    roster.find((x) => x.is_agent && x.kind === "ai") ||
+    roster.find((x) => x.is_agent);
+  return e ? { name: e.label, kind: e.kind || "bot" } : null;
+});
+
+// createAppThread makes a personal app's single-member thread: a `self` thread
+// whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
+// just another opaque self thread — it never learns which app it hosts.
+async function createAppThread(appName) {
+  const me = roster.find((e) => e.user_id === myUserId);
+  if (!me || !me.public_key) return null;
+  const { key, b64 } = await generateKey();
+  const wrapped = await wrapThreadKey(b64, me.public_key);
+  const name_blob = await encrypt(key, { app: appName });
+  const r = await (
+    await fetch("/api/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, kind: "self", name_blob, members: [{ user_id: myUserId, wrapped }] }),
+    })
+  ).json();
+  if (!r.thread_id) return null;
+  threadKeys[r.thread_id] = key;
+  threadKeyB64[r.thread_id] = b64;
+  threadApp[r.thread_id] = appName;
+  const a = appByName(appName);
+  threadName[r.thread_id] = a ? a.title || a.name : appName;
+  await loadThreads();
+  renderThreadList();
+  return r.thread_id;
+}
+
+// resolveAppThread returns the user's thread for a personal app, creating it on
+// first use. The in-flight guard stops a fast double "/todo" spawning two.
+const appThreadInflight = {};
+async function resolveAppThread(appName) {
+  for (const id in threadApp) if (threadApp[id] === appName) return id;
+  if (appThreadInflight[appName]) return appThreadInflight[appName];
+  const p = createAppThread(appName).finally(() => delete appThreadInflight[appName]);
+  appThreadInflight[appName] = p;
+  return p;
+}
+setAppThreadResolver(resolveAppThread);
+// "View <app>" (an action chip on a command reply) opens the app's thread with its
+// Interface in view. On desktop the default split already shows it beside the chat;
+// on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
+setThreadOpener((id) => {
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (id === activeId) {
+    applyAppThreadView(id);
+    paintViewToggle(id);
+  } else {
+    openThread(id);
+  }
+});
+
+// "App mode": the app renders full-pane; the chat feed / composer / shared-app
+// panel are hidden (an app-thread has no chat feed).
+function setAppThreadMode(on) {
+  const tv = document.getElementById("thread-view");
+  if (tv) tv.classList.toggle("app-mode", on);
+}
+
+// The chat mini-app (web/static/apps/chat.js) is the sole chat experience:
+// every group/DM thread renders it full-pane.
+function chatAppFor(id) {
+  if (threadApp[id]) return null;
+  const t = threads.find((x) => x.id === id);
+  if (!t || (t.kind !== "group" && t.kind !== "dm")) return null;
+  // A pending DM (invitee not joined) still renders the chat app — its pane is
+  // just hidden behind the waiting-card banner (see .thread-view.waiting in
+  // style.css), same as the original feed/composer always were.
+  return "chat";
+}
+
+// chatAppFoldMessage folds one stored message into the chat app: the payload (or a
+// mini-app event to its own app), plus the server-side trimmings (reactions,
+// edited flag). Shared by history open, scroll-back pages, and reconnect
+// catch-up; foldEvent's per-message-id dedupe makes repeats no-ops.
+async function chatAppFoldMessage(threadId, m) {
+  try {
+    const data = await decrypt(threadKeys[threadId], m.blob);
+    if (isAppType(data.type)) {
+      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      return;
+    }
+    if (data.type || (!data.text && !data.attachments)) return;
+    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts || m.created_at * 1000 });
+    if (m.reactions && m.reactions.length) {
+      foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
+    }
+    if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
+  } catch {}
+}
+// The app the active thread renders full-pane, if any: a personal app-thread's
+// own app, or the chat app (the default chat experience).
+function activeAppFor(id) {
+  return threadApp[id] || chatAppFor(id);
+}
+
+// Whether a thread has a bot/agent member — gates the bot slash-commands (/help,
+// /theme, …) in the "/" typeahead to threads where a bot can actually answer them.
+function threadHasBot(id) {
+  const t = threads.find((x) => x.id === id);
+  if (!t) return false;
+  return (t.members || []).some((uid) => {
+    const e = roster.find((r) => r.user_id === uid);
+    return e && e.is_agent;
+  });
+}
+
+// The app to RENDER for a thread, honouring its chosen view: an app-thread
+// defaults to the chat view (a DM with its bot), or its own interactive UI in the
+// "interface" view; a normal group/dm renders the chat app. null = no full-pane.
+function renderAppFor(id) {
+  const owner = threadApp[id];
+  if (owner) {
+    // Takeover (no chatMessage): the app's own interface IS the thread, always.
+    // Companion: the chat view by default, its interface in the "interface" view.
+    if (!appWantsChatView(owner)) return owner;
+    return appThreadView[id] === "interface" ? owner : "chat";
+  }
+  return chatAppFor(id);
+}
+
+// Fold one of an app-thread's own events into the chat view. The app's
+// chatMessage() turns the event into either a bot MESSAGE (a string → a bubble
+// "from" the app, e.g. a reminder firing) or an ACTION (return { text, action:true }
+// → a centered /me-style line, e.g. "added 'milk'"). No text → nothing (e.g. a
+// housekeeping event). uid app:<name> so a bubble renders as the bot's, on the left.
+function foldAppEventBubble(threadId, ownerApp, event, meta) {
+  const owner = appByName(ownerApp);
+  const line = owner && owner.chatMessage ? owner.chatMessage(event) : null;
+  const text = typeof line === "string" ? line : line && line.text;
+  if (!text) return;
+  foldHostEvent(
+    threadId,
+    "chat",
+    {
+      type: "chat.msg",
+      name: owner.title || ownerApp,
+      text,
+      uid: "app:" + ownerApp,
+      ts: event.ts || (meta && meta.ts) || Date.now(),
+      action: typeof line === "object" && !!line.action,
+    },
+    meta,
+  );
+}
+
+// Fold one stored message of an app-thread for BOTH views at once: the owning
+// app's state (App view) and a bot bubble (Chat view). A plain untyped note you
+// typed in the chat view folds as an ordinary chat message.
+async function foldAppThreadMessage(threadId, ownerApp, m) {
+  try {
+    const data = await decrypt(threadKeys[threadId], m.blob);
+    if (isAppType(data.type)) {
+      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      foldAppEventBubble(threadId, ownerApp, data, { id: m.id, ts: data.ts });
+    } else if (!data.type && (data.text || data.attachments)) {
+      foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    }
+  } catch {}
+}
+
+// Fetch a thread's full message history (oldest→newest), paginating older pages.
+// For app-threads only — their logs are bounded, and the Chat view needs every
+// event to reconstruct its action-line history. Capped so a runaway thread can't
+// stall the open. Returns null if the open was superseded (thread switched).
+async function fetchAllThreadMessages(id, gen, cap = 2000) {
+  const all = [];
+  let before = 0; // 0 → the most recent page
+  for (let page = 0; page < cap / 200; page++) {
+    const q = before ? `&before=${before}&limit=200` : "&limit=200";
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}${q}`)
+    ).json();
+    if (gen !== openSeq) return null;
+    const msgs = r.messages || [];
+    if (!msgs.length) break;
+    all.unshift(...msgs); // each page is ascending; older pages prepend → ascending overall
+    if (msgs.length < 200) break; // reached the start of history
+    before = msgs[0].id; // oldest id of this page
+  }
+  return all;
+}
+
+// Open an app full-pane: fold the thread's event log and render. Used for
+// personal app-threads (their own dedicated log) and chat-app threads (where
+// original, untyped messages are folded in synthetically as chat.msg — they
+// predate typed events). getState() is exactly this fold — one source of
+// truth, no separate state store.
+async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = null) {
+  setAppThreadMode(true);
+  const pane = document.getElementById("app-pane");
+  if (!pane) return;
+
+  // A COMPANION app-thread (its app has a chatMessage hook): two Views of ONE
+  // folded log — the Chat pane + the app's Interface pane. Both mount; CSS shows
+  // them split (desktop) or one-at-a-time (mobile). Its log is small and stays
+  // live through WS, so re-render from state on each open (no park cache); fetch
+  // history only the first time. A TAKEOVER app (no chatMessage) skips this and
+  // falls through to the single-pane path below — its interface fills the thread.
+  if (ownerApp && appWantsChatView(ownerApp)) {
+    const iface = document.getElementById("interface-pane");
+    if (!(appPaneCache[id] && appPaneCache[id].loaded)) {
+      pane.textContent = "";
+      if (iface) iface.textContent = "";
+      resetThread(id);
+      await seedAppState(id); // snapshot → the Interface list, fast
+      if (gen !== openSeq) return;
+      try {
+        // The Chat view is a record of EVERY interaction, so fold the whole event
+        // log (not just the recent window) into action lines — otherwise older
+        // adds, compacted into the snapshot, would be missing from the history.
+        const all = await fetchAllThreadMessages(id, gen);
+        if (gen !== openSeq || !all) return;
+        for (const m of all) await foldAppThreadMessage(id, ownerApp, m);
+      } catch (e) {
+        console.error("open app-thread", e);
+      }
+      appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    }
+    if (gen !== openSeq) return;
+    pane.textContent = "";
+    renderMiniApp(id, "chat", pane); // Chat view
+    if (iface) {
+      iface.textContent = "";
+      renderMiniApp(id, ownerApp, iface); // Interface view
+    }
+    applyAppThreadView(id);
+    return;
+  }
+
+  // Single-pane full-surface path — the chat-app thread (group/dm) AND a takeover
+  // app-thread (a personal app with no chat view). The instant park/restore cache
+  // makes reopening flash-free. A chat-app thread folds its untyped messages
+  // synthetically as chat.msg; a takeover app folds only its OWN typed events into
+  // state — getState() is exactly that fold, one source of truth, no separate store.
+  const cached = appPaneCache[id];
+  if (cached && cached.loaded && cached.root) {
+    pane.replaceChildren(cached.root);
+    cached.root = null;
+    const feed = pane.querySelector(".chatapp-feed");
+    if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
+    renderMiniApp(id, appName, pane);
+    if (chatAppFor(id)) catchUpActiveMessages();
+    return;
+  }
+  pane.textContent = "";
+  resetThread(id);
+  await seedAppState(id);
+  if (gen !== openSeq) return;
+  try {
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+    ).json();
+    if (gen !== openSeq) return;
+    for (const m of r.messages || []) {
+      // The chat app consumes the classic protocol (chatAppFoldMessage folds each
+      // message with its server-side trimmings); a takeover app-thread folds only
+      // its own typed events into state.
+      if (appName === "chat") await chatAppFoldMessage(id, m);
+      else {
+        try {
+          const data = await decrypt(threadKeys[id], m.blob);
+          if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
+        } catch {}
+      }
+    }
+    if (gen !== openSeq) return;
+    renderMiniApp(id, appName, pane);
+    appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+  } catch (e) {
+    console.error("open app-thread", e);
+  }
+}
+
+// Reflect an app-thread's chosen view as a class on the thread view: the split CSS
+// keys off `.iface` (Interface selected) — desktop hides the chat pane, mobile
+// swaps the visible pane.
+function applyAppThreadView(id) {
+  const tv = document.getElementById("thread-view");
+  if (!tv) return;
+  // A data-attribute drives the split CSS across the three views (chat | split |
+  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
+  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
+  // interface pane hides), so neither can inherit a stale one.
+  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  else delete tv.dataset.appView;
+}
+
+// Re-draw whatever the active thread hosts: an app full-pane (personal
+// app-thread or the chat app), or the shared-app panel above a normal chat feed.
+// Called after each folded event.
+function renderActiveSurfaces() {
+  const owner = threadApp[activeId];
+  if (owner) {
+    if (appWantsChatView(owner)) {
+      // Companion: both Views live off the same folded log — redraw each pane.
+      renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+      const iface = document.getElementById("interface-pane");
+      if (iface) renderMiniApp(activeId, owner, iface);
+    } else {
+      // Takeover: the app owns the single pane; there's no chat view to redraw.
+      renderMiniApp(activeId, owner, document.getElementById("app-pane"));
+    }
+    return;
+  }
+  const appName = renderAppFor(activeId);
+  if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
+  else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
 
 // The id of your most recent message that's still editable (yours, has text, and
@@ -2865,32 +2373,6 @@ function lastEditableMine() {
     }
   }
   return best;
-}
-
-// Enter edit mode: load the message text into the composer with an "Editing" banner.
-function startEdit(msgId) {
-  const d = msgData[msgId];
-  if (!d || !d.data) return;
-  cancelReply(); // editing and replying are mutually exclusive
-  editing = msgId;
-  const text = document.getElementById("text");
-  text.value = d.data.text || "";
-  text.dispatchEvent(new Event("input")); // resize + reveal send button
-  text.focus();
-  const banner = document.getElementById("composer-edit");
-  banner.textContent = "Editing message";
-  const x = document.createElement("button");
-  x.className = "banner-x";
-  x.type = "button";
-  x.textContent = "×";
-  x.onclick = cancelEdit;
-  banner.appendChild(x);
-  banner.classList.remove("hidden");
-  // Native shell: the web composer + banner above are display:none in embed mode,
-  // so hand the original text to the native composer and let it show its own
-  // "Editing" banner (mirrors the reply bridge). A native send then hits the
-  // editing path in sendMessage just like the web composer would.
-  if (embed) nativePost({ editing: { text: d.data.text || "" } });
 }
 
 function cancelEdit() {
@@ -3081,41 +2563,6 @@ async function loadBlob(id, threadId = activeId, type) {
   } catch {
     return null;
   }
-}
-
-// A download chip for a non-image attachment: icon + name + size. The bytes are
-// fetched + decrypted lazily; clicking downloads the file under its real name.
-// textContent only — never innerHTML on the attacker-controlled name.
-function buildFileCard(a, threadId) {
-  const card = document.createElement("a");
-  card.className = "file-chip";
-  card.href = "#";
-  card.download = a.name || "file";
-  const icon = document.createElement("span");
-  icon.className = "file-icon";
-  icon.textContent = fileIcon(a.name);
-  const meta = document.createElement("span");
-  meta.className = "file-meta";
-  const nm = document.createElement("span");
-  nm.className = "file-name";
-  nm.textContent = a.name || "file";
-  meta.appendChild(nm);
-  if (a.size) {
-    const sz = document.createElement("span");
-    sz.className = "file-sub";
-    sz.textContent = formatBytes(a.size);
-    meta.appendChild(sz);
-  }
-  card.appendChild(icon);
-  card.appendChild(meta);
-  // Don't follow the placeholder "#" href if tapped before the blob is ready.
-  card.addEventListener("click", (e) => {
-    if (card.getAttribute("href") === "#") e.preventDefault();
-  });
-  loadBlob(a.id, threadId, a.type).then((url) => {
-    if (url) card.href = url;
-  });
-  return card;
 }
 
 function openLightbox(url, source) {
@@ -3547,26 +2994,22 @@ function showConnStatus(text) {
 async function catchUpActiveMessages() {
   const id = activeId;
   if (!id || !threadKeys[id]) return;
-  try {
-    const r = await (
-      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
-    ).json();
-    if (id !== activeId) return; // switched threads while fetching — abandon
-    const feed = document.getElementById("feed");
-    let added = 0;
-    for (const m of r.messages || []) {
-      if (msgEls[m.id]) continue; // already rendered (live or from the initial load)
-      await appendMessage(id, m, false);
-      added++;
+  // An app-rendered thread (the chat app, or a personal app-thread) catches up
+  // through the fold: re-fetch the window, fold anything unseen (per-message-id
+  // dedupe makes the rest no-ops), re-render. Without this, messages missed while
+  // the socket was down would only appear after leaving and re-entering the thread.
+  if (activeAppFor(id)) {
+    try {
+      const r = await (
+        await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+      ).json();
+      if (id !== activeId) return;
+      for (const m of r.messages || []) await chatAppFoldMessage(id, m);
+      renderActiveSurfaces();
+    } catch (e) {
+      console.error("catch up (lab)", e);
     }
-    // Jump to the newest when we appended something — and also when the user
-    // was last at the bottom: a message that live-appended while rendering was
-    // suspended (hidden tab, parked webview) never finished its smooth scroll,
-    // leaving the feed shy of the newest with nothing left to append. Someone
-    // reading history is never yanked down (feedAtBottom is false for them).
-    if ((added || feedAtBottom) && id === activeId && feed) pinFeedToBottom(feed, openSeq);
-  } catch (e) {
-    console.error("catch up messages", e);
+    return;
   }
 }
 
@@ -3603,6 +3046,7 @@ function connectWS() {
     showConnStatus("");
     wsConnected = true;
     updateSendVisibility(); // re-enable the send button now the socket's back
+    setChatAppConnected(true); // and the mini-app composer's send button
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
     // The server ignores unknown frame types (see hub.go).
@@ -3675,50 +3119,36 @@ function connectWS() {
       return;
     }
     if (msg.type === "reaction") {
-      if (msg.thread_id === activeId && msgEls[msg.message_id]) {
-        renderReactions(msgEls[msg.message_id], msg.message_id, msg.reactions || []);
+      // Chat app: reactions fold into the app's state (rev-bumped, so exactly
+      // that bubble re-renders). The frame is server-computed — hostEvents keep
+      // it unspoofable by wire payloads.
+      if (chatAppFor(msg.thread_id)) {
+        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
+        if (msg.thread_id === activeId) renderActiveSurfaces();
       }
       return;
     }
     if (msg.type === "edit") {
-      if (msg.thread_id === activeId && msgEls[msg.id]) {
+      // Chat app: an edit (server-verified author) replaces the message text in
+      // the fold; the original feed's in-place bubble update follows unchanged.
+      if (chatAppFor(msg.thread_id) && threadKeys[msg.thread_id]) {
         try {
           const nd = await decrypt(threadKeys[msg.thread_id], msg.blob);
-          // Re-validate after the await: a fast thread switch could have cleared
-          // msgEls or changed the active thread while we were decrypting.
-          if (msg.thread_id !== activeId || !msgEls[msg.id]) return;
-          const bubble = msgEls[msg.id].querySelector(".bubble");
-          if (bubble) {
-            bubble.textContent = "";
-            renderText(bubble, nd.text || "");
-            markEdited(msgEls[msg.id]);
-          }
-          if (msgData[msg.id]) msgData[msg.id].data = nd;
+          foldHostEvent(msg.thread_id, "chat", { type: "chat.edit", msgId: msg.id, text: nd.text || "" });
+          if (msg.thread_id === activeId) renderActiveSurfaces();
         } catch {}
       }
       return;
     }
     if (msg.type === "delete") {
+      // Chat app: a delete (server-verified author, ciphertext hard-deleted
+      // upstream) removes the message from the fold.
+      if (chatAppFor(msg.thread_id)) {
+        foldHostEvent(msg.thread_id, "chat", { type: "chat.delete", msgId: msg.id });
+        if (msg.thread_id === activeId) renderActiveSurfaces();
+      }
       // Hard-deleted upstream: drop the bubble + its tracked state. (A separator
       // above it may briefly linger; harmless and gone on next thread open.)
-      if (msg.thread_id === activeId && msgEls[msg.id]) {
-        const next = nextMsgOf(msgEls[msg.id]);
-        // Keep reply tallies honest: drop this message's tag, and if it was itself a
-        // reply, decrement its parent's count.
-        const parent = msgData[msg.id]?.data?.replyTo?.id;
-        delete replyCountEls[msg.id];
-        if (parent && replyCounts[parent]) {
-          replyCounts[parent]--;
-          paintReplyCount(parent);
-        }
-        msgEls[msg.id].remove();
-        delete msgEls[msg.id];
-        delete msgData[msg.id];
-        if (next) {
-          refreshSeparator(next);
-          refreshSenderName(next);
-        }
-      }
       return;
     }
     if (msg.type === "typing") {
@@ -3748,6 +3178,16 @@ function connectWS() {
       renderThreadList();
       return;
     }
+    // Relay-only presence traffic (typing, live cursors): decrypt and hand to
+    // the owning app's ephemeral hook. Never stored (the frame has no id),
+    // never folded, no unread/preview side-effects.
+    if (msg.ephemeral) {
+      try {
+        const p = await decrypt(threadKeys[tid], msg.blob);
+        if (isAppType(p.type)) deliverEphemeral(tid, p);
+      } catch {}
+      return;
+    }
     // New activity reopens a closed chat (the server clears its hidden flag too).
     hidden[tid] = false;
     // Decrypt once up front: the payload feeds the list preview, and the sender
@@ -3758,9 +3198,46 @@ function connectWS() {
     try {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
-    if (tid === activeId) {
-      await appendMessage(tid, msg, true);
-    } else {
+    // A mini-app event, not a chat message: fold it (so the app's state stays
+    // current), then let the OWNING APP decide its presence — its notify hook
+    // may toast/alert (a live event, possibly a scheduled one the server just
+    // delivered, no matter which thread is open; history refolds never do),
+    // its preview hook may retitle the sidebar line, and its unread hook may
+    // light the dot. Apps that opt out of all three stay silent, the old
+    // hardcoded behaviour.
+    if (payload && isAppType(payload.type)) {
+      const owner = threadApp[tid];
+      if (owner) {
+        // An app-thread's own event: fold into its app (App view) AND as a bot
+        // bubble (Chat view), then re-render whichever view is open. This is the
+        // "reminder arrives as a DM" path — the bubble is the alert (no toast).
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        foldAppEventBubble(tid, owner, payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) renderActiveSurfaces();
+      } else {
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) renderActiveSurfaces();
+      }
+      notifyLive(tid, payload);
+      const pv = appPreview(payload);
+      if (pv) threadPreview[tid] = pv;
+      if (tid !== activeId && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) {
+        unread[tid] = true;
+      }
+      const at = threads.find((x) => x.id === tid);
+      if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      renderThreadList();
+      return;
+    }
+    // Chat app: a plain message (no type; text and/or attachments) folds into the
+    // chat app so the feed stays live alongside original clients. Also for an
+    // app-thread's chat view — it's a regular DM, so notes you type there just work
+    // (folded + rendered), whether or not its bot ever replies.
+    if ((chatAppFor(tid) || threadApp[tid]) && payload && !payload.type && (payload.text || payload.attachments)) {
+      foldHostEvent(tid, "chat", { ...payload, type: "chat.msg" }, { id: msg.id, ts: payload.ts });
+      if (tid === activeId) renderActiveSurfaces();
+    }
+    if (tid !== activeId) {
       unread[tid] = !ownMessage(payload, myUserId, session.name);
       bumpThread(tid);
     }
@@ -3782,6 +3259,7 @@ function connectWS() {
   ws.onclose = () => {
     wsConnected = false;
     updateSendVisibility(); // grey out send — a message now would be dropped
+    setChatAppConnected(false); // and grey the mini-app composer's send button too
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
@@ -4379,6 +3857,30 @@ function showNewChat() {
     }
   };
 
+  // Apps (To-do, Reminders, …) share the ONE scrollable list with people and
+  // helpers, as their own "Apps" group. They aren't roster members you DM,
+  // though: tapping one opens (or reopens) its personal app-thread via
+  // resolveAppThread, never createThread. matchingApps filters the registry's
+  // scope:"personal" set by the same query as the people search.
+  const matchingApps = (q) =>
+    personalApps().filter((a) => (a.title || a.name).toLowerCase().includes(q));
+  const addAppRow = (listEl, app) => {
+    const b = document.createElement("button");
+    b.className = "list-row";
+    const g = document.createElement("span");
+    g.className = "avatar app-avatar";
+    g.textContent = app.glyph || "▦";
+    const nm = document.createElement("span");
+    nm.textContent = app.title || app.name;
+    b.append(g, nm);
+    b.onclick = async () => {
+      backdrop.remove();
+      const id = await resolveAppThread(app.name);
+      if (id) openThread(id);
+    };
+    listEl.appendChild(b);
+  };
+
   // "people": tap a name → DM. "group": multi-select + name → group.
   const render = (mode) => {
     card.innerHTML = "";
@@ -4453,6 +3955,14 @@ function showNewChat() {
         p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
         card.appendChild(p);
       }
+      const apps = matchingApps("");
+      if (apps.length) {
+        const list = document.createElement("div");
+        list.className = "pick-list";
+        list.appendChild(pickerSection("Apps"));
+        for (const app of apps) addAppRow(list, app);
+        card.appendChild(list);
+      }
       return;
     }
 
@@ -4466,7 +3976,7 @@ function showNewChat() {
     }
 
     const filter = document.createElement("input");
-    filter.placeholder = "Search people";
+    filter.placeholder = "Search";
     filter.className = "sheet-input";
     card.appendChild(filter);
 
@@ -4480,15 +3990,6 @@ function showNewChat() {
     const renderList = () => {
       const q = filter.value.trim().toLowerCase();
       list.innerHTML = "";
-      const matches = others.filter((e) => e.label.toLowerCase().includes(q));
-      if (!matches.length) {
-        const p = document.createElement("p");
-        p.className = "sub";
-        p.style.padding = "12px 28px";
-        p.textContent = "No matches.";
-        list.appendChild(p);
-        return;
-      }
       const addRow = (e) => {
         if (mode === "group") {
           const row = document.createElement("label");
@@ -4519,14 +4020,28 @@ function showNewChat() {
           list.appendChild(b);
         }
       };
-      // People first, then bots under their own "Helpers" heading — distinct from
-      // People on purpose ("not a person"), with the admin's blurb as consent hint.
-      const people = matches.filter((e) => !e.is_agent);
-      const helpers = matches.filter((e) => e.is_agent);
-      if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+      // Three groups in the one scrollable list: people, then bots/AI under
+      // "Helpers", then personal apps under "Apps" (people picker only — a group's
+      // member list can't include an app). People get a heading only when another
+      // group sits alongside them (a lone people list needs no label); helpers and
+      // apps always get theirs, since each is deliberately "not a person".
+      const people = others.filter((e) => !e.is_agent && e.label.toLowerCase().includes(q));
+      const helpers = others.filter((e) => e.is_agent && e.label.toLowerCase().includes(q));
+      const apps = mode === "people" ? matchingApps(q) : [];
+      if (!people.length && !helpers.length && !apps.length) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.padding = "12px 28px";
+        p.textContent = "No matches.";
+        list.appendChild(p);
+        return;
+      }
+      if (people.length && (helpers.length || apps.length)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
+      if (apps.length) list.appendChild(pickerSection("Apps"));
+      for (const app of apps) addAppRow(list, app);
     };
     filter.addEventListener("input", renderList);
     renderList();
@@ -5231,6 +4746,14 @@ function updateTypeahead() {
 // Candidates for a composer token — shared by the web menu above and the native
 // shell's strip (window.lchatNative.typeahead), so both rank identically.
 function typeaheadItems(tok) {
+  if (tok.kind === "command") {
+    const q = tok.query.toLowerCase();
+    const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
+    return commandCatalog()
+      .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
+      .slice(0, 8)
+      .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
+  }
   if (tok.kind === "emoji") {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
@@ -5251,7 +4774,18 @@ function renderTypeahead() {
     row.className = "ta-item" + (i === typeahead.index ? " active" : "");
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === typeahead.index));
-    if (typeahead.kind === "emoji") {
+    if (typeahead.kind === "command") {
+      const n = document.createElement("span");
+      n.className = "ta-name";
+      n.textContent = it.command + (it.args ? " " + it.args : "");
+      row.appendChild(n);
+      if (it.desc) {
+        const d = document.createElement("span");
+        d.className = "ta-desc";
+        d.textContent = it.desc;
+        row.appendChild(d);
+      }
+    } else if (typeahead.kind === "emoji") {
       const g = document.createElement("span");
       g.className = "ta-emoji";
       g.textContent = it.glyph;
@@ -5311,59 +4845,6 @@ function closeTypeahead() {
   }
 }
 
-// ---- message text rendering ---------------------------------------------
-
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// Append a plain-text run, wrapping @mentions of known members in a chip. Names
-// can contain spaces, so we match the actual roster labels (longest first)
-// rather than a generic word; a mention must begin at a boundary so emails and
-// mid-word "@" don't light up.
-function appendTextWithMentions(el, text) {
-  const labels = roster.map((e) => e.label).filter(Boolean).sort((a, b) => b.length - a.length);
-  if (!labels.length) {
-    el.appendChild(document.createTextNode(text));
-    return;
-  }
-  const re = new RegExp("@(?:" + labels.map(escapeRegExp).join("|") + ")(?![\\w])", "g");
-  let last = 0;
-  let m;
-  while ((m = re.exec(text))) {
-    const prev = text[m.index - 1];
-    if (prev !== undefined && /[\w@.]/.test(prev)) continue; // mid-word / email → not a mention
-    if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
-    el.appendChild(buildMention(m[0]));
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
-}
-
-// A single "@Name" chip. When it resolves to a member other than you, it's
-// tappable and opens a little menu (Message them). Otherwise it's just bold text.
-function buildMention(display) {
-  const entry = roster.find((e) => e.label === display.slice(1)); // strip the "@"
-  const span = document.createElement("span");
-  span.className = "mention";
-  span.textContent = display;
-  if (entry && entry.user_id !== myUserId) {
-    span.classList.add("mention-link");
-    span.setAttribute("role", "button");
-    span.tabIndex = 0;
-    const open = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openMentionMenu(entry, span);
-    };
-    span.addEventListener("click", open);
-    span.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") open(e);
-    });
-  }
-  return span;
-}
-
 // Small menu anchored to a tapped @mention. One action for now — message the
 // person (reopen the existing DM, or start one) — with room to grow.
 function openMentionMenu(entry, anchor) {
@@ -5398,45 +4879,6 @@ function openMentionMenu(entry, anchor) {
     }
   };
   setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
-}
-
-function renderInline(el, text) {
-  for (const t of richTokens(text)) {
-    if (t.href) {
-      const a = document.createElement("a");
-      a.href = t.href;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.textContent = t.text;
-      el.appendChild(a);
-    } else if (t.mark) {
-      const w = document.createElement(MARK_TAG[t.mark]);
-      w.textContent = t.text;
-      el.appendChild(w);
-    } else {
-      appendTextWithMentions(el, t.text);
-    }
-  }
-}
-
-// Block structure first (``` fences, > quotes), then inline formatting inside
-// everything except code, which renders verbatim. Still no innerHTML anywhere.
-function renderText(el, text) {
-  for (const b of blockTokens(text)) {
-    if (b.type === "code") {
-      const pre = document.createElement("pre");
-      const code = document.createElement("code");
-      code.textContent = b.text;
-      pre.appendChild(code);
-      el.appendChild(pre);
-    } else if (b.type === "quote") {
-      const q = document.createElement("blockquote");
-      renderInline(q, b.text);
-      el.appendChild(q);
-    } else {
-      renderInline(el, b.text);
-    }
-  }
 }
 
 // A centered modal sheet. Click the backdrop or Esc to dismiss.

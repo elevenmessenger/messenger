@@ -3,7 +3,7 @@
 // ---- themes -------------------------------------------------------------
 // Colour themes + appearance live entirely client-side (a localStorage pref,
 // never the server). These pure helpers are the single source of truth for the
-// valid values + defaults; chat.js applies them and the pre-paint script in the
+// valid values + defaults; shell.js applies them and the pre-paint script in the
 // page <head> mirrors this list (keep them in sync).
 export const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
 export const APPEARANCES = ["light", "dark", "system"];
@@ -44,11 +44,19 @@ export function shouldSend(e, coarse) {
 // The trigger must sit at a boundary — start of text or just after whitespace —
 // so "10:30", "http://…", and "email@host" don't pop the menu. Emoji needs at
 // least one character after ":" (a lone ":" is common punctuation); "@" opens on
-// its own so you can browse everyone. Pure, so it's unit-tested in Node.
+// its own so you can browse everyone. A leading "/" opens the command menu — a
+// command is the whole first token, so "/" only triggers at the very start of
+// the input (and closes once you type past the command name into its args).
+// Pure, so it's unit-tested in Node.
 const TOKEN_CHAR = /[a-z0-9_+-]/i;
 export function composerToken(text, caret) {
   text = text == null ? "" : String(text);
   if (caret == null || caret > text.length) caret = text.length;
+  if (text[0] === "/") {
+    const sp = text.indexOf(" ");
+    const nameEnd = sp === -1 ? text.length : sp; // caret past the name → args, no menu
+    return caret <= nameEnd ? { kind: "command", query: text.slice(1, caret), start: 0 } : null;
+  }
   let i = caret;
   while (i > 0 && TOKEN_CHAR.test(text[i - 1])) i--;
   const trigger = text[i - 1];

@@ -1,0 +1,586 @@
+# Building a mini-app
+
+A **mini-app** is a small client-side program that lives alongside chats — a
+to-do list, a poll, reminders. This guide is written for both humans and LLMs:
+follow it top to bottom and you can add a new app in one self-contained file.
+
+## The one idea
+
+An app has no server. It trades **typed events** over the same end-to-end
+encrypted thread stream that chat messages use, and derives its state by
+**folding** those events. The server only ever sees ciphertext, so it can't run
+or even recognise app logic — everything happens in the browser.
+
+> **The encrypted thread log IS the app's database.** You never store state; you
+> emit events and fold them back into state. Two devices that fold the same
+> events arrive at the same state by construction.
+
+An app is four small things:
+
+1. an **events map** — the event types it owns and how each folds into state,
+2. an **initialState** — the empty state to start from,
+3. **commands** and/or a **message action** — how a user creates events,
+4. a **surface** — how state renders (a full pane, or a panel above a chat).
+
+Everything ships in **one file** under `web/static/apps/`, including the app's
+CSS. No build step; these are plain ES modules.
+
+On top of that model the framework gives every app three capabilities for free
+(details in their own sections below):
+
+- **Time** — `ctx.schedule(event, when)` has the *server* deliver an event into
+  the thread later, so things happen when no client is open (reminders that
+  actually fire). The server holds only ciphertext and a timestamp.
+- **Memory** — folded state is snapshotted (encrypted) to the server and
+  re-seeded on open, so an app's state survives beyond the loaded message
+  window. 1,000 todos work as well as 10. Apps do nothing to opt in.
+- **Voice** — an event can carry a `notice` (or the app a `notify` hook) to
+  alert the user the moment it arrives: a toast in the open app, a system
+  notification when hidden, a push notification when closed. All wording stays
+  encrypted end-to-end.
+
+## A complete app
+
+This is a real, working app — copy it, rename it, and change the guts. It's a
+personal "Notes" list: `/note <text>` from any chat files a note; the app's own
+sidebar pane lists them.
+
+```js
+// web/static/apps/note.js
+import { defineApp, addItem, removeItem } from "../apps.js";
+
+export const app = defineApp({
+  name: "note",          // unique id, lowercase — also the event-type prefix
+  title: "Notes",        // shown in the sidebar and header
+  glyph: "📝",           // avatar glyph
+  scope: "personal",     // its own sidebar thread, rendered full-pane
+
+  // The empty state. A factory (not a value) so every thread gets its own.
+  initialState: () => ({ items: [] }),
+
+  // The events map: KEYS are the event types this app owns, VALUES fold each
+  // event into new state. This one declaration is the whole model — the owned
+  // types and the reducer are both derived from it. Handlers must be PURE:
+  // return new state, never mutate the old. The collection helpers make that
+  // easy and keep adds idempotent (see "Invariants" below).
+  events: {
+    "note.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, by: e.name || "" }) } : s),
+    "note.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
+
+  // A slash command a user can type in any chat. It emits an event; because
+  // this is a personal app, the event is routed into the user's own Notes
+  // thread wherever they typed it, and they get a toast confirming it landed.
+  commands: {
+    "/note": (args, ctx) => {
+      const text = args.trim();
+      if (text) ctx.emit({ type: "note.add", id: ctx.id(), text });
+    },
+  },
+
+  // The app's CSS travels with it — injected once by the framework. Read the
+  // theme's CSS variables (var(--ink), var(--accent), …) so it follows the theme.
+  styles: `
+.note-item { display: flex; gap: 8px; padding: 6px 2px; border-bottom: 1px solid var(--border); }
+.note-text { flex: 1 1 auto; overflow-wrap: anywhere; }
+`,
+
+  // Personal scope: `el` is the whole thread pane. Build DOM nodes and set
+  // text with textContent — NEVER innerHTML for anything a user typed.
+  render(state, el, ctx) {
+    for (const item of state.items) {
+      const row = document.createElement("div");
+      row.className = "note-item";
+      const text = document.createElement("span");
+      text.className = "note-text";
+      text.textContent = item.text; // user content → textContent, never innerHTML
+      const rm = document.createElement("button");
+      rm.textContent = "×";
+      rm.onclick = () => ctx.emit({ type: "note.remove", id: item.id });
+      row.append(text, rm);
+      el.appendChild(row);
+    }
+  },
+});
+```
+
+Then register it (one line) in `web/static/shell.js`, next to the others:
+
+```js
+import "/static/apps/note.js";
+```
+
+That's a whole app. Everything below is reference detail and the optional hooks.
+
+## `defineApp(spec)` — the fields
+
+| field          | required | what it is |
+| -------------- | -------- | ---------- |
+| `name`         | ✓ | Unique lowercase id. Also the conventional prefix for your event types. |
+| `title`        | ✓ | Human name (sidebar, header). |
+| `glyph`        | ✓ | One emoji/character used as the app's avatar. |
+| `scope`        | ✓ | `"personal"` or `"shared"` — see below. |
+| `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
+| `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
+| `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. |
+| `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
+| `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
+| `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
+| `notify`       |   | `(event, ctx) => {title, body} \| null`. Speak on a live event (see Voice). |
+| `ephemeral`    |   | `(event, ctx) => void`. Handle relay-only events (see Ephemeral events). |
+| `hostEvents`   |   | Like `events`, but HOST-ONLY: folded via `foldHostEvent`, never registered as wire types — a member can't trigger them by posting a typed message. For translating server-enforced mechanisms (chat's reactions/edits/deletes) into fold state. |
+| `snapshot`     |   | Set `false` to opt out of state snapshots (an app whose state IS the log). |
+| `incremental`  |   | Set `true` to keep the surface between renders and reconcile it yourself (see `keyedList`). |
+| `styles`       |   | A CSS string, injected once. |
+
+`defineApp` returns the app object (with `.types` and `.reduce` derived from
+`events` — handy in tests).
+
+### `scope`: personal, shared, system
+
+- **`personal`** — the app is *yours*. It gets its own single-member thread in
+  the sidebar and renders **full-pane** (`el` is the whole thread view). A
+  command or message action typed in *any* chat routes into your app-thread, no
+  matter where you triggered it. Use for private tools: to-do, reminders,
+  bookmarks. (Examples: `todo.js`, `remind.js`, `bookmarks.js`.)
+- **`shared`** — the app runs **in the current chat**, visible to everyone in it,
+  and renders as a **panel above the feed**. A command targets the current chat.
+  Use for group tools: polls. (Example: `poll.js`.)
+- **`system`** — mounted explicitly by the host, never listed in the Apps menu
+  and never given a shared panel. This is how chat-as-an-app is delivered
+  (example: `shell.js`, the chat feed itself); you almost certainly want the other two.
+
+Not every full-pane thread surface should be an app, though — a pending (not-yet-
+joined) DM shows a waiting card instead of the chat app's pane, but that's a
+host-level concern, not a fourth scope. See `docs/mini-apps-architecture.html`
+§5 for why, and the design question to revisit once the classic feed is retired.
+
+## The events map & the reducer
+
+Each handler is `(state, event, meta) => newState`. Rules:
+
+- **Pure & immutable.** Return new state; never mutate `state`. (Two devices fold
+  the same events and must converge; the UI also re-folds on every reopen.)
+- **You don't write a `default` case.** The framework returns state unchanged for
+  any type your app doesn't handle. Your map only lists what you own.
+- **Event types must be globally unique.** Two apps can't share a type — prefix
+  every type with your app `name` (`note.add`, `poll.vote`).
+- `meta` carries `{ id, ts }` where `id` is the *server message id* (used for
+  dedupe — see Invariants) and `ts` the sender's send time. You rarely need it.
+
+### Collection helpers
+
+Most apps fold into a list of `{ id, … }` items. Import these from `../apps.js`
+and your reducer is correct by construction — every op returns a **new array**,
+and `addItem` **dedupes by id**:
+
+```js
+addItem(list, item)        // append item unless its id is already present; always a fresh array
+updateItem(list, id, patch)// replace matching item with { ...item, ...patch }
+removeItem(list, id)       // drop the matching item
+```
+
+Because `addItem` always returns a fresh array, you can `.sort()` its result in
+place safely:
+
+```js
+"remind.add": (s, e) => {
+  if (!e.id || !e.text || !e.when) return s;
+  const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, fired: false });
+  items.sort((a, b) => a.when - b.when); // safe: items is a fresh copy
+  return { items };
+},
+```
+
+Not every fold is a flat list. `poll.js` keeps a per-poll `votes` map and writes
+it with a manual immutable update — the helpers are a convenience, not a
+requirement. When you go custom, keep it pure:
+
+```js
+"poll.vote": (s, e) =>
+  ({ polls: s.polls.map((p) => (p.id === e.pollId ? { ...p, votes: { ...p.votes, [e.uid]: e.choice } } : p)) }),
+```
+
+## Emitting events — and the three free fields
+
+You create events with `ctx.emit(event)`. The event needs a `type` and whatever
+data your reducer reads. **Mint `ctx.id()` once for a new entity** and reuse that
+id in follow-up events (done / remove / vote):
+
+```js
+ctx.emit({ type: "note.add", id: ctx.id(), text });  // new entity → new id
+ctx.emit({ type: "note.remove", id: item.id });      // follow-up → the existing id
+```
+
+Three fields are **added for you** by the transport on every emit — don't set
+them yourself, just read them in your reducer:
+
+| field    | value |
+| -------- | ----- |
+| `e.name` | the sender's screen name |
+| `e.ts`   | the send time (epoch ms) — use this for sorting, not `Date.now()` |
+| `e.uid`  | the sender's user id — e.g. `poll.vote` keys votes by `e.uid` |
+
+Encryption is automatic: `emit` encrypts the event to the thread key and sends it
+as a normal message. You never touch keys, and never send plaintext to the
+server.
+
+## `ctx` — what a handler and a render get
+
+| member                       | in            | what it does |
+| ---------------------------- | ------------- | ------------ |
+| `ctx.emit(event)`            | anywhere      | Emit a typed event (encrypted + sent). Returns `Promise<boolean>`. |
+| `ctx.schedule(event, when)`  | anywhere      | Have the **server** deliver `event` into the thread at `when` (epoch ms). Returns `Promise<sid \| null>`. |
+| `ctx.unschedule(sid)`        | anywhere      | Cancel a pending scheduled event. |
+| `ctx.id()`                   | anywhere      | A fresh unique id for a new entity. |
+| `ctx.me`                     | anywhere      | The current user's id. |
+| `ctx.getState()`             | anywhere      | The app's latest folded state for this thread. |
+| `ctx.threadId`               | anywhere      | The thread the app is acting in. |
+| `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
+| `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
+
+`ctx.interval` is how `remind.js` keeps its relative labels live without leaking
+a timer — never call `setInterval` directly in a render, or you'll leak one per
+redraw.
+
+## Time — scheduled events
+
+`ctx.schedule(event, whenMs)` is `ctx.emit` shifted into the future, executed by
+the server: the event is encrypted **now**, the server holds the ciphertext, and
+at the due moment it lands in the thread's message log and fans out exactly like
+a posted message — every device folds it, closed apps get a push, open apps can
+toast it. The server learns only *(thread, time)*, never what was scheduled.
+
+```js
+// Schedule first — the sid is part of the reminder's record.
+const id = ctx.id();
+const sid = await ctx.schedule(
+  { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+  whenMs,
+);
+ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });
+```
+
+Rules of thumb (all visible in `remind.js`, the reference implementation):
+
+- **Store the returned `sid` inside an emitted event.** It's how *any* device —
+  not just the one that scheduled — can later `ctx.unschedule(sid)`.
+- **Give a scheduled event a `notice`** (see Voice) — it's usually the whole
+  point of scheduling one.
+- **Handle `sid === null`** (offline / error): degrade gracefully (remind falls
+  back to a best-effort client-side ticker for sid-less items).
+- **The scheduled event is still just an event.** Its fold handler must be
+  idempotent like any other — a cancel can race a delivery, so e.g. a
+  `remind.fire` folding onto an already-removed id must be a no-op (it is, with
+  `updateItem`).
+- Cancelling an id that already fired succeeds quietly; that race is expected.
+
+## Memory — snapshots (automatic)
+
+The client only holds a window of a thread's messages (~100), but folded app
+state is **snapshotted automatically**: after new events fold, the framework
+saves `{ states, upTo }` — encrypted under the thread key — to the server
+(`thread_state`, versioned against concurrent writers), and re-seeds it when the
+thread opens, folding only events newer than `upTo` on top.
+
+You get this for free. It works *because* of the reducer rules: folds are pure
+and deterministic, so `snapshot + newer events ≡ folding all of history`. What
+it means for you:
+
+- **Don't bound your state by the window.** A 1,000-item todo list is fine.
+- **State is durable, so treat it with respect**: never put anything in reducer
+  state you wouldn't put in an event (it's all encrypted, but it's persisted).
+  Credentials for a third-party service an app talks to can live here — the
+  server sees only ciphertext — but prefer an event (`service.connect`) so all
+  devices learn them through the normal fold.
+- **Schema-evolve defensively.** A snapshot written by an old version of your
+  app will be seeded into a new version. Reducers and render must tolerate
+  missing fields (`e.note || ""` — the same rule as for old events).
+
+## Voice — talking to the user
+
+Apps can speak the moment something happens, wherever the user is:
+
+1. **`notice` on an event** — the simple, usual way. Any event (typically a
+   scheduled one) may carry `notice: { title, body }`. When it arrives live, the
+   framework toasts it in-app and raises a system notification if the page is
+   hidden; when the app is **closed**, the service worker decrypts the push and
+   shows the same notice. One field, every situation, end-to-end encrypted.
+
+2. **A `notify(event, ctx)` hook** — for wording that depends on state. Called
+   only for **live** events (never during history refolds — replaying the past
+   must not re-alert it). Return `{ title, body }` or `null` for silence:
+
+   ```js
+   notify(e, ctx) {
+     if (e.type !== "poll.create" || e.uid === ctx.me) return null;
+     return { title: "📊 New poll", body: e.q };
+   },
+   ```
+
+App events with neither are silent — a `todo.add` from your other device never
+buzzes anyone. (Chat messages have their own notification path; this section is
+only about app events.)
+
+## Ephemeral events — presence without a trace
+
+`ctx.emitEphemeral(event)` relays an event to the thread's connected members and
+**forgets it**: never stored, never pushed, never folded. It's for presence
+traffic — typing indicators, live cursors — where persistence would be wrong,
+not just wasteful. Receivers handle it in the app's `ephemeral(event, ctx)`
+hook; senders get their own echo (check `e.uid !== ctx.me` or filter by name).
+
+Two rules:
+
+- **Own the type.** Routing is by event type, so an ephemeral type must appear
+  in your `events` map — claim it with a no-op fold (`"chat.typing": (s) => s`).
+  That also makes it harmless if a hostile client stores one as a real message.
+- **Never touch reducer state from the hook.** Ephemeral events are allowed to
+  differ between devices (some were offline when it fired); folding one would
+  break convergence. Keep transient UI in module-level state and redraw it
+  yourself (see `shell.js`'s typing line).
+
+## Incremental surfaces — `keyedList`
+
+By default the framework wipes and rebuilds an app's surface on every state
+change — the right default for small surfaces. For long lists (a chat feed, a
+big checklist) set `incremental: true` (the framework stops wiping) and
+reconcile with `keyedList`:
+
+```js
+keyedList(listEl, state.msgs, {
+  key: (m) => m.id,          // stable identity
+  rev: (m) => m.editedAt,    // re-render an item only when this changes
+  render: (m) => buildRow(m) // build one item's DOM
+});
+```
+
+Unchanged items keep their exact DOM nodes — scroll position, focus, and loaded
+images survive; appends build only the new item. The container must be fully
+managed by `keyedList` (no other children). Build any once-only skeleton
+(composer, headers) on first render by checking whether it already exists.
+
+## Rendering a surface
+
+`render(state, el, ctx)` is called whenever state changes. The framework clears
+`el` first, so **always rebuild from `state`** — don't diff.
+
+- **Personal** apps render full-pane: `el` is the thread view. Usually an add
+  form on top, then the list.
+- **Shared** apps render a panel above the chat feed. **Render nothing when state
+  is empty** (just `return`) so the panel collapses until there's something to
+  show. See `poll.js`.
+- **Never `innerHTML` user content.** Build nodes with `createElement` and set
+  text with `textContent`. `innerHTML` is only OK for static in-code strings.
+- Style with the theme's CSS variables (`--ink`, `--muted`, `--accent`,
+  `--border`, `--panel`, `--bubble-them`, …) so the app follows light/dark.
+
+### Optional: `messageAction(msg)`
+
+Contribute an item to a chat message's long-press / hover menu. Given the
+decrypted message `{ text, from }`, return `{ label, glyph, run(ctx) }` to offer
+the action, or `null` to sit this message out. The `run` gets a `ctx` already
+bound to your app-thread (for a personal app), so the action files into *your*
+app. This is how `bookmarks.js` offers "Save link" on any message with a link:
+
+```js
+// import { firstLink } from "../format.js";
+messageAction(msg) {
+  const url = firstLink(msg.text || "");
+  if (!url) return null;
+  return {
+    label: "Save link",
+    glyph: "🔖",
+    run(ctx) {
+      ctx.emit({ type: "bookmark.add", id: ctx.id(), url, from: msg.from || "" });
+    },
+  };
+},
+```
+
+### Optional: `renderEvent(event, meta)`
+
+Return a DOM node to show an inline line in the message feed for one of your
+events (e.g. "Poll created"), or `null` to keep it silent. Most apps return
+nothing and render only in their surface.
+
+## What the server provides (and what it can see)
+
+Everything an app touches goes through `ctx` — you never call these endpoints
+yourself — but knowing the surface keeps the trust model clear. In every row the
+blob is encrypted client-side under the thread key; the server can never open it.
+
+| capability     | endpoint(s)                              | server learns |
+| -------------- | ---------------------------------------- | ------------- |
+| Event log      | `POST /api/messages`, `GET /api/messages`, WS `msg` | thread, time, size |
+| Scheduling     | `POST/GET /api/schedule`, `DELETE /api/schedule/{id}` | thread, delivery time |
+| State snapshots| `GET/PUT /api/threads/{id}/state`        | thread, size, write times |
+| Attachments    | `POST /api/upload`, `GET /api/blob/{id}` | size |
+| Push fan-out   | (server-initiated)                       | who is subscribed |
+
+All endpoints are token-gated and thread-membership-gated. Server code lives in
+`miniapps.go` (scheduling + state), `hub.go` (fan-out), `push.go` (Web Push).
+
+The app UI itself is client-side ES modules under `web/static/` (this folder),
+embedded in the binary via `go:embed` — as are the HTML pages in `web/pages/`
+(served with the group name substituted). There is currently no per-app
+server-rendered HTML; an app IS its module. (If an app ever needs a public,
+unauthenticated page, that's a new, deliberate surface — design it with the
+same rule: the server serves only what it's allowed to see.)
+
+## Mixing deterministic and LLM behaviour
+
+An app's deterministic core is the reducer + commands: same events in, same
+state out, unit-testable in Node. When you want judgment, language, or agency,
+you don't bolt an API call into the app — you **invite a bot into the thread**.
+
+Bots (see `docs/bots.md`) are ordinary members with keys: a bot in a thread
+decrypts its events like any member, and its sidecar can emit app events back
+through the same `POST /api/messages` doorway (`lchat-post` encrypts in the
+sidecar's trust domain). That composes with everything above, with no new
+machinery:
+
+- the bot **reads** your app's events as they happen (they're just messages),
+- the bot **writes** events your reducer already understands — to your fold,
+  an LLM's contribution is indistinguishable from a human's,
+- your reducer stays the deterministic arbiter: it validates every event the
+  same way regardless of who emitted it (it already must — see Invariants).
+
+So "add AI to an app" = define the events, let the bot emit them. Example: a
+`/plan dinner party` app where a bot member watches `plan.create` and responds
+with `plan.suggest` events the reducer folds into the list — every suggestion
+encrypted, attributed (`e.uid` is the bot), and replayable.
+
+## Chat as an app — the default chat experience
+
+`shell.js` (scope `system`) is the chat feed: group/DM threads render it
+full-pane by default. It is the original chat retooled onto the framework, not
+a parallel one. There is no new wire protocol: its composer emits the same
+untyped `{ text }` payload every client has always understood, and the host
+feeds the app exactly what the original feed consumed:
+
+- each stored message's decrypted payload (text, attachment metadata, replyTo)
+  folds as a host event keyed by its server message id — history, live, and
+  scroll-back pages alike,
+- the server's reaction / edit / delete frames fold as host translations
+  (`hostEvents`, so no wire payload can spoof them — the server-enforced
+  authorship and dedupe rules keep applying),
+- typing rides the one wire type the app owns, as a relay-only ephemeral event,
+- everything outbound (send, react, edit, unsend, upload, unfurl, older pages)
+  goes back through the host machinery via a narrow bridge (`setHost`) — the
+  app never touches crypto or tokens.
+
+The app renders the ORIGINAL MARKUP: every element uses the same class names
+and structure the original `appendMessage` builds (`.msg`/`.content`/`.bubble`,
+`.time-sep`, `.msg-actions` hover strip with the exact time, `.reply-quote`,
+`.reactions`, `.emoji-picker`, the original composer classes), so style.css
+styles both feeds identically and there is no duplicated CSS — hover reveals,
+spacing, gestures all match by construction. The app's own stylesheet is a few
+lines of layout glue (a `display: contents` item wrapper; a mirror of the one
+id-based `#feed` rule). Feature surface: rich text (same tokenizers), @mentions
+with the member menu, jumbo emoji, time separators and sender runs, images
+(box reserved pre-decrypt, lightbox) and file chips, YouTube cards and
+unfurls, replies (quote + banner + tallies + swipe-right on touch), editing
+(15-min window, ↑-to-edit, ↓-to-cancel, full payload rebuild), reactions
+(hover icon, press-hold / double-tap picker, chips), unsend, attachment
+sending, paste/drop, typing rows in-feed, slash commands, helper action chips,
+the :emoji/@mention composer typeahead (one shared ranking function), and
+scroll-back pagination.
+
+What stays deliberately OUTSIDE the event model — the boundaries of the fold,
+worth knowing when you design any app:
+
+- **Unsend / edit** — real deletion removes ciphertext from the server's log
+  (author-verified); an append-only fold could only tombstone. The app renders
+  these but the *mechanism* is the server's, reached via the host bridge.
+- **Finding and inviting people** — roster, invites, key wrapping: identity
+  machinery, not thread events. (A pending DM also stays on the original path
+  until the invitee joins — its waiting-card gating lives there.)
+- **Reactions' emoji live in a plaintext server column** (pre-app mechanism);
+  migrating them to encrypted fold events is a candidate follow-up.
+
+One deliberate restyle: the original touch action sheet was a full-screen
+long-press menu; the app's long-press opens the compact emoji picker (same
+actions, Copy included) instead.
+
+### Sidebar presence hooks
+
+An app decides how its events appear in the chat list: `preview(event)`
+returns the sidebar preview line, `unread(event)` says whether a live event
+lights the thread's unread dot. Both default to silent (the old behaviour);
+poll opts in — a new poll previews as `📊 <question>` and marks unread, while
+votes stay quiet. Push wording for app events is the `notice` field (Voice).
+
+### Embedded (native shell) mode
+
+The iOS/macOS shell renders one thread per webview and draws its own composer,
+speaking a small contract: `window.lchatNative` inbound (sendText / typing /
+stageAttachment / cancelReply / typeahead / didAttach) and `nativePost`
+outbound ({replying}, {staged}, {error}). The chat app implements the same
+contract and is the default in the webview too; the host routes
+`window.lchatNative` to the app's composer handlers, the app hides its own
+composer chrome, and reply banners / staged state / errors post back to the
+shell. A shell that needs the original feed sets `originalChat: true` on the
+injected `__lchatEmbed` config.
+
+### Switching engines
+
+The chat app is the default. A device switches to the original feed with the
+⋮ menu → “Use original chat” (or
+`localStorage.setItem("lchat-original-chat", "1")`) — the same menu item
+switches back, and on the original feed the composer placeholder reads
+“Message (original chat)” so you always know which engine you're on. Once the
+original path has soaked out of rotation, it (~2k lines of shell.js plus its
+CSS) can be deleted.
+
+The design rule stands: **don't add app capabilities chat couldn't use**, and
+prefer generalising an existing chat mechanism (as `ephemeral` generalised the
+typing frame) over inventing an app-only parallel.
+
+## Invariants (the things that fail silently if you skip them)
+
+1. **Idempotent fold.** The message window is re-folded from scratch on every
+   thread reopen, so folding the same add twice must produce one item. `addItem`
+   handles this by deduping on `id`; a custom fold must dedupe too. (The
+   framework also skips re-folding the same *server message* within a session,
+   but that doesn't cover a genuinely duplicated emit — dedupe on your entity id.)
+2. **Pure, immutable reducers.** Never mutate prior state. The collection helpers
+   return fresh arrays; if you go custom, spread (`{ ...obj }`, `[...arr]`).
+   This is also what makes snapshots (Memory, above) correct.
+3. **Don't set `name` / `ts` / `uid` on emit** — the transport injects them.
+   Setting `ts: Date.now()` is dead code (the transport overwrites it).
+4. **Namespace event types** with your app `name`; they're globally unique.
+5. **Never `innerHTML` user content** — `textContent` / DOM nodes only.
+6. **Shared apps render nothing when empty** so their panel collapses.
+7. **You never touch the server or keys.** State persistence, scheduling, and
+   notifications all flow through `ctx` — if you find yourself reaching for
+   `fetch` or a key, you've taken a wrong turn.
+8. **Validate events in the reducer, not at the emitter.** Anything a thread
+   member (person, other device, bot) can send is a legal input to your fold —
+   malformed or hostile events must fold to a no-op, never a crash or a lie.
+9. **A scheduled event will arrive later, into different state.** Fold handlers
+   for scheduled types must tolerate their target being gone (dismissed while
+   the delivery was in flight).
+
+## Testing
+
+Pure logic (reducers, parsers) is unit-tested in Node — see `test/apps.test.mjs`.
+Import the app object and test its synthesised reducer directly:
+
+```js
+import { app as noteApp } from "../web/static/apps/note.js";
+const reduce = noteApp.reduce;
+// reduce(undefined, { type: "note.add", id: "a", text: "hi" }) → { items: [ … ] }
+```
+
+Keep any non-trivial parsing pure and exported (like `parseReminder` in
+`remind.js`) so it's testable without the DOM.
+
+## Shipping checklist
+
+- [ ] `web/static/apps/<name>.js` — one file, self-contained (logic + styles).
+- [ ] `import "/static/apps/<name>.js";` added in `web/static/shell.js`.
+- [ ] `node --check web/static/apps/<name>.js` passes.
+- [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
+- [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
+- [ ] No trailing whitespace; user content rendered with `textContent`.

@@ -1,5 +1,5 @@
 // Text formatting helpers. Pure functions so they can be unit-tested in Node;
-// the DOM rendering that consumes these lives in chat.js.
+// the DOM rendering that consumes these lives in shell.js.
 
 // Matches http(s):// URLs, bare www. hosts, and scheme-less "host.tld" domains.
 // The bare case is validated against a TLD allowlist (see linkHref) so file names
@@ -96,7 +96,7 @@ function formatSegment(text, out) {
 //   { text, href }        → a link (http(s):// only) — never formatted inside
 //   { text, mark }        → formatted run; mark ∈ b | i | s | code
 // Links take precedence (we don't format inside a URL). Pure + flat (no nesting)
-// so chat.js builds DOM with text nodes + a single wrapper element each — no
+// so shell.js builds DOM with text nodes + a single wrapper element each — no
 // innerHTML, so it stays XSS-safe.
 export function richTokens(text) {
   const tokens = [];
@@ -115,7 +115,7 @@ export function richTokens(text) {
 //                                    (still linkified + inline-formatted)
 // Blank lines butting against a code/quote block are dropped — the blocks
 // carry their own spacing, so the delimiter newlines shouldn't render too.
-// Pure + flat so chat.js builds <pre>/<blockquote> wrappers with no innerHTML.
+// Pure + flat so shell.js builds <pre>/<blockquote> wrappers with no innerHTML.
 const FENCE_RE = /^\s*```(.*)$/;
 const QUOTE_RE = /^\s*> ?(.*)$/;
 
@@ -166,7 +166,7 @@ export function blockTokens(text) {
 }
 
 // The first http(s) link in a message, skipping fenced code blocks (a URL
-// pasted as code shouldn't sprout a preview card). Used by chat.js to decide
+// pasted as code shouldn't sprout a preview card). Used by shell.js to decide
 // which URL, if any, gets an OpenGraph unfurl.
 export function firstLink(text) {
   for (const b of blockTokens(text)) {
@@ -180,7 +180,7 @@ export function firstLink(text) {
 // Parse a YouTube URL into { id, start } (start in seconds, 0 if none), or null
 // for anything that isn't a YouTube video link. Covers the shapes people paste:
 // watch?v=, youtu.be/, /shorts/, /live/, /embed/, with t= / start= offsets
-// (plain seconds, "90s", or "1h2m3s"). Pure so chat.js's click-to-play embed
+// (plain seconds, "90s", or "1h2m3s"). Pure so shell.js's click-to-play embed
 // card stays unit-testable; the 11-char id alphabet is YouTube's own.
 const YT_ID = /^[A-Za-z0-9_-]{11}$/;
 export function youtubeId(url) {
@@ -217,7 +217,7 @@ export function youtubeId(url) {
 // Build a short, plain-text preview of a message for a reply quote. Collapses
 // whitespace and truncates long text; when a message has no text (e.g. a photo
 // only), falls back to a label for its first attachment so the quote still says
-// something. Pure so the reply UI in chat.js stays testable.
+// something. Pure so the reply UI in shell.js stays testable.
 export function replySnippet(payload, max = 140) {
   const clamp = (s) => (s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s);
   const text = (payload && payload.text ? String(payload.text) : "").replace(/\s+/g, " ").trim();
@@ -236,7 +236,7 @@ export function replySnippet(payload, max = 140) {
 // and bubble-less (à la Messages). Grapheme-segmented so ZWJ families (👨‍👩‍👧‍👦),
 // skin-tone modifiers (👍🏽) and flags (🇬🇧) each count as one. Any non-emoji,
 // non-whitespace grapheme (a letter, a digit, punctuation) means it's normal
-// text, not pure emoji. Pure so the render path in chat.js stays testable.
+// text, not pure emoji. Pure so the render path in shell.js stays testable.
 const EMOJI_GRAPHEME = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 export function emojiOnlyCount(text) {
   const s = (text == null ? "" : String(text)).trim();
@@ -252,7 +252,7 @@ export function emojiOnlyCount(text) {
 
 // Summarise who's currently typing into a subtle one-liner. Past two names it
 // collapses to "Several people…" so the line never grows unbounded. Pure so the
-// presence UI in chat.js stays testable; the caller renders it with textContent
+// presence UI in shell.js stays testable; the caller renders it with textContent
 // (the names are attacker-controlled).
 export function typingSummary(names) {
   const list = Array.isArray(names) ? names.filter(Boolean) : [];
@@ -270,7 +270,7 @@ export function typingSummary(names) {
 //   [A, B]                → "A & B"
 //   [A, B, C]             → "A, B & C"
 //   [A, B, C, D, …]       → "A, B & N more"   (N = names.length - 2)
-// Pure so the header/list rendering in chat.js stays testable.
+// Pure so the header/list rendering in shell.js stays testable.
 export function autoGroupTitle(names) {
   const list = Array.isArray(names) ? names.filter(Boolean) : [];
   const n = list.length;

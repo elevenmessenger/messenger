@@ -1,0 +1,1 @@
+Fixed the chat staying put when you type: as your message wraps onto more lines — or when you start editing a longer one — the conversation now keeps the newest message in view instead of drifting up and hiding it, matching how the classic chat has always behaved.
