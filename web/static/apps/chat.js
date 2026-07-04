@@ -133,9 +133,14 @@ function dayLabel(ms) {
 // feed's exact grouping rules: a .time-sep when a message opens the feed, the
 // calendar day changes (dated), or >15 min passed (time only); `cont` (tighter
 // spacing + hidden repeated name) for a same-sender run with no separator
-// between; and each message's reply tally. Pure and exported for tests; the
-// composite rev makes keyedList re-render a bubble when its own content OR its
-// neighbour-derived presentation changes.
+// between; and each message's reply tally. Pure and exported for tests.
+//
+// Two revs, so keyedList rebuilds a bubble only when it truly must: `vrev` is the
+// HARD rev — content (text/edit) and neighbour-derived layout (separator, run) —
+// and any change to it re-renders the whole bubble. `srev` is the SOFT rev —
+// reactions and the reply tally — and a change to it patches only those rows in
+// place (see patchBubble), never rebuilding, so a decrypted photo's <img> and a
+// playing YouTube embed survive a reaction or an incoming reply landing on it.
 export function viewItems(msgs) {
   const replyCounts = new Map(); // parent sid → replies
   for (const m of msgs) {
@@ -152,12 +157,17 @@ export function viewItems(msgs) {
     }
     const cont = !timeSep && !!prev && prev.name === m.name;
     const replyCount = replyCounts.get(m.sid) || 0;
+    // The soft rev is derived purely from reactions + tally (never myReactions —
+    // viewItems stays pure/exported/tested); a chip's count moves on every
+    // react/unreact, so this signature captures mine-flips too.
+    const reactSig = (m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",");
     out.push({
       ...m,
       timeSep,
       cont,
       replyCount,
-      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}|${replyCount}`,
+      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
+      srev: `${reactSig}|${replyCount}`,
     });
     prev = m;
   }
@@ -186,8 +196,10 @@ export const app = defineApp({
   // scroll-back page folded later still lands before newer messages. `raw`
   // keeps the original payload fields (attachments with w/h, replyTo, name…)
   // so an edit can rebuild the full payload exactly like the original composer
-  // ({ ...orig, text }). `rev` bumps on every in-place mutation so keyedList
-  // re-renders exactly that bubble.
+  // ({ ...orig, text }). `rev` is the HARD rev: it bumps only on a content change
+  // (edit) so keyedList rebuilds that bubble. A reaction does NOT bump it —
+  // reactions ride viewItems' soft rev and patch the row in place (see patchBubble),
+  // so reacting never recreates the bubble's photo or its playing YouTube embed.
   hostEvents: {
     "chat.msg": (s, e, meta) => {
       const text = typeof e.text === "string" ? e.text : "";
@@ -222,7 +234,7 @@ export const app = defineApp({
       return { msgs };
     },
     "chat.react": (s, e) => ({
-      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [], rev: m.rev + 1 } : m)),
+      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
     }),
     "chat.edit": (s, e) => ({
       msgs: s.msgs.map((m) => {
@@ -313,7 +325,9 @@ export const app = defineApp({
     keyedList(feed, viewItems(msgs), {
       key: (m) => m.id,
       rev: (m) => m.vrev,
+      srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
+      update: (node, m) => patchBubble(node, m, ctx),
     });
     if (wasAtBottom) {
       // History builds jump straight to the newest; a live append glides (the
@@ -527,38 +541,13 @@ function renderItem(m, ctx) {
 
   wrap.appendChild(content);
 
-  // Reactions below the bubble: seed the load-time "mine" flags, then chips.
-  for (const r of m.reactions || []) {
-    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
-  }
-  if (m.reactions && m.reactions.length) {
-    const row = document.createElement("div");
-    row.className = "reactions";
-    for (const r of m.reactions) {
-      if (!r.count) continue;
-      const chip = document.createElement("button");
-      chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
-      chip.textContent = `${r.emoji} ${r.count}`;
-      chip.onclick = (e) => {
-        e.stopPropagation();
-        toggleReaction(m.sid, r.emoji, ctx);
-      };
-      row.appendChild(chip);
-    }
-    wrap.appendChild(row);
-  }
+  // Reactions below the bubble (buildReactionsRow seeds the load-time "mine"
+  // flags). It's the SAME builder patchBubble reuses, so a later reaction
+  // reconciles this row in place rather than rebuilding the whole bubble.
+  const reactions = buildReactionsRow(m, ctx);
+  if (reactions) wrap.appendChild(reactions);
 
-  if (m.replyCount) {
-    const rc = document.createElement("div");
-    rc.className = "reply-count";
-    rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
-    rc.onclick = () => {
-      const feed = wrap.closest(".chatapp-feed");
-      const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
-      if (first) scrollToMessage(wrap, first.dataset.id);
-    };
-    wrap.appendChild(rc);
-  }
+  if (m.replyCount) wrap.appendChild(buildReplyCount(m, wrap));
 
   if (m.edited) {
     const e = document.createElement("div");
@@ -579,6 +568,77 @@ function renderItem(m, ctx) {
 
   item.appendChild(wrap);
   return item;
+}
+
+// The reactions row below a bubble (or null when there are none). Seeds the
+// load-time "mine" flags first — add-only and idempotent (live frames carry
+// counts only, never a mine flag), so it's safe to run from BOTH the initial
+// render and the in-place reaction patch (patchBubble). Mirrors the original
+// feed's renderReactions, minus the direct wrap mutation.
+function buildReactionsRow(m, ctx) {
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
+  }
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const r of m.reactions || []) {
+    if (!r.count) continue;
+    const chip = document.createElement("button");
+    chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
+    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      toggleReaction(m.sid, r.emoji, ctx);
+    };
+    row.appendChild(chip);
+  }
+  return row.childElementCount ? row : null;
+}
+
+// The "N Replies" tally below a bubble, tappable to jump to the first reply.
+function buildReplyCount(m, wrap) {
+  const rc = document.createElement("div");
+  rc.className = "reply-count";
+  rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+  rc.onclick = () => {
+    const feed = wrap.closest(".chatapp-feed");
+    const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
+    if (first) scrollToMessage(wrap, first.dataset.id);
+  };
+  return rc;
+}
+
+// Patch a retained bubble's SOFT parts in place — the reactions row and the reply
+// tally, both siblings AFTER .content. keyedList calls this (never a rebuild) when
+// only the soft rev changed, so it MUST NOT descend into .content: that subtree
+// holds the decrypted <img> and the YouTube embed, and leaving it untouched is
+// precisely what stops a photo reloading and a playing video resetting when a
+// reaction lands or a reply tallies. Mirrors the original feed's renderReactions /
+// paintReplyCount, which likewise only ever touched these two rows.
+function patchBubble(node, m, ctx) {
+  const wrap = node.querySelector(":scope > .msg");
+  if (!wrap) return;
+  const content = wrap.querySelector(":scope > .content");
+  // Reactions: rebuild the row and reinsert it right after .content, so it stays
+  // above the reply/edited tags regardless of which of them are present.
+  const oldRow = wrap.querySelector(":scope > .reactions");
+  if (oldRow) oldRow.remove();
+  const newRow = buildReactionsRow(m, ctx);
+  if (newRow && content) content.after(newRow);
+  // Reply tally: create (0→N), update (N→M), or remove (N→0 — a reply can be
+  // deleted, dropping the parent's tally on the next viewItems).
+  let rc = wrap.querySelector(":scope > .reply-count");
+  if (m.replyCount) {
+    if (rc) rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+    else {
+      rc = buildReplyCount(m, wrap);
+      const edited = wrap.querySelector(":scope > .edited-tag");
+      if (edited) edited.before(rc);
+      else wrap.appendChild(rc);
+    }
+  } else if (rc) {
+    rc.remove();
+  }
 }
 
 function icon(name) {

@@ -154,12 +154,20 @@ export function removeItem(list, id) {
 // don't append other children to it. Pair with `incremental: true` so the
 // framework doesn't wipe the container between renders.
 //   keyedList(el, items, {
-//     key:    (item) => string   — stable identity
-//     rev:    (item) => any      — re-render the item when this changes (optional)
-//     render: (item) => Node     — build one item's DOM
+//     key:    (item) => string      — stable identity
+//     rev:    (item) => any         — rebuild the item when this changes (optional)
+//     srev:   (item) => any         — a "soft" rev: when it changes but `rev` doesn't,
+//                                     update() patches the node in place (optional)
+//     update: (node, item) => void  — reconcile a retained node's soft parts without
+//                                     rebuilding it, keeping loaded images/embeds (optional)
+//     render: (item) => Node        — build one item's DOM
 //   })
+// The rev/srev split keeps expensive, stateful subtrees (a decrypted image, a
+// playing embed) alive across changes that only touch peripheral chrome: bump
+// `rev` for a content change (full rebuild), but move a peripheral signal into
+// `srev` and reconcile it in update() so the node itself is never re-rendered.
 export function keyedList(el, items, opts) {
-  const { key, render, rev = () => "" } = opts;
+  const { key, render, rev = () => "", srev = () => "", update } = opts;
   const existing = new Map();
   for (const child of [...el.children]) {
     if (child.dataset && child.dataset.k !== undefined) existing.set(child.dataset.k, child);
@@ -168,18 +176,26 @@ export function keyedList(el, items, opts) {
   for (const item of items) {
     const k = String(key(item));
     const r = String(rev(item));
+    const sr = String(srev(item));
     let node = existing.get(k);
     existing.delete(k);
     if (node && node.dataset.rev !== r) {
       const fresh = render(item);
       fresh.dataset.k = k;
       fresh.dataset.rev = r;
+      fresh.dataset.srev = sr;
       node.replaceWith(fresh);
       node = fresh;
     } else if (!node) {
       node = render(item);
       node.dataset.k = k;
       node.dataset.rev = r;
+      node.dataset.srev = sr;
+    } else if (update && node.dataset.srev !== sr) {
+      // Retained node, hard rev unchanged: patch only its soft parts in place —
+      // never a rebuild, so any loaded image / live embed inside it survives.
+      update(node, item);
+      node.dataset.srev = sr;
     }
     const want = cursor ? cursor.nextSibling : el.firstChild;
     if (node !== want) el.insertBefore(node, want);
