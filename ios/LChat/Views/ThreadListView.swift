@@ -15,10 +15,12 @@ struct ThreadListView: View {
     @State private var showNew = false
     @State private var search = ""
 
-    // Mirrors the web's sidebar filter: case-insensitive match on the chat name.
+    // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
+    // that matches (so a closed chat can be found and reopened), while the default
+    // list hides closed (hidden) chats. Case-insensitive match on the chat name.
     private var visibleThreads: [Thread] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return store.threads }
+        guard !q.isEmpty else { return store.threads.filter { !$0.hidden } }
         return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
     }
 
@@ -26,6 +28,15 @@ struct ThreadListView: View {
         List {
             ForEach(visibleThreads) { t in
                 NavigationLink(value: t.id) { row(t) }
+                    // Swipe a row to close (hide) the chat — the list mirror of the
+                    // in-chat menu's "Close chat". It stays findable via search.
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            store.setHidden(t, true)
+                        } label: {
+                            Label("Close", systemImage: "xmark.circle")
+                        }
+                    }
             }
         }
         .listStyle(.plain)
@@ -73,8 +84,16 @@ struct ThreadListView: View {
                 HStack {
                     Text(t.title).font(.headline).lineLimit(1)
                     Spacer()
-                    if t.lastAt > 0 {
-                        Text(relTime(t.lastAt)).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        if t.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Pinned")
+                        }
+                        if t.lastAt > 0 {
+                            Text(relTime(t.lastAt)).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 HStack(spacing: 6) {
@@ -122,11 +141,12 @@ struct ThreadDestination: View {
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
-            ChatView(instance: store.instance, thread: t,
+            ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                 .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
                 .onAppear {
                     store.markRead(t)
+                    store.reopenIfHidden(t) // opening a closed chat reopens it (mirrors web openThread)
                     PushManager.activeThreadID = t.id // suppress banners for the open chat
                 }
                 .onDisappear {

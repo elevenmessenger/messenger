@@ -63,6 +63,18 @@ struct LChatAPI {
         return r.thread_id
     }
 
+    /// Pin/unpin a chat for this user — a per-user marker the server syncs across
+    /// the user's devices and floats to the top of their list.
+    func setPinned(thread: String, pinned: Bool) async {
+        await postJSON("/api/threads/\(thread)/pinned", ["token": token, "pinned": pinned])
+    }
+
+    /// Close (hidden=true) / reopen (hidden=false) a chat for this user — a per-user
+    /// marker synced across their devices; a closed chat drops off the list.
+    func setHidden(thread: String, hidden: Bool) async {
+        await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
+    }
+
     /// The instance's display name (public; substituted into pages too).
     func groupName() async -> String {
         struct Resp: Codable { let name: String? }

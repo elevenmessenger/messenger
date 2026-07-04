@@ -21,6 +21,10 @@ struct ChatView: View {
     // Owned by FeedWebCache alongside the thread's webview, so both survive
     // leaving the chat and re-opening attaches the same live page.
     @ObservedObject private var bridge: WebBridge
+    // The sidebar store, so the header menu can pin/close this chat and read the
+    // live pinned state (it changes as the menu toggles it).
+    @ObservedObject private var store: ThreadStore
+    @Environment(\.dismiss) private var dismiss
 
     @State private var text = ""
     @State private var caret = 0 // UTF-16, kept in sync by ComposerField
@@ -30,6 +34,7 @@ struct ChatView: View {
     @State private var attachError: String?
     @State private var fullFrame: CGRect = .zero // the full-bleed webview, global coords
     @State private var safeFrame: CGRect = .zero // the safe region between the bars
+    @State private var avatarPop = false // header avatar springs to full size once the pane lands
     @Environment(\.scenePhase) private var scenePhase
 
     let instance: SavedInstance
@@ -38,9 +43,11 @@ struct ChatView: View {
     let instanceKeyB64: String?
 
     @MainActor
-    init(instance: SavedInstance, thread: Thread, myUserId: String = "", instanceKeyB64: String?) {
+    init(instance: SavedInstance, thread: Thread, store: ThreadStore,
+         myUserId: String = "", instanceKeyB64: String?) {
         self.instance = instance
         self.thread = thread
+        self.store = store
         self.myUserId = myUserId
         self.instanceKeyB64 = instanceKeyB64
         bridge = FeedWebCache.shared.bridge(for: instance, thread: thread,
@@ -49,8 +56,38 @@ struct ChatView: View {
 
     private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
 
+    // Live pinned state: the store row changes as the menu toggles it, so read from
+    // there (falling back to the value captured when this view was built).
+    private var isPinned: Bool {
+        store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
+    }
+
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || bridge.attachmentStaged
+    }
+
+    // The Messages-style header: a big avatar sitting level with the bar buttons,
+    // the name in a Liquid-glass pill tucked just under it (the avatar overlaps the
+    // pill's top edge slightly). The offset lifts the whole stack up into the (now
+    // transparent) bar so the avatar's top lines up with the back button / ⋯. The
+    // pill's material + explicit colour keep the name legible over any message.
+    private var chatHeader: some View {
+        VStack(spacing: -5) {
+            Avatar(name: thread.title, size: 54)
+                .scaleEffect(avatarPop ? 1 : 0.7)
+                .zIndex(1) // sit on top where it overlaps the pill
+            Text(thread.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .floatingGlass(in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
+        .offset(y: -52) // rise up level with the top of the back button / ⋯ menu
+        .accessibilityElement(children: .combine)
     }
 
     var body: some View {
@@ -100,12 +137,51 @@ struct ChatView: View {
             if instance.baseURL != nil { composer }
         }
         .background(EdgeOnlyBackGesture())
-        .modifier(GlassNavigationBar())
-        .navigationTitle(isMac ? "" : thread.title)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        // Transparent nav bar so the big avatar can rise up LEVEL with the back
+        // button and ⋯ menu (iMessage-style) and float over the feed. The bar itself
+        // stays — keeping the system back button, its edge-swipe (EdgeOnlyBackGesture)
+        // and the ⋯ menu — only its background is hidden.
+        .toolbarBackground(.hidden, for: .navigationBar)
+        // The header is CONTENT (a top safe-area inset), not a nav-bar title view, so
+        // it slides cleanly with the pane — no clipping against the bar on push OR
+        // pop, and no title-colour flash. Its own offset lifts it into the bar; the
+        // feed's top inset (pushInsets) still grows to clear its laid-out height.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isMac { chatHeader }
+        }
+        .toolbar {
+            // Top-right overflow: pin/unpin and close this chat (both per-user,
+            // synced by the server). Closing pops back to the list.
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button {
+                        store.setPinned(thread, !isPinned)
+                    } label: {
+                        Label(isPinned ? "Unpin chat" : "Pin chat",
+                              systemImage: isPinned ? "pin.slash" : "pin")
+                    }
+                    Button(role: .destructive) {
+                        store.setHidden(thread, true)
+                        dismiss()
+                    } label: {
+                        Label("Close chat", systemImage: "xmark.circle")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Chat options")
+            }
+        }
         .onAppear {
             bridge.didAttach(force: consumeNotificationScroll()) // a cached feed may need re-pinning to its newest message
             if isMac { composerFocused = true }
+            // A little finesse once the pane has landed: the avatar springs up past
+            // full size and settles back — a low damping fraction gives the overshoot.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
+            }
         }
         // A notification tap can foreground the app with this chat already on top —
         // no onAppear fires, but the feed was parked all the same and sits shy of
@@ -655,20 +731,5 @@ extension View {
         self.background(.ultraThinMaterial, in: shape)
             .overlay(shape.strokeBorder(Color(.separator).opacity(0.4), lineWidth: 0.5))
         #endif
-    }
-}
-
-// The nav bar over a full-bleed feed: iOS 26 draws its own Liquid Glass; older
-// systems need the material made explicit or the bar renders clear over the
-// webview.
-struct GlassNavigationBar: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-        } else {
-            content
-                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-        }
     }
 }
