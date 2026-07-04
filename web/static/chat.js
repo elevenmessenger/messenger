@@ -4635,11 +4635,11 @@ function connectWS() {
       renderThreadList();
       return;
     }
-    // Chat app: a original message (no type; text and/or attachments) also folds
-    // into the chat app so the lab feed stays live alongside original clients.
-    // Normal handling (unread, preview, the hidden original feed) continues
-    // unchanged below.
-    if (chatAppFor(tid) && payload && !payload.type && (payload.text || payload.attachments)) {
+    // Chat app: a plain message (no type; text and/or attachments) folds into the
+    // chat app so the feed stays live alongside original clients. Also for an
+    // app-thread's chat view — it's a regular DM, so notes you type there just work
+    // (folded + rendered), whether or not its bot ever replies.
+    if ((chatAppFor(tid) || threadApp[tid]) && payload && !payload.type && (payload.text || payload.attachments)) {
       foldHostEvent(tid, "chat", { ...payload, type: "chat.msg" }, { id: msg.id, ts: payload.ts });
       if (tid === activeId) renderActiveSurfaces();
     }
