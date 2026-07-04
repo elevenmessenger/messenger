@@ -234,10 +234,14 @@ export const app = defineApp({
     "chat.delete": (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
-  // Typing: relay-only, never stored or folded. The sender's own echo is
-  // filtered by name at display time (typingNames' exceptName).
+  // Typing: relay-only, never stored or folded. The server echoes your own beat
+  // back to you, so drop it here rather than at display time — matching by uid is
+  // robust even in a fresh thread, where myName() stays null until one of your
+  // messages folds into view. A uid-less legacy beat falls back to the screen
+  // name, mirroring the original feed's `payload.name === session.name` guard.
   ephemeral(e, ctx) {
     if (e.type !== "chat.typing" || !e.name) return;
+    if (e.uid ? e.uid === ctx.me : e.name === ctx.meName) return;
     let m = typing.get(ctx.threadId);
     if (!m) typing.set(ctx.threadId, (m = new Map()));
     const secs = Math.min(Math.max(Number(e.expiry) || 0, 0), 60);
