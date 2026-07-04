@@ -74,6 +74,14 @@ type Server struct {
 }
 
 func main() {
+	// Subcommands: `lchat router` runs the multi-instance front door; anything
+	// else (bare `lchat` plus all existing flags) runs a single instance, so
+	// existing invocations are unchanged. See docs/instance-router.md.
+	if len(os.Args) > 1 && os.Args[1] == "router" {
+		runRouter(os.Args[2:])
+		return
+	}
+
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
 	socket := flag.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts an instance")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
