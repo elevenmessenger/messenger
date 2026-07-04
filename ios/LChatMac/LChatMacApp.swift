@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import WebKit
 import UserNotifications
+import Sparkle
 
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
@@ -55,6 +56,13 @@ struct LChatMacApp: App {
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
             }
+            // Sits right below "About Eleven" in the app menu.
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesView(updater: appDelegate.updaterController.updater)
+            }
+        }
+        Settings {
+            GeneralSettingsView(updater: appDelegate.updaterController.updater)
         }
     }
 }
@@ -64,6 +72,8 @@ struct LChatMacApp: App {
 // we display it, and a tap jumps to that instance.
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var appState: MacAppState?
+    let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let center = UNUserNotificationCenter.current()
