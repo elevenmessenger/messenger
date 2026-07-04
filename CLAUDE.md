@@ -80,7 +80,7 @@ in, so deploy is one file (no cgo).
 Frontend module layout:
 - `crypto.js` — AES-GCM helpers (`encrypt`/`decrypt` for JSON, `encryptBytes`/
   `decryptBytes` for binary). Format is base64url/`iv(12)||ciphertext`.
-- `chat.js` — the chat page **host/shell**: sidebar, thread list, WebSocket,
+- `shell.js` — the chat page **host/shell**: sidebar, thread list, WebSocket,
   crypto/keys, uploads, unfurl, push, and the bridge that mounts the app chat
   engine. ⚠️ It also still holds the **retired original-chat feed** — the dead,
   unreachable classic `#feed` renderer (`appendMessage`, `renderItem`,
@@ -124,7 +124,7 @@ mode is being too clever.
 ### Views: takeover by default, companion by opt-in
 
 A personal app-thread is presented one of two ways, and **the app chooses** —
-`chat.js` no longer decides for every app:
+`shell.js` no longer decides for every app:
 
 - **Takeover (default).** The app's `render` *is* the whole thread — its full
   interactive surface, no chat pane, no toggle. This is the original full-pane
@@ -141,7 +141,7 @@ hook that projects each of its events into the Chat view (a bot bubble, or a
 Interface via `render`. No `chatMessage` → takeover. So "wants a chat view" and
 "knows how to project into chat" are the same declaration, and the companion split
 is opt-in, not mandatory. The gate is `appWantsChatView(name)` in `apps.js`; the
-decision lives there, not spread through `chat.js`.
+decision lives there, not spread through `shell.js`.
 
 ## Conventions
 
@@ -185,7 +185,7 @@ decision lives there, not spread through `chat.js`.
 go build -o lchat .          # or: CGO_ENABLED=0 go build ./...
 go test ./...                # db_test, handlers_test, unfurl_test (httptest)
 npm test                     # node test/{crypto,ui,format}.test.mjs
-node --check web/static/chat.js   # JS isn't run by tests; syntax-check edits
+node --check web/static/shell.js   # JS isn't run by tests; syntax-check edits
 ```
 
 Add tests as you go. Go handler tests use `newTestServer(t)` which returns

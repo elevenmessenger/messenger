@@ -104,7 +104,7 @@ export const app = defineApp({
 });
 ```
 
-Then register it (one line) in `web/static/chat.js`, next to the others:
+Then register it (one line) in `web/static/shell.js`, next to the others:
 
 ```js
 import "/static/apps/note.js";
@@ -148,7 +148,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
   Use for group tools: polls. (Example: `poll.js`.)
 - **`system`** — mounted explicitly by the host, never listed in the Apps menu
   and never given a shared panel. This is how chat-as-an-app is delivered
-  (example: `chat.js`, the chat feed itself); you almost certainly want the other two.
+  (example: `shell.js`, the chat feed itself); you almost certainly want the other two.
 
 Not every full-pane thread surface should be an app, though — a pending (not-yet-
 joined) DM shows a waiting card instead of the chat app's pane, but that's a
@@ -338,7 +338,7 @@ Two rules:
 - **Never touch reducer state from the hook.** Ephemeral events are allowed to
   differ between devices (some were offline when it fired); folding one would
   break convergence. Keep transient UI in module-level state and redraw it
-  yourself (see `chat.js`'s typing line).
+  yourself (see `shell.js`'s typing line).
 
 ## Incremental surfaces — `keyedList`
 
@@ -453,7 +453,7 @@ encrypted, attributed (`e.uid` is the bot), and replayable.
 
 ## Chat as an app — the default chat experience
 
-`chat.js` (scope `system`) is the chat feed: group/DM threads render it
+`shell.js` (scope `system`) is the chat feed: group/DM threads render it
 full-pane by default. It is the original chat retooled onto the framework, not
 a parallel one. There is no new wire protocol: its composer emits the same
 untyped `{ text }` payload every client has always understood, and the host
@@ -530,7 +530,7 @@ The chat app is the default. A device switches to the original feed with the
 `localStorage.setItem("lchat-original-chat", "1")`) — the same menu item
 switches back, and on the original feed the composer placeholder reads
 “Message (original chat)” so you always know which engine you're on. Once the
-original path has soaked out of rotation, it (~2k lines of chat.js plus its
+original path has soaked out of rotation, it (~2k lines of shell.js plus its
 CSS) can be deleted.
 
 The design rule stands: **don't add app capabilities chat couldn't use**, and
@@ -579,7 +579,7 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
 ## Shipping checklist
 
 - [ ] `web/static/apps/<name>.js` — one file, self-contained (logic + styles).
-- [ ] `import "/static/apps/<name>.js";` added in `web/static/chat.js`.
+- [ ] `import "/static/apps/<name>.js";` added in `web/static/shell.js`.
 - [ ] `node --check web/static/apps/<name>.js` passes.
 - [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.

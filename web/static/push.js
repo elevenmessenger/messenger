@@ -1,4 +1,4 @@
-// Web Push helpers, driven by the chat page's onboarding flow (see chat.js).
+// Web Push helpers, driven by the chat page's onboarding flow (see shell.js).
 
 export function idbSet(key, value) {
   return new Promise((resolve, reject) => {
@@ -53,7 +53,7 @@ export function pushDenied() {
 let swReg = null;
 
 // Register the service worker. The per-thread keys it needs to decrypt push
-// payloads are written to IndexedDB separately by chat.js (idbSet "threadKeys").
+// payloads are written to IndexedDB separately by shell.js (idbSet "threadKeys").
 // Best-effort; keeps any existing subscription in sync.
 export async function registerSW(session) {
   if (!("serviceWorker" in navigator)) return;
