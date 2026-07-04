@@ -1677,6 +1677,29 @@ function buildSkeleton(el, ctx) {
       e.preventDefault();
       stageFiles(files);
     }
+    // Blockquote continuation: pasting multi-line text onto a bare "> " line
+    // prefixes every line after the first with "> " so the whole quote stays a
+    // quote — matches the original composer's paste behaviour.
+    if (!files.length) {
+      const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
+      if (textItem) {
+        const start = input.selectionStart;
+        const beforeCursor = input.value.substring(0, start);
+        const currentLine = beforeCursor.split("\n").pop();
+        if (/^>\s*$/.test(currentLine)) {
+          e.preventDefault();
+          textItem.getAsString((pastedText) => {
+            const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
+            const end = input.selectionEnd;
+            const before = input.value.substring(0, start);
+            const after = input.value.substring(end);
+            input.value = before + blockquoted + after;
+            input.selectionStart = input.selectionEnd = start + blockquoted.length;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        }
+      }
+    }
   });
   // Drag-drop with the original overlay affordance (.drop-overlay — the same
   // class the original pane uses, so it looks identical).
