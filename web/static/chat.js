@@ -3187,14 +3187,15 @@ setChatAppHost({
 let chatAppNative = null;
 
 // chatAppUpload stages one file for the chat app: the same downscale / extension
-// allow-list / client-side encryption path as the original composer, returning
-// the attachment metadata that rides inside the encrypted payload (null when
-// rejected or failed — the app shows a generic error).
+// allow-list / client-side encryption path as the original composer. On success
+// it returns the attachment metadata that rides inside the encrypted payload; on
+// failure it returns a reason string ("type" / "photo" / "size" / "generic") so
+// the app can restore the original composer's three distinct error messages.
 async function chatAppUpload(threadId, file) {
   const key = threadKeys[threadId];
-  if (!key || !file) return null;
+  if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
-  if (!isImage && !fileAllowed(file.name)) return null;
+  if (!isImage && !fileAllowed(file.name)) return "type";
   try {
     const post = async (bytes) => {
       const enc = await encryptBytes(key, bytes);
@@ -3204,16 +3205,16 @@ async function chatAppUpload(threadId, file) {
     };
     if (isImage) {
       const { bytes, type, w, h } = await processImage(file);
-      if (bytes.length > MAX_UPLOAD) return null;
+      if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
       return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.length > MAX_UPLOAD) return null;
+    if (bytes.length > MAX_UPLOAD) return "size";
     const id = await post(bytes);
     return { id, name: file.name || "file", type: fileMime(file.name, file.type), size: bytes.length };
   } catch {
-    return null;
+    return "generic";
   }
 }
 

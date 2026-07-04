@@ -25,7 +25,7 @@
 import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend, composerToken, ownMessage } from "../ui.js";
+import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -1936,23 +1936,43 @@ function buildSkeleton(el, ctx) {
     },
   });
 
+  // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
+  // only to word the "too big" message; the host bridge does the real limiting.
+  const MAX_UPLOAD = 25 * 1024 * 1024;
+  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, PDFs, text, CSV, JSON, and Office documents.";
+  // alert() would freeze an embedded webview (modal blocks the native message
+  // channel) — route the error to the shell instead.
+  const stageError = (msg) => {
+    if (inEmbed) host.native({ error: msg });
+    else alert(msg);
+  };
   // One staging path — attach button, paste, and drag-drop all land here.
   const stageFiles = async (files) => {
     if (!host || !host.upload) return;
     for (const file of files) {
-      const entry = { att: null, isImage: !!(file.type && file.type.startsWith("image/")) };
+      const isImage = !!(file.type && file.type.startsWith("image/"));
+      // Reject unsupported types before staging so no loading chip flashes for a
+      // file we were never going to accept (the same allow-list the bridge uses).
+      if (!isImage && !fileAllowed(file.name)) {
+        stageError(UNSUPPORTED_TYPE);
+        continue;
+      }
+      const entry = { att: null, isImage };
       pending.push(entry);
       refreshStaged();
       refreshSend();
       const att = await host.upload(ctx.threadId, file);
       if (!pending.includes(entry)) continue; // removed while uploading
-      if (att) entry.att = att;
+      if (att && typeof att === "object") entry.att = att;
       else {
         pending = pending.filter((q) => q !== entry);
-        // alert() would freeze an embedded webview (modal blocks the native
-        // message channel) — route the error to the shell instead.
-        if (inEmbed) host.native({ error: "Couldn't add that file." });
-        else alert("Couldn't add that file.");
+        // The bridge returns a reason string (not a bare null) so each rejection
+        // gets the original composer's distinct wording.
+        const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
+          : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
+          : att === "type" ? UNSUPPORTED_TYPE
+          : "Couldn't add that file.";
+        stageError(msg);
       }
       refreshStaged();
       refreshSend();
