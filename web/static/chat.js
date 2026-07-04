@@ -3103,8 +3103,9 @@ setScheduleTransport({
 // original machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
   react: (threadId, messageId, emoji, on) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
+    return true;
   },
   del: (threadId, messageId) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
