@@ -89,6 +89,30 @@ Frontend module layout:
 - `push.js` / `sw.js` — push subscription + service worker.
 - `admin.js` — admin console (invites, group name, server photo, encryption key).
 
+## Commands & mini-apps: familiar first, delightful on top
+
+We're building a slash-command + mini-app layer. Hold this bar — the failure
+mode is being too clever.
+
+- **Familiar before novel.** Commands should feel instantly recognisable to
+  anyone who's used Slack or Discord: `/command args`, a `/` typeahead of what's
+  available, a reply when something's off. Match those conventions; don't invent
+  our own.
+- **A command invokes a *response*, in place.** Running a command produces a
+  reply — in almost every case a message from a bot, public or private ("only
+  visible to you") depending on context — **not** a UI change and **not** a jump
+  elsewhere. The default is: stay in the current context and answer. If a command
+  needs to move you or change the UI, offer that as an **action chip** on the
+  response, so leaving the current context is always the user's tap, never the
+  command's side effect. (Personal commands that navigate in the app are a
+  possible *later* addition — never the default.)
+- **Apps live *alongside* the chat, not instead of it.** A mini-app is a second
+  view onto the same thread (toggled in the header), never a replacement for the
+  conversation. The chat is always there; the app is the richer lens onto it.
+- **Delight rides on top.** The payoff is a delightful layer over plain chat —
+  beautiful pre-baked UI, or the expressive, reshape-it-on-demand power AI brings
+  — earned only once the familiar basics feel right.
+
 ## Conventions
 
 - **Never `innerHTML` untrusted content.** Build DOM nodes / use `textContent`.
