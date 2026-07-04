@@ -555,7 +555,7 @@ async function bootEmbed() {
 }
 
 // The bridge the native composer drives: forward typed text and staged photos into
-// the one crypto/WebSocket path (chat.js). Mirrors the hooks ChatView's WebBridge
+// the one crypto/WebSocket path (shell.js). Mirrors the hooks ChatView's WebBridge
 // calls; staged-attachment state + errors are posted back on the "lchat" handler.
 function installNativeBridge() {
   window.lchatNative = {

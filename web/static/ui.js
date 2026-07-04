@@ -3,7 +3,7 @@
 // ---- themes -------------------------------------------------------------
 // Colour themes + appearance live entirely client-side (a localStorage pref,
 // never the server). These pure helpers are the single source of truth for the
-// valid values + defaults; chat.js applies them and the pre-paint script in the
+// valid values + defaults; shell.js applies them and the pre-paint script in the
 // page <head> mirrors this list (keep them in sync).
 export const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
 export const APPEARANCES = ["light", "dark", "system"];
