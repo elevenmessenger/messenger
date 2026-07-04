@@ -1184,8 +1184,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* pending DM: waiting for an invited person to join (web/static/chat.js). While
    waiting there's no one to talk to, so the feed + composer are hidden and a single
-   centered card fills the pane. It clears once the invitee joins and chats. */
+   centered card fills the pane. It clears once the invitee joins and chats.
+   .app-pane is included so the chat mini-app's full-pane feed/composer (which
+   mount there instead of .feed/.composer) get the same treatment. */
 .thread-view.waiting .feed,
+.thread-view.waiting .app-pane,
 .thread-view.waiting .composer,
 .thread-view.waiting .composer-reply,
 .thread-view.waiting .composer-edit,

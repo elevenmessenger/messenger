@@ -3399,9 +3399,9 @@ function chatAppFor(id) {
   if (useOriginalChat || threadApp[id]) return null;
   const t = threads.find((x) => x.id === id);
   if (!t || (t.kind !== "group" && t.kind !== "dm")) return null;
-  // A pending DM (invitee not joined) keeps the original waiting-card UX — the
-  // creator can't post there, and that gating lives in the original path.
-  if (pendingInvitee(t)) return null;
+  // A pending DM (invitee not joined) still renders the chat app — its pane is
+  // just hidden behind the waiting-card banner (see .thread-view.waiting in
+  // style.css), same as the original feed/composer always were.
   return "chat";
 }
 
