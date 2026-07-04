@@ -1992,35 +1992,41 @@ function buildSkeleton(el, ctx) {
     }
   });
   // Drag-drop with the original overlay affordance (.drop-overlay — the same
-  // class the original pane uses, so it looks identical).
-  const overlay = document.createElement("div");
-  overlay.className = "drop-overlay hidden";
-  overlay.textContent = "Drop a photo or file to send";
-  root.appendChild(overlay);
-  let dragDepth = 0;
-  root.addEventListener("dragenter", (e) => {
-    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
-    dragDepth++;
-    overlay.classList.remove("hidden");
-  });
-  root.addEventListener("dragleave", () => {
-    if (--dragDepth <= 0) {
+  // class the original pane uses, so it looks identical). The native macOS
+  // wrapper (Eleven) intercepts Finder file-drops itself — a WKWebView doesn't
+  // hand the page the dropped files on macOS, and merely *registering* a web
+  // drop handler makes WebKit claim the drop, bypassing the native path, so
+  // nothing uploads. Skip the web drop listeners in the native app (html.native).
+  if (!document.documentElement.classList.contains("native")) {
+    const overlay = document.createElement("div");
+    overlay.className = "drop-overlay hidden";
+    overlay.textContent = "Drop a photo or file to send";
+    root.appendChild(overlay);
+    let dragDepth = 0;
+    root.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+      dragDepth++;
+      overlay.classList.remove("hidden");
+    });
+    root.addEventListener("dragleave", () => {
+      if (--dragDepth <= 0) {
+        dragDepth = 0;
+        overlay.classList.add("hidden");
+      }
+    });
+    root.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    root.addEventListener("drop", (e) => {
       dragDepth = 0;
       overlay.classList.add("hidden");
-    }
-  });
-  root.addEventListener("dragover", (e) => {
-    if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
-  });
-  root.addEventListener("drop", (e) => {
-    dragDepth = 0;
-    overlay.classList.add("hidden");
-    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
-    if (files.length) {
-      e.preventDefault();
-      stageFiles(files);
-    }
-  });
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+      if (files.length) {
+        e.preventDefault();
+        stageFiles(files);
+      }
+    });
+  }
 
   // ---- :emoji / @mention typeahead — the original menu, verbatim ----
   // composerToken (pure) detects the in-progress token at the caret; the host
