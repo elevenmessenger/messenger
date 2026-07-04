@@ -109,12 +109,13 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 // dialUnixWithRetry masks the brief gap during an instance restart: while the old
 // process has exited and the new one hasn't rebound the socket, dials fail with
 // ENOENT/ECONNREFUSED. Retry those for a short window so no in-flight request is
-// dropped; any other error, or a genuinely down instance after the window, fails
-// fast. The window must exceed a normal deploy's socket-absent gap (kept in step
-// with the instance drain timeout in main.go) yet stay short, since a
-// crash-looping backend hangs every request for this long.
+// dropped; any other error fails fast. The window must exceed a deploy's
+// socket-absent gap — the instance drain (10s in main.go) plus rebind — so an
+// in-flight request is never 502'd mid-deploy; a sustained-down backend hangs this
+// long before 502 (rare: systemd Restart=always makes "down" transient). True
+// blue/green would remove the gap entirely (see docs/instance-router.md).
 func dialUnixWithRetry(ctx context.Context, d *net.Dialer, socketPath string) (net.Conn, error) {
-	const window = 5 * time.Second
+	const window = 13 * time.Second
 	deadline := time.Now().Add(window)
 	for {
 		conn, err := d.DialContext(ctx, "unix", socketPath)

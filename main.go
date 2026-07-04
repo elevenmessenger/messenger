@@ -191,9 +191,10 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	<-sigCh
 	log.Printf("lchat: draining and shutting down")
-	// Drain in-flight HTTP; kept below the router's dial-retry window so the
-	// socket-absent gap during a deploy stays within what the router masks.
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	// Drain in-flight HTTP (e.g. a large upload) before exiting. Kept below the
+	// router's dial-retry window so the socket-absent gap during a deploy stays
+	// within what the router masks.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	hub.shutdown()

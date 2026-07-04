@@ -19,12 +19,14 @@ import (
 func runAddBot(args []string) {
 	fs := flag.NewFlagSet("add-bot", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	apiKey := fs.String("api-key", "", "ANTHROPIC_API_KEY (optional; without it the bots run deterministic-only)")
 	model := fs.String("model", "", "LCHAT_MODEL for the bots (optional; sidecar default otherwise)")
 	agentDir := fs.String("agent-dir", "/opt/lchat/agent", "dir holding the Node sidecar (agent/)")
 	nodeBin := fs.String("node", "/usr/bin/node", "path to the node binary")
 	botUnit := fs.String("unit", envOr("LCHAT_BOT_UNIT", "lchat-bot@"), "systemd bot unit template prefix")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	// The API key is a secret, so read it from the environment (a flag would leak it
+	// into the process table + shell history).
+	apiKey := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	if !validHost(host) {
@@ -70,8 +72,8 @@ func runAddBot(args []string) {
 		"LCHAT_ELEVEN_SESSION":    filepath.Join(sessionDir, "eleven-session.json"),
 		"LCHAT_ANNOUNCER_SESSION": filepath.Join(sessionDir, "announcer-session.json"),
 	}
-	if *apiKey != "" {
-		botEnv["ANTHROPIC_API_KEY"] = *apiKey
+	if apiKey != "" {
+		botEnv["ANTHROPIC_API_KEY"] = apiKey
 	}
 	if *model != "" {
 		botEnv["LCHAT_MODEL"] = *model
@@ -99,9 +101,9 @@ func runAddBot(args []string) {
 		die("add-bot: start %s: %v (invites minted; env written to %s)", unit, err, botEnvPath)
 	}
 	fmt.Printf("added bot sidecar for %s (%s)\n", host, unit)
-	if *apiKey == "" {
-		fmt.Printf("  note: no --api-key — bots are deterministic-only (Eleven welcomes + slash commands);\n"+
-			"        add ANTHROPIC_API_KEY to %s and restart %s for AI replies\n", botEnvPath, unit)
+	if apiKey == "" {
+		fmt.Printf("  note: no ANTHROPIC_API_KEY in env — bots are deterministic-only (Eleven welcomes +\n"+
+			"        slash commands); add ANTHROPIC_API_KEY to %s and restart %s for AI replies\n", botEnvPath, unit)
 	}
 	fmt.Printf("  logs: journalctl -u %s -f\n", unit)
 }

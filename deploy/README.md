@@ -39,14 +39,15 @@ rsync -a agent web/static root@<box>:/opt/lchat/      # sidecar imports ../web/s
 ssh root@<box> 'cd /opt/lchat/agent && npm ci'
 
 # per instance: mint the three agent invites + start the sidecar
-ssh root@<box> '/opt/lchat/lchat add-bot chat.example.com --api-key sk-ant-...'
+# (API key via env, not a flag, so it doesn't leak into ps/shell history)
+ssh root@<box> 'ANTHROPIC_API_KEY=sk-ant-... /opt/lchat/lchat add-bot chat.example.com'
 ```
 
 `add-bot` mints an agent invite per identity (Claude / Eleven / Announcer) via the
 instance's admin API — running `agent/mint-invite.mjs`, which reuses `crypto.js` so
 the derived invite matches what the sidecar provisions with — writes
 `/data/<host>-bot.env` (invites + session paths + optional `ANTHROPIC_API_KEY`),
-and starts `lchat-bot@<host>`. Omit `--api-key` for a deterministic-only bot
+and starts `lchat-bot@<host>`. Omit `ANTHROPIC_API_KEY` for a deterministic-only bot
 (Eleven still welcomes new members + answers slash commands). Update a bot's code
 with `systemctl restart lchat-bot@<host>` (it backfills on reconnect). Start the
 **instance before** the sidecar so Eleven baselines the roster correctly.

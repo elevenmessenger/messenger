@@ -117,9 +117,10 @@ func runAddInstance(args []string) {
 	}
 	if existing, err := reg.get(host); err != nil {
 		die("add-instance: %v", err)
-	} else if existing != nil {
-		die("add-instance: host %q already exists (status %s)", host, existing.Status)
+	} else if existing != nil && existing.Status == "ready" {
+		die("add-instance: host %q already exists", host)
 	}
+	// A prior failed/creating attempt is overwritten on retry.
 
 	// The instance stores only the token's hash, so this is the one chance to
 	// capture the plaintext. Persist it (and per-instance config) to an
@@ -153,11 +154,11 @@ func runAddInstance(args []string) {
 
 	unit := *unitTmpl + host
 	if err := systemctl("enable", "--now", unit); err != nil {
-		rollbackInstance(reg, host, unit, envPath)
+		markInstanceFailed(reg, host, unit, "start: "+err.Error())
 		die("add-instance: start %s: %v", unit, err)
 	}
 	if err := waitHealthy(socket, 15*time.Second); err != nil {
-		rollbackInstance(reg, host, unit, envPath)
+		markInstanceFailed(reg, host, unit, "health: "+err.Error())
 		die("add-instance: %v", err)
 	}
 
@@ -202,8 +203,10 @@ func runAddService(args []string) {
 	} else if existing != nil {
 		die("add-service: host %q already exists (status %s)", host, existing.Status)
 	}
-	// The backend must already be up — the router only proxies it.
-	if err := waitHealthy(*socket, 10*time.Second); err != nil {
+	// The backend must already be up — the router only proxies it. Use a lax
+	// reachability check (any HTTP response, redirects not followed): a service's
+	// "/" may legitimately 3xx/4xx/5xx, unlike a messenger instance.
+	if err := waitReachable(*socket, 10*time.Second); err != nil {
 		die("add-service: %s not answering on %s: %v (start the service first)", host, *socket, err)
 	}
 	if err := reg.upsert(Route{Host: host, Kind: "service", Socket: *socket, Status: "ready"}); err != nil {
@@ -222,6 +225,7 @@ func runRemove(args []string) {
 	fs := flag.NewFlagSet("remove", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	botUnit := fs.String("bot-unit", envOr("LCHAT_BOT_UNIT", "lchat-bot@"), "systemd bot unit template prefix")
 	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
 	stop := fs.Bool("stop", false, "for an instance, also stop + disable its systemd unit (DB/env still kept)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
@@ -248,7 +252,7 @@ func runRemove(args []string) {
 		die("remove: reload %s: %v", *routerUnit, err)
 	}
 	if *stop && rt.Kind == "instance" {
-		_ = systemctl("disable", "--now", "lchat-bot@"+host) // best-effort: a sidecar may not exist
+		_ = systemctl("disable", "--now", *botUnit+host) // best-effort: a sidecar may not exist
 		if err := systemctl("disable", "--now", *unitTmpl+host); err != nil {
 			fmt.Printf("removed %s (route deleted), but stopping the unit failed: %v\n", host, err)
 			return
@@ -356,6 +360,9 @@ func runDeploy(args []string) {
 		if rt == nil {
 			die("deploy %s: unknown host (run add-instance first)", host)
 		}
+		if rt.Kind != "instance" {
+			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
+		}
 		if err := systemctl("restart", *unitTmpl+host); err != nil {
 			die("deploy %s: restart: %v", host, err)
 		}
@@ -398,6 +405,34 @@ func waitHealthy(socket string, timeout time.Duration) error {
 		time.Sleep(150 * time.Millisecond)
 	}
 	return fmt.Errorf("instance not healthy within %s: %v", timeout, last)
+}
+
+// waitReachable blocks until the backend accepts a connection and returns any HTTP
+// response on its socket, or the timeout elapses. Unlike waitHealthy it accepts any
+// status and does not follow redirects — a sibling service's "/" may 3xx/4xx/5xx yet
+// still be up; only a failure to connect means "not up".
+func waitReachable(socket string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{
+		Timeout:       3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+		},
+	}
+	var last error
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://svc/")
+		if err == nil {
+			resp.Body.Close()
+			return nil // any HTTP response means the backend is listening
+		}
+		last = err
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("backend not reachable within %s: %v", timeout, last)
 }
 
 // --- helpers ---------------------------------------------------------------
@@ -448,11 +483,17 @@ func readEnvFile(path string) (map[string]string, error) {
 	return m, sc.Err()
 }
 
-// rollbackInstance undoes a partial add-instance so a retry starts clean: stop +
-// disable the unit, drop the env file, and delete the route (all best-effort). A
-// DB that was created is left in place — it's data, not scaffolding.
-func rollbackInstance(reg *Registry, host, unit, envPath string) {
+// markInstanceFailed handles a partial add-instance: stop + disable the unit (so it
+// can't crash-loop) and record status=failed + last_error for `lchat instances`,
+// all best-effort. The env file and DB are KEPT — the env file is the only copy of
+// the admin token (the DB stores just its hash), so removing it could strand a
+// still-running instance with an unrecoverable token. add-instance overwrites a
+// non-ready route on retry, so the failed row doesn't block a re-run.
+func markInstanceFailed(reg *Registry, host, unit, reason string) {
 	_ = systemctl("disable", "--now", unit)
-	_ = os.Remove(envPath)
-	_ = reg.delete(host)
+	if r, err := reg.get(host); err == nil && r != nil {
+		r.Status = "failed"
+		r.LastError = reason
+		_ = reg.upsert(*r)
+	}
 }
