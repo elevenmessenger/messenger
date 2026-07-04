@@ -180,9 +180,17 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
 // bypassing the message flow (and ignoring active state, so it always lands).
+// It covers BOTH transports: Web Push (browsers) and APNs (native iOS, via the
+// relay when configured). The APNs side carries a dummy thread/blob the NSE
+// can't decrypt, so the phone shows the placeholder "New message" banner (see
+// ios/LChatNSE) — which is exactly the "push reached this device" signal a test
+// wants. No exclusions (exceptToken="", recipients=nil) and skipActive=false, so
+// it always lands, on every registered device including the admin's own.
 func (s *Server) sendTestPush() int {
 	payload, _ := json.Marshal(map[string]bool{"test": true})
-	return s.sendToRecipients(payload, "test", "", false, nil)
+	sent := s.sendToRecipients(payload, "test", "", false, nil)
+	sent += s.apnsFanOut("test", "test", "", false, nil) // no-op unless APNs/relay configured
+	return sent
 }
 
 // maxPushConcurrency bounds simultaneous sends so a large group doesn't open
