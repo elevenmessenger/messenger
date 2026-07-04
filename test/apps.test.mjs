@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   parseCommand,
   runCommand,
+  commandCatalog,
   isAppType,
   foldEvent,
   appStateFor,
@@ -123,6 +124,24 @@ await test("an empty /todo emits nothing", async () => {
   assert.equal(runCommand("/todo   ", "chatX"), true); // handled (consumed), but no event
   await tick();
   assert.equal(sent.length, 0);
+});
+
+await test("bot commands pass through (sent to the bot); only unknown /words are caught", () => {
+  // /help, /theme are Eleven's (agent/commands.mjs) — the client SENDS them so the
+  // bot answers: runCommand returns false (composer posts it), no private reply.
+  const replies = [];
+  const respond = (r) => replies.push(r);
+  assert.equal(runCommand("/help", "chatX", respond), false);
+  assert.equal(runCommand("/theme lagoon", "chatX", respond), false);
+  assert.equal(replies.length, 0, "bot commands aren't caught/answered locally");
+  // A truly unknown "/word" is handled (not broadcast) and answered privately.
+  assert.equal(runCommand("/blahblah", "chatX", respond), true);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't a command/);
+  // The typeahead catalog carries the bot commands, flagged for gating.
+  const cat = commandCatalog();
+  assert.ok(cat.some((c) => c.name === "/help" && c.bot === true));
+  assert.ok(cat.some((c) => c.name === "/todo" && c.bot === false));
 });
 
 // ---- type ownership (derived from each app's events map) ----------------
