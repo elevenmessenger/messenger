@@ -1511,6 +1511,35 @@ function buildSkeleton(el, ctx) {
   root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
   el.appendChild(root);
 
+  // Keep the feed pinned to the newest message when the composer, its staged
+  // reply/edit banner, or the preview strip grows and steals vertical space —
+  // they're in-flow siblings, so the flex feed shrinks and this observer fires.
+  // (The original re-pins the same way; render() alone can't, since a resize
+  // isn't a state change.) Track "at bottom" from real scrolls so the decision
+  // reflects the state *before* the feed shrank — reading the gap inside the
+  // callback would already show it past the threshold and wrongly bail. The
+  // `< 60` matches render()'s pin check.
+  let feedAtBottom = true;
+  feed.addEventListener(
+    "scroll",
+    () => {
+      feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    },
+    { passive: true },
+  );
+  new ResizeObserver(() => {
+    if (!feedAtBottom) return;
+    feed.scrollTop = feed.scrollHeight;
+    // WebKit restores the pre-resize scrollTop *after* observers run, undoing
+    // the line above (Chrome doesn't); re-assert next frame, once that
+    // restoration has happened — unconditionally, since the was-at-bottom call
+    // was made above and the restoration's own scroll event may have already
+    // flipped feedAtBottom false.
+    requestAnimationFrame(() => {
+      feed.scrollTop = feed.scrollHeight;
+    });
+  }).observe(feed);
+
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
