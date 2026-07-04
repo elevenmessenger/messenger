@@ -1,7 +1,10 @@
 # The Xcode project is generated from project.yml by xcodegen.
 LChat.xcodeproj/
-build/
+# Build output — `build/` plus the custom -derivedDataPath dirs the build/release
+# recipes use (build-mac, build-sim, …). None of it belongs in git.
+build*/
 DerivedData/
+*.xcarchive
 # Convenience symlinks into build/ from the README's headless-build recipe.
 LChat-*.app
 *.xcuserstate

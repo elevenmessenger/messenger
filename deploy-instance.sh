@@ -21,7 +21,15 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Build context = the source, with instance-specific app name + disk name.
 cp -R "$REPO"/. "$TMP"/
-rm -rf "$TMP/.git"
+# Trim the context before Miren uploads it. Docker applies .dockerignore at BUILD
+# time, but Miren uploads this dir FIRST — so a fat working tree makes every
+# deploy slow. Drop what the server image never needs: the native ios/ build
+# output (~700MB), the sibling Node apps' node_modules (~260MB), VCS/editor/agent
+# dirs, the local binary, and *.db (local SQLite holding user data — must never
+# leave the machine). Mirrors .dockerignore, plus node_modules everywhere.
+rm -rf "$TMP/.git" "$TMP/ios" "$TMP/.claude" "$TMP/lchat" \
+       "$TMP"/*.db "$TMP"/*.db-wal "$TMP"/*.db-shm
+find "$TMP" -name node_modules -type d -prune -exec rm -rf {} + 2>/dev/null || true
 sed -e "s/^name = \"lchat\"\$/name = \"$INSTANCE\"/" \
     -e "s/^name = \"lchat-data\"\$/name = \"${INSTANCE}-data\"/" \
     "$REPO/.miren/app.toml" > "$TMP/.miren/app.toml"
