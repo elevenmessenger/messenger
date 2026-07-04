@@ -7,7 +7,7 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem } from "../apps.js";
+import { defineApp, addItem, keyedList } from "../apps.js";
 
 // pollSummary turns a finished poll into the plain-text results message that
 // gets posted back into the chat — options with their counts, then the verdict
@@ -110,89 +110,140 @@ export const app = defineApp({
 }
 `,
 
-  // Panel surface: renders nothing when there are no polls, so the panel
-  // collapses until someone runs /poll.
+  // Panel surface. Incremental: the framework does NOT wipe #app-surface between
+  // renders (see apps.js), so each poll card is built ONCE and reconciled in
+  // place. This is load-bearing for the two-step "Close poll" confirm: its armed
+  // state lives only on the button (close.dataset.armed), and every vote or chat
+  // message folds in and re-renders the panel. A wipe-and-rebuild would discard
+  // the armed button — so on an actively-voted poll the creator could rarely
+  // close it, exactly when they want to. board.js keeps its own DOM the same way.
+  incremental: true,
   render(state, el, ctx) {
+    // Newest poll first (unchanged order). keyedList adds new cards, removes
+    // closed ones, and reorders by id — but with no `rev` it NEVER rebuilds a
+    // surviving card, so its armed Close button and focus ride through. An empty
+    // list removes every card, collapsing the panel like the old early-return.
     const polls = (state && state.polls) || [];
-    if (!polls.length) return;
-
-    for (const poll of [...polls].reverse()) {
-      const card = document.createElement("div");
-      card.className = "poll-card";
-
-      const q = document.createElement("div");
-      q.className = "poll-q";
-      q.textContent = `📊 ${poll.q}`; // textContent — never innerHTML for user content
-      card.appendChild(q);
-
-      const counts = poll.options.map(() => 0);
-      for (const choice of Object.values(poll.votes)) counts[choice]++;
-      const total = Object.keys(poll.votes).length;
-      const mine = poll.votes[ctx.me];
-
-      const opts = document.createElement("div");
-      opts.className = "poll-opts";
-      poll.options.forEach((label, i) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "poll-opt" + (mine === i ? " mine" : "");
-        btn.onclick = () => ctx.emit({ type: "poll.vote", pollId: poll.id, choice: i });
-
-        const pct = total ? Math.round((counts[i] / total) * 100) : 0;
-        const fill = document.createElement("span");
-        fill.className = "poll-fill";
-        fill.style.width = `${pct}%`;
-
-        const text = document.createElement("span");
-        text.className = "poll-label";
-        text.textContent = label;
-
-        const tally = document.createElement("span");
-        tally.className = "poll-tally";
-        tally.textContent = `${counts[i]} · ${pct}%`;
-
-        btn.append(fill, text, tally);
-        opts.appendChild(btn);
-      });
-      card.appendChild(opts);
-
-      // Footer: the vote count, and — for the poll's creator — a small Close
-      // link. Closing removes the poll from everyone's panel (poll.close) and
-      // posts the results back into the chat as a NORMAL message, so classic
-      // and lab feeds alike keep a durable record of the outcome.
-      const foot = document.createElement("div");
-      foot.className = "poll-foot";
-      const totalLine = document.createElement("div");
-      totalLine.className = "poll-total";
-      totalLine.textContent = total === 1 ? "1 vote" : `${total} votes`;
-      foot.appendChild(totalLine);
-      if (!poll.by || poll.by === ctx.me) {
-        const close = document.createElement("button");
-        close.type = "button";
-        close.className = "poll-close";
-        close.textContent = "Close poll";
-        // Two-step inline confirm instead of confirm(): embedded webviews (the
-        // Mac shell) have no confirm panel — the dialog silently answers false
-        // and the click looks dead. The link itself asks: first click arms it,
-        // a second click within a few seconds posts the results.
-        close.onclick = () => {
-          if (!close.dataset.armed) {
-            close.dataset.armed = "1";
-            close.textContent = "Post results & close?";
-            setTimeout(() => {
-              delete close.dataset.armed;
-              if (close.isConnected) close.textContent = "Close poll";
-            }, 4000);
-            return;
-          }
-          ctx.emit({ type: "poll.close", pollId: poll.id });
-          ctx.emit({ text: pollSummary(poll) }); // a plain chat message — the durable record
-        };
-        foot.appendChild(close);
-      }
-      card.appendChild(foot);
-
-      el.appendChild(card);
+    const ordered = [...polls].reverse();
+    keyedList(el, ordered, {
+      key: (p) => p.id,
+      render: (p) => buildCard(p, ctx),
+    });
+    // keyedList settled which cards exist; now refresh each surviving card's live
+    // figures + its stashed poll/ctx in place (votes moved the numbers but must
+    // not rebuild the card). Match cards by the data-k keyedList stamped on them.
+    const byKey = new Map();
+    for (const card of el.children) byKey.set(card.dataset.k, card);
+    for (const p of ordered) {
+      const card = byKey.get(String(p.id));
+      if (card) updateCard(card, p, ctx);
     }
   },
 });
+
+// buildCard constructs one poll card's DOM ONCE: the question, an option button
+// per choice, and the footer (vote count + the creator's Close link). The mutable
+// parts (fill bars, tallies, the "mine" highlight, the total) are refreshed by
+// updateCard on every fold — the card node itself is kept, so the two-step Close
+// confirm's armed state survives the votes/messages that land between the two
+// clicks. Handlers read card._ctx / card._poll (both refreshed each render) rather
+// than a build-time ctx/poll, so a vote or close always targets the active thread
+// and the posted summary counts every vote right up to the close — the same reason
+// board.js's handlers read wrap._ctx (#app-surface is reused across threads).
+function buildCard(poll, ctx) {
+  const card = document.createElement("div");
+  card.className = "poll-card";
+  card._poll = poll;
+  card._ctx = ctx;
+
+  const q = document.createElement("div");
+  q.className = "poll-q";
+  q.textContent = `📊 ${poll.q}`; // textContent — never innerHTML for user content
+  card.appendChild(q);
+
+  const opts = document.createElement("div");
+  opts.className = "poll-opts";
+  // One button per option, built once; updateCard fills in fill/tally/mine.
+  card._optNodes = poll.options.map((label, i) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "poll-opt";
+    btn.onclick = () => card._ctx.emit({ type: "poll.vote", pollId: poll.id, choice: i });
+
+    const fill = document.createElement("span");
+    fill.className = "poll-fill";
+
+    const text = document.createElement("span");
+    text.className = "poll-label";
+    text.textContent = label; // static — an option's label never changes
+
+    const tally = document.createElement("span");
+    tally.className = "poll-tally";
+
+    btn.append(fill, text, tally);
+    opts.appendChild(btn);
+    return { btn, fill, tally };
+  });
+  card.appendChild(opts);
+
+  // Footer: the vote count, and — for the poll's creator — a small Close link.
+  // Closing removes the poll from everyone's panel (poll.close) and posts the
+  // results back into the chat as a NORMAL message, so classic and lab feeds
+  // alike keep a durable record of the outcome.
+  const foot = document.createElement("div");
+  foot.className = "poll-foot";
+  card._totalLine = document.createElement("div");
+  card._totalLine.className = "poll-total";
+  foot.appendChild(card._totalLine);
+  if (!poll.by || poll.by === ctx.me) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "poll-close";
+    close.textContent = "Close poll";
+    // Two-step inline confirm instead of confirm(): embedded webviews (the
+    // Mac shell) have no confirm panel — the dialog silently answers false
+    // and the click looks dead. The link itself asks: first click arms it,
+    // a second click within a few seconds posts the results. The armed state
+    // now survives intervening votes/messages because this button is never
+    // rebuilt (see the incremental note above); the summary reads card._poll so
+    // it counts every vote right up to the moment of closing.
+    close.onclick = () => {
+      if (!close.dataset.armed) {
+        close.dataset.armed = "1";
+        close.textContent = "Post results & close?";
+        setTimeout(() => {
+          delete close.dataset.armed;
+          if (close.isConnected) close.textContent = "Close poll";
+        }, 4000);
+        return;
+      }
+      card._ctx.emit({ type: "poll.close", pollId: card._poll.id });
+      card._ctx.emit({ text: pollSummary(card._poll) }); // a plain chat message — the durable record
+    };
+    foot.appendChild(close);
+  }
+  card.appendChild(foot);
+  return card;
+}
+
+// updateCard refreshes one card's live figures in place — per-option fill bar,
+// tally and "mine" highlight, plus the total line — and re-stashes the fresh
+// poll/ctx the click handlers read. It never touches the Close button, so an
+// armed two-step confirm rides through every vote and message.
+function updateCard(card, poll, ctx) {
+  card._poll = poll;
+  card._ctx = ctx;
+
+  const counts = poll.options.map(() => 0);
+  for (const choice of Object.values(poll.votes)) counts[choice]++;
+  const total = Object.keys(poll.votes).length;
+  const mine = poll.votes[ctx.me];
+
+  card._optNodes.forEach(({ btn, fill, tally }, i) => {
+    const pct = total ? Math.round((counts[i] / total) * 100) : 0;
+    btn.classList.toggle("mine", mine === i);
+    fill.style.width = `${pct}%`;
+    tally.textContent = `${counts[i]} · ${pct}%`;
+  });
+  card._totalLine.textContent = total === 1 ? "1 vote" : `${total} votes`;
+}

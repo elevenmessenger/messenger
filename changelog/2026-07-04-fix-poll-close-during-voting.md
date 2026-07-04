@@ -1,0 +1,1 @@
+Fixed the Poll mini-app so you can reliably close a poll and post its results even while people are actively voting. The two-step **Close poll** confirm no longer resets every time a new vote or message arrives, and the posted results count every vote right up to the moment you close.
