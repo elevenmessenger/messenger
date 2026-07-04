@@ -1,11 +1,31 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestFlagsAfterPositional(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	socket := fs.String("socket", "", "")
+	all := fs.Bool("all", false, "")
+	// host BEFORE the flags — the natural order that the stdlib parser drops.
+	if err := fs.Parse(reorderFlagsFirst(fs, []string{"chat.example.com", "--socket", "/x.sock", "--all"})); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if *socket != "/x.sock" {
+		t.Errorf("socket = %q, want /x.sock", *socket)
+	}
+	if !*all {
+		t.Error("all = false, want true")
+	}
+	if fs.Arg(0) != "chat.example.com" {
+		t.Errorf("Arg(0) = %q, want chat.example.com", fs.Arg(0))
+	}
+}
 
 func TestValidHost(t *testing.T) {
 	ok := []string{"chat.example.com", "rtr-test.luan.chat", "a.b", "x1.y2.example.com"}
@@ -73,5 +93,13 @@ func TestRegistryGet(t *testing.T) {
 	}
 	if got.Socket != "/run/lchat/chat.example.com.sock" || got.Status != "ready" || got.Kind != "instance" {
 		t.Errorf("get returned %+v", *got)
+	}
+
+	// delete stops routing the host.
+	if err := reg.delete("chat.example.com"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got, err := reg.get("chat.example.com"); err != nil || got != nil {
+		t.Fatalf("after delete, get = %v, %v; want nil, nil", got, err)
 	}
 }

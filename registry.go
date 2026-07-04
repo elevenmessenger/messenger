@@ -114,6 +114,13 @@ FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
 	return &t, nil
 }
 
+// delete removes a route by host (data-safe: it stops routing the host but never
+// touches its DB or env file).
+func (r *Registry) delete(host string) error {
+	_, err := r.sql.Exec(`DELETE FROM routes WHERE host = ?`, host)
+	return err
+}
+
 // upsert inserts or updates a route by host. (add-instance / register will drive
 // this in a later step; it's here now so the router and its tests can seed
 // routes.)

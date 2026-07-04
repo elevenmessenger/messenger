@@ -44,6 +44,41 @@ func die(format string, a ...any) {
 	os.Exit(1)
 }
 
+// reorderFlagsFirst moves positional args after all flags so the stdlib flag
+// parser (which stops at the first positional) still sees every flag — letting
+// `add-instance <host> --flag v` work as naturally as `--flag v <host>`.
+func reorderFlagsFirst(fs *flag.FlagSet, args []string) []string {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if strings.IndexByte(name, '=') >= 0 {
+				continue // --flag=value carries its own value
+			}
+			f := fs.Lookup(name)
+			if f == nil {
+				continue // unknown flag; let Parse report it
+			}
+			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+				continue // bool flag takes no value
+			}
+			if i+1 < len(args) { // value-taking flag: pull its value along
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positional = append(positional, a)
+	}
+	return append(flags, positional...)
+}
+
 // runAddInstance: `lchat add-instance <host>` — mint token + env file, start the
 // instance unit, register the route, reload the router.
 func runAddInstance(args []string) {
@@ -57,7 +92,7 @@ func runAddInstance(args []string) {
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	if !validHost(host) {
@@ -129,11 +164,100 @@ func runAddInstance(args []string) {
 	fmt.Printf("added %s\n  admin: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s)\n", host, host, token, host)
 }
 
+// runAddService: `lchat add-service <host> --socket <path>` — front an
+// externally-managed backend (the home server, push relay, or a third party's).
+// Unlike an instance, the router only proxies it; it doesn't start or supervise
+// the process. See docs/instance-router.md.
+func runAddService(args []string) {
+	fs := flag.NewFlagSet("add-service", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	socket := fs.String("socket", "", "unix socket the service already listens on (required)")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("add-service: invalid host %q", host)
+	}
+	if *socket == "" {
+		die("add-service: --socket <path> is required (where the service listens)")
+	}
+	if err := checkSocketLen(*socket); err != nil {
+		die("add-service: %v", err)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("add-service: open registry: %v", err)
+	}
+	if existing, err := reg.get(host); err != nil {
+		die("add-service: %v", err)
+	} else if existing != nil {
+		die("add-service: host %q already exists (status %s)", host, existing.Status)
+	}
+	// The backend must already be up — the router only proxies it.
+	if err := waitHealthy(*socket, 10*time.Second); err != nil {
+		die("add-service: %s not answering on %s: %v (start the service first)", host, *socket, err)
+	}
+	if err := reg.upsert(Route{Host: host, Kind: "service", Socket: *socket, Status: "ready"}); err != nil {
+		die("add-service: register: %v", err)
+	}
+	if err := systemctl("reload", *routerUnit); err != nil {
+		die("add-service: reload %s: %v (route added; run: systemctl reload %s)", *routerUnit, err, *routerUnit)
+	}
+	fmt.Printf("added service %s -> %s\n", host, *socket)
+}
+
+// runRemove: `lchat remove <host>` — stop routing a host. Data-safe by default:
+// it deletes the route and reloads the router but leaves the instance running and
+// its DB/env in place; --stop also stops+disables an instance's unit.
+func runRemove(args []string) {
+	fs := flag.NewFlagSet("remove", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	stop := fs.Bool("stop", false, "for an instance, also stop + disable its systemd unit (DB/env still kept)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("remove: invalid host %q", host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("remove: open registry: %v", err)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		die("remove: %v", err)
+	}
+	if rt == nil {
+		die("remove: unknown host %q", host)
+	}
+	if err := reg.delete(host); err != nil {
+		die("remove: %v", err)
+	}
+	if err := systemctl("reload", *routerUnit); err != nil {
+		die("remove: reload %s: %v", *routerUnit, err)
+	}
+	if *stop && rt.Kind == "instance" {
+		if err := systemctl("disable", "--now", *unitTmpl+host); err != nil {
+			fmt.Printf("removed %s (route deleted), but stopping the unit failed: %v\n", host, err)
+			return
+		}
+		fmt.Printf("removed %s (route deleted, unit stopped; DB/env kept in place)\n", host)
+		return
+	}
+	fmt.Printf("removed %s (route deleted, router reloaded)\n", host)
+	if rt.Kind == "instance" {
+		fmt.Printf("  note: instance %s%s is still running and its DB/env remain; pass --stop to stop it\n", *unitTmpl, host)
+	}
+}
+
 // runInstances: `lchat instances` — the route/status table.
 func runInstances(args []string) {
 	fs := flag.NewFlagSet("instances", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
 		die("instances: %v", err)
@@ -160,7 +284,7 @@ func runInstances(args []string) {
 func runAdminLink(args []string) {
 	fs := flag.NewFlagSet("admin-link", flag.ExitOnError)
 	dataDir := fs.String("data-dir", envOr("LCHAT_DATA_DIR", "/data"), "dir holding <host>.env")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	if !validHost(host) {
 		die("admin-link: invalid host %q", host)
@@ -188,7 +312,7 @@ func runDeploy(args []string) {
 	socketDir := fs.String("socket-dir", envOr("LCHAT_SOCKET_DIR", "/run/lchat"), "dir holding per-instance <host>.sock")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	all := fs.Bool("all", false, "deploy every instance, one at a time")
-	_ = fs.Parse(args)
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	reg, err := openRegistry(*registryPath)
 	if err != nil {

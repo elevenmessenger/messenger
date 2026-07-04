@@ -95,6 +95,12 @@ func main() {
 		case "deploy":
 			runDeploy(os.Args[2:])
 			return
+		case "add-service":
+			runAddService(os.Args[2:])
+			return
+		case "remove":
+			runRemove(os.Args[2:])
+			return
 		case "instances":
 			runInstances(os.Args[2:])
 			return
