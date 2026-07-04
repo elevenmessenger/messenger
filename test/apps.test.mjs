@@ -582,16 +582,25 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
   assert.equal(toasts.length, 1);
 });
 
-await test("remind: chatMessage renders fire + set as bot lines, others silent", () => {
-  // A fired reminder is a message from the bot, not a toast (the DM model).
+await test("remind: chatMessage — fire is a bot message, setting is an action line", () => {
+  // A fired reminder is a message from the bot (a string → a bubble), not a toast.
   assert.equal(
     remindApp.chatMessage({ type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mom" } }),
     "You asked me to remind you: “Call mom”",
   );
-  // Setting one confirms in the same conversation.
-  assert.match(remindApp.chatMessage({ type: "remind.add", id: "r1", text: "Call mom", when: 99 }), /^Okay — I'll remind you: “Call mom”/);
+  // Setting one is an action you took → a /me-style line, not a bubble.
+  const add = remindApp.chatMessage({ type: "remind.add", id: "r1", text: "Call mom", when: 99 });
+  assert.equal(add.action, true);
+  assert.match(add.text, /^set a reminder: “Call mom”/);
   // Housekeeping events produce no line.
   assert.equal(remindApp.chatMessage({ type: "remind.done", id: "r1" }), null);
+});
+
+await test("todo: chatMessage renders an add as an action line, others silent", () => {
+  const add = todoApp.chatMessage({ type: "todo.add", id: "t1", text: "buy milk" });
+  assert.equal(add.action, true);
+  assert.match(add.text, /added “buy milk”/);
+  assert.equal(todoApp.chatMessage({ type: "todo.done", id: "t1" }), null);
 });
 
 // ---- chat as an app (the lab) --------------------------------------------

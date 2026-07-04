@@ -39,6 +39,18 @@ export const app = defineApp({
     },
   },
 
+  // Adding a to-do reads as an action in the chat history (a /me-style line);
+  // done/reopen/remove happen in the Interface view and carry no text, so they
+  // don't clutter the chat.
+  chatMessage(e) {
+    if (e.type === "todo.add") return { text: `added “${e.text}”`, action: true };
+    return null;
+  },
+
+  // The empty-state intro shown the first time you open this bot's chat.
+  chatIntro:
+    "This is the start of your chat history with To-do. Type /todo Something to add a to-do — e.g. /todo buy milk. You can see, add, and check off to-dos in the Interface view.",
+
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
   styles: `

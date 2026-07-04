@@ -224,6 +224,7 @@ export const app = defineApp({
           attachments: raw.attachments || [],
           reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
           actions: raw.actions || [],
+          action: !!e.action, // an app-thread /me-style action line, not a bubble
           reactions: [],
           edited: false,
           raw,
@@ -346,6 +347,21 @@ export const app = defineApp({
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
     });
+    // Empty-state intro for a bot's chat ("This is the start of your chat history
+    // with To-do…"). Shown only while the feed is empty — once there's history it's
+    // removed (keyedList owns the feed's keyed rows; this is the one extra child).
+    const introText = host && host.chatIntro && host.chatIntro(ctx.threadId);
+    let intro = feed.querySelector(":scope > .chatapp-intro");
+    if (!msgs.length && introText) {
+      if (!intro) {
+        intro = document.createElement("div");
+        intro.className = "chatapp-intro";
+        feed.appendChild(intro);
+      }
+      intro.textContent = introText;
+    } else if (intro) {
+      intro.remove();
+    }
     if (wasAtBottom) {
       // History builds jump straight to the newest; a live append glides (the
       // original ease), respecting reduced-motion.
@@ -438,6 +454,16 @@ function renderItem(m, ctx) {
       sep.textContent = formatTime(m.ts);
     }
     item.appendChild(sep);
+  }
+
+  // An app-thread action ("added 'milk'") — a centered /me-style line, not a
+  // bubble: a record of your interaction with the bot in the chat history.
+  if (m.action) {
+    const line = document.createElement("div");
+    line.className = "chatapp-action";
+    line.textContent = m.text;
+    item.appendChild(line);
+    return item;
   }
 
   // Mirror the original feed's attribution (ownMessage): prefer the inline uid,

@@ -591,9 +591,14 @@ export function runCommand(text, activeThreadId, respond) {
     if (app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
     if (!target) return;
     const ctx = makeCtx(target, app);
-    // ctx.reply renders where you TYPED (activeThreadId), not the target thread
-    // the event was filed into — a private message from the app.
-    ctx.reply = (r) => reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
+    // ctx.reply is the private "only visible to you" confirmation, rendered where
+    // you TYPED. Skip it when you're already IN the app's thread: there the event
+    // itself lands as a visible action line in the history, so a separate ephemeral
+    // reply would be redundant. From another chat, it confirms where the action went.
+    ctx.reply = (r) => {
+      if (target === activeThreadId) return;
+      reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
+    };
     await app.commands[cmd.name].run(cmd.args, ctx);
   })();
   return true;
