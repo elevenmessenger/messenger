@@ -1,21 +1,42 @@
 import SwiftUI
 
-// A simple initials circle. The native sidebar uses initials rather than loading
-// the encrypted profile-photo blobs — the feed webview already renders real avatars
-// inside a thread; the sidebar just needs a stable, recognisable glyph per chat.
+// A circle for a chat or person. Shows initials over a name-hashed colour by
+// default; when handed an AvatarSource it fetches + decrypts that profile/group
+// photo (via AvatarLoader) and swaps it in once it loads — mirroring paintAvatar
+// in web/static/chat.js (initials first, the real photo when it resolves). The
+// encrypted-blob fetch keeps E2E intact: the server only ever serves ciphertext.
 struct Avatar: View {
     let name: String
     var size: CGFloat = 40
+    var source: AvatarSource? = nil
+
+    @State private var image: UIImage?
 
     var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: size, height: size)
-            .overlay(
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Circle().fill(color)
                 Text(initial)
                     .font(.system(size: size * 0.42, weight: .semibold))
                     .foregroundStyle(.white)
-            )
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .task(id: source) { await load() }
+    }
+
+    private func load() async {
+        guard let source else { image = nil; return }
+        // A decoded photo shows instantly; otherwise fall to initials and fetch.
+        if let cached = AvatarLoader.shared.cached(source.blobID) { image = cached; return }
+        image = nil
+        let img = await AvatarLoader.shared.image(source)
+        // The row may have been recycled onto another chat while we awaited; the
+        // id-keyed task is cancelled in that case, so don't stomp the new photo.
+        if !Task.isCancelled { image = img }
     }
 
     private var initial: String {

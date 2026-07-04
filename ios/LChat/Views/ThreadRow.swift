@@ -8,7 +8,7 @@ struct ThreadRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(name: thread.title, size: 44)
+            Avatar(name: thread.title, size: 44, source: thread.avatar)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(thread.title).font(.headline).lineLimit(1)

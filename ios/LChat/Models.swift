@@ -91,6 +91,19 @@ struct GroupNamePayload: Codable { var name: String? }
 
 // ---- sidebar view model -------------------------------------------------
 
+// Where a native avatar circle fetches its photo: the encrypted blob id plus the
+// AES key to open it — the instance key for a member's profile photo, the thread
+// key for a group photo — and the transport bits to reach /api/blob. Pure data
+// (no UIKit) so it can ride in the shared model; AvatarLoader turns it into an
+// image. Mirrors avatarFor / threadAvatarFor in web/static/chat.js — the server
+// only ever serves ciphertext, and the key never leaves the device.
+struct AvatarSource: Equatable {
+    var blobID: String
+    var keyB64: String
+    var baseURL: URL
+    var token: String
+}
+
 // One row in the native thread sidebar — fully decrypted, ready to render.
 struct Thread: Identifiable, Equatable {
     let id: String
@@ -103,6 +116,7 @@ struct Thread: Identifiable, Equatable {
     var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
     var members: [String]
     var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
+    var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
 }
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —
