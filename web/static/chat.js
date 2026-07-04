@@ -3417,7 +3417,7 @@ async function chatAppFoldMessage(threadId, m) {
       return;
     }
     if (data.type || (!data.text && !data.attachments)) return;
-    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts || m.created_at * 1000 });
     if (m.reactions && m.reactions.length) {
       foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
     }

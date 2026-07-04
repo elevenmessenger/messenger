@@ -557,6 +557,14 @@ await test("chat: a scroll-back page folded later still sorts before newer messa
   assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
 });
 
+await test("chat: a legacy row with no payload ts dates from the fold meta (created_at), not 1970", () => {
+  const reduce = chatApp.reduce;
+  // Rows predating ts-stamping carry no inline ts; chatAppFoldMessage passes the
+  // server's created_at (ms) through as meta.ts so they date correctly, not Jan 1970.
+  const s = reduce(undefined, { type: "chat.msg", text: "legacy" }, { id: 40, ts: 1720000000000 });
+  assert.equal(s.msgs[0].ts, 1720000000000, "falls back to meta.ts, not 0");
+});
+
 await test("chat: viewItems derives time separators and sender runs (original feed rules)", () => {
   const DAY = 24 * 3600 * 1000;
   const base = Date.UTC(2026, 6, 1, 12, 0, 0);
