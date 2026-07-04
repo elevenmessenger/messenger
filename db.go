@@ -30,6 +30,37 @@ func (db *DB) setGroupName(name string) error {
 	return db.setConfig("group_name", name)
 }
 
+// getInstanceAvatar returns the admin-set instance branding photo (bytes + MIME +
+// an updated-at stamp for cache validation), or ok=false when none is set. Like the
+// group name, this is plaintext branding the server serves in the clear.
+func (db *DB) getInstanceAvatar() (data []byte, mime string, updatedAt int64, ok bool) {
+	err := db.sql.QueryRow("SELECT data, mime, updated_at FROM instance_avatar WHERE id = 1").
+		Scan(&data, &mime, &updatedAt)
+	if err == sql.ErrNoRows {
+		return nil, "", 0, false
+	}
+	if err != nil {
+		return nil, "", 0, false
+	}
+	return data, mime, updatedAt, true
+}
+
+// setInstanceAvatar stores (or replaces) the instance branding photo.
+func (db *DB) setInstanceAvatar(data []byte, mime string, updatedAt int64) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO instance_avatar(id, data, mime, updated_at) VALUES(1, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET data = excluded.data, mime = excluded.mime, updated_at = excluded.updated_at`,
+		data, mime, updatedAt,
+	)
+	return err
+}
+
+// clearInstanceAvatar removes the branding photo (reverting to the default icon).
+func (db *DB) clearInstanceAvatar() error {
+	_, err := db.sql.Exec("DELETE FROM instance_avatar WHERE id = 1")
+	return err
+}
+
 // usersCanInvite reports whether ordinary members (not just the admin) may invite
 // new people. Off by default — the safest posture — and loosened only as an
 // explicit admin opt-in.
@@ -193,6 +224,17 @@ CREATE TABLE IF NOT EXISTS bot_configs (
   system_prompt TEXT NOT NULL DEFAULT '',
   docs          TEXT NOT NULL DEFAULT '',
   updated_at    INTEGER NOT NULL
+);
+-- One optional per-instance avatar: an admin-set branding photo shown where a
+-- person first meets the instance (onboarding, native add-chat, the home
+-- Save-passkey card). Like the group name, this is plaintext instance branding
+-- the server holds and serves in the clear — never user content, so it doesn't
+-- weaken E2E. Single row (id = 1); absent until an admin uploads one.
+CREATE TABLE IF NOT EXISTS instance_avatar (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  data       BLOB NOT NULL,
+  mime       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
