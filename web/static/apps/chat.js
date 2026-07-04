@@ -317,10 +317,11 @@ export const app = defineApp({
     if (root.isConnected && root._native && host && host.registerNative) {
       host.registerNative(root._native);
     }
-    // A command reply is transient: clear it whenever the conversation re-renders
-    // (a new message here, or reopening the thread) so it never lingers stale.
-    const noticeBox = root.querySelector(":scope > .chatapp-notices");
-    if (noticeBox) noticeBox.textContent = "";
+    // Note: the notices strip is NOT cleared on re-render — a command reply owns
+    // its own lifecycle now (auto-dismiss countdown + ✕), and clearing here wiped
+    // the reply the instant its own event folded a bubble into this thread's feed
+    // (the flash you'd see running /todo inside the Todo thread). New replies still
+    // replace the previous one (respond() empties the strip before appending).
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
