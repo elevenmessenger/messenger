@@ -695,6 +695,209 @@ function openMessagePicker(m, ctx, anchor) {
   document.addEventListener("keydown", onKey, true);
 }
 
+// The actions in the touch long-press sheet, in the original feed's order: Reply,
+// Copy, then app-contributed actions (Save link…), then your-own Edit (in-window)
+// and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
+// in the original chat.js.
+function sheetActions(m, ctx) {
+  const acts = [];
+  acts.push({
+    label: "Reply",
+    icon: icon("reply"),
+    run: () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    },
+  });
+  // Native selection is suppressed on bubbles (long-press opens this sheet), so
+  // Copy must live here.
+  if (m.text.trim()) {
+    acts.push({
+      label: "Copy",
+      icon: icon("copy"),
+      run: () => {
+        try {
+          navigator.clipboard.writeText(m.text);
+        } catch {}
+      },
+    });
+  }
+  // Actions other mini-apps contribute (e.g. Bookmarks' "Save link") — each an
+  // emoji glyph rendered as textContent, never innerHTML.
+  for (const act of messageActionsFor({ text: m.text, from: m.name })) {
+    acts.push({ label: act.label, glyph: act.glyph, run: act.run });
+  }
+  const mine = !!m.uid && m.uid === ctx.me;
+  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
+    acts.push({
+      label: "Edit",
+      icon: icon("edit"),
+      run: () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startEdit(m);
+      },
+    });
+  }
+  if (mine) {
+    acts.push({
+      label: "Delete",
+      icon: icon("trash"),
+      danger: true,
+      run: () => {
+        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+      },
+    });
+  }
+  return acts;
+}
+
+// Touch long-press → the labelled message sheet (WhatsApp-style): a dim backdrop
+// with the emoji reactions floating above the lifted message and a labelled
+// Reply/Copy/Edit/Delete menu below it. Mirrors openMessageSheet in the original
+// feed and reuses its .msg-sheet CSS.
+function openMessageSheet(m, ctx, wrap) {
+  document.querySelector(".msg-sheet")?.remove();
+  const bubble = wrap.querySelector(".bubble") || wrap;
+  const brect = bubble.getBoundingClientRect(); // for horizontal alignment
+  const rect = wrap.getBoundingClientRect(); // the whole message (what we lift)
+  const mine = !!m.uid && m.uid === ctx.me;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "msg-sheet";
+
+  // A non-interactive copy of the message, lifted above the dim so it stays legible
+  // while the reactions float above it and the menu below — the whole cluster is
+  // repositioned vertically so both fit even when the message is at the screen edge.
+  const clone = wrap.cloneNode(true);
+  clone.classList.add("msg-sheet-clone");
+  clone.classList.remove("appear");
+  clone.style.transform = ""; // drop any residual swipe-to-reply translate
+  clone.style.left = rect.left + "px";
+  clone.style.width = rect.width + "px";
+
+  const reactions = document.createElement("div");
+  reactions.className = "msg-sheet-reactions";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "sheet-emoji";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      close();
+    };
+    reactions.appendChild(b);
+  }
+
+  const menu = document.createElement("div");
+  menu.className = "msg-sheet-menu";
+  for (const a of sheetActions(m, ctx)) {
+    const item = document.createElement("button");
+    item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
+    const label = document.createElement("span");
+    label.textContent = a.label;
+    const ic = document.createElement("span");
+    ic.className = "msg-sheet-icon";
+    if (a.glyph) ic.textContent = a.glyph; // app action: emoji glyph (textContent)
+    else ic.innerHTML = a.icon; // static in-code SVG from the host (safe)
+    item.appendChild(label);
+    item.appendChild(ic);
+    item.onclick = () => {
+      a.run();
+      close();
+    };
+    menu.appendChild(item);
+  }
+
+  backdrop.appendChild(clone);
+  backdrop.appendChild(reactions);
+  backdrop.appendChild(menu);
+  document.body.appendChild(backdrop);
+
+  const M = 8;
+  const GAP = 10;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const rH = reactions.offsetHeight;
+  const mH = menu.offsetHeight;
+  // Cap the lifted message so the reactions + menu always fit around it.
+  const maxMsgH = Math.max(60, vh - 2 * M - rH - mH - 2 * GAP);
+  const bH = Math.min(rect.height, maxMsgH);
+  if (rect.height > bH) {
+    clone.style.maxHeight = bH + "px";
+    clone.style.overflow = "hidden";
+  }
+  // Keep the message near where it was, but slide it just enough that the reactions
+  // fit above and the menu below.
+  const minTop = M + rH + GAP;
+  const maxTop = Math.max(minTop, vh - M - mH - GAP - bH);
+  const msgTop = Math.max(minTop, Math.min(rect.top, maxTop));
+  clone.style.top = msgTop + "px";
+
+  const placeX = (el) => {
+    const w = el.offsetWidth;
+    const left = mine ? brect.right - w : brect.left;
+    return Math.max(M, Math.min(left, vw - w - M));
+  };
+  reactions.style.top = msgTop - GAP - rH + "px";
+  reactions.style.left = placeX(reactions) + "px";
+  menu.style.top = msgTop + bH + GAP + "px";
+  menu.style.left = placeX(menu) + "px";
+
+  // Hide the original while its lifted copy is shown; restore on close.
+  wrap.style.visibility = "hidden";
+
+  function close() {
+    wrap.style.visibility = "";
+    backdrop.remove();
+    document.removeEventListener("pointerdown", onDoc, true);
+    document.removeEventListener("keydown", onEsc);
+  }
+  const onDoc = (e) => {
+    if (!reactions.contains(e.target) && !menu.contains(e.target)) close();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  // Deferred so the press that opened the sheet doesn't immediately close it.
+  setTimeout(() => {
+    document.addEventListener("pointerdown", onDoc, true);
+    document.addEventListener("keydown", onEsc);
+  }, 0);
+}
+
+// Touch double-tap → a quick emoji-only reactions bar. Just the emojis: the actions
+// (reply/copy/edit/delete) live in the long-press sheet. Reuses the compact
+// .emoji-picker, mirrors openReactionBar in the original feed.
+function openReactionBar(m, ctx, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
 // Desktop press-and-hold on the bubble opens the picker (the hover strip is
 // the discoverable path; this mirrors the original gesture).
 function attachPressHold(wrap, m, ctx) {
@@ -709,22 +912,33 @@ function attachPressHold(wrap, m, ctx) {
   wrap.addEventListener("pointermove", cancel);
 }
 
-// Touch long-press / double-tap opens the picker (original long-press opens the
-// labelled sheet; the picker carries the same actions in compact form).
+// Touch: long-press (≈500ms) → the labelled message sheet; a quick double-tap →
+// the emoji-only reactions bar. Mirrors attachReactionGesture's coarse branch in
+// the original feed (a drag past 10px is a swipe/scroll, not a long-press).
 function attachTouchPicker(wrap, m, ctx) {
   let timer = null;
   let sx = 0;
   let sy = 0;
   let lastTap = 0;
+  let longFired = false;
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
   wrap.addEventListener(
     "touchstart",
     (e) => {
+      cancel();
+      longFired = false;
       if (e.touches.length !== 1) return;
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
       timer = setTimeout(() => {
         timer = null;
-        openMessagePicker(m, ctx, wrap);
+        longFired = true;
+        openMessageSheet(m, ctx, wrap);
       }, 500);
     },
     { passive: true },
@@ -734,21 +948,29 @@ function attachTouchPicker(wrap, m, ctx) {
     (e) => {
       if (!timer) return;
       const t = e.touches[0];
-      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) {
-        clearTimeout(timer);
-        timer = null;
-      }
+      // A drag (swipe-to-reply or a scroll) isn't a long-press.
+      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) cancel();
     },
     { passive: true },
   );
   wrap.addEventListener("touchend", () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-      const now = Date.now();
-      if (now - lastTap < 300) openMessagePicker(m, ctx, wrap);
+    const wasLong = longFired;
+    cancel();
+    if (wasLong) {
+      lastTap = 0; // the long-press already opened the sheet — not a tap
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      lastTap = 0;
+      openReactionBar(m, ctx, wrap); // second quick tap
+    } else {
       lastTap = now;
     }
+  });
+  wrap.addEventListener("touchcancel", () => {
+    cancel();
+    lastTap = 0;
   });
 }
 
