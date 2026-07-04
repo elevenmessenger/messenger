@@ -2302,8 +2302,10 @@ function buildSkeleton(el, ctx) {
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
     refreshSend();
     updateTypeahead();
-    if (input.value) beatTyping();
-    else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
+    // A "/command" in progress is private — never announce typing for it (and
+    // clear any beat already sent if the text just became a command).
+    if (input.value && input.value[0] !== "/") beatTyping();
+    else if (lastBeat) stopTypingBeat();
   });
   // The original keyboard-inset rule (.composer.editing on coarse pointers)
   // keys off focus — mirror it so the composer sits on the keyboard while typing.

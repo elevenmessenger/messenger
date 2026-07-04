@@ -68,10 +68,17 @@ function parseAbsolute(str) {
 //   "… in 2h" / "in 45m" / …   relative from now
 //   "… at 15:30"               next occurrence of that clock time
 // `now` is injectable so the parser is deterministic in tests.
+const REMIND_UNIT = "seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w";
+
 export function parseReminder(raw, now = Date.now()) {
-  const s = (raw || "").trim();
+  let s = (raw || "").trim();
+  if (!s) return null;
+  // Slack phrasing is "/remind me …" — drop a leading standalone "me" (but not
+  // "meeting"; \b keeps it a whole word).
+  s = s.replace(/^me\b\s*/i, "").trim();
   if (!s) return null;
 
+  // Explicit "<text> | <absolute>" form.
   const bar = s.indexOf("|");
   if (bar >= 0) {
     const text = s.slice(0, bar).trim();
@@ -79,19 +86,32 @@ export function parseReminder(raw, now = Date.now()) {
     return text && when ? { text, when } : null;
   }
 
-  let m = s.match(/^(.*?)\s+in\s+(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)\s*$/i);
-  if (m && m[1].trim()) {
+  // The "when" can lead ("in 10s to do X" — Slack) or trail ("do X in 10s"); the
+  // rest is the reminder text, with a leading "to " dropped either way.
+  let when = null;
+  let rest = null;
+  let m = s.match(new RegExp(`^in\\s+(\\d+)\\s*(${REMIND_UNIT})\\b\\s*(.*)$`, "i"));
+  if (m) {
+    const ms = unitMs(m[2]);
+    if (!ms) return null;
+    when = now + +m[1] * ms;
+    rest = m[3];
+  } else if ((m = s.match(new RegExp(`^(.*?)\\s+in\\s+(\\d+)\\s*(${REMIND_UNIT})\\s*$`, "i")))) {
     const ms = unitMs(m[3]);
-    return ms ? { text: m[1].trim(), when: now + +m[2] * ms } : null;
+    if (!ms) return null;
+    when = now + +m[2] * ms;
+    rest = m[1];
+  } else if ((m = s.match(/^at\s+(\d{1,2}):(\d{2})\b\s*(.*)$/i))) {
+    when = nextClockTime(+m[1], +m[2], now);
+    rest = m[3];
+  } else if ((m = s.match(/^(.*?)\s+at\s+(\d{1,2}):(\d{2})\s*$/i))) {
+    when = nextClockTime(+m[2], +m[3], now);
+    rest = m[1];
   }
 
-  m = s.match(/^(.*?)\s+at\s+(\d{1,2}):(\d{2})\s*$/i);
-  if (m && m[1].trim()) {
-    const when = nextClockTime(+m[2], +m[3], now);
-    return when ? { text: m[1].trim(), when } : null;
-  }
-
-  return null;
+  if (when == null) return null;
+  const text = rest.replace(/^to\s+/i, "").trim();
+  return text ? { text, when } : null;
 }
 
 // ---- view helpers -------------------------------------------------------
@@ -170,7 +190,7 @@ export const app = defineApp({
       args: "<what> <when>",
       run: (args, ctx) => {
         const p = parseReminder(args);
-        if (!p) return ctx.reply({ text: "Try: /remind <what> <when> — e.g. /remind call mum at 6pm" });
+        if (!p) return ctx.reply({ text: "Try: /remind me in 10 minutes to call mum (or /remind call mum at 18:30)" });
         addReminder(ctx, p.text, p.when);
         ctx.reply({ text: `I'll remind you: “${p.text}”.`, actions: [{ label: "View reminders", run: ctx.open }] });
       },

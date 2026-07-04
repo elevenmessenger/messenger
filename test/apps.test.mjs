@@ -387,6 +387,15 @@ await test("remind: parseReminder handles relative, clock, and explicit times", 
   assert.equal(d.getDate(), 1);
 });
 
+await test("remind: parseReminder accepts Slack phrasing (me / front-loaded time / to)", () => {
+  // "/remind me in 10 seconds to do a thing" — leading "me" dropped, time leads.
+  assert.deepEqual(parseReminder("me in 10 seconds to do a thing", 0), { text: "do a thing", when: 10000 });
+  assert.deepEqual(parseReminder("in 5 minutes to stretch", 1000), { text: "stretch", when: 1000 + 5 * 60000 });
+  assert.deepEqual(parseReminder("me to water plants in 1 h", 0), { text: "water plants", when: 3600000 });
+  // "meeting" must NOT be read as the "me" keyword.
+  assert.deepEqual(parseReminder("meeting in 10m", 0), { text: "meeting", when: 10 * 60000 });
+});
+
 await test("remind: parseReminder rejects text with no time or a bad unit", () => {
   assert.equal(parseReminder("just a note", 0), null);
   assert.equal(parseReminder("", 0), null);

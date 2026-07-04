@@ -1248,7 +1248,8 @@ function renderApp() {
     text.style.height = "auto";
     text.style.height = Math.min(text.scrollHeight, 140) + "px";
     if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
-    if (text.value.trim()) noteTyping();
+    // A "/command" in progress is private — don't announce typing for it.
+    if (text.value.trim() && text.value[0] !== "/") noteTyping();
     else stopTyping();
     updateTypeahead(); // :emoji / @mention autocomplete
   });
