@@ -1,0 +1,163 @@
+import SwiftUI
+import UIKit
+
+// The chat list, backed by a UICollectionView list instead of SwiftUI's List.
+//
+// Why UIKit: SwiftUI's List + NavigationLink doesn't reproduce UITableView's stock
+// row behaviour — a quick tap shows no press highlight (the pressed state renders
+// too late). A UICollectionView list gives it for free: a row highlights on a
+// settled touch, stays selected through the push (fading on return), and never
+// highlights when a finger lands and drags to scroll. Cells render the same SwiftUI
+// ThreadRow via UIHostingConfiguration, so the look is unchanged. The SwiftUI
+// NavigationStack / .searchable / toolbar scaffolding stays around this; it's only
+// the scrolling content. (See the ios-native-uikit-direction note — NetNewsWire is
+// the reference for feeling natively UIKit.)
+struct ThreadListCollection: UIViewControllerRepresentable {
+    var threads: [Thread]
+    var lockScroll: Bool
+    var onSelect: (String) -> Void
+    var onClose: (Thread) -> Void
+    var onRefresh: () async -> Void
+
+    func makeUIViewController(context: Context) -> ThreadListController { ThreadListController() }
+
+    func updateUIViewController(_ vc: ThreadListController, context: Context) {
+        vc.onSelect = onSelect
+        vc.onClose = onClose
+        vc.onRefresh = onRefresh
+        // Freeze scrolling while an edge-drag is opening the server drawer (mirrors
+        // the old .scrollDisabled(lockScroll)).
+        vc.collectionView.isScrollEnabled = !lockScroll
+        vc.apply(threads)
+    }
+}
+
+final class ThreadListController: UICollectionViewController {
+    private enum Section { case main }
+
+    var onSelect: ((String) -> Void)?
+    var onClose: ((Thread) -> Void)?
+    var onRefresh: (() async -> Void)?
+
+    private var threadsByID: [String: Thread] = [:]
+    private var latestThreads: [Thread] = []
+    private var dataSource: UICollectionViewDiffableDataSource<Section, String>!
+    private var populated = false
+
+    init() {
+        // A placeholder list layout; viewDidLoad swaps in the real one, which needs
+        // `self` for the swipe provider (not referenceable before super.init).
+        super.init(collectionViewLayout: UICollectionViewCompositionalLayout.list(
+            using: UICollectionLayoutListConfiguration(appearance: .plain)))
+        // We deselect the pushed row ourselves in viewWillAppear so it fades out
+        // alongside the pop (UIKit's clearsSelection would drop it with no animation).
+        clearsSelectionOnViewWillAppear = false
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        collectionView.backgroundColor = .systemBackground
+
+        var config = UICollectionLayoutListConfiguration(appearance: .plain)
+        // Native swipe-to-close — the list mirror of the in-chat "Close chat".
+        config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+            guard let self,
+                  let id = self.dataSource.itemIdentifier(for: indexPath),
+                  let thread = self.threadsByID[id] else { return nil }
+            let close = UIContextualAction(style: .destructive, title: "Close") { _, _, done in
+                self.onClose?(thread)
+                done(true)
+            }
+            close.image = UIImage(systemName: "xmark.circle")
+            return UISwipeActionsConfiguration(actions: [close])
+        }
+        // Separators run only *between* rows: no line above the first, none below the
+        // last (a plain list would otherwise cap both ends).
+        config.itemSeparatorHandler = { [weak self] indexPath, proposed in
+            var sep = proposed
+            if indexPath.item == 0 { sep.topSeparatorVisibility = .hidden }
+            if let n = self?.dataSource.snapshot().numberOfItems(inSection: .main),
+               indexPath.item == n - 1 {
+                sep.bottomSeparatorVisibility = .hidden
+            }
+            return sep
+        }
+        collectionView.setCollectionViewLayout(
+            UICollectionViewCompositionalLayout.list(using: config), animated: false)
+
+        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+            guard let thread = self?.threadsByID[id] else { return }
+            cell.contentConfiguration = UIHostingConfiguration { ThreadRow(thread: thread) }
+                .margins(.vertical, 7)
+            cell.accessories = [.disclosureIndicator()]
+        }
+        dataSource = UICollectionViewDiffableDataSource<Section, String>(collectionView: collectionView) {
+            cv, indexPath, id in
+            cv.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: id)
+        }
+
+        let refresh = UIRefreshControl()
+        refresh.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
+        collectionView.refreshControl = refresh
+
+        apply(latestThreads) // data set before the view loaded
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Coming back from a chat: fade the row's selection out alongside the pop,
+        // and restore it if the back gesture is cancelled — the standard UIKit idiom.
+        guard let selected = collectionView.indexPathsForSelectedItems?.first else { return }
+        guard let coordinator = transitionCoordinator else {
+            collectionView.deselectItem(at: selected, animated: animated)
+            return
+        }
+        coordinator.animate(alongsideTransition: { _ in
+            self.collectionView.deselectItem(at: selected, animated: true)
+        }, completion: { ctx in
+            if ctx.isCancelled {
+                self.collectionView.selectItem(at: selected, animated: false, scrollPosition: [])
+            }
+        })
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Let SwiftUI's navigation bar track our (UIKit) scroll view so its scroll-edge
+        // appearance transitions correctly (transparent at the top, material once
+        // scrolled). The bar reads the top view controller's content scroll view; ours
+        // lives in a child VC, so hand it to the nearest ancestor the nav controller manages.
+        var top: UIViewController = self
+        while let parent = top.parent, !(parent is UINavigationController) { top = parent }
+        top.setContentScrollView(collectionView, for: .top)
+    }
+
+    @objc private func handleRefresh() {
+        Task { @MainActor in
+            await onRefresh?()
+            collectionView.refreshControl?.endRefreshing()
+        }
+    }
+
+    func apply(_ threads: [Thread]) {
+        latestThreads = threads
+        guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
+        let existing = Set(threadsByID.keys)
+        threadsByID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let ids = threads.map(\.id)
+        var snap = NSDiffableDataSourceSnapshot<Section, String>()
+        snap.appendSections([.main])
+        snap.appendItems(ids, toSection: .main)
+        // Rows that survive may have a fresh preview / time / unread dot — re-render them.
+        let survivors = ids.filter { existing.contains($0) }
+        if !survivors.isEmpty { snap.reconfigureItems(survivors) }
+        dataSource.apply(snap, animatingDifferences: populated)
+        populated = true
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
+        onSelect?(id) // pushes via the SwiftUI NavigationStack; the row stays selected until we return
+    }
+}
