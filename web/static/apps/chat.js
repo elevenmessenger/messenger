@@ -219,6 +219,11 @@ export const app = defineApp({
   // filtered by name at display time (typingNames' exceptName).
   ephemeral(e, ctx) {
     if (e.type !== "chat.typing" || !e.name) return;
+    // The relay echoes your own beat back to you — drop it by uid (unique; a name
+    // can be blank or shared). Without this you see YOURSELF typing in any thread
+    // where you've not yet sent a message (the name-based display filter can't
+    // learn your name from an empty history).
+    if (e.uid && ctx.me && e.uid === ctx.me) return;
     let m = typing.get(ctx.threadId);
     if (!m) typing.set(ctx.threadId, (m = new Map()));
     const secs = Math.min(Math.max(Number(e.expiry) || 0, 0), 60);
@@ -1824,8 +1829,10 @@ function buildSkeleton(el, ctx) {
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
     refreshSend();
     updateTypeahead();
-    if (input.value) beatTyping();
-    else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
+    // A "/command" in progress is private — never announce typing for it (and
+    // clear any beat already sent if the text just became a command).
+    if (input.value && input.value[0] !== "/") beatTyping();
+    else if (lastBeat) stopTypingBeat();
   });
   // The original keyboard-inset rule (.composer.editing on coarse pointers)
   // keys off focus — mirror it so the composer sits on the keyboard while typing.
