@@ -27,11 +27,29 @@ export const app = defineApp({
     "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
-    "/todo": (args, ctx) => {
-      const text = args.trim();
-      if (text) ctx.emit({ type: "todo.add", id: ctx.id(), text });
+    "/todo": {
+      desc: "Add a to-do",
+      args: "<task>",
+      run: (args, ctx) => {
+        const text = args.trim();
+        if (!text) return ctx.reply({ text: "Usage: /todo <task> — e.g. /todo buy milk" });
+        ctx.emit({ type: "todo.add", id: ctx.id(), text });
+        ctx.reply({ text: `Added “${text}” to your to-do list.`, actions: [{ label: "View to-do", run: ctx.open }] });
+      },
     },
   },
+
+  // Adding a to-do reads as an action in the chat history (a /me-style line);
+  // done/reopen/remove happen in the Interface view and carry no text, so they
+  // don't clutter the chat.
+  chatMessage(e) {
+    if (e.type === "todo.add") return { text: `added “${e.text}”`, action: true };
+    return null;
+  },
+
+  // The empty-state intro shown the first time you open this bot's chat.
+  chatIntro:
+    "This is the start of your chat history with To-do. Type /todo Something to add a to-do — e.g. /todo buy milk. You can see, add, and check off to-dos in the Interface view.",
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.

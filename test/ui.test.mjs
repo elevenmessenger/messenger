@@ -135,6 +135,21 @@ await test("composerToken: only the token before the caret counts", () => {
   assert.equal(t.query, "par");
 });
 
+await test("composerToken: a leading / opens the command menu", () => {
+  const t = composerToken("/tod", 4);
+  assert.equal(t?.kind, "command");
+  assert.equal(t.query, "tod");
+  assert.equal(t.start, 0);
+  assert.equal(composerToken("/", 1)?.kind, "command"); // bare "/" browses all commands
+  assert.equal(composerToken("/", 1)?.query, "");
+});
+
+await test("composerToken: / only triggers on the command name, at the start", () => {
+  assert.equal(composerToken("/todo buy milk", 10), null); // caret in args → no menu
+  assert.equal(composerToken("hey /todo", 9), null); // "/" mid-line isn't a command
+  assert.equal(composerToken("/todo", 5)?.query, "todo"); // caret at end of the name
+});
+
 await test("pinnedFirst: floats pinned chats, keeping order within each band", () => {
   const list = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
   const pins = { b: true, d: true };

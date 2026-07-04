@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -224,6 +224,7 @@ export const app = defineApp({
           attachments: raw.attachments || [],
           reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
           actions: raw.actions || [],
+          action: !!e.action, // an app-thread /me-style action line, not a bubble
           reactions: [],
           edited: false,
           raw,
@@ -317,6 +318,11 @@ export const app = defineApp({
     if (root.isConnected && root._native && host && host.registerNative) {
       host.registerNative(root._native);
     }
+    // Note: the notices strip is NOT cleared on re-render — a command reply owns
+    // its own lifecycle now (auto-dismiss countdown + ✕), and clearing here wiped
+    // the reply the instant its own event folded a bubble into this thread's feed
+    // (the flash you'd see running /todo inside the Todo thread). New replies still
+    // replace the previous one (respond() empties the strip before appending).
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
@@ -334,7 +340,14 @@ export const app = defineApp({
       if (tm) tm.delete(last.name);
     }
     const firstBuild = !feed.childElementCount;
-    keyedList(feed, viewItems(msgs), {
+    const items = viewItems(msgs);
+    // The bot's intro ("This is the start of your chat history with To-do…") is a
+    // PERSISTENT first item — a keyed row that scrolls up as the conversation and
+    // its action lines grow, marking the beginning, rather than a vanishing
+    // empty-state. host.chatIntro is null for a normal chat (no intro row).
+    const introText = host && host.chatIntro && host.chatIntro(ctx.threadId);
+    if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro" });
+    keyedList(feed, items, {
       key: (m) => m.id,
       rev: (m) => m.vrev,
       srev: (m) => m.srev,
@@ -433,6 +446,25 @@ function renderItem(m, ctx) {
       sep.textContent = formatTime(m.ts);
     }
     item.appendChild(sep);
+  }
+
+  // The persistent "start of your chat history" intro row (keyed first).
+  if (m.intro) {
+    const el = document.createElement("div");
+    el.className = "chatapp-intro";
+    el.textContent = m.text;
+    item.appendChild(el);
+    return item;
+  }
+
+  // An app-thread action ("added 'milk'") — a centered /me-style line, not a
+  // bubble: a record of your interaction with the bot in the chat history.
+  if (m.action) {
+    const line = document.createElement("div");
+    line.className = "chatapp-action";
+    line.textContent = m.text;
+    item.appendChild(line);
+    return item;
   }
 
   // Mirror the original feed's attribution (ownMessage): prefer the inline uid,
@@ -1836,6 +1868,13 @@ function buildSkeleton(el, ctx) {
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
 
+  // Private command replies ("only visible to you") render in this strip, just
+  // below the feed — NOT inside it: the feed is a keyedList container, which
+  // strands/reorders any foreign child it doesn't own. render() clears it, so a
+  // reply is transient (gone once the conversation continues or you reopen).
+  const notices = document.createElement("div");
+  notices.className = "chatapp-notices";
+
   const float = document.createElement("div");
   float.className = "composer-float";
   const preview = document.createElement("div");
@@ -1881,7 +1920,7 @@ function buildSkeleton(el, ctx) {
   compose.append(attach, fileInput, field);
 
 
-  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
+  root.append(surface, feed, notices, float, taBox, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // Keep the feed pinned to the newest message when the composer, its staged
@@ -2194,7 +2233,18 @@ function buildSkeleton(el, ctx) {
       row.className = "ta-item" + (i === typeahead.index ? " active" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", String(i === typeahead.index));
-      if (typeahead.kind === "emoji") {
+      if (typeahead.kind === "command") {
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.command + (it.args ? " " + it.args : "");
+        row.appendChild(n);
+        if (it.desc) {
+          const d = document.createElement("span");
+          d.className = "ta-desc";
+          d.textContent = it.desc;
+          row.appendChild(d);
+        }
+      } else if (typeahead.kind === "emoji") {
         const g = document.createElement("span");
         g.className = "ta-emoji";
         g.textContent = it.glyph;
@@ -2280,8 +2330,10 @@ function buildSkeleton(el, ctx) {
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
     refreshSend();
     updateTypeahead();
-    if (input.value) beatTyping();
-    else if (lastBeat) stopTypingBeat(); // field emptied — clear the indicator now
+    // A "/command" in progress is private — never announce typing for it (and
+    // clear any beat already sent if the text just became a command).
+    if (input.value && input.value[0] !== "/") beatTyping();
+    else if (lastBeat) stopTypingBeat();
   });
   // The original keyboard-inset rule (.composer.editing on coarse pointers)
   // keys off focus — mirror it so the composer sits on the keyboard while typing.
@@ -2350,9 +2402,16 @@ function buildSkeleton(el, ctx) {
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
     };
-    // A slash command handled by a mini-app emits its event instead of sending
-    // a chat message — skipped while editing, exactly like the original composer.
-    if (!editing && runCommand(text, ctx.threadId)) {
+    // A slash command (mini-app command, or an unknown "/foo") is handled instead
+    // of sending — it answers in place with a private "only visible to you" reply
+    // appended to this feed. Skipped while editing, like the original composer.
+    if (
+      !editing &&
+      runCommand(text, ctx.threadId, (r) => {
+        notices.textContent = ""; // one reply at a time — the latest replaces the last
+        notices.appendChild(buildLocalNotice(r));
+      })
+    ) {
       resetInput();
       return;
     }

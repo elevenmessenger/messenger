@@ -21,9 +21,11 @@
 // blob can make state survive reload/late-join without re-folding history — the
 // reducer shape here is deliberately snapshot-ready.
 
+import { BOT_COMMANDS } from "./bot-commands.js";
+
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
-const commandOwner = new Map(); // "/todo" → owning app
+const commandOwner = new Map(); // "/todo" → owning app (app commands; bot commands live in BOT_COMMANDS)
 
 // injectStyles adds a <style> once, keyed so re-registration never duplicates
 // it. This is how an app ships its own CSS *inside its own file* — no edits to
@@ -87,7 +89,10 @@ injectStyles(
 //          never listed in the Apps menu, never given a shared panel)
 //   events        — the fold, as { "<type>": (state, event) => state }
 //   initialState  — () => the empty state (seeded on the first event)
-//   commands, render, styles (styles injected once → self-contained)
+//   commands     — slash commands the app owns, as
+//          { "/todo": (args, ctx) => {…} } or, to feed the "/" typeahead,
+//          { "/todo": { run, desc: "Add a to-do", args: "<task>" } }
+//   render, styles (styles injected once → self-contained)
 //   snapshot: false — opt out of state snapshots (for an app whose state IS the
 //          log, like chat, where snapshotting would duplicate the whole thread)
 //   incremental: true — the framework does NOT clear the surface before render;
@@ -99,6 +104,9 @@ injectStyles(
 // `events` — one source of truth, so a type can never drift out of sync.
 export function defineApp(spec) {
   const app = { scope: "personal", commands: {}, ...spec };
+  // Normalise each command to { run, desc, args } so a bare handler function and
+  // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
+  app.commands = normalizeCommands(app.commands);
   // Wire types (events) are registered in typeOwner, so anything a member posts
   // can reach them. hostEvents fold identically but are HOST-ONLY: never
   // registered, so no wire payload can trigger them — for state mutations the
@@ -111,6 +119,14 @@ export function defineApp(spec) {
   for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
   injectStyles(app.name, app.styles);
   return app;
+}
+
+function normalizeCommands(cmds) {
+  const out = {};
+  for (const [name, v] of Object.entries(cmds || {})) {
+    out[name] = typeof v === "function" ? { run: v, desc: "", args: "" } : { run: v.run, desc: v.desc || "", args: v.args || "" };
+  }
+  return out;
 }
 
 // makeReducer turns an events map + initialState factory into a fold function
@@ -213,6 +229,19 @@ export function personalApps() {
   return apps.filter((a) => a.scope === "personal");
 }
 
+// appWantsChatView decides how a personal app-thread presents. An app that
+// implements chatMessage(event) — the hook projecting its events into chat
+// bubbles / action lines — opts into the COMPANION view: a Chat conversation of
+// the thread alongside its Interface, toggled in the header (the To-do / Reminders
+// experience). An app WITHOUT chatMessage TAKES OVER the thread's full surface:
+// its render() is the whole thread, no chat view and no toggle (the original
+// full-pane model). "Wants a chat view" and "knows how to project into chat" are
+// the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+export function appWantsChatView(name) {
+  const app = appByName(name);
+  return !!(app && typeof app.chatMessage === "function");
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
@@ -222,7 +251,7 @@ export function isAppType(type) {
 // ---- per-thread state: threadId → (appName → reducerState) --------------
 
 const store = new Map();
-const foldedIds = new Map(); // threadId → Set(server message id) already folded
+const foldedIds = new Map(); // threadId → Map(appName → Set(server message id) folded)
 const seededUpTo = new Map(); // threadId → snapshot horizon (see seedThread)
 const maxFolded = new Map(); // threadId → highest server message id folded
 const dirty = new Set(); // threads with folded state newer than the last snapshot
@@ -389,9 +418,15 @@ export function foldHostEvent(threadId, appName, event, meta) {
 function foldInto(threadId, app, event, meta) {
   const mid = meta && meta.id;
   if (mid != null) {
-    let seen = foldedIds.get(threadId);
-    if (!seen) foldedIds.set(threadId, (seen = new Set()));
-    if (seen.has(mid)) return null; // already folded this message — skip (no dup)
+    // De-dupe is PER APP, not per thread: one server message can legitimately fold
+    // into two apps at once — e.g. an app-thread event folds into its owning app
+    // (state) AND into the chat app (an action-line bubble). A per-thread set would
+    // let the first fold "win" and silently drop the second.
+    let byApp = foldedIds.get(threadId);
+    if (!byApp) foldedIds.set(threadId, (byApp = new Map()));
+    let seen = byApp.get(app.name);
+    if (!seen) byApp.set(app.name, (seen = new Set()));
+    if (seen.has(mid)) return null; // already folded this message into THIS app — skip (no dup)
     seen.add(mid);
     if (app.snapshot !== false && mid <= (seededUpTo.get(threadId) || 0)) return app; // inside the snapshot
   }
@@ -462,6 +497,20 @@ let toastFn = null;
 export function setToast(fn) {
   toastFn = fn;
 }
+// The default bot an unknown-command reply is attributed to (Eleven). chat.js
+// resolves it from the roster and returns { name, kind } (kind "ai"/"bot" → the
+// badge) or null when there's no bot to name.
+let defaultBotFn = null;
+export function setDefaultBot(fn) {
+  defaultBotFn = fn;
+}
+// Open a thread — used ONLY by an action chip a command offers, never by the
+// command itself (a command answers in place; leaving the context is the user's
+// tap — see CLAUDE.md). chat.js injects openThread.
+let openThreadFn = null;
+export function setThreadOpener(fn) {
+  openThreadFn = fn;
+}
 
 function makeCtx(threadId, app) {
   return {
@@ -506,49 +555,208 @@ function makeCtx(threadId, app) {
     },
     // Register any teardown to run before the next render / on thread reset.
     onCleanup: (fn) => addCleanup(threadId, app.name, fn),
+    // Navigate to this app's thread — for an action chip a command offers, so
+    // moving out of the current context is always the user's tap.
+    open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
   };
 }
 
 // ---- commands -----------------------------------------------------------
 
-// parseCommand splits "/todo buy milk" into {name:"/todo", args:"buy milk"}, or
-// returns null when the text isn't a registered command (no leading "/", or the
-// first word isn't owned by any app — so "/unknown …" falls through to chat).
+// parseCommand pulls the command out of "/todo buy milk" → {name:"/todo",
+// args:"buy milk", app}. `app` is the owning app, or null when the text is
+// "/word" but no app owns it (a FAILED command — the caller answers with an
+// "unknown command" reply rather than broadcasting it). Returns null only when
+// the text isn't a command attempt at all: no leading "/", or a bare "/" / "/ …"
+// (a lone slash is punctuation, sent as normal text).
 export function parseCommand(text) {
   if (!text || text[0] !== "/") return null;
-  const sp = text.indexOf(" ");
-  const name = sp === -1 ? text : text.slice(0, sp);
-  if (!commandOwner.has(name)) return null;
-  return { name, args: sp === -1 ? "" : text.slice(sp + 1).trim() };
+  const m = /^\/(\S+)/.exec(text);
+  if (!m) return null; // "/" alone or "/ …" → literal text, not a command
+  const name = "/" + m[1];
+  return { name, args: text.slice(name.length).trim(), app: commandOwner.get(name) || null };
 }
 
-// runCommand executes a slash command. Returns true synchronously when the text
-// was a handled command (so the composer clears immediately). The emit itself is
-// async: a personal app's command is routed to the user's own app-thread —
-// created on first use — no matter which chat it was typed in, then a toast
-// confirms it landed there. A shared app's command targets the current chat.
-export function runCommand(text, activeThreadId) {
+// runCommand executes a slash command, answering IN PLACE via respond(response)
+// — a private "only visible to you" reply the caller renders in the CURRENT
+// thread's feed (see buildLocalNotice). Returns true synchronously whenever the
+// text was a command attempt (registered OR not), so the composer clears and a
+// mistyped "/foo" is never broadcast to the thread. A personal app's command is
+// routed to the user's own app-thread (created on first use) no matter which
+// chat it was typed in; a shared app's command targets the current chat. The
+// handler answers with ctx.reply(...); it never navigates — moving out of
+// context is only ever an action chip the user taps (see CLAUDE.md).
+export function runCommand(text, activeThreadId, respond) {
   const cmd = parseCommand(text);
-  if (!cmd) return false;
-  const app = commandOwner.get(cmd.name);
+  if (!cmd) return false; // not a command attempt → let the composer send it
+  const reply = (r) => {
+    try {
+      respond && respond(r);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  if (!cmd.app) {
+    // A bot command (e.g. /help, /theme — owned by Eleven, not a client app) is
+    // SENT so the bot answers it: return false to let the composer post it. Only a
+    // truly unknown "/word" is caught and answered privately.
+    if (BOT_COMMANDS[cmd.name]) return false;
+    reply({ sender: defaultBotFn ? defaultBotFn() : null, text: `${cmd.name} isn't a command. Type / to see what's available.` });
+    return true; // swallow — a failed command is answered, not broadcast
+  }
+  const app = cmd.app;
   (async () => {
     let target = activeThreadId;
-    if (app.scope === "personal") {
-      target = resolveAppThread ? await resolveAppThread(app.name) : null;
-    }
+    if (app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
     if (!target) return;
-    await app.commands[cmd.name](cmd.args, makeCtx(target, app));
-    // Typed from a different chat → confirm where it went (it didn't post here).
-    if (app.scope === "personal" && target !== activeThreadId && toastFn) {
-      toastFn(`Added to ${app.title || app.name}`);
-    }
+    const ctx = makeCtx(target, app);
+    // ctx.reply is the private "only visible to you" confirmation, rendered where
+    // you TYPED. Skip it when you're already IN the app's thread: there the event
+    // itself lands as a visible action line in the history, so a separate ephemeral
+    // reply would be redundant. From another chat, it confirms where the action went.
+    ctx.reply = (r) => {
+      if (target === activeThreadId) return;
+      reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
+    };
+    await app.commands[cmd.name].run(cmd.args, ctx);
   })();
   return true;
 }
 
-// The registered command names (e.g. ["/todo"]) — for typeahead / help later.
+// The registered commands as { name, desc, args, bot } — feeds the "/" typeahead.
+// App commands (client-run) come first, then bot commands (sent to the bot). The
+// caller may hide `bot` ones in threads with no bot (see chat.js typeaheadItems).
+export function commandCatalog() {
+  const out = [...commandOwner.entries()].map(([name, app]) => ({
+    name,
+    desc: (app.commands[name] && app.commands[name].desc) || "",
+    args: (app.commands[name] && app.commands[name].args) || "",
+    bot: false,
+  }));
+  for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: true });
+  return out;
+}
+
+// The registered command names (e.g. ["/todo"]).
 export function commandNames() {
   return [...commandOwner.keys()];
+}
+
+// buildLocalNotice renders a command's private "only visible to you" reply as a
+// CLIENT-ONLY feed row — never sent to the server or other members, gone on
+// reload (like Slack's ephemeral replies). Attributed to the answering bot/app,
+// with optional trusted action chips ({ label, run }): they reuse the message
+// action-chip look but bypass the untrusted-payload whitelist, since we mint
+// them locally. Both feeds (chat.js's #feed, the chat app's .chatapp-feed)
+// append the returned node into their own feed and scroll to it.
+export function buildLocalNotice({ sender, text, actions } = {}) {
+  const row = document.createElement("div");
+  row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  // How long it stays before auto-dismissing: enough to read (a little longer for
+  // longer text), and paused while hovered/focused so it never vanishes mid-read.
+  // The ring around the ✕ shows this visually; screen readers hear it first, from
+  // the sr-only line below — that timing is never shown on screen.
+  const ttl = Math.min(20000, Math.max(8000, (text || "").length * 90));
+  const srNote = document.createElement("span");
+  srNote.className = "sr-only";
+  srNote.textContent = `Dismisses automatically in about ${Math.round(ttl / 1000)} seconds.`;
+  row.appendChild(srNote);
+  const head = document.createElement("div");
+  head.className = "local-notice-head";
+  if (sender && sender.name) {
+    if (sender.glyph) {
+      const g = document.createElement("span");
+      g.className = "local-notice-glyph";
+      g.textContent = sender.glyph;
+      head.appendChild(g);
+    }
+    const nm = document.createElement("span");
+    nm.className = "local-notice-from";
+    nm.textContent = sender.name;
+    head.appendChild(nm);
+    if (sender.kind === "ai" || sender.kind === "bot") {
+      const badge = document.createElement("span");
+      badge.className = "local-notice-badge";
+      badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
+      head.appendChild(badge);
+    }
+  }
+  const tag = document.createElement("span");
+  tag.className = "local-notice-tag";
+  tag.textContent = "Only visible to you";
+  head.appendChild(tag);
+  // Dismiss ✕ with a radial countdown ring around it (SVG; static in-code markup,
+  // so innerHTML is safe). The ring depletes over `ttl` (duration set below).
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "local-notice-dismiss";
+  dismissBtn.setAttribute("aria-label", "Dismiss");
+  // The ✕ is drawn as SVG lines (not a text glyph) so it's geometrically centred
+  // on the ring's 12,12 — a text ✕ never centres reliably. The whole SVG rotates
+  // -90° (so the ring depletes from the top); an ✕ is symmetric under that, so it
+  // stays a centred ✕.
+  dismissBtn.innerHTML =
+    '<svg class="local-notice-ring" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<circle class="ln-track" cx="12" cy="12" r="10"></circle>' +
+    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle>' +
+    '<line class="ln-x" x1="8.7" y1="8.7" x2="15.3" y2="15.3"></line>' +
+    '<line class="ln-x" x1="15.3" y1="8.7" x2="8.7" y2="15.3"></line>' +
+    "</svg>";
+  head.appendChild(dismissBtn);
+  row.appendChild(head);
+  const body = document.createElement("div");
+  body.className = "local-notice-body";
+  body.textContent = text || "";
+  row.appendChild(body);
+  if (Array.isArray(actions) && actions.length) {
+    const chipRow = document.createElement("div");
+    chipRow.className = "chip-row";
+    for (const a of actions) {
+      if (!a || !a.label) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "action-chip";
+      b.textContent = a.label;
+      b.onclick = () => {
+        try {
+          a.run && a.run();
+        } catch (e) {
+          console.error(e);
+        }
+      };
+      chipRow.appendChild(b);
+    }
+    row.appendChild(chipRow);
+  }
+  // Auto-dismiss on a pausable timer; the ring's CSS animation pauses in step on
+  // hover/focus (see .local-notice:hover .ln-prog), so what you see matches when
+  // it actually goes. A tap on ✕ dismisses immediately.
+  const prog = dismissBtn.querySelector(".ln-prog");
+  if (prog) prog.style.animationDuration = ttl + "ms";
+  let remaining = ttl;
+  let startedAt = Date.now();
+  let timer;
+  const dismiss = () => {
+    clearTimeout(timer);
+    row.remove();
+  };
+  const pause = () => {
+    clearTimeout(timer);
+    remaining -= Date.now() - startedAt;
+  };
+  const resume = () => {
+    startedAt = Date.now();
+    timer = setTimeout(dismiss, Math.max(0, remaining));
+  };
+  timer = setTimeout(dismiss, remaining);
+  dismissBtn.onclick = dismiss;
+  row.addEventListener("pointerenter", pause);
+  row.addEventListener("pointerleave", resume);
+  row.addEventListener("focusin", pause);
+  row.addEventListener("focusout", resume);
+  return row;
 }
 
 // ---- message actions ----------------------------------------------------

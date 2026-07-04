@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   parseCommand,
   runCommand,
+  commandCatalog,
   isAppType,
   foldEvent,
   appStateFor,
@@ -26,6 +27,7 @@ import {
   updateItem,
   removeItem,
   keyedList,
+  appWantsChatView,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -62,21 +64,33 @@ async function test(name, fn) {
 // ---- command parsing ----------------------------------------------------
 
 await test("parseCommand splits a registered command and its args", () => {
-  assert.deepEqual(parseCommand("/todo buy milk"), { name: "/todo", args: "buy milk" });
+  const c = parseCommand("/todo buy milk");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "buy milk");
+  assert.ok(c.app, "a registered command resolves its owning app");
 });
 
 await test("parseCommand trims surrounding arg whitespace", () => {
-  assert.deepEqual(parseCommand("/todo   buy milk  "), { name: "/todo", args: "buy milk" });
+  const c = parseCommand("/todo   buy milk  ");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "buy milk");
 });
 
 await test("parseCommand allows a bare command with no args", () => {
-  assert.deepEqual(parseCommand("/todo"), { name: "/todo", args: "" });
+  const c = parseCommand("/todo");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "");
+  assert.ok(c.app);
 });
 
-await test("parseCommand ignores plain text and unknown commands", () => {
-  assert.equal(parseCommand("hello"), null);
-  assert.equal(parseCommand("/nope do a thing"), null); // no app owns /nope → sends as chat
+await test("parseCommand flags an unknown /command (app:null) but ignores plain text", () => {
+  assert.equal(parseCommand("hello"), null); // no leading "/" → not a command attempt
   assert.equal(parseCommand(""), null);
+  assert.equal(parseCommand("/ hi"), null); // a lone "/" is punctuation, sent as chat
+  const c = parseCommand("/nope do a thing");
+  assert.equal(c.name, "/nope");
+  assert.equal(c.args, "do a thing");
+  assert.equal(c.app, null); // unowned verb → a failed command, not chat (caller replies)
 });
 
 // ---- command execution → emitted event ----------------------------------
@@ -113,6 +127,24 @@ await test("an empty /todo emits nothing", async () => {
   assert.equal(sent.length, 0);
 });
 
+await test("bot commands pass through (sent to the bot); only unknown /words are caught", () => {
+  // /help, /theme are Eleven's (agent/commands.mjs) — the client SENDS them so the
+  // bot answers: runCommand returns false (composer posts it), no private reply.
+  const replies = [];
+  const respond = (r) => replies.push(r);
+  assert.equal(runCommand("/help", "chatX", respond), false);
+  assert.equal(runCommand("/theme lagoon", "chatX", respond), false);
+  assert.equal(replies.length, 0, "bot commands aren't caught/answered locally");
+  // A truly unknown "/word" is handled (not broadcast) and answered privately.
+  assert.equal(runCommand("/blahblah", "chatX", respond), true);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't a command/);
+  // The typeahead catalog carries the bot commands, flagged for gating.
+  const cat = commandCatalog();
+  assert.ok(cat.some((c) => c.name === "/help" && c.bot === true));
+  assert.ok(cat.some((c) => c.name === "/todo" && c.bot === false));
+});
+
 // ---- type ownership (derived from each app's events map) ----------------
 
 await test("isAppType recognises todo events, not chat", () => {
@@ -128,6 +160,18 @@ await test("an app's owned types are the keys of its events map", () => {
   // so a handled event can never be missing from the owned-type set.
   assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
   assert.deepEqual(pollApp.types, ["poll.create", "poll.vote", "poll.close"]);
+});
+
+await test("appWantsChatView: chatMessage opts into companion; its absence is takeover", () => {
+  // The presence of a chatMessage hook is the ONE gate between the two
+  // presentations — companion (chat + interface) vs takeover (full surface).
+  assert.equal(typeof todoApp.chatMessage, "function");
+  assert.equal(appWantsChatView("todo"), true); // To-do projects events → companion
+  assert.equal(appWantsChatView("remind"), true); // Reminders too
+  // A takeover app defines no chatMessage — register one and confirm it's takeover.
+  defineApp({ name: "takeover-fixture", title: "Fixture", scope: "personal", events: {}, render() {} });
+  assert.equal(appWantsChatView("takeover-fixture"), false);
+  assert.equal(appWantsChatView("no-such-app"), false); // unknown name → not companion
 });
 
 // ---- collection helpers (the immutable list ops reducers build on) -------
@@ -375,6 +419,15 @@ await test("remind: parseReminder handles relative, clock, and explicit times", 
   assert.equal(d.getDate(), 1);
 });
 
+await test("remind: parseReminder accepts Slack phrasing (me / front-loaded time / to)", () => {
+  // "/remind me in 10 seconds to do a thing" — leading "me" dropped, time leads.
+  assert.deepEqual(parseReminder("me in 10 seconds to do a thing", 0), { text: "do a thing", when: 10000 });
+  assert.deepEqual(parseReminder("in 5 minutes to stretch", 1000), { text: "stretch", when: 1000 + 5 * 60000 });
+  assert.deepEqual(parseReminder("me to water plants in 1 h", 0), { text: "water plants", when: 3600000 });
+  // "meeting" must NOT be read as the "me" keyword.
+  assert.deepEqual(parseReminder("meeting in 10m", 0), { text: "meeting", when: 10 * 60000 });
+});
+
 await test("remind: parseReminder rejects text with no time or a bad unit", () => {
   assert.equal(parseReminder("just a note", 0), null);
   assert.equal(parseReminder("", 0), null);
@@ -542,19 +595,38 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
   assert.equal(toasts.length, 1);
 });
 
-await test("remind: notify prefers the folded item, falls back to the event's notice", () => {
-  const toasts = [];
-  setToast((m) => toasts.push(m));
-  resetThread("nr");
-  foldEvent("nr", { type: "remind.add", id: "r1", text: "Call mom", when: 99 }, { id: 70 });
-  notifyLive("nr", { type: "remind.fire", id: "r1" });
-  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"], "wording from the folded item");
-  // Not folded on this device (fresh open / race): the event's own notice speaks.
-  notifyLive("nr", { type: "remind.fire", id: "ghost", notice: { title: "⏰ Reminder", body: "From the notice" } });
-  assert.equal(toasts[1], "⏰ Reminder — From the notice");
-  // No item AND no notice → silence, not a crash.
-  notifyLive("nr", { type: "remind.fire", id: "ghost2" });
-  assert.equal(toasts.length, 2);
+await test("remind: chatMessage — fire is a bot message, setting is an action line", () => {
+  // A fired reminder is a message from the bot (a string → a bubble), not a toast.
+  assert.equal(
+    remindApp.chatMessage({ type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "Call mom" } }),
+    "You asked me to remind you: “Call mom”",
+  );
+  // Setting one is an action you took → a /me-style line, not a bubble.
+  const add = remindApp.chatMessage({ type: "remind.add", id: "r1", text: "Call mom", when: 99 });
+  assert.equal(add.action, true);
+  assert.match(add.text, /^set a reminder: “Call mom”/);
+  // Housekeeping events produce no line.
+  assert.equal(remindApp.chatMessage({ type: "remind.done", id: "r1" }), null);
+});
+
+await test("todo: chatMessage renders an add as an action line, others silent", () => {
+  const add = todoApp.chatMessage({ type: "todo.add", id: "t1", text: "buy milk" });
+  assert.equal(add.action, true);
+  assert.match(add.text, /added “buy milk”/);
+  assert.equal(todoApp.chatMessage({ type: "todo.done", id: "t1" }), null);
+});
+
+await test("one message folds into TWO apps (owner state + chat action bubble)", () => {
+  resetThread("dual");
+  // The SAME server message id (70) folds into the owning app (state) AND the chat
+  // app (an action-line bubble). De-dupe must be per-app, or the chat fold is
+  // silently dropped (the bug: the Interface updated but no action line appeared).
+  foldEvent("dual", { type: "todo.add", id: "x1", text: "milk" }, { id: 70 });
+  foldHostEvent("dual", "chat", { type: "chat.msg", name: "To-do", text: "added milk", uid: "app:todo", action: true }, { id: 70 });
+  assert.equal(appStateFor("dual", "todo").items.length, 1, "owner app folded the event");
+  const chat = appStateFor("dual", "chat");
+  assert.equal(chat.msgs.length, 1, "chat app also folded the same message id");
+  assert.equal(chat.msgs[0].action, true, "and it's flagged as an action line");
 });
 
 // ---- chat as an app (the lab) --------------------------------------------

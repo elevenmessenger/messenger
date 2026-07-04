@@ -44,7 +44,11 @@ import {
   setCurrentUser,
   setAppThreadResolver,
   setToast,
+  setDefaultBot,
+  setThreadOpener,
   runCommand,
+  commandCatalog,
+  buildLocalNotice,
   isAppType,
   foldEvent,
   foldHostEvent,
@@ -58,6 +62,7 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appWantsChatView,
   personalApps,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -420,6 +425,11 @@ const threadKeys = {}; // thread id -> CryptoKey
 const threadKeyB64 = {}; // thread id -> raw key (base64url), to wrap for new members
 const threadName = {}; // thread id -> display name
 const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thread
+// A thread's chosen VIEW. "chat" (a DM-style conversation) is always the default
+// view; an app-thread also offers the "interface" view (its interactive UI). More
+// views (custom, per-thread) are planned — a view dropdown, not just this toggle.
+// Sticks per thread for the session. Only meaningful when threadApp[id] is set.
+const appThreadView = {}; // thread id -> "chat" | "interface"
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
@@ -1244,7 +1254,8 @@ function renderApp() {
     text.style.height = "auto";
     text.style.height = Math.min(text.scrollHeight, 140) + "px";
     if (atBottom) feedEl.scrollTop = feedEl.scrollHeight;
-    if (text.value.trim()) noteTyping();
+    // A "/command" in progress is private — don't announce typing for it.
+    if (text.value.trim() && text.value[0] !== "/") noteTyping();
     else stopTyping();
     updateTypeahead(); // :emoji / @mention autocomplete
   });
@@ -1801,6 +1812,10 @@ const appPaneCache = {}; // threadId -> { root, scrollTop, loaded }
 // #app-pane slot. No-op unless the outgoing thread was a loaded app-thread — a normal
 // chat leaves #app-pane empty.
 function stashAppPane(id) {
+  // The interface pane is re-rendered on open (not parked), so clear it here — a
+  // normal chat opened next relies on #interface-pane:empty to hide/full-width.
+  const iface = document.getElementById("interface-pane");
+  if (iface) iface.textContent = "";
   const pane = document.getElementById("app-pane");
   const entry = appPaneCache[id];
   if (!pane || !entry) return;
@@ -1844,7 +1859,62 @@ function paintThreadHeader(id) {
     if (el) el.style.display = isGroup ? "" : "none";
   }
   document.getElementById("thread-pin").textContent = pinned[id] ? "Unpin chat" : "Pin chat";
+  paintViewToggle(id);
   paintHeaderAvatar(id);
+}
+
+// The [Chat | Split | Interface] view toggle sits beside the kebab, but ONLY for
+// app-threads. Chat = the conversation; Split = both side by side (desktop only —
+// there's no room to split on mobile); Interface = the app's interactive UI (its
+// glyph, ⏰ for Reminders). Seed of a fuller view picker (a dropdown) later.
+function paintViewToggle(id) {
+  const head = document.querySelector(".thread-head");
+  const menuWrap = document.getElementById("thread-menu-wrap");
+  let toggle = document.getElementById("view-toggle");
+  const owner = threadApp[id];
+  // Only a companion app-thread has more than one view to switch between; a
+  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
+  if (!owner || !head || !appWantsChatView(owner)) {
+    if (toggle) toggle.remove();
+    return;
+  }
+  if (!toggle) {
+    toggle = document.createElement("div");
+    toggle.id = "view-toggle";
+    toggle.className = "view-toggle";
+    toggle.setAttribute("role", "group");
+    toggle.setAttribute("aria-label", "View");
+    head.insertBefore(toggle, menuWrap);
+  }
+  const view = appThreadView[id] || "split";
+  const glyph = (appByName(owner) || {}).glyph || "▦";
+  // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
+  // active and the (desktop-only) Split button is hidden.
+  const narrow = matchMedia("(max-width: 720px)").matches;
+  const active = narrow && view === "split" ? "chat" : view;
+  toggle.textContent = "";
+  const mk = (v, label, sym, splitOnly) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "view-toggle-btn" + (v === active ? " active" : "") + (splitOnly ? " split-only" : "");
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.setAttribute("aria-pressed", String(v === active));
+    b.textContent = sym;
+    b.onclick = () => setAppThreadView(id, v);
+    return b;
+  };
+  toggle.append(mk("chat", "Chat", "💬", false), mk("split", "Split", "◫", true), mk("interface", "Interface", glyph, false));
+}
+
+// Switch an app-thread's view (chat | split | interface). Both panes are already
+// mounted, so this only flips the layout — instant, no re-render or re-fetch.
+function setAppThreadView(id, view) {
+  const cur = appThreadView[id] || "split";
+  if (cur === view || !threadApp[id]) return;
+  appThreadView[id] = view;
+  applyAppThreadView(id);
+  paintViewToggle(id);
 }
 
 async function openThread(id) {
@@ -1877,6 +1947,7 @@ async function openThread(id) {
   }
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
+  applyAppThreadView(id); // set/clear the split's .iface class for this thread (never let it linger)
   paintThreadHeader(id);
   // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
   // share link; a normal chat clears any stale banner.
@@ -1884,11 +1955,12 @@ async function openThread(id) {
   document.getElementById("tt").classList.add("show-thread");
   renderThreadList();
 
-  // A personal app-thread (or a chat-app thread) renders its app full-pane
-  // (no original feed / composer).
-  const fullPaneApp = activeAppFor(id);
-  if (fullPaneApp) {
-    await openAppThreadView(id, myOpen, fullPaneApp);
+  // A personal app-thread (chat or interface view) or a chat-app thread renders
+  // full-pane (no original feed / composer). An app-thread defaults to its chat
+  // view — a DM with its bot — with the header toggle switching to the interface view.
+  const renderApp = renderAppFor(id);
+  if (renderApp) {
+    await openAppThreadView(id, myOpen, renderApp, threadApp[id] || null);
     return;
   }
   setAppThreadMode(false); // a normal chat: restore feed + composer
@@ -2984,6 +3056,16 @@ function cancelReply() {
 // Returns true when the composer should be reset (message sent, or nothing to
 // send), and false when it should be left intact — i.e. an attachment is still
 // uploading, so the caller keeps the typed text rather than wiping it.
+// Render a command's private "only visible to you" reply into the original feed
+// (a client-only row — never sent, gone on reload). The chat mini-app has its
+// own copy against .chatapp-feed.
+function showLocalNotice(response) {
+  const feed = document.getElementById("feed");
+  if (!feed) return;
+  feed.appendChild(buildLocalNotice(response));
+  feed.scrollTop = feed.scrollHeight;
+}
+
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
   // Can't send right now (no open thread, or the socket is down / reconnecting) —
@@ -2991,10 +3073,11 @@ function sendMessage(raw) {
   // send button is greyed meanwhile, but Enter can still land here.
   if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
 
-  // A slash command handled by a mini-app (e.g. "/todo buy milk"): emit its
-  // event instead of sending a chat message. Skipped while editing so you can
+  // A slash command (e.g. "/todo buy milk", or an unknown "/foo"): handle it
+  // instead of sending a chat message, answering in place with a private "only
+  // visible to you" reply appended to this feed. Skipped while editing so you can
   // still edit a message whose text starts with "/".
-  if (editing == null && runCommand(text, activeId)) return true;
+  if (editing == null && runCommand(text, activeId, showLocalNotice)) return true;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -3162,6 +3245,15 @@ setChatAppHost({
   agentKind: (name) => {
     const e = roster.find((x) => x.is_agent && x.label === name);
     return e ? e.kind || "bot" : null;
+  },
+  // The empty-state intro for an app-thread's chat ("This is the start of your
+  // chat history with To-do…") — the owning app's chatIntro, or null for a normal
+  // chat (no intro).
+  chatIntro: (threadId) => {
+    const owner = threadApp[threadId];
+    if (!owner) return null;
+    const a = appByName(owner);
+    return (a && a.chatIntro) || null;
   },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
@@ -3347,10 +3439,17 @@ setStateSaver(async (threadId) => {
   } catch {}
 });
 
-// A personal-app command typed in a normal chat files into that app's own thread
-// (not the chat), so confirm with a toast — otherwise it looks like the message
-// vanished.
 setToast((msg) => toast(msg));
+// An unknown command ("/blahblah") is answered by a bot, private + in place.
+// Attribute it to Eleven if present, else any AI agent, else any bot; null when
+// there's no bot to name (the reply then reads as a plain "only visible to you").
+setDefaultBot(() => {
+  const e =
+    roster.find((x) => x.is_agent && /eleven/i.test(x.label || "")) ||
+    roster.find((x) => x.is_agent && x.kind === "ai") ||
+    roster.find((x) => x.is_agent);
+  return e ? { name: e.label, kind: e.kind || "bot" } : null;
+});
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
@@ -3390,6 +3489,18 @@ async function resolveAppThread(appName) {
   return p;
 }
 setAppThreadResolver(resolveAppThread);
+// "View <app>" (an action chip on a command reply) opens the app's thread with its
+// Interface in view. On desktop the default split already shows it beside the chat;
+// on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
+setThreadOpener((id) => {
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (id === activeId) {
+    applyAppThreadView(id);
+    paintViewToggle(id);
+  } else {
+    openThread(id);
+  }
+});
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
 // panel are hidden (an app-thread has no chat feed).
@@ -3441,28 +3552,147 @@ function activeAppFor(id) {
   return threadApp[id] || chatAppFor(id);
 }
 
+// Whether a thread has a bot/agent member — gates the bot slash-commands (/help,
+// /theme, …) in the "/" typeahead to threads where a bot can actually answer them.
+function threadHasBot(id) {
+  const t = threads.find((x) => x.id === id);
+  if (!t) return false;
+  return (t.members || []).some((uid) => {
+    const e = roster.find((r) => r.user_id === uid);
+    return e && e.is_agent;
+  });
+}
+
+// The app to RENDER for a thread, honouring its chosen view: an app-thread
+// defaults to the chat view (a DM with its bot), or its own interactive UI in the
+// "interface" view; a normal group/dm renders the chat app. null = no full-pane.
+function renderAppFor(id) {
+  const owner = threadApp[id];
+  if (owner) {
+    // Takeover (no chatMessage): the app's own interface IS the thread, always.
+    // Companion: the chat view by default, its interface in the "interface" view.
+    if (!appWantsChatView(owner)) return owner;
+    return appThreadView[id] === "interface" ? owner : "chat";
+  }
+  return chatAppFor(id);
+}
+
+// Fold one of an app-thread's own events into the chat view. The app's
+// chatMessage() turns the event into either a bot MESSAGE (a string → a bubble
+// "from" the app, e.g. a reminder firing) or an ACTION (return { text, action:true }
+// → a centered /me-style line, e.g. "added 'milk'"). No text → nothing (e.g. a
+// housekeeping event). uid app:<name> so a bubble renders as the bot's, on the left.
+function foldAppEventBubble(threadId, ownerApp, event, meta) {
+  const owner = appByName(ownerApp);
+  const line = owner && owner.chatMessage ? owner.chatMessage(event) : null;
+  const text = typeof line === "string" ? line : line && line.text;
+  if (!text) return;
+  foldHostEvent(
+    threadId,
+    "chat",
+    {
+      type: "chat.msg",
+      name: owner.title || ownerApp,
+      text,
+      uid: "app:" + ownerApp,
+      ts: event.ts || (meta && meta.ts) || Date.now(),
+      action: typeof line === "object" && !!line.action,
+    },
+    meta,
+  );
+}
+
+// Fold one stored message of an app-thread for BOTH views at once: the owning
+// app's state (App view) and a bot bubble (Chat view). A plain untyped note you
+// typed in the chat view folds as an ordinary chat message.
+async function foldAppThreadMessage(threadId, ownerApp, m) {
+  try {
+    const data = await decrypt(threadKeys[threadId], m.blob);
+    if (isAppType(data.type)) {
+      foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      foldAppEventBubble(threadId, ownerApp, data, { id: m.id, ts: data.ts });
+    } else if (!data.type && (data.text || data.attachments)) {
+      foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    }
+  } catch {}
+}
+
+// Fetch a thread's full message history (oldest→newest), paginating older pages.
+// For app-threads only — their logs are bounded, and the Chat view needs every
+// event to reconstruct its action-line history. Capped so a runaway thread can't
+// stall the open. Returns null if the open was superseded (thread switched).
+async function fetchAllThreadMessages(id, gen, cap = 2000) {
+  const all = [];
+  let before = 0; // 0 → the most recent page
+  for (let page = 0; page < cap / 200; page++) {
+    const q = before ? `&before=${before}&limit=200` : "&limit=200";
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}${q}`)
+    ).json();
+    if (gen !== openSeq) return null;
+    const msgs = r.messages || [];
+    if (!msgs.length) break;
+    all.unshift(...msgs); // each page is ascending; older pages prepend → ascending overall
+    if (msgs.length < 200) break; // reached the start of history
+    before = msgs[0].id; // oldest id of this page
+  }
+  return all;
+}
+
 // Open an app full-pane: fold the thread's event log and render. Used for
 // personal app-threads (their own dedicated log) and chat-app threads (where
 // original, untyped messages are folded in synthetically as chat.msg — they
 // predate typed events). getState() is exactly this fold — one source of
 // truth, no separate state store.
-async function openAppThreadView(id, gen, appName = threadApp[id]) {
+async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = null) {
   setAppThreadMode(true);
   const pane = document.getElementById("app-pane");
   if (!pane) return;
 
-  // Instant restore: this app-thread was opened before, so its folded state is
-  // still live (WS folds even backgrounded threads) and its rendered root is
-  // parked. Re-attach it, restore the feed's scroll BEFORE re-rendering so the app
-  // judges "was at bottom?" from the real offset, then reconcile in place from the
-  // current state — no wipe, no fetch, no blank. A background catch-up then folds
-  // anything missed while the socket was down (chat only; personal apps stay live
-  // through WS, matching their previous behaviour).
+  // A COMPANION app-thread (its app has a chatMessage hook): two Views of ONE
+  // folded log — the Chat pane + the app's Interface pane. Both mount; CSS shows
+  // them split (desktop) or one-at-a-time (mobile). Its log is small and stays
+  // live through WS, so re-render from state on each open (no park cache); fetch
+  // history only the first time. A TAKEOVER app (no chatMessage) skips this and
+  // falls through to the single-pane path below — its interface fills the thread.
+  if (ownerApp && appWantsChatView(ownerApp)) {
+    const iface = document.getElementById("interface-pane");
+    if (!(appPaneCache[id] && appPaneCache[id].loaded)) {
+      pane.textContent = "";
+      if (iface) iface.textContent = "";
+      resetThread(id);
+      await seedAppState(id); // snapshot → the Interface list, fast
+      if (gen !== openSeq) return;
+      try {
+        // The Chat view is a record of EVERY interaction, so fold the whole event
+        // log (not just the recent window) into action lines — otherwise older
+        // adds, compacted into the snapshot, would be missing from the history.
+        const all = await fetchAllThreadMessages(id, gen);
+        if (gen !== openSeq || !all) return;
+        for (const m of all) await foldAppThreadMessage(id, ownerApp, m);
+      } catch (e) {
+        console.error("open app-thread", e);
+      }
+      appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    }
+    if (gen !== openSeq) return;
+    pane.textContent = "";
+    renderMiniApp(id, "chat", pane); // Chat view
+    if (iface) {
+      iface.textContent = "";
+      renderMiniApp(id, ownerApp, iface); // Interface view
+    }
+    applyAppThreadView(id);
+    return;
+  }
+
+  // Single-pane full-surface path — the chat-app thread (group/dm) AND a takeover
+  // app-thread (a personal app with no chat view). The instant park/restore cache
+  // makes reopening flash-free. A chat-app thread folds its untyped messages
+  // synthetically as chat.msg; a takeover app folds only its OWN typed events into
+  // state — getState() is exactly that fold, one source of truth, no separate store.
   const cached = appPaneCache[id];
   if (cached && cached.loaded && cached.root) {
-    // replaceChildren (not appendChild): stashAppPane already emptied the pane on
-    // the way out, but this guarantees a single root even if some path ever left
-    // content behind.
     pane.replaceChildren(cached.root);
     cached.root = null;
     const feed = pane.querySelector(".chatapp-feed");
@@ -3471,13 +3701,9 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
     if (chatAppFor(id)) catchUpActiveMessages();
     return;
   }
-
-  // First open of this thread: no parked root, so build the fold from history and
-  // render. This still shows the empty pane for the fetch — a true first load, like
-  // the original feed's first open — but every later open takes the instant path.
   pane.textContent = "";
   resetThread(id);
-  await seedAppState(id); // snapshot + catch-up: full history, not just the window
+  await seedAppState(id);
   if (gen !== openSeq) return;
   try {
     const r = await (
@@ -3485,9 +3711,9 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
     ).json();
     if (gen !== openSeq) return;
     for (const m of r.messages || []) {
-      // The lab consumes the CLASSIC protocol: each stored message folds as a
-      // host event with its server-side trimmings (chatAppFoldMessage); a personal
-      // app-thread folds only its own typed events.
+      // The chat app consumes the classic protocol (chatAppFoldMessage folds each
+      // message with its server-side trimmings); a takeover app-thread folds only
+      // its own typed events into state.
       if (appName === "chat") await chatAppFoldMessage(id, m);
       else {
         try {
@@ -3504,11 +3730,38 @@ async function openAppThreadView(id, gen, appName = threadApp[id]) {
   }
 }
 
+// Reflect an app-thread's chosen view as a class on the thread view: the split CSS
+// keys off `.iface` (Interface selected) — desktop hides the chat pane, mobile
+// swaps the visible pane.
+function applyAppThreadView(id) {
+  const tv = document.getElementById("thread-view");
+  if (!tv) return;
+  // A data-attribute drives the split CSS across the three views (chat | split |
+  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
+  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
+  // interface pane hides), so neither can inherit a stale one.
+  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  else delete tv.dataset.appView;
+}
+
 // Re-draw whatever the active thread hosts: an app full-pane (personal
 // app-thread or the chat app), or the shared-app panel above a normal chat feed.
 // Called after each folded event.
 function renderActiveSurfaces() {
-  const appName = activeAppFor(activeId);
+  const owner = threadApp[activeId];
+  if (owner) {
+    if (appWantsChatView(owner)) {
+      // Companion: both Views live off the same folded log — redraw each pane.
+      renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+      const iface = document.getElementById("interface-pane");
+      if (iface) renderMiniApp(activeId, owner, iface);
+    } else {
+      // Takeover: the app owns the single pane; there's no chat view to redraw.
+      renderMiniApp(activeId, owner, document.getElementById("app-pane"));
+    }
+    return;
+  }
+  const appName = renderAppFor(activeId);
   if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
   else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
@@ -4475,8 +4728,19 @@ function connectWS() {
     // light the dot. Apps that opt out of all three stay silent, the old
     // hardcoded behaviour.
     if (payload && isAppType(payload.type)) {
-      if (tid === activeId) await appendMessage(tid, msg, true);
-      else foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+      const owner = threadApp[tid];
+      if (owner) {
+        // An app-thread's own event: fold into its app (App view) AND as a bot
+        // bubble (Chat view), then re-render whichever view is open. This is the
+        // "reminder arrives as a DM" path — the bubble is the alert (no toast).
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+        foldAppEventBubble(tid, owner, payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) renderActiveSurfaces();
+      } else if (tid === activeId) {
+        await appendMessage(tid, msg, true);
+      } else {
+        foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
+      }
       notifyLive(tid, payload);
       const pv = appPreview(payload);
       if (pv) threadPreview[tid] = pv;
@@ -4488,11 +4752,11 @@ function connectWS() {
       renderThreadList();
       return;
     }
-    // Chat app: a original message (no type; text and/or attachments) also folds
-    // into the chat app so the lab feed stays live alongside original clients.
-    // Normal handling (unread, preview, the hidden original feed) continues
-    // unchanged below.
-    if (chatAppFor(tid) && payload && !payload.type && (payload.text || payload.attachments)) {
+    // Chat app: a plain message (no type; text and/or attachments) folds into the
+    // chat app so the feed stays live alongside original clients. Also for an
+    // app-thread's chat view — it's a regular DM, so notes you type there just work
+    // (folded + rendered), whether or not its bot ever replies.
+    if ((chatAppFor(tid) || threadApp[tid]) && payload && !payload.type && (payload.text || payload.attachments)) {
       foldHostEvent(tid, "chat", { ...payload, type: "chat.msg" }, { id: msg.id, ts: payload.ts });
       if (tid === activeId) renderActiveSurfaces();
     }
@@ -5122,30 +5386,28 @@ function showNewChat() {
     }
   };
 
-  // An "Apps" section at the bottom of the picker: start (or reopen) a personal
-  // app — its own thread in the sidebar. Returns a block, or null if no apps.
-  const appsSection = () => {
-    const list = personalApps();
-    if (!list.length) return null;
-    const wrap = document.createElement("div");
-    wrap.appendChild(pickerSection("Apps"));
-    for (const app of list) {
-      const b = document.createElement("button");
-      b.className = "list-row";
-      const g = document.createElement("span");
-      g.className = "avatar app-avatar";
-      g.textContent = app.glyph || "▦";
-      const nm = document.createElement("span");
-      nm.textContent = app.title || app.name;
-      b.append(g, nm);
-      b.onclick = async () => {
-        backdrop.remove();
-        const id = await resolveAppThread(app.name);
-        if (id) openThread(id);
-      };
-      wrap.appendChild(b);
-    }
-    return wrap;
+  // Apps (To-do, Reminders, …) share the ONE scrollable list with people and
+  // helpers, as their own "Apps" group. They aren't roster members you DM,
+  // though: tapping one opens (or reopens) its personal app-thread via
+  // resolveAppThread, never createThread. matchingApps filters the registry's
+  // scope:"personal" set by the same query as the people search.
+  const matchingApps = (q) =>
+    personalApps().filter((a) => (a.title || a.name).toLowerCase().includes(q));
+  const addAppRow = (listEl, app) => {
+    const b = document.createElement("button");
+    b.className = "list-row";
+    const g = document.createElement("span");
+    g.className = "avatar app-avatar";
+    g.textContent = app.glyph || "▦";
+    const nm = document.createElement("span");
+    nm.textContent = app.title || app.name;
+    b.append(g, nm);
+    b.onclick = async () => {
+      backdrop.remove();
+      const id = await resolveAppThread(app.name);
+      if (id) openThread(id);
+    };
+    listEl.appendChild(b);
   };
 
   // "people": tap a name → DM. "group": multi-select + name → group.
@@ -5222,8 +5484,14 @@ function showNewChat() {
         p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
         card.appendChild(p);
       }
-      const as = appsSection();
-      if (as) card.appendChild(as);
+      const apps = matchingApps("");
+      if (apps.length) {
+        const list = document.createElement("div");
+        list.className = "pick-list";
+        list.appendChild(pickerSection("Apps"));
+        for (const app of apps) addAppRow(list, app);
+        card.appendChild(list);
+      }
       return;
     }
 
@@ -5237,7 +5505,7 @@ function showNewChat() {
     }
 
     const filter = document.createElement("input");
-    filter.placeholder = "Search people";
+    filter.placeholder = "Search";
     filter.className = "sheet-input";
     card.appendChild(filter);
 
@@ -5251,15 +5519,6 @@ function showNewChat() {
     const renderList = () => {
       const q = filter.value.trim().toLowerCase();
       list.innerHTML = "";
-      const matches = others.filter((e) => e.label.toLowerCase().includes(q));
-      if (!matches.length) {
-        const p = document.createElement("p");
-        p.className = "sub";
-        p.style.padding = "12px 28px";
-        p.textContent = "No matches.";
-        list.appendChild(p);
-        return;
-      }
       const addRow = (e) => {
         if (mode === "group") {
           const row = document.createElement("label");
@@ -5290,23 +5549,31 @@ function showNewChat() {
           list.appendChild(b);
         }
       };
-      // People first, then bots under their own "Helpers" heading — distinct from
-      // People on purpose ("not a person"), with the admin's blurb as consent hint.
-      const people = matches.filter((e) => !e.is_agent);
-      const helpers = matches.filter((e) => e.is_agent);
-      if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+      // Three groups in the one scrollable list: people, then bots/AI under
+      // "Helpers", then personal apps under "Apps" (people picker only — a group's
+      // member list can't include an app). People get a heading only when another
+      // group sits alongside them (a lone people list needs no label); helpers and
+      // apps always get theirs, since each is deliberately "not a person".
+      const people = others.filter((e) => !e.is_agent && e.label.toLowerCase().includes(q));
+      const helpers = others.filter((e) => e.is_agent && e.label.toLowerCase().includes(q));
+      const apps = mode === "people" ? matchingApps(q) : [];
+      if (!people.length && !helpers.length && !apps.length) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.padding = "12px 28px";
+        p.textContent = "No matches.";
+        list.appendChild(p);
+        return;
+      }
+      if (people.length && (helpers.length || apps.length)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
+      if (apps.length) list.appendChild(pickerSection("Apps"));
+      for (const app of apps) addAppRow(list, app);
     };
     filter.addEventListener("input", renderList);
     renderList();
-
-    // Apps live at the bottom of the people picker (start one as its own thread).
-    if (mode === "people") {
-      const as = appsSection();
-      if (as) card.appendChild(as);
-    }
 
     // Enter submits: in a group, create it; in the picker, open the top match.
     submitOnEnter(filter, () => {
@@ -6008,6 +6275,14 @@ function updateTypeahead() {
 // Candidates for a composer token — shared by the web menu above and the native
 // shell's strip (window.lchatNative.typeahead), so both rank identically.
 function typeaheadItems(tok) {
+  if (tok.kind === "command") {
+    const q = tok.query.toLowerCase();
+    const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
+    return commandCatalog()
+      .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
+      .slice(0, 8)
+      .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
+  }
   if (tok.kind === "emoji") {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
@@ -6028,7 +6303,18 @@ function renderTypeahead() {
     row.className = "ta-item" + (i === typeahead.index ? " active" : "");
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === typeahead.index));
-    if (typeahead.kind === "emoji") {
+    if (typeahead.kind === "command") {
+      const n = document.createElement("span");
+      n.className = "ta-name";
+      n.textContent = it.command + (it.args ? " " + it.args : "");
+      row.appendChild(n);
+      if (it.desc) {
+        const d = document.createElement("span");
+        d.className = "ta-desc";
+        d.textContent = it.desc;
+        row.appendChild(d);
+      }
+    } else if (typeahead.kind === "emoji") {
       const g = document.createElement("span");
       g.className = "ta-emoji";
       g.textContent = it.glyph;
