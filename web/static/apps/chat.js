@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken } from "../ui.js";
@@ -268,6 +268,10 @@ export const app = defineApp({
     if (!root) {
       root = buildSkeleton(el, ctx);
     }
+    // A command reply is transient: clear it whenever the conversation re-renders
+    // (a new message here, or reopening the thread) so it never lingers stale.
+    const noticeBox = root.querySelector(":scope > .chatapp-notices");
+    if (noticeBox) noticeBox.textContent = "";
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
@@ -1463,6 +1467,13 @@ function buildSkeleton(el, ctx) {
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
 
+  // Private command replies ("only visible to you") render in this strip, just
+  // below the feed — NOT inside it: the feed is a keyedList container, which
+  // strands/reorders any foreign child it doesn't own. render() clears it, so a
+  // reply is transient (gone once the conversation continues or you reopen).
+  const notices = document.createElement("div");
+  notices.className = "chatapp-notices";
+
   const float = document.createElement("div");
   float.className = "composer-float";
   const preview = document.createElement("div");
@@ -1508,7 +1519,7 @@ function buildSkeleton(el, ctx) {
   compose.append(attach, fileInput, field);
 
 
-  root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
+  root.append(surface, feed, notices, float, taBox, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
@@ -1741,7 +1752,18 @@ function buildSkeleton(el, ctx) {
       row.className = "ta-item" + (i === typeahead.index ? " active" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", String(i === typeahead.index));
-      if (typeahead.kind === "emoji") {
+      if (typeahead.kind === "command") {
+        const n = document.createElement("span");
+        n.className = "ta-name";
+        n.textContent = it.command + (it.args ? " " + it.args : "");
+        row.appendChild(n);
+        if (it.desc) {
+          const d = document.createElement("span");
+          d.className = "ta-desc";
+          d.textContent = it.desc;
+          row.appendChild(d);
+        }
+      } else if (typeahead.kind === "emoji") {
         const g = document.createElement("span");
         g.className = "ta-emoji";
         g.textContent = it.glyph;
@@ -1871,9 +1893,16 @@ function buildSkeleton(el, ctx) {
       input.style.height = "auto";
       refreshSend();
     };
-    // A slash command handled by a mini-app emits its event instead of sending
-    // a chat message — skipped while editing, exactly like the original composer.
-    if (!editing && runCommand(text, ctx.threadId)) {
+    // A slash command (mini-app command, or an unknown "/foo") is handled instead
+    // of sending — it answers in place with a private "only visible to you" reply
+    // appended to this feed. Skipped while editing, like the original composer.
+    if (
+      !editing &&
+      runCommand(text, ctx.threadId, (r) => {
+        notices.textContent = ""; // one reply at a time — the latest replaces the last
+        notices.appendChild(buildLocalNotice(r));
+      })
+    ) {
       resetInput();
       return;
     }

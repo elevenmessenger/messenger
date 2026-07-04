@@ -44,7 +44,11 @@ import {
   setCurrentUser,
   setAppThreadResolver,
   setToast,
+  setDefaultBot,
+  setThreadOpener,
   runCommand,
+  commandCatalog,
+  buildLocalNotice,
   isAppType,
   foldEvent,
   foldHostEvent,
@@ -2984,6 +2988,16 @@ function cancelReply() {
 // Returns true when the composer should be reset (message sent, or nothing to
 // send), and false when it should be left intact — i.e. an attachment is still
 // uploading, so the caller keeps the typed text rather than wiping it.
+// Render a command's private "only visible to you" reply into the original feed
+// (a client-only row — never sent, gone on reload). The chat mini-app has its
+// own copy against .chatapp-feed.
+function showLocalNotice(response) {
+  const feed = document.getElementById("feed");
+  if (!feed) return;
+  feed.appendChild(buildLocalNotice(response));
+  feed.scrollTop = feed.scrollHeight;
+}
+
 function sendMessage(raw) {
   const text = emojify((raw || "").trim()); // :tada: → 🎉 before encrypting
   // Can't send right now (no open thread, or the socket is down / reconnecting) —
@@ -2991,10 +3005,11 @@ function sendMessage(raw) {
   // send button is greyed meanwhile, but Enter can still land here.
   if (!activeId || !ws || ws.readyState !== WebSocket.OPEN) return false;
 
-  // A slash command handled by a mini-app (e.g. "/todo buy milk"): emit its
-  // event instead of sending a chat message. Skipped while editing so you can
+  // A slash command (e.g. "/todo buy milk", or an unknown "/foo"): handle it
+  // instead of sending a chat message, answering in place with a private "only
+  // visible to you" reply appended to this feed. Skipped while editing so you can
   // still edit a message whose text starts with "/".
-  if (editing == null && runCommand(text, activeId)) return true;
+  if (editing == null && runCommand(text, activeId, showLocalNotice)) return true;
 
   // Editing an existing message: re-encrypt the original payload with new text
   // (preserving its name + any attachments) and send an edit.
@@ -3336,10 +3351,17 @@ setStateSaver(async (threadId) => {
   } catch {}
 });
 
-// A personal-app command typed in a normal chat files into that app's own thread
-// (not the chat), so confirm with a toast — otherwise it looks like the message
-// vanished.
 setToast((msg) => toast(msg));
+// An unknown command ("/blahblah") is answered by a bot, private + in place.
+// Attribute it to Eleven if present, else any AI agent, else any bot; null when
+// there's no bot to name (the reply then reads as a plain "only visible to you").
+setDefaultBot(() => {
+  const e =
+    roster.find((x) => x.is_agent && /eleven/i.test(x.label || "")) ||
+    roster.find((x) => x.is_agent && x.kind === "ai") ||
+    roster.find((x) => x.is_agent);
+  return e ? { name: e.label, kind: e.kind || "bot" } : null;
+});
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
@@ -3379,6 +3401,7 @@ async function resolveAppThread(appName) {
   return p;
 }
 setAppThreadResolver(resolveAppThread);
+setThreadOpener(openThread); // an action chip a command offers can navigate to its thread
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
 // panel are hidden (an app-thread has no chat feed).
@@ -5994,6 +6017,13 @@ function updateTypeahead() {
 // Candidates for a composer token — shared by the web menu above and the native
 // shell's strip (window.lchatNative.typeahead), so both rank identically.
 function typeaheadItems(tok) {
+  if (tok.kind === "command") {
+    const q = tok.query.toLowerCase();
+    return commandCatalog()
+      .filter((c) => c.name.slice(1).toLowerCase().startsWith(q))
+      .slice(0, 8)
+      .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
+  }
   if (tok.kind === "emoji") {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
@@ -6014,7 +6044,18 @@ function renderTypeahead() {
     row.className = "ta-item" + (i === typeahead.index ? " active" : "");
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(i === typeahead.index));
-    if (typeahead.kind === "emoji") {
+    if (typeahead.kind === "command") {
+      const n = document.createElement("span");
+      n.className = "ta-name";
+      n.textContent = it.command + (it.args ? " " + it.args : "");
+      row.appendChild(n);
+      if (it.desc) {
+        const d = document.createElement("span");
+        d.className = "ta-desc";
+        d.textContent = it.desc;
+        row.appendChild(d);
+      }
+    } else if (typeahead.kind === "emoji") {
       const g = document.createElement("span");
       g.className = "ta-emoji";
       g.textContent = it.glyph;
