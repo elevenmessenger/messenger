@@ -691,7 +691,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 @keyframes lnCountdown { to { stroke-dashoffset: 62.83; } }
 .local-notice:hover .ln-prog, .local-notice:focus-within .ln-prog { animation-play-state: paused; }
-.local-notice-x { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; }
+.local-notice-ring .ln-x { stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; }
 @media (prefers-reduced-motion: reduce) { .local-notice-ring .ln-prog { animation: none; } }
 .local-notice-body { font-size: 15px; color: var(--ink); white-space: pre-wrap; }
 .local-notice .chip-row { margin-top: 8px; }
@@ -1406,6 +1406,27 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   font-size: 15px; line-height: 1; color: var(--ink); cursor: var(--ui-cursor, pointer);
 }
 .view-toggle-btn.active { background: var(--panel); box-shadow: 0 1px 4px var(--shadow); }
+
+/* App-thread Views: the Chat pane (#app-pane) + the Interface pane
+   (#interface-pane). A normal chat thread has only the chat pane — the interface
+   pane stays empty and hidden, so it fills the width unchanged. Shown only in
+   .app-mode; the framework CSS already gives each .app-pane its display/flex. */
+.app-split { display: none; flex: 1 1 auto; min-height: 0; }
+.thread-view.app-mode #app-split { display: flex; }
+#interface-pane:empty { display: none; }
+@media (min-width: 721px) {
+  /* Desktop: split — Chat (left) + Interface (right), side by side. Choosing the
+     Interface view hides Chat so the interface fills the pane. */
+  #app-split { flex-direction: row; }
+  #interface-pane { border-left: 1px solid var(--border); }
+  .thread-view.app-mode.iface #app-pane { display: none; }
+}
+@media (max-width: 720px) {
+  /* Mobile: one View at a time; the header toggle picks which. */
+  .thread-view.app-mode #interface-pane { display: none; }
+  .thread-view.app-mode.iface #app-pane { display: none; }
+  .thread-view.app-mode.iface #interface-pane { display: flex; }
+}
 .thread-title { font-family: var(--font-display); font-weight: 700; font-size: 16px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .back-btn { display: none; font-size: 24px; padding: 0 8px; }

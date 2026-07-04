@@ -1811,6 +1811,10 @@ const appPaneCache = {}; // threadId -> { root, scrollTop, loaded }
 // #app-pane slot. No-op unless the outgoing thread was a loaded app-thread — a normal
 // chat leaves #app-pane empty.
 function stashAppPane(id) {
+  // The interface pane is re-rendered on open (not parked), so clear it here — a
+  // normal chat opened next relies on #interface-pane:empty to hide/full-width.
+  const iface = document.getElementById("interface-pane");
+  if (iface) iface.textContent = "";
   const pane = document.getElementById("app-pane");
   const entry = appPaneCache[id];
   if (!pane || !entry) return;
@@ -1896,18 +1900,13 @@ function paintViewToggle(id) {
   toggle.append(mk("chat", "Chat", "💬"), mk("interface", "Interface", glyph));
 }
 
-// Switch an app-thread between its chat and interface views. Both fold live from
-// the same event log, so this just re-renders the pane from state — no re-fetch.
+// Switch an app-thread's view. Both panes are already mounted (split), so this
+// only flips the layout class — instant, no re-render or re-fetch.
 function setAppThreadView(id, view) {
   const cur = appThreadView[id] === "interface" ? "interface" : "chat";
   if (cur === view || !threadApp[id]) return;
   appThreadView[id] = view;
-  const pane = document.getElementById("app-pane");
-  if (pane) {
-    pane.textContent = ""; // the parked DOM is the other view — mount the new one fresh
-    renderMiniApp(id, renderAppFor(id), pane);
-  }
-  appPaneCache[id] = { root: null, scrollTop: null, loaded: true }; // keep the park/restore invariant
+  applyAppThreadView(id);
   paintViewToggle(id);
 }
 
@@ -1941,6 +1940,7 @@ async function openThread(id) {
   }
   document.getElementById("thread-empty").classList.add("hidden");
   document.getElementById("thread-view").classList.remove("hidden");
+  applyAppThreadView(id); // set/clear the split's .iface class for this thread (never let it linger)
   paintThreadHeader(id);
   // A pending DM (invitee not joined yet) shows a waiting-to-join banner with the
   // share link; a normal chat clears any stale banner.
@@ -3473,7 +3473,18 @@ async function resolveAppThread(appName) {
   return p;
 }
 setAppThreadResolver(resolveAppThread);
-setThreadOpener(openThread); // an action chip a command offers can navigate to its thread
+// "View <app>" (an action chip on a command reply) opens the app's thread with its
+// Interface in view. On desktop the default split already shows it beside the chat;
+// on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
+setThreadOpener((id) => {
+  if (threadApp[id] && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (id === activeId) {
+    applyAppThreadView(id);
+    paintViewToggle(id);
+  } else {
+    openThread(id);
+  }
+});
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
 // panel are hidden (an app-thread has no chat feed).
@@ -3585,18 +3596,45 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   const pane = document.getElementById("app-pane");
   if (!pane) return;
 
-  // Instant restore: this app-thread was opened before, so its folded state is
-  // still live (WS folds even backgrounded threads) and its rendered root is
-  // parked. Re-attach it, restore the feed's scroll BEFORE re-rendering so the app
-  // judges "was at bottom?" from the real offset, then reconcile in place from the
-  // current state — no wipe, no fetch, no blank. A background catch-up then folds
-  // anything missed while the socket was down (chat only; personal apps stay live
-  // through WS, matching their previous behaviour).
+  // App-thread: two Views of ONE folded log — the Chat pane + the app's Interface
+  // pane. Both mount; CSS shows them split (desktop) or one-at-a-time (mobile).
+  // Its log is small and stays live through WS, so re-render from state on each
+  // open (no park cache); fetch history only the first time.
+  if (ownerApp) {
+    const iface = document.getElementById("interface-pane");
+    if (!(appPaneCache[id] && appPaneCache[id].loaded)) {
+      pane.textContent = "";
+      if (iface) iface.textContent = "";
+      resetThread(id);
+      await seedAppState(id);
+      if (gen !== openSeq) return;
+      try {
+        const r = await (
+          await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
+        ).json();
+        if (gen !== openSeq) return;
+        for (const m of r.messages || []) await foldAppThreadMessage(id, ownerApp, m);
+      } catch (e) {
+        console.error("open app-thread", e);
+      }
+      appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    }
+    if (gen !== openSeq) return;
+    pane.textContent = "";
+    renderMiniApp(id, "chat", pane); // Chat view
+    if (iface) {
+      iface.textContent = "";
+      renderMiniApp(id, ownerApp, iface); // Interface view
+    }
+    applyAppThreadView(id);
+    return;
+  }
+
+  // Normal chat-app thread (group/dm) — the original single-pane path with the
+  // instant park/restore cache. (Its untyped messages fold synthetically as
+  // chat.msg; getState() is exactly that fold — one source of truth.)
   const cached = appPaneCache[id];
   if (cached && cached.loaded && cached.root) {
-    // replaceChildren (not appendChild): stashAppPane already emptied the pane on
-    // the way out, but this guarantees a single root even if some path ever left
-    // content behind.
     pane.replaceChildren(cached.root);
     cached.root = null;
     const feed = pane.querySelector(".chatapp-feed");
@@ -3605,33 +3643,16 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     if (chatAppFor(id)) catchUpActiveMessages();
     return;
   }
-
-  // First open of this thread: no parked root, so build the fold from history and
-  // render. This still shows the empty pane for the fetch — a true first load, like
-  // the original feed's first open — but every later open takes the instant path.
   pane.textContent = "";
   resetThread(id);
-  await seedAppState(id); // snapshot + catch-up: full history, not just the window
+  await seedAppState(id);
   if (gen !== openSeq) return;
   try {
     const r = await (
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (gen !== openSeq) return;
-    for (const m of r.messages || []) {
-      // The lab consumes the CLASSIC protocol: each stored message folds as a
-      // host event with its server-side trimmings (chatAppFoldMessage); a personal
-      // app-thread folds only its own typed events.
-      if (appName === "chat") {
-        if (ownerApp) await foldAppThreadMessage(id, ownerApp, m); // app-thread chat view: its events → bot bubbles
-        else await chatAppFoldMessage(id, m);
-      } else {
-        try {
-          const data = await decrypt(threadKeys[id], m.blob);
-          if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
-        } catch {}
-      }
-    }
+    for (const m of r.messages || []) await chatAppFoldMessage(id, m);
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
@@ -3640,10 +3661,26 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   }
 }
 
+// Reflect an app-thread's chosen view as a class on the thread view: the split CSS
+// keys off `.iface` (Interface selected) — desktop hides the chat pane, mobile
+// swaps the visible pane.
+function applyAppThreadView(id) {
+  const tv = document.getElementById("thread-view");
+  if (tv) tv.classList.toggle("iface", threadApp[id] && appThreadView[id] === "interface");
+}
+
 // Re-draw whatever the active thread hosts: an app full-pane (personal
 // app-thread or the chat app), or the shared-app panel above a normal chat feed.
 // Called after each folded event.
 function renderActiveSurfaces() {
+  const owner = threadApp[activeId];
+  if (owner) {
+    // App-thread: both Views live off the same folded log — redraw each pane.
+    renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+    const iface = document.getElementById("interface-pane");
+    if (iface) renderMiniApp(activeId, owner, iface);
+    return;
+  }
   const appName = renderAppFor(activeId);
   if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
   else renderSurfaces(activeId, document.getElementById("app-surface"));
