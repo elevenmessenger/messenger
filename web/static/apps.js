@@ -229,6 +229,19 @@ export function personalApps() {
   return apps.filter((a) => a.scope === "personal");
 }
 
+// appWantsChatView decides how a personal app-thread presents. An app that
+// implements chatMessage(event) — the hook projecting its events into chat
+// bubbles / action lines — opts into the COMPANION view: a Chat conversation of
+// the thread alongside its Interface, toggled in the header (the To-do / Reminders
+// experience). An app WITHOUT chatMessage TAKES OVER the thread's full surface:
+// its render() is the whole thread, no chat view and no toggle (the original
+// full-pane model). "Wants a chat view" and "knows how to project into chat" are
+// the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+export function appWantsChatView(name) {
+  const app = appByName(name);
+  return !!(app && typeof app.chatMessage === "function");
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {

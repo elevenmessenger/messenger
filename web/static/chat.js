@@ -62,6 +62,7 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appWantsChatView,
   personalApps,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -1871,7 +1872,9 @@ function paintViewToggle(id) {
   const menuWrap = document.getElementById("thread-menu-wrap");
   let toggle = document.getElementById("view-toggle");
   const owner = threadApp[id];
-  if (!owner || !head) {
+  // Only a companion app-thread has more than one view to switch between; a
+  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
+  if (!owner || !head || !appWantsChatView(owner)) {
     if (toggle) toggle.remove();
     return;
   }
@@ -3490,7 +3493,7 @@ setAppThreadResolver(resolveAppThread);
 // Interface in view. On desktop the default split already shows it beside the chat;
 // on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
 setThreadOpener((id) => {
-  if (threadApp[id] && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
   if (id === activeId) {
     applyAppThreadView(id);
     paintViewToggle(id);
@@ -3565,7 +3568,12 @@ function threadHasBot(id) {
 // "interface" view; a normal group/dm renders the chat app. null = no full-pane.
 function renderAppFor(id) {
   const owner = threadApp[id];
-  if (owner) return appThreadView[id] === "interface" ? owner : "chat";
+  if (owner) {
+    // Takeover (no chatMessage): the app's own interface IS the thread, always.
+    // Companion: the chat view by default, its interface in the "interface" view.
+    if (!appWantsChatView(owner)) return owner;
+    return appThreadView[id] === "interface" ? owner : "chat";
+  }
   return chatAppFor(id);
 }
 
@@ -3641,11 +3649,13 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
   const pane = document.getElementById("app-pane");
   if (!pane) return;
 
-  // App-thread: two Views of ONE folded log — the Chat pane + the app's Interface
-  // pane. Both mount; CSS shows them split (desktop) or one-at-a-time (mobile).
-  // Its log is small and stays live through WS, so re-render from state on each
-  // open (no park cache); fetch history only the first time.
-  if (ownerApp) {
+  // A COMPANION app-thread (its app has a chatMessage hook): two Views of ONE
+  // folded log — the Chat pane + the app's Interface pane. Both mount; CSS shows
+  // them split (desktop) or one-at-a-time (mobile). Its log is small and stays
+  // live through WS, so re-render from state on each open (no park cache); fetch
+  // history only the first time. A TAKEOVER app (no chatMessage) skips this and
+  // falls through to the single-pane path below — its interface fills the thread.
+  if (ownerApp && appWantsChatView(ownerApp)) {
     const iface = document.getElementById("interface-pane");
     if (!(appPaneCache[id] && appPaneCache[id].loaded)) {
       pane.textContent = "";
@@ -3676,9 +3686,11 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     return;
   }
 
-  // Normal chat-app thread (group/dm) — the original single-pane path with the
-  // instant park/restore cache. (Its untyped messages fold synthetically as
-  // chat.msg; getState() is exactly that fold — one source of truth.)
+  // Single-pane full-surface path — the chat-app thread (group/dm) AND a takeover
+  // app-thread (a personal app with no chat view). The instant park/restore cache
+  // makes reopening flash-free. A chat-app thread folds its untyped messages
+  // synthetically as chat.msg; a takeover app folds only its OWN typed events into
+  // state — getState() is exactly that fold, one source of truth, no separate store.
   const cached = appPaneCache[id];
   if (cached && cached.loaded && cached.root) {
     pane.replaceChildren(cached.root);
@@ -3698,7 +3710,18 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
     ).json();
     if (gen !== openSeq) return;
-    for (const m of r.messages || []) await chatAppFoldMessage(id, m);
+    for (const m of r.messages || []) {
+      // The chat app consumes the classic protocol (chatAppFoldMessage folds each
+      // message with its server-side trimmings); a takeover app-thread folds only
+      // its own typed events into state.
+      if (appName === "chat") await chatAppFoldMessage(id, m);
+      else {
+        try {
+          const data = await decrypt(threadKeys[id], m.blob);
+          if (isAppType(data.type)) foldEvent(id, data, { id: m.id, ts: data.ts });
+        } catch {}
+      }
+    }
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
@@ -3714,9 +3737,10 @@ function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
   if (!tv) return;
   // A data-attribute drives the split CSS across the three views (chat | split |
-  // interface). App-threads default to split; a normal chat has NO view attribute
-  // (→ chat pane fills, interface pane hidden), so it can never inherit a stale one.
-  if (threadApp[id]) tv.dataset.appView = appThreadView[id] || "split";
+  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
+  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
+  // interface pane hides), so neither can inherit a stale one.
+  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
   else delete tv.dataset.appView;
 }
 
@@ -3726,10 +3750,15 @@ function applyAppThreadView(id) {
 function renderActiveSurfaces() {
   const owner = threadApp[activeId];
   if (owner) {
-    // App-thread: both Views live off the same folded log — redraw each pane.
-    renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
-    const iface = document.getElementById("interface-pane");
-    if (iface) renderMiniApp(activeId, owner, iface);
+    if (appWantsChatView(owner)) {
+      // Companion: both Views live off the same folded log — redraw each pane.
+      renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+      const iface = document.getElementById("interface-pane");
+      if (iface) renderMiniApp(activeId, owner, iface);
+    } else {
+      // Takeover: the app owns the single pane; there's no chat view to redraw.
+      renderMiniApp(activeId, owner, document.getElementById("app-pane"));
+    }
     return;
   }
   const appName = renderAppFor(activeId);

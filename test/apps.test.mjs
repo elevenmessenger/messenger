@@ -27,6 +27,7 @@ import {
   updateItem,
   removeItem,
   keyedList,
+  appWantsChatView,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -159,6 +160,18 @@ await test("an app's owned types are the keys of its events map", () => {
   // so a handled event can never be missing from the owned-type set.
   assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
   assert.deepEqual(pollApp.types, ["poll.create", "poll.vote", "poll.close"]);
+});
+
+await test("appWantsChatView: chatMessage opts into companion; its absence is takeover", () => {
+  // The presence of a chatMessage hook is the ONE gate between the two
+  // presentations — companion (chat + interface) vs takeover (full surface).
+  assert.equal(typeof todoApp.chatMessage, "function");
+  assert.equal(appWantsChatView("todo"), true); // To-do projects events → companion
+  assert.equal(appWantsChatView("remind"), true); // Reminders too
+  // A takeover app defines no chatMessage — register one and confirm it's takeover.
+  defineApp({ name: "takeover-fixture", title: "Fixture", scope: "personal", events: {}, render() {} });
+  assert.equal(appWantsChatView("takeover-fixture"), false);
+  assert.equal(appWantsChatView("no-such-app"), false); // unknown name → not companion
 });
 
 // ---- collection helpers (the immutable list ops reducers build on) -------
