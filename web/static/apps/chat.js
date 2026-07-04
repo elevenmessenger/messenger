@@ -80,8 +80,10 @@ const composers = new Map(); // threadId → { startReply(item), startEdit(item)
 // Unfurl results cached by URL so a bubble re-render doesn't refetch.
 const unfurls = new Map(); // url → Promise<preview | null>
 
-// One document-level hotkey listener, dispatching to the most recent mount's
-// handler (replaced on each open, so a torn-down pane never leaks listeners).
+// One document-level hotkey listener, dispatching to the currently-active
+// mount's handler. render() re-points this on every open — including the
+// instant-restore path where buildSkeleton is skipped — and only ever to a
+// connected root, so a parked/torn-down pane never hijacks the shortcuts.
 let hotkeys = null;
 if (typeof document !== "undefined") {
   document.addEventListener("keydown", (e) => {
@@ -268,6 +270,12 @@ export const app = defineApp({
     if (!root) {
       root = buildSkeleton(el, ctx);
     }
+    // Point the single document-level hotkey listener at THIS mount. On the
+    // instant-restore path buildSkeleton is skipped, so this — not the build —
+    // is what keeps the shortcuts live after switching threads. Guard on
+    // isConnected so a parked thread re-rendering off-screen can't steal the
+    // active pane's shortcuts.
+    if (root.isConnected) hotkeys = root._hotkeys;
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
@@ -1931,7 +1939,10 @@ function buildSkeleton(el, ctx) {
     }
     return null;
   };
-  hotkeys = (e) => {
+  // Stashed on the root so render() can re-point the shared dispatcher at
+  // whichever mount is live now — including the instant-restore path, which
+  // re-attaches this parked root without rebuilding the skeleton.
+  root._hotkeys = (e) => {
     if (!root.isConnected) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "t" && !input.value) {
       e.preventDefault();
