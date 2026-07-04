@@ -107,7 +107,7 @@ function dayLabel(ms) {
   const d = new Date(ms);
   if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
   const sameYear = new Date(now).getFullYear() === d.getFullYear();
-  return d.toLocaleDateString([], sameYear ? { month: "long", day: "numeric" } : { year: "numeric", month: "long", day: "numeric" });
+  return d.toLocaleDateString([], sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
 }
 
 // viewItems derives the render list from folded messages, with the original
