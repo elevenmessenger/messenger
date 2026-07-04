@@ -293,6 +293,14 @@ export const app = defineApp({
     // isConnected so a parked thread re-rendering off-screen can't steal the
     // active pane's shortcuts.
     if (root.isConnected) hotkeys = root._hotkeys;
+    // Same for the native shell's composer bridge: registerNative sets one
+    // dispatcher in the host, so without re-pointing it here a native
+    // send/typing/attach after revisiting a chat would route to the last-built
+    // (now detached) thread. Guarded on isConnected — like the hotkeys re-point
+    // above — so a parked pane re-rendering off-screen can't grab the bridge.
+    if (root.isConnected && root._native && host && host.registerNative) {
+      host.registerNative(root._native);
+    }
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
@@ -2372,8 +2380,13 @@ function buildSkeleton(el, ctx) {
   // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
   // typing beats, staged photos, and reply cancels all land in the same code
   // paths the hidden web composer uses, so behaviour can't fork.
+  //
+  // Stashed on the root (like _hotkeys) rather than registered here: the host
+  // keeps a SINGLE native dispatcher, so render() re-points it at whichever
+  // mount is live now — including the instant-restore path that re-attaches a
+  // parked root without rebuilding — so a stale thread never gets the events.
   if (inEmbed && host.registerNative) {
-    host.registerNative({
+    root._native = {
       sendText(text) {
         if (pending.some((p) => !p.att)) return false; // still uploading
         input.value = text || "";
@@ -2397,7 +2410,7 @@ function buildSkeleton(el, ctx) {
         const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
         if (force || atBottom) feed.scrollTop = feed.scrollHeight;
       },
-    });
+    };
   }
 
   return root;
