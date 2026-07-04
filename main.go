@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,6 +75,7 @@ type Server struct {
 
 func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
+	socket := flag.String("socket", envOr("LCHAT_SOCKET", ""), "unix socket to serve on instead of -addr (env: LCHAT_SOCKET); how the router fronts an instance")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
 	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
@@ -129,10 +131,38 @@ func main() {
 	}
 	s.apns = newAPNsClient()
 
-	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
-	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+	ln, where, err := listen(*addr, *socket)
+	if err != nil {
+		log.Fatalf("listen: %v", err)
+	}
+	log.Printf("lchat listening on %s (db: %s)", where, *dbPath)
+	if err := http.Serve(ln, s.handler()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// listen returns the instance's listener. With -socket set it serves on a unix
+// domain socket (how the router fronts an instance — see docs/instance-router.md);
+// otherwise it's a TCP listener on addr (the standalone default, unchanged). A
+// stale socket left by a crashed process is removed first, and the socket is
+// chmod 0600 so only the router (same user) can dial it.
+func listen(addr, socketPath string) (net.Listener, string, error) {
+	if socketPath == "" {
+		ln, err := net.Listen("tcp", addr)
+		return ln, addr, err
+	}
+	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+		return nil, "", fmt.Errorf("remove stale socket %s: %w", socketPath, err)
+	}
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		ln.Close()
+		return nil, "", fmt.Errorf("chmod socket %s: %w", socketPath, err)
+	}
+	return ln, "unix:" + socketPath, nil
 }
 
 // handler wires up all routes. It's a method so tests can exercise the full
