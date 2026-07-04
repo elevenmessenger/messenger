@@ -1,0 +1,15 @@
+[Unit]
+Description=lchat home server (passkey blob backup)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# /data/home.env holds LCHAT_HOME_ORIGIN — the WebAuthn RP identity. It must equal
+# the public host the router serves this on, or previously-enrolled passkeys orphan.
+EnvironmentFile=/data/home.env
+ExecStart=/opt/lchat/home --addr /run/lchat/home.sock --db /data/home.db
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
