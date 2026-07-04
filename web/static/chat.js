@@ -3666,7 +3666,10 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
 // swaps the visible pane.
 function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
-  if (tv) tv.classList.toggle("iface", threadApp[id] && appThreadView[id] === "interface");
+  // Must be a real boolean: classList.toggle(x, undefined) FLIPS rather than
+  // removes, so a group/DM (threadApp[id] undefined) would wrongly gain .iface and
+  // hide its chat pane. Coerce so a non-app-thread always clears it.
+  if (tv) tv.classList.toggle("iface", !!threadApp[id] && appThreadView[id] === "interface");
 }
 
 // Re-draw whatever the active thread hosts: an app full-pane (personal
