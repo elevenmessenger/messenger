@@ -157,6 +157,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
 	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
+	mux.HandleFunc("POST /api/bot-config", s.declareBotKind)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
 	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
@@ -1245,6 +1246,41 @@ func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+// declareBotKind lets a sidecar self-report its identity's kind — "ai" (LLM-backed:
+// what it reads is sent to a model provider) or "bot" (deterministic: nothing
+// leaves the server). Authed by the bot's OWN device token, not the admin token:
+// it can only set its own kind, and only for an agent. This is why Eleven can
+// badge BOT when it runs commands-only and AI once its model brain is live —
+// the sidecar knows which, and the badge follows the truth.
+func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Kind  string `json:"kind"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || !s.db.isAgent(uid) {
+		httpError(w, http.StatusBadRequest, "not a bot")
+		return
+	}
+	if body.Kind != "ai" && body.Kind != "bot" {
+		httpError(w, http.StatusBadRequest, "bad kind")
+		return
+	}
+	if err := s.db.setBotKind(uid, body.Kind); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -1436,7 +1472,17 @@ func (s *Server) setAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad listen")
 		return
 	}
+	if len(body.Welcome) > 2000 {
+		httpError(w, http.StatusBadRequest, "welcome too long")
+		return
+	}
 	if err := s.db.setBotConfig(id, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Welcome text is a narrow upsert (see setBotWelcome) so it composes with the
+	// config write above without widening setBotConfig's signature.
+	if err := s.db.setBotWelcome(id, strings.TrimSpace(body.Welcome)); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}

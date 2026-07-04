@@ -378,6 +378,40 @@ function notifyError(msg) {
   else alert(msg);
 }
 
+// Native dropdown menus (macOS app only). The Mac shell registers an "lchatMenu"
+// handler; when present, a kebab renders as a real NSMenu instead of the in-page
+// HTML menu. We mirror the live DOM menu — each visible .menu-item becomes a
+// native item — and picking one just .click()s the real button, so there's a
+// single source of truth for what every option does and says.
+const nativeMenu =
+  (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchatMenu) || null;
+let nativeMenuSeq = 0;
+const nativeMenuPending = new Set();
+
+// Pop up `menuEl`'s items as a native menu, anchored under `anchorEl`. Skips
+// items the web layer has hidden (inline display:none — group-only entries, the
+// notifications toggle where push is unusable), so the native menu matches
+// exactly what the HTML one would show.
+function openNativeMenu(menuEl, anchorEl) {
+  const items = [...menuEl.querySelectorAll(".menu-item")]
+    .filter((el) => el.style.display !== "none")
+    .map((el) => ({ id: el.id, label: el.textContent.trim(), danger: el.classList.contains("danger") }));
+  if (!items.length) return;
+  const token = ++nativeMenuSeq;
+  nativeMenuPending.add(token);
+  const r = anchorEl.getBoundingClientRect();
+  nativeMenu.postMessage({ token, items, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } });
+}
+
+// Called by the Mac shell after the user picks an item (id) or dismisses the
+// menu (id null). Clicking the real button runs the identical handler the HTML
+// item would have. Idempotent: an unknown/spent token is ignored.
+window.__lchatMenuPick = (token, id) => {
+  if (!nativeMenuPending.delete(token) || !id) return;
+  const item = document.getElementById(id);
+  if (item) item.click();
+};
+
 // App state.
 let roster = []; // [{user_id, label, public_key}]
 let myUserId = "";
@@ -668,12 +702,18 @@ function rosterLabel(userId) {
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
 // Accent by default (a discovery cue in pickers/lists); pass muted=true inline
 // on messages, where it repeats on every reply and bright accent reads as noise.
-function agentTag(muted) {
+function agentTag(muted, kind) {
   const t = document.createElement("span");
-  t.textContent = "BOT";
-  t.title = "This is an agent (bot), not a person";
+  const ai = kind === "ai";
+  t.textContent = ai ? "AI" : "BOT";
+  t.title = ai
+    ? "An AI helper — what you send it is sent to an AI provider to answer"
+    : "An automated helper (bot), not a person — it runs on this server";
+  // The chip is centered by its flex parent (each name line is a flex row with
+  // align-items:center — see the call sites), so it needs no baseline nudge;
+  // flex:none keeps it from shrinking, line-height:1 keeps the box tight.
   t.style.cssText =
-    "margin-left:6px;font-size:0.7em;font-weight:600;letter-spacing:0.03em;padding:1px 5px;border-radius:6px;vertical-align:middle;transform:translateY(-1px);" +
+    "flex:none;margin-left:6px;font-size:0.7em;line-height:1;font-weight:600;letter-spacing:0.03em;padding:2px 5px;border-radius:6px;vertical-align:middle;" +
     (muted ? "background:var(--border,#ddd);color:var(--muted,#666);" : "background:var(--accent,#888);color:#fff;");
   return t;
 }
@@ -682,15 +722,19 @@ function agentTag(muted) {
 // one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
 function pickerName(e) {
   const nm = document.createElement("span");
-  nm.textContent = e.label;
-  if (e.is_agent) {
-    nm.appendChild(agentTag());
-    if (e.description) {
-      const d = document.createElement("span");
-      d.className = "helper-desc";
-      d.textContent = e.description;
-      nm.appendChild(d);
-    }
+  // Name + badge on a centered flex line; the description (if any) sits below.
+  const line = document.createElement("span");
+  line.style.cssText = "display:flex;align-items:center;";
+  const txt = document.createElement("span");
+  txt.textContent = e.label;
+  line.appendChild(txt);
+  if (e.is_agent) line.appendChild(agentTag(false, e.kind));
+  nm.appendChild(line);
+  if (e.is_agent && e.description) {
+    const d = document.createElement("span");
+    d.className = "helper-desc";
+    d.textContent = e.description;
+    nm.appendChild(d);
   }
   return nm;
 }
@@ -1034,6 +1078,7 @@ function renderApp() {
   const closeMenu = () => menu.classList.add("hidden");
   menuBtn.onclick = (e) => {
     e.stopPropagation();
+    if (nativeMenu) return openNativeMenu(menu, menuBtn); // native NSMenu on the Mac app
     menu.classList.toggle("hidden");
   };
   document.addEventListener("click", (e) => {
@@ -1099,6 +1144,7 @@ function renderApp() {
   const closeTMenu = () => tmenu.classList.add("hidden");
   tmenuBtn.onclick = (e) => {
     e.stopPropagation();
+    if (nativeMenu) return openNativeMenu(tmenu, tmenuBtn); // native NSMenu on the Mac app
     tmenu.classList.toggle("hidden");
   };
   document.addEventListener("click", (e) => {
@@ -1476,7 +1522,19 @@ function renderThreadList() {
     body.className = "thread-row-body";
     const name = document.createElement("span");
     name.className = "thread-row-name";
-    name.textContent = threadName[t.id] || "Chat";
+    // Text in its own span so it keeps ellipsis-truncating while the row is a
+    // flex line (which vertically centers the name with any badge).
+    const nameText = document.createElement("span");
+    nameText.className = "thread-row-name-text";
+    nameText.textContent = threadName[t.id] || "Chat";
+    name.appendChild(nameText);
+    // Badge a DM whose other member is a helper, so the chat index shows AI/BOT
+    // like the picker and message senders do (muted — it repeats per row).
+    if (t.kind === "dm") {
+      const other = (t.members || []).find((id) => id !== myUserId);
+      const e = roster.find((x) => x.user_id === other);
+      if (e && e.is_agent) name.appendChild(agentTag(true, e.kind));
+    }
     body.appendChild(name);
     if (appName) {
       const badge = document.createElement("span");
@@ -1763,14 +1821,19 @@ function paintThreadHeader(id) {
   const isGroup = t && t.kind === "group";
   document.getElementById("thread-title").textContent = threadName[id] || "Chat";
   const sub = document.getElementById("thread-sub");
-  // Count people and bots separately (roster is_agent), so the subtitle reads
-  // "2 members, 3 bots" rather than lumping bots in as members.
+  // Count people, deterministic bots, and AI agents separately (roster is_agent
+  // + kind), so the subtitle reads "2 members, 2 bots, 1 AI agent" — mirroring
+  // the BOT/AI badges rather than lumping helpers in as members.
   const members = t ? t.members || [] : [];
-  const bots = members.filter((id) => {
+  let bots = 0;
+  let agents = 0;
+  for (const id of members) {
     const e = roster.find((x) => x.user_id === id);
-    return e && e.is_agent;
-  }).length;
-  sub.textContent = isGroup ? memberCountLabel(members.length - bots, bots) : "";
+    if (!e || !e.is_agent) continue;
+    if (e.kind === "ai") agents++;
+    else bots++;
+  }
+  sub.textContent = isGroup ? memberCountLabel(members.length - bots - agents, bots, agents) : "";
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
@@ -2032,12 +2095,15 @@ async function appendMessage(threadId, m, scroll = true, container = null, cache
   if (!mine && t && t.kind === "group") {
     const nm = document.createElement("div");
     nm.className = "name";
+    nm.style.display = "flex"; // center the name text with its AI/BOT badge
+    nm.style.alignItems = "center";
     nm.textContent = data.name || "";
     // Badge bot senders on the name label itself, so "who's a bot" is visible
     // on every message, not just in the picker. Sender names aren't signed, so
     // this is matched against the roster's agent labels (same trust level as
     // the name shown beside it).
-    if (roster.some((e) => e.is_agent && e.label === data.name)) nm.appendChild(agentTag(true));
+    const ag = roster.find((e) => e.is_agent && e.label === data.name);
+    if (ag) nm.appendChild(agentTag(true, ag.kind));
     wrap.appendChild(nm);
   }
   // The bubble + its quote/image/preview + hover icons + exact time live in
@@ -4766,10 +4832,15 @@ function showMembers() {
     main.className = "member-main";
     main.appendChild(avatarEl(name, () => avatarFor(uid)));
     const lbl = document.createElement("span");
-    lbl.textContent = me ? `${name} (you)` : name;
+    lbl.style.display = "flex"; // center the name with its badge
+    lbl.style.alignItems = "center";
+    const lblText = document.createElement("span");
+    lblText.style.minWidth = "0"; // keep ellipsis truncation inside the flex line
+    lblText.textContent = me ? `${name} (you)` : name;
+    lbl.appendChild(lblText);
     // Transparency: a bot in the room stays visibly a bot, not just in the picker.
     const entry = roster.find((x) => x.user_id === uid);
-    if (entry && entry.is_agent) lbl.appendChild(agentTag());
+    if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {

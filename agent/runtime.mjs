@@ -8,8 +8,9 @@ import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
 import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
-import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME } from "./config.mjs";
+import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
+import { runCommand } from "./commands.mjs";
 
 const log = (m) => {
   try {
@@ -38,7 +39,7 @@ const DEFAULT_PERSONA = "Keep replies short, warm, and easy to read.";
 // config can still override per instance. `tools` (Claude tool defs) let the
 // bot propose one-tap action chips; tool_use blocks in a reply become the
 // payload's `actions` (see actions.mjs — the client whitelists again).
-export function runBot({ name, session, builtinPersona = "", builtinDocs = "", tools = null }) {
+export function runBot({ name, session, builtinPersona = "", builtinDocs = "", tools = null, commands = false }) {
   let persona = builtinPersona || process.env.LCHAT_SYSTEM || DEFAULT_PERSONA;
   let model = MODEL;
   let docs = builtinDocs;
@@ -280,10 +281,43 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       console.error(`[${name}] Claude error:`, e.message);
       return;
     }
+    if (!text && !actions.length) return;
+    await postReply(threadId, entry, text, actions);
+  }
+
+  // Encrypt + send a reply payload (text + optional one-tap chips). Shared by the
+  // model path (replyInner) and the deterministic command path (processMsg).
+  async function postReply(threadId, entry, text, actions = []) {
     if (!text && actions.length) text = "Tap to apply:";
     if (!text) return;
     const payload = { name, text, ts: Date.now(), ...(actions.length ? { actions } : {}) };
     send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, payload) });
+  }
+
+  // Strip a leading "@Name" so a group command ("@Eleven /help") parses; a bare
+  // command in a DM passes through unchanged.
+  function stripMention(text) {
+    return (text || "").replace(new RegExp(`^\\s*@${name}\\b[:,]?\\s*`, "i"), "").trim();
+  }
+
+  // The reply when there's no model brain and the message wasn't a command.
+  function degradeText() {
+    return "I can help with a few quick commands — try /help. (Conversational AI answers aren't enabled on this server.)";
+  }
+
+  // Tell the server what we are so it can badge us honestly: "ai" when the model
+  // brain is available, else "bot" (deterministic). Re-declared on every connect,
+  // so toggling the key (a redeploy) flips the badge with no admin action.
+  async function declareKind() {
+    try {
+      await fetch(`${BASE}/api/bot-config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: session.token, kind: AI_ENABLED ? "ai" : "bot" }),
+      });
+    } catch (e) {
+      tag(`declareKind: ${e.message}`);
+    }
   }
 
   async function sendTyping(threadId, key, expiry = 15) {
@@ -321,6 +355,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       await loadConfig();
       await loadAgents();
       await loadThreads();
+      await declareKind();
       await catchUp();
       for (const d of queue.splice(0)) ws.send(d);
     });
@@ -349,8 +384,23 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     if (agentNames.has(p.name)) return; // bots never talk to bots (see loadAgents)
     const trigger = replyTrigger(entry.kind, p.text);
     if (!trigger) return;
-    if (trigger === "classify" && !(await isAddressed(threadId, entry.key))) return;
-    await reply(threadId, entry);
+    // The bare-name gate needs the model; with no AI there's nothing to classify.
+    if (trigger === "classify" && (!AI_ENABLED || !(await isAddressed(threadId, entry.key)))) return;
+    // Deterministic command floor first — works with or without a model brain.
+    if (commands) {
+      const res = runCommand(stripMention(p.text), { aiEnabled: AI_ENABLED, name });
+      if (res) {
+        await postReply(threadId, entry, res.text, res.actions || []);
+        return;
+      }
+    }
+    // Conversational upgrade: only when the model brain is available.
+    if (AI_ENABLED) {
+      await reply(threadId, entry);
+      return;
+    }
+    // No AI and not a command → a deterministic hint (command-capable bots only).
+    if (commands) await postReply(threadId, entry, degradeText(), []);
   }
 
   async function onFrame(data) {

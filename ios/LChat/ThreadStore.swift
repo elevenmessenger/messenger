@@ -105,13 +105,46 @@ final class ThreadStore: ObservableObject {
                 lastAt: lastAt,
                 unread: !lastMine && lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
                 pinned: t.pinned ?? false,
+                hidden: t.hidden ?? false,
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString()
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
-        rows.sort { ($0.pinned != $1.pinned) ? $0.pinned : $0.lastAt > $1.lastAt }
+        // Closed (hidden) chats stay in the array — ThreadListView drops them from
+        // the default view but reveals them in search, so they can be reopened.
+        rows.sort(by: Self.order)
         threads = rows
+    }
+
+    // Pinned chats first, then most-recent activity — mirrors the web list.
+    static func order(_ a: Thread, _ b: Thread) -> Bool {
+        (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
+    }
+
+    /// Pin or unpin a chat: update locally (re-sorting so it floats/settles), then
+    /// tell the server. The flag is per-user and syncs to the user's other devices.
+    func setPinned(_ thread: Thread, _ pinned: Bool) {
+        guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
+        threads[i].pinned = pinned
+        threads.sort(by: Self.order)
+        Task { await api?.setPinned(thread: thread.id, pinned: pinned) }
+    }
+
+    /// Close (hidden=true) or reopen (hidden=false) a chat. ThreadListView hides
+    /// closed chats from the default list; the row stays in the store so search can
+    /// still surface it. Syncs to the user's other devices via the server flag.
+    func setHidden(_ thread: Thread, _ hidden: Bool) {
+        guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
+        threads[i].hidden = hidden
+        Task { await api?.setHidden(thread: thread.id, hidden: hidden) }
+    }
+
+    /// Opening a closed chat reopens it (locally + server) — mirrors the web's
+    /// openThread. A no-op for chats that aren't hidden.
+    func reopenIfHidden(_ thread: Thread) {
+        guard let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].hidden else { return }
+        setHidden(threads[i], false)
     }
 
     // Start a chat with the given other members (empty = a "Notes" self thread, one =

@@ -1,0 +1,1 @@
+Helpers now show what they are: an **AI** badge when a helper is powered by AI (so it's clear that what you send it is answered by an AI service), or a **BOT** badge for a simple automated helper that stays on this server. And you can now ask Eleven for quick things with slash commands — try `/help`, `/theme lagoon`, `/dark`, or `/profile` — no need to spell it out in a sentence.
