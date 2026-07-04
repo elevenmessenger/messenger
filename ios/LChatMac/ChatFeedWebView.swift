@@ -47,6 +47,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.add(context.coordinator, name: "lchatNotify")
         cfg.userContentController.add(context.coordinator, name: "lchatTheme")
+        cfg.userContentController.add(context.coordinator, name: "lchatMenu")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
@@ -212,6 +213,7 @@ struct ChatFeedWebView: NSViewRepresentable {
             switch message.name {
             case "lchatDrag": moveWindow(message)
             case "lchatNotify": showNotification(message)
+            case "lchatMenu": showNativeMenu(message)
             case "lchatTheme":
                 if let body = message.body as? [String: Any], let mode = body["mode"] as? String {
                     app.setAppearance(mode: mode, for: chat.id)
@@ -245,6 +247,53 @@ struct ChatFeedWebView: NSViewRepresentable {
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
             )
+        }
+
+        // Render a web kebab dropdown as a real NSMenu. chat.js posts the visible
+        // items (mirroring its own DOM menu) plus the button's rect; we pop up a
+        // native menu and, on selection, call back so the web layer clicks the
+        // real item — one source of truth for what each option does. A `.danger`
+        // item (Leave / Delete) gets a leading separator, the native idiom for a
+        // destructive action set off from the rest.
+        private func showNativeMenu(_ message: WKScriptMessage) {
+            guard let web = message.webView ?? webView,
+                  let body = message.body as? [String: Any],
+                  let token = body["token"] as? Int,
+                  let rawItems = body["items"] as? [[String: Any]] else { return }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for raw in rawItems {
+                guard let id = raw["id"] as? String, let label = raw["label"] as? String else { continue }
+                if (raw["danger"] as? Bool) == true, let last = menu.items.last, !last.isSeparatorItem {
+                    menu.addItem(.separator())
+                }
+                let item = NSMenuItem(title: label, action: #selector(nativeMenuPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ["token": token, "id": id, "web": web]
+                menu.addItem(item)
+            }
+            guard !menu.items.isEmpty else { return }
+            // Drop the menu from the button's bottom-left. The web rect is
+            // top-left origin / y-down; convert into the webview's coordinate
+            // space (which may or may not be flipped).
+            let anchor = body["anchor"] as? [String: Any]
+            let x = (anchor?["x"] as? Double) ?? 0
+            let bottom = ((anchor?["y"] as? Double) ?? 0) + ((anchor?["h"] as? Double) ?? 0)
+            let point = NSPoint(x: x, y: web.isFlipped ? bottom : web.bounds.height - bottom)
+            // popUp blocks until the menu closes; the item action (if any) has
+            // fired by then. The trailing null-pick clears the pending token on
+            // dismissal, and is a no-op if an item was already picked.
+            menu.popUp(positioning: nil, at: point, in: web)
+            web.evaluateJavaScript("window.__lchatMenuPick && window.__lchatMenuPick(\(token), null)", completionHandler: nil)
+        }
+
+        @objc private func nativeMenuPicked(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? [String: Any],
+                  let token = info["token"] as? Int,
+                  let id = info["id"] as? String,
+                  let web = info["web"] as? WKWebView else { return }
+            let safeID = id.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+            web.evaluateJavaScript("window.__lchatMenuPick && window.__lchatMenuPick(\(token), '\(safeID)')", completionHandler: nil)
         }
 
         // After the origin loads, if this origin has no stored session, claim the
