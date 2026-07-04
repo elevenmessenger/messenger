@@ -47,6 +47,20 @@ const payload = readPayload();
 // Drop the secret-bearing fragment from the address bar as soon as we've read it.
 try { history.replaceState(null, "", location.pathname); } catch {}
 
+// The instance may pass a small branding photo for the confirmation card. It's
+// display-only chrome and untrusted (anyone can craft a fragment), so we accept
+// it only if it's an inline image data: URI, render it via .src (never innerHTML),
+// and keep it OUT of the persisted entry — the backup blob is size-capped, and the
+// photo is public branding, not part of the credentials.
+let entryIcon = null;
+if (payload && payload.entry) {
+  if (typeof payload.entry.icon === "string" &&
+      /^data:image\/(png|jpeg|webp);base64,/.test(payload.entry.icon)) {
+    entryIcon = payload.entry.icon;
+  }
+  delete payload.entry.icon;
+}
+
 // Where to send the user back to. The instance passes its origin as `ret`; fall
 // back to the entry URL's origin. Only ever a bare origin, and we append only a
 // non-secret nonce marker — never blob contents, tokens, or keys leave here.
@@ -307,6 +321,11 @@ if (!payload) {
   const host = new URL(payload.entry.url).host;
   $("entry-name").textContent = payload.entry.name || host;
   $("entry-host").textContent = host;
+  if (entryIcon) {
+    const img = $("entry-icon");
+    img.src = entryIcon; // validated data:image URI; set via .src, never innerHTML
+    img.classList.remove("hidden");
+  }
   // Pre-fetch ceremony options now, while the user reads the card — so the click
   // reaches the authenticator inside the gesture (Safari activation, see prefetch).
   prefetch();

@@ -2,13 +2,7 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/apns"
 )
 
 // APNs support for the native iOS app ("Eleven"). Mirrors the Web Push path:
@@ -26,12 +22,20 @@ import (
 // Keychain, so the E2EE rule holds end to end (Apple relays ciphertext).
 //
 // Configured entirely by env; with no key configured the whole transport is a
-// no-op, so instances without an APNs key behave exactly as before.
+// no-op, so instances without an APNs key behave exactly as before. Two
+// transports (see newAPNsClient): direct mode holds the .p8 and calls Apple
+// itself; relay mode holds no key and POSTs to push.elevenmessenger.com, which
+// signs on its behalf — the p8 then lives only on the relay.
 //
+//	Direct mode:
 //	LCHAT_APNS_KEY      — the .p8 auth key (PEM), or base64 of it
 //	LCHAT_APNS_KEY_ID   — the 10-char key id
 //	LCHAT_APNS_TEAM_ID  — the Apple team id
 //	LCHAT_APNS_TOPIC    — the app's bundle id
+//
+//	Relay mode (takes precedence when both are set):
+//	LCHAT_PUSH_RELAY_URL   — the relay base, e.g. https://push.elevenmessenger.com
+//	LCHAT_PUSH_RELAY_TOKEN — this instance's per-instance bearer token
 //
 // Tokens are stored per device-session token (like Web Push subscriptions), so
 // the same sender/active-user suppression rules apply. A token registered from
@@ -91,126 +95,98 @@ func (db *DB) deleteAPNsTokensForToken(token string) error {
 	return err
 }
 
-// apnsClient signs and sends. nil when unconfigured (transport disabled).
-type apnsClient struct {
-	key    *ecdsa.PrivateKey
-	keyID  string
-	teamID string
-	topic  string
-	http   *http.Client
-
-	mu     sync.Mutex
-	jwt    string
-	jwtAge time.Time
+// apnsSender abstracts "deliver this ciphertext blob to this device". Two
+// implementations, chosen from env by newAPNsClient: directSender signs with a
+// local .p8 and calls Apple; relaySender holds no key and POSTs to the central
+// push relay. nil means APNs is disabled (Web Push only), exactly as before.
+type apnsSender interface {
+	send(deviceToken string, sandbox bool, threadID, blob string) error
 }
 
-// newAPNsClient reads the env config; returns nil (and logs why) when absent.
-func newAPNsClient() *apnsClient {
-	raw := os.Getenv("LCHAT_APNS_KEY")
-	keyID := os.Getenv("LCHAT_APNS_KEY_ID")
-	teamID := os.Getenv("LCHAT_APNS_TEAM_ID")
-	topic := os.Getenv("LCHAT_APNS_TOPIC")
-	if raw == "" || keyID == "" || teamID == "" || topic == "" {
-		return nil // not configured — Web Push only
-	}
-	if !strings.Contains(raw, "BEGIN") { // base64-packed PEM (easier to pass as env)
-		if dec, err := base64.StdEncoding.DecodeString(raw); err == nil {
-			raw = string(dec)
-		}
-	}
-	block, _ := pem.Decode([]byte(raw))
-	if block == nil {
-		log.Println("apns: LCHAT_APNS_KEY is not PEM; APNs disabled")
-		return nil
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
-		log.Println("apns: bad key:", err, "— APNs disabled")
-		return nil
-	}
-	ec, ok := parsed.(*ecdsa.PrivateKey)
-	if !ok {
-		log.Println("apns: key is not ECDSA; APNs disabled")
-		return nil
-	}
-	log.Printf("apns: configured (team %s, key %s, topic %s)", teamID, keyID, topic)
-	return &apnsClient{
-		key: ec, keyID: keyID, teamID: teamID, topic: topic,
-		http: &http.Client{Timeout: 15 * time.Second},
-	}
+// directSender is today's transport: the .p8 lives in this instance's env and
+// the shared client (internal/apns) signs + calls Apple directly.
+type directSender struct{ c *apns.Client }
+
+func (d directSender) send(deviceToken string, sandbox bool, threadID, blob string) error {
+	return d.c.Send(deviceToken, sandbox, threadID, blob)
 }
 
-// bearer returns a cached provider JWT, re-signed when older than ~50 minutes
-// (Apple accepts 20–60; a stale token gets ExpiredProviderToken).
-func (c *apnsClient) bearer() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.jwt != "" && time.Since(c.jwtAge) < 50*time.Minute {
-		return c.jwt, nil
-	}
-	b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
-	header, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": c.keyID})
-	claims, _ := json.Marshal(map[string]any{"iss": c.teamID, "iat": time.Now().Unix()})
-	signing := b64(header) + "." + b64(claims)
-	digest := sha256.Sum256([]byte(signing))
-	r, s, err := ecdsa.Sign(rand.Reader, c.key, digest[:])
-	if err != nil {
-		return "", err
-	}
-	// JOSE wants the raw fixed-width r||s, not ASN.1.
-	sig := make([]byte, 64)
-	r.FillBytes(sig[:32])
-	s.FillBytes(sig[32:])
-	c.jwt = signing + "." + b64(sig)
-	c.jwtAge = time.Now()
-	return c.jwt, nil
+// relaySender forwards to push.elevenmessenger.com. It posts the same
+// {device_token, sandbox, thread, blob} the relay needs — all opaque, no key —
+// authenticated with this instance's per-instance bearer token. The relay
+// normalises Apple's "token gone" to HTTP 410, which we map back to
+// apns.ErrGone so apnsFanOut's existing prune-on-gone path is untouched. Any
+// other non-2xx (relay auth/rate-limit/error) is a plain error and NEVER a
+// prune signal.
+type relaySender struct {
+	url   string // full endpoint, e.g. https://push.elevenmessenger.com/api/push
+	token string
+	http  *http.Client
 }
 
-var errAPNsGone = errors.New("apns: token gone")
-
-// send posts one alert to one device. mutable-content lets the app's
-// notification extension decrypt and rewrite the placeholder text.
-func (c *apnsClient) send(deviceToken string, sandbox bool, threadID, blob string) error {
-	payload, _ := json.Marshal(map[string]any{
-		"aps": map[string]any{
-			"alert":           map[string]string{"title": "New message"},
-			"mutable-content": 1,
-			"sound":           "default",
-			"thread-id":       threadID,
-		},
-		// Same keys as the Web Push payload (sw.js) — the NSE mirrors it.
-		"thread": threadID,
-		"blob":   blob,
+func (r relaySender) send(deviceToken string, sandbox bool, threadID, blob string) error {
+	body, _ := json.Marshal(map[string]any{
+		"device_token": deviceToken, "sandbox": sandbox, "thread": threadID, "blob": blob,
 	})
-	host := "https://api.push.apple.com"
-	if sandbox {
-		host = "https://api.sandbox.push.apple.com"
-	}
-	req, err := http.NewRequest("POST", host+"/3/device/"+deviceToken, bytes.NewReader(payload))
+	req, err := http.NewRequest("POST", r.url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
-	token, err := c.bearer()
-	if err != nil {
-		return err
-	}
-	req.Header.Set("authorization", "bearer "+token)
-	req.Header.Set("apns-topic", c.topic)
-	req.Header.Set("apns-push-type", "alert")
-	req.Header.Set("apns-priority", "10")
-	resp, err := c.http.Do(req)
+	req.Header.Set("authorization", "Bearer "+r.token)
+	req.Header.Set("content-type", "application/json")
+	resp, err := r.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512)) // drain for reuse
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return nil
+	case resp.StatusCode == http.StatusGone:
+		return apns.ErrGone
+	default:
+		return fmt.Errorf("apns relay: status %d", resp.StatusCode)
+	}
+}
+
+// newAPNsClient picks the APNs transport from env, relay first:
+//
+//	LCHAT_PUSH_RELAY_URL + LCHAT_PUSH_RELAY_TOKEN → relay mode (no p8 here)
+//	LCHAT_APNS_KEY + _KEY_ID + _TEAM_ID + _TOPIC  → direct mode (p8 in this env)
+//	neither                                       → disabled (Web Push only)
+//
+// Relay-wins lets an instance migrate in two safe steps: set the relay vars (it
+// flips to relay while any leftover p8 sits unused), then drop the p8 later.
+func newAPNsClient() apnsSender {
+	if url := os.Getenv("LCHAT_PUSH_RELAY_URL"); url != "" {
+		if tok := os.Getenv("LCHAT_PUSH_RELAY_TOKEN"); tok != "" {
+			log.Printf("apns: relay mode via %s", url)
+			return relaySender{
+				url:   strings.TrimRight(url, "/") + "/api/push",
+				token: tok,
+				http:  &http.Client{Timeout: 20 * time.Second},
+			}
+		}
+		log.Println("apns: LCHAT_PUSH_RELAY_URL set without LCHAT_PUSH_RELAY_TOKEN — ignoring")
+	}
+	c, err := apns.New(
+		os.Getenv("LCHAT_APNS_KEY"),
+		os.Getenv("LCHAT_APNS_KEY_ID"),
+		os.Getenv("LCHAT_APNS_TEAM_ID"),
+		os.Getenv("LCHAT_APNS_TOPIC"),
+	)
+	if err != nil {
+		// Incomplete config = APNs off (Web Push only), as before. Only shout
+		// when SOME key material was present but wrong, to aid debugging.
+		if os.Getenv("LCHAT_APNS_KEY") != "" {
+			log.Println("apns:", err, "— APNs disabled")
+		}
 		return nil
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
-	if resp.StatusCode == http.StatusGone || bytes.Contains(body, []byte("BadDeviceToken")) {
-		return errAPNsGone
-	}
-	return fmt.Errorf("apns: status %d body=%q", resp.StatusCode, body)
+	log.Printf("apns: configured (team %s, key %s, topic %s)",
+		os.Getenv("LCHAT_APNS_TEAM_ID"), os.Getenv("LCHAT_APNS_KEY_ID"), c.Topic())
+	return directSender{c: c}
 }
 
 // apnsFanOut applies the selectRecipients rules to APNs tokens (keep the filter
@@ -262,7 +238,7 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 				mu.Lock()
 				sent++
 				mu.Unlock()
-			case errors.Is(err, errAPNsGone):
+			case errors.Is(err, apns.ErrGone):
 				_ = s.db.deleteAPNsToken(t.APNsToken)
 			default:
 				log.Println("apns:", err)

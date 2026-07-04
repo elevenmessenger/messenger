@@ -34,6 +34,25 @@ fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
 message text). This was an explicit, accepted trade-off and is easy to gate
 behind a setting later.
 
+Instance **branding** is plaintext by design and doesn't count against the rule —
+it's admin-set, never user content. Two things: the **group name** (`config`
+`group_name`), and the optional **server avatar** (`instance_avatar` table, served
+in the clear at `GET /api/server-avatar`). Both must render where no key exists
+yet — the join/onboarding cards, the native add-chat screens, and the home
+Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
+Keep branding to this narrow set; anything that is *user* content still gets
+encrypted client-side.
+
+Native iOS push goes through a central APNs relay (`push.elevenmessenger.com`,
+`push/`) so the Apple `.p8` signing key lives in exactly one place instead of on
+every instance. Like the admin token, the `.p8` is *auth*, not a decryption key:
+the relay forwards the same ciphertext blob Apple already sees (device token +
+opaque thread id + sealed bytes), never plaintext and never a usable key —
+instances authenticate to it with a per-instance bearer token. The one copy of
+the signer + aps envelope lives in `internal/apns/` (shared by the messenger and
+the relay so they can't drift). Web Push is unaffected (per-instance VAPID, no
+shared secret). See `docs/push-relay.md`.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
@@ -68,7 +87,7 @@ Frontend module layout:
 - `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
   self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.
-- `admin.js` — admin console (invites, group name, encryption key).
+- `admin.js` — admin console (invites, group name, server photo, encryption key).
 
 ## Conventions
 

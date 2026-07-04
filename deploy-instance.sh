@@ -35,10 +35,15 @@ sed -e "s/^name = \"lchat\"\$/name = \"$INSTANCE\"/" \
     "$REPO/.miren/app.toml" > "$TMP/.miren/app.toml"
 
 echo "Deploying '$INSTANCE'  (disk: ${INSTANCE}-data,  host: $HOST,  cluster: $CLUSTER)"
-# APNs for the native app: forward the LCHAT_APNS_* vars when the caller has
-# them set (the transport is a no-op on instances deployed without them).
+# APNs for the native app: forward whichever transport the caller configured.
+# Relay mode (LCHAT_PUSH_RELAY_URL + _TOKEN) points the instance at
+# push.elevenmessenger.com and needs no .p8 here; direct mode forwards the raw
+# LCHAT_APNS_* signing key (legacy — the p8 lives on the box). The app prefers
+# relay when both are set, so an instance can migrate in two steps. All are
+# no-ops when unset.
 EXTRA=()
-for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC; do
+for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC \
+         LCHAT_PUSH_RELAY_URL LCHAT_PUSH_RELAY_TOKEN; do
   [ -n "${!v:-}" ] && EXTRA+=(-e "$v=${!v}")
 done
 miren deploy -d "$TMP" -C "$CLUSTER" -f \
