@@ -33,7 +33,7 @@ import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /t
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
-import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
+import { app as boardApp, sanitizePoints, strokeOutline } from "../web/static/apps/board.js";
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -368,7 +368,7 @@ await test("board: stroke folds with sane color/width fallbacks; add is deduped 
   });
   assert.equal(s.strokes.length, 1);
   assert.equal(s.strokes[0].color, "#2a211b", "unknown color falls back to the default");
-  assert.equal(s.strokes[0].width, 6, "unknown width falls back to the medium brush");
+  assert.equal(s.strokes[0].width, 8, "unknown width falls back to the medium brush");
 
   s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[5, 5], [6, 6]], color: "#c2410c" });
   assert.equal(s.strokes.length, 1, "duplicate id is a no-op add");
@@ -398,8 +398,26 @@ await test("board: close hides the panel without touching strokes; idempotent", 
   assert.equal(s.strokes.length, 1);
 });
 
-await test("board: owned types are exactly open/close/stroke/clear", () => {
-  assert.deepEqual(boardApp.types, ["board.open", "board.close", "board.stroke", "board.clear"]);
+await test("board: undo drops one stroke by id; missing/absent id is a no-op", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0], [1, 1]] });
+  s = boardReduce(s, { type: "board.stroke", id: "s2", points: [[2, 2], [3, 3]] });
+  s = boardReduce(s, { type: "board.undo", id: "s1" });
+  assert.deepEqual(s.strokes.map((x) => x.id), ["s2"], "only the named stroke is removed");
+  const same = boardReduce(s, { type: "board.undo", id: "gone" });
+  assert.equal(same.strokes.length, 1, "undoing an unknown id changes nothing");
+  const noId = boardReduce(s, { type: "board.undo" });
+  assert.equal(noId, s, "undo without an id is a no-op");
+});
+
+await test("board: strokeOutline returns a non-empty filled ring for a real stroke", () => {
+  const ring = strokeOutline([[0, 0], [10, 8], [40, 20], [90, 10]], 8);
+  assert.ok(Array.isArray(ring) && ring.length > 2, "a drawn stroke yields a polygon");
+  assert.ok(ring.every((p) => Array.isArray(p) && p.length === 2), "outline is [x,y] pairs");
+});
+
+await test("board: owned types are exactly open/close/stroke/undo/clear", () => {
+  assert.deepEqual(boardApp.types, ["board.open", "board.close", "board.stroke", "board.undo", "board.clear"]);
 });
 
 await test("remind: parseReminder handles relative, clock, and explicit times", () => {
