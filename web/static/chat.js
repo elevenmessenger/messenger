@@ -343,6 +343,40 @@ function notifyError(msg) {
   else alert(msg);
 }
 
+// Native dropdown menus (macOS app only). The Mac shell registers an "lchatMenu"
+// handler; when present, a kebab renders as a real NSMenu instead of the in-page
+// HTML menu. We mirror the live DOM menu — each visible .menu-item becomes a
+// native item — and picking one just .click()s the real button, so there's a
+// single source of truth for what every option does and says.
+const nativeMenu =
+  (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchatMenu) || null;
+let nativeMenuSeq = 0;
+const nativeMenuPending = new Set();
+
+// Pop up `menuEl`'s items as a native menu, anchored under `anchorEl`. Skips
+// items the web layer has hidden (inline display:none — group-only entries, the
+// notifications toggle where push is unusable), so the native menu matches
+// exactly what the HTML one would show.
+function openNativeMenu(menuEl, anchorEl) {
+  const items = [...menuEl.querySelectorAll(".menu-item")]
+    .filter((el) => el.style.display !== "none")
+    .map((el) => ({ id: el.id, label: el.textContent.trim(), danger: el.classList.contains("danger") }));
+  if (!items.length) return;
+  const token = ++nativeMenuSeq;
+  nativeMenuPending.add(token);
+  const r = anchorEl.getBoundingClientRect();
+  nativeMenu.postMessage({ token, items, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } });
+}
+
+// Called by the Mac shell after the user picks an item (id) or dismisses the
+// menu (id null). Clicking the real button runs the identical handler the HTML
+// item would have. Idempotent: an unknown/spent token is ignored.
+window.__lchatMenuPick = (token, id) => {
+  if (!nativeMenuPending.delete(token) || !id) return;
+  const item = document.getElementById(id);
+  if (item) item.click();
+};
+
 // App state.
 let roster = []; // [{user_id, label, public_key}]
 let myUserId = "";
@@ -973,6 +1007,7 @@ function renderApp() {
   const closeMenu = () => menu.classList.add("hidden");
   menuBtn.onclick = (e) => {
     e.stopPropagation();
+    if (nativeMenu) return openNativeMenu(menu, menuBtn); // native NSMenu on the Mac app
     menu.classList.toggle("hidden");
   };
   document.addEventListener("click", (e) => {
@@ -1020,6 +1055,7 @@ function renderApp() {
   const closeTMenu = () => tmenu.classList.add("hidden");
   tmenuBtn.onclick = (e) => {
     e.stopPropagation();
+    if (nativeMenu) return openNativeMenu(tmenu, tmenuBtn); // native NSMenu on the Mac app
     tmenu.classList.toggle("hidden");
   };
   document.addEventListener("click", (e) => {
