@@ -625,11 +625,17 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
   dismissBtn.type = "button";
   dismissBtn.className = "local-notice-dismiss";
   dismissBtn.setAttribute("aria-label", "Dismiss");
+  // The ✕ is drawn as SVG lines (not a text glyph) so it's geometrically centred
+  // on the ring's 12,12 — a text ✕ never centres reliably. The whole SVG rotates
+  // -90° (so the ring depletes from the top); an ✕ is symmetric under that, so it
+  // stays a centred ✕.
   dismissBtn.innerHTML =
     '<svg class="local-notice-ring" viewBox="0 0 24 24" aria-hidden="true">' +
     '<circle class="ln-track" cx="12" cy="12" r="10"></circle>' +
-    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle></svg>' +
-    '<span class="local-notice-x" aria-hidden="true">✕</span>';
+    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle>' +
+    '<line class="ln-x" x1="8.7" y1="8.7" x2="15.3" y2="15.3"></line>' +
+    '<line class="ln-x" x1="15.3" y1="8.7" x2="8.7" y2="15.3"></line>' +
+    "</svg>";
   head.appendChild(dismissBtn);
   row.appendChild(head);
   const body = document.createElement("div");
