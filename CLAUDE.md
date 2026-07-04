@@ -94,6 +94,19 @@ mode is being too clever.
   beautiful pre-baked UI, or the expressive, reshape-it-on-demand power AI brings
   — earned only once the familiar basics feel right.
 
+### Views
+
+A thread is rendered through a **view**. **Chat** — a DM-style conversation — is
+**always the default view**, for every thread. An app-thread (a DM with an app's
+bot) also offers an **Interface** view: the app's interactive UI, switched from a
+toggle in the header. Both views fold from the **same event log** — one source of
+truth, no separate state — so an action taken in one shows in the other; an app's
+events surface in Chat as bot messages via its `chatMessage(event)` hook, and as
+interactive state in Interface via `render`. "Chat" and "Interface" are just the
+first two views: this is built to grow into a per-thread **view picker** (a
+dropdown), including custom, user-built views of any thread — so never hard-code a
+fixed Chat/Interface pair; treat the view as a selection among many.
+
 ## Conventions
 
 - **Never `innerHTML` untrusted content.** Build DOM nodes / use `textContent`.
