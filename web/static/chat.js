@@ -4494,7 +4494,11 @@ function connectWS() {
       if (tid === activeId) renderActiveSurfaces();
     }
     if (tid === activeId) {
-      await appendMessage(tid, msg, true);
+      // A chat-app thread already drew this message via renderActiveSurfaces()
+      // above; the classic-feed appendMessage would only re-decrypt the same blob
+      // and paint a phantom bubble into the hidden #feed, so skip it there. Original
+      // clients (chatAppFor null, incl. useOriginalChat) still get the real append.
+      if (!chatAppFor(tid)) await appendMessage(tid, msg, true);
     } else {
       unread[tid] = !ownMessage(payload, myUserId, session.name);
       bumpThread(tid);
