@@ -24,23 +24,25 @@ struct ThreadListView: View {
         return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
     }
 
+    // The active server's name (falls back to the host until the group name loads).
+    private var serverTitle: String {
+        store.instanceName.isEmpty ? store.instance.displayName : store.instanceName
+    }
+
     var body: some View {
-        List {
-            ForEach(visibleThreads) { t in
-                NavigationLink(value: t.id) { row(t) }
-                    // Swipe a row to close (hide) the chat — the list mirror of the
-                    // in-chat menu's "Close chat". It stays findable via search.
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            store.setHidden(t, true)
-                        } label: {
-                            Label("Close", systemImage: "xmark.circle")
-                        }
-                    }
-            }
-        }
-        .listStyle(.plain)
-        .scrollDisabled(lockScroll)
+        // A UIKit UICollectionView list, not SwiftUI's List — see ThreadListCollection
+        // for why (stock UITableView row highlight that SwiftUI's List can't match).
+        ThreadListCollection(
+            threads: visibleThreads,
+            lockScroll: lockScroll,
+            onSelect: { path.append($0) },
+            onClose: { store.setHidden($0, true) },
+            onRefresh: { await load() }
+        )
+        // Extend under the nav bar (and home indicator) so the list scrolls *behind*
+        // the frosted bar; the collection view's automatic content inset still rests
+        // the first row below the bar, and setContentScrollView frosts it once scrolled.
+        .ignoresSafeArea(edges: [.top, .bottom])
         .searchable(text: $search, prompt: "Search chats")
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
@@ -49,15 +51,23 @@ struct ThreadListView: View {
                 ContentUnavailableView.search(text: search)
             }
         }
-        .navigationTitle("Chats")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(serverTitle) // backs the chat screen's back button
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { showServers = true } label: {
-                    Avatar(name: store.instanceName.isEmpty ? store.instance.displayName : store.instanceName,
-                           size: 30)
+                    Avatar(name: serverTitle, size: 30)
                 }
                 .accessibilityLabel("Servers")
+            }
+            // Centered two-line title: server name over its host (the NetNewsWire
+            // pattern). A large collapsing title doesn't work over the UIKit list.
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(serverTitle).font(.headline).lineLimit(1)
+                    Text(store.instance.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
@@ -70,43 +80,12 @@ struct ThreadListView: View {
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id)
         }
-        .refreshable { await load() }
+        // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
+        // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
         .task(id: store.instance.id) { await load() }
-    }
-
-    private func row(_ t: Thread) -> some View {
-        HStack(spacing: 12) {
-            Avatar(name: t.title, size: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(t.title).font(.headline).lineLimit(1)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        if t.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Pinned")
-                        }
-                        if t.lastAt > 0 {
-                            Text(relTime(t.lastAt)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                HStack(spacing: 6) {
-                    Text(t.preview.isEmpty ? " " : t.preview)
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    if t.unread {
-                        Circle().fill(Color.accentColor).frame(width: 9, height: 9)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     private var empty: some View {
@@ -159,19 +138,4 @@ struct ThreadDestination: View {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
         }
     }
-}
-
-// A compact "last activity" label — mirrors relTime in web/static/chat.js.
-private func relTime(_ sec: Int64) -> String {
-    guard sec > 0 else { return "" }
-    let d = Date(timeIntervalSince1970: TimeInterval(sec))
-    let cal = Calendar.current
-    if cal.isDateInToday(d) {
-        return d.formatted(date: .omitted, time: .shortened)
-    }
-    if cal.isDateInYesterday(d) { return "Yesterday" }
-    if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
-        return d.formatted(.dateTime.weekday(.abbreviated))
-    }
-    return d.formatted(.dateTime.day().month(.twoDigits))
 }
