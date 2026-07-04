@@ -3141,6 +3141,12 @@ setChatAppHost({
     const entry = roster.find((e) => e.label === label);
     if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
   },
+  // Renderers gate the tappable @mention affordance on this so a self-mention
+  // stays a plain bold chip (no link, no menu) — matching the classic feed.
+  mentionable: (label) => {
+    const entry = roster.find((e) => e.label === label);
+    return !!entry && entry.user_id !== myUserId;
+  },
   // Presentation facts the app needs to render the CLASSIC markup exactly:
   // sender names show only in groups; helper senders get the AI/BOT badge; the
   // hover icons are the same static in-code SVGs the original feed uses.
