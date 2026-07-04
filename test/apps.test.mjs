@@ -422,11 +422,40 @@ await test("seedThread + foldEvent: snapshot state, skip covered ids, fold newer
   assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old", "new"]);
 });
 
-await test("seedThread is a no-op once the thread has live state", () => {
+await test("seedThread reinstalls the snapshot as the authoritative base, superseding a stale live fold", () => {
   resetThread("s2");
+  // A live event folded before the snapshot loaded (the openThread race). Its id (5)
+  // is BELOW the snapshot horizon (99), so the snapshot at 99 already accounts for it
+  // — the snapshot is the authoritative floor and supersedes the partial live fold.
+  // (An event ABOVE the horizon is instead restored by the caller's catch-up; see the
+  // race test below.) The old guard kept the live fold and dropped the snapshot, which
+  // lost every item the interim events don't re-cover.
   foldEvent("s2", { type: "todo.add", id: "a", text: "live" }, { id: 5 });
-  seedThread("s2", { todo: { items: [] } }, 99); // must not clobber the live fold
-  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), ["a"]);
+  seedThread("s2", { todo: { items: [] } }, 99);
+  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), []);
+});
+
+await test("seedThread survives a live event that raced the snapshot load (no lost history)", () => {
+  resetThread("race");
+  // The data-loss race: openThread resets, then awaits the snapshot; a live app event
+  // for the thread folds FIRST (id 150, above the eventual horizon), creating the store.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  // The snapshot (older history, horizon 100) then loads and installs. It must NOT be
+  // skipped just because interim state exists — the older item has to survive.
+  seedThread("race", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  // The caller's catch-up re-reads everything after the horizon and re-folds the interim
+  // event onto the base — seedThread cleared its dedupe mark, so this isn't skipped.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  assert.deepEqual(
+    appStateFor("race", "todo").items.map((i) => i.id),
+    ["old", "live"],
+    "snapshot history survived AND the raced event was restored",
+  );
+  // And the persisted snapshot is NOT truncated at an advanced horizon: it covers both,
+  // anchored at the highest folded id (150), so the next open won't skip the old history.
+  const snap = takeSnapshot("race");
+  assert.equal(snap.upTo, 150);
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old", "live"]);
 });
 
 await test("takeSnapshot returns new state once, anchored at the highest folded id", () => {
