@@ -3598,6 +3598,28 @@ async function foldAppThreadMessage(threadId, ownerApp, m) {
   } catch {}
 }
 
+// Fetch a thread's full message history (oldest→newest), paginating older pages.
+// For app-threads only — their logs are bounded, and the Chat view needs every
+// event to reconstruct its action-line history. Capped so a runaway thread can't
+// stall the open. Returns null if the open was superseded (thread switched).
+async function fetchAllThreadMessages(id, gen, cap = 2000) {
+  const all = [];
+  let before = 0; // 0 → the most recent page
+  for (let page = 0; page < cap / 200; page++) {
+    const q = before ? `&before=${before}&limit=200` : "&limit=200";
+    const r = await (
+      await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}${q}`)
+    ).json();
+    if (gen !== openSeq) return null;
+    const msgs = r.messages || [];
+    if (!msgs.length) break;
+    all.unshift(...msgs); // each page is ascending; older pages prepend → ascending overall
+    if (msgs.length < 200) break; // reached the start of history
+    before = msgs[0].id; // oldest id of this page
+  }
+  return all;
+}
+
 // Open an app full-pane: fold the thread's event log and render. Used for
 // personal app-threads (their own dedicated log) and chat-app threads (where
 // original, untyped messages are folded in synthetically as chat.msg — they
@@ -3618,14 +3640,15 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
       pane.textContent = "";
       if (iface) iface.textContent = "";
       resetThread(id);
-      await seedAppState(id);
+      await seedAppState(id); // snapshot → the Interface list, fast
       if (gen !== openSeq) return;
       try {
-        const r = await (
-          await fetch(`/api/messages?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(id)}`)
-        ).json();
-        if (gen !== openSeq) return;
-        for (const m of r.messages || []) await foldAppThreadMessage(id, ownerApp, m);
+        // The Chat view is a record of EVERY interaction, so fold the whole event
+        // log (not just the recent window) into action lines — otherwise older
+        // adds, compacted into the snapshot, would be missing from the history.
+        const all = await fetchAllThreadMessages(id, gen);
+        if (gen !== openSeq || !all) return;
+        for (const m of all) await foldAppThreadMessage(id, ownerApp, m);
       } catch (e) {
         console.error("open app-thread", e);
       }
