@@ -2,8 +2,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,6 +175,93 @@ func runAdminLink(args []string) {
 		die("admin-link: no LCHAT_ADMIN_TOKEN in %s", envPath)
 	}
 	fmt.Printf("https://%s/admin#token=%s\n", host, tok)
+}
+
+// runDeploy: `lchat deploy <host>` (or --all) — restart the instance on the new
+// on-disk binary. SIGTERM drains it gracefully and the router retries dials across
+// the brief gap, so the swap drops no requests. Ship the new binary first (scp +
+// atomic mv over /opt/lchat/lchat); deploy then rolls it in. See
+// docs/instance-router.md.
+func runDeploy(args []string) {
+	fs := flag.NewFlagSet("deploy", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	socketDir := fs.String("socket-dir", envOr("LCHAT_SOCKET_DIR", "/run/lchat"), "dir holding per-instance <host>.sock")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	all := fs.Bool("all", false, "deploy every instance, one at a time")
+	_ = fs.Parse(args)
+
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("deploy: open registry: %v", err)
+	}
+
+	var hosts []string
+	if *all {
+		routes, err := reg.list()
+		if err != nil {
+			die("deploy: %v", err)
+		}
+		for _, r := range routes {
+			if r.Kind == "instance" {
+				hosts = append(hosts, r.Host)
+			}
+		}
+	} else {
+		h := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+		if !validHost(h) {
+			die("deploy: invalid host %q (or pass --all)", h)
+		}
+		hosts = []string{h}
+	}
+	if len(hosts) == 0 {
+		die("deploy: no instances to deploy")
+	}
+
+	for _, host := range hosts {
+		rt, err := reg.get(host)
+		if err != nil {
+			die("deploy %s: %v", host, err)
+		}
+		if rt == nil {
+			die("deploy %s: unknown host (run add-instance first)", host)
+		}
+		socket := filepath.Join(*socketDir, host+".sock")
+		if err := systemctl("restart", *unitTmpl+host); err != nil {
+			die("deploy %s: restart: %v", host, err)
+		}
+		if err := waitHealthy(socket, 20*time.Second); err != nil {
+			die("deploy %s: %v", host, err)
+		}
+		fmt.Printf("deployed %s\n", host)
+	}
+}
+
+// waitHealthy blocks until the instance answers an HTTP request on its socket, or
+// the timeout elapses. It retries, so it's robust to the restart window (socket
+// briefly absent, or a stale socket left by an abruptly-killed old process) — and
+// a broken new binary that never becomes healthy fails the deploy before `--all`
+// rolls it to the rest of the fleet.
+func waitHealthy(socket string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+		},
+	}
+	var last error
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://lchat/")
+		if err == nil {
+			resp.Body.Close()
+			return nil
+		}
+		last = err
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("instance not healthy within %s: %v", timeout, last)
 }
 
 // --- helpers ---------------------------------------------------------------

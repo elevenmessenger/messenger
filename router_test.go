@@ -128,6 +128,75 @@ func TestRouterProxiesWebSocket(t *testing.T) {
 	}
 }
 
+func TestIsRetryableDialErr(t *testing.T) {
+	sock := tmpSock(t) // a path with no listener → ENOENT
+	if _, err := net.Dial("unix", sock); err == nil {
+		t.Fatal("expected a dial error for a missing socket")
+	} else if !isRetryableDialErr(err) {
+		t.Errorf("missing socket: isRetryableDialErr(%v) = false, want true", err)
+	}
+	if isRetryableDialErr(context.Canceled) {
+		t.Error("context.Canceled should not be retryable")
+	}
+}
+
+func TestRouterRetriesAcrossRestart(t *testing.T) {
+	sock := tmpSock(t)
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: sock}); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := newRouter(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	// Fire the request before any backend exists; the router must retry the dial.
+	type res struct {
+		code int
+		body string
+	}
+	ch := make(chan res, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodGet, front.URL+"/", nil)
+		req.Host = "chat.example.com"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			ch <- res{0, "err: " + err.Error()}
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		ch <- res{resp.StatusCode, string(b)}
+	}()
+
+	// Bind the backend after a gap, simulating the instance restart window.
+	time.Sleep(300 * time.Millisecond)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	backend := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "late-backend")
+	})}
+	go backend.Serve(ln)
+	t.Cleanup(func() { backend.Close() })
+
+	select {
+	case r := <-ch:
+		if r.code != 200 || r.body != "late-backend" {
+			t.Fatalf("retry across gap: got %d %q, want 200 late-backend", r.code, r.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("request never completed; router did not retry across the gap")
+	}
+}
+
 // proxyGet sends GET base+"/" with an overridden Host header and returns the
 // response body + status code.
 func proxyGet(t *testing.T, base, host string) (string, int) {

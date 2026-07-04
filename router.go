@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"os/signal"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -92,10 +94,39 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "unix", socketPath)
+				return dialUnixWithRetry(ctx, dialer, socketPath)
 			},
 		},
 	}
+}
+
+// dialUnixWithRetry masks the brief gap during an instance restart: while the old
+// process has exited and the new one hasn't rebound the socket, dials fail with
+// ENOENT/ECONNREFUSED. Retry those for a short window so no in-flight request is
+// dropped; any other error, or a genuinely down instance after the window, fails
+// fast. (The window is deliberately short so a crash-looping instance doesn't
+// hang every request for long.)
+func dialUnixWithRetry(ctx context.Context, d *net.Dialer, socketPath string) (net.Conn, error) {
+	const window = 8 * time.Second
+	deadline := time.Now().Add(window)
+	for {
+		conn, err := d.DialContext(ctx, "unix", socketPath)
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil || !isRetryableDialErr(err) || time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func isRetryableDialErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
 }
 
 // runRouter is the `lchat router` subcommand: the shared front door for every

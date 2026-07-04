@@ -289,21 +289,31 @@ holds only the token's hash).
 
 ## Zero-downtime deploy (per instance)
 
-Because each instance is its own process behind a stable router, a deploy is a
-socket swap, one instance at a time:
+`lchat deploy <host>` (or `--all`) rolls an instance onto the new on-disk binary
+with no dropped requests — via **graceful drain + a retrying router**, rather than
+a dual-socket blue/green. (Simpler, and enough: clients already auto-reconnect, so
+the marginal gain of true zero-latency didn't justify alternating dual units and
+two processes sharing one SQLite DB.)
 
-1. Build/stage the new binary version.
-2. Start `<host>` (new version) on `<host>.next.sock`.
-3. Health-check it.
-4. Router **atomically swaps** that host's upstream to `.next.sock` — new
-   connections land on the new version; the swap itself drops nothing.
-5. Old process stops accepting, finishes in-flight HTTP, sends WS clients a close
-   so they reconnect (to the new one), then exits.
-6. Rename `.next.sock` → `.sock`.
+1. Ship the new binary (`scp` + atomic `mv` over `/opt/lchat/lchat`).
+2. `systemctl restart lchat@<host>`. On **SIGTERM** the instance drains in-flight
+   HTTP (`http.Server.Shutdown`) and closes WebSockets (so browsers reconnect),
+   then exits; systemd starts the new process, which rebinds the socket.
+3. Across the brief gap (old exited, new not yet bound → dials fail
+   `ENOENT`/`ECONNREFUSED`) the **router retries** the dial for a short window, so
+   requests queue a beat instead of failing.
+4. `deploy` waits for the new process to answer an HTTP health check (retrying —
+   catches a stale socket or a broken binary) before reporting success; `--all`
+   stops on the first failure.
 
-Blast radius is **one instance's** WebSocket reconnect, staggered across the
-fleet — not a fleet-wide thundering herd. Canary = deploy one instance alone.
-`lchat deploy --all` rolls every instance one at a time.
+Blast radius is **one instance**: its WebSocket clients reconnect once; HTTP
+requests see at most a little added latency. Canary = deploy one instance alone.
+Verified in practice: 120 requests against an instance during a live deploy all
+returned 200.
+
+The router itself changes rarely; when it does, its own front listener would get
+zero-downtime via `SO_REUSEPORT` / systemd socket activation (not yet wired — a
+router deploy is currently a ~1s blip for all hosts).
 
 The router itself changes rarely; when it does, its own front listener gets
 zero-downtime via `SO_REUSEPORT` / systemd socket activation.

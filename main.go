@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -17,9 +18,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"lchat/internal/apns"
@@ -85,6 +88,9 @@ func main() {
 			return
 		case "add-instance":
 			runAddInstance(os.Args[2:])
+			return
+		case "deploy":
+			runDeploy(os.Args[2:])
 			return
 		case "instances":
 			runInstances(os.Args[2:])
@@ -157,9 +163,26 @@ func main() {
 		log.Fatalf("listen: %v", err)
 	}
 	log.Printf("lchat listening on %s (db: %s)", where, *dbPath)
-	if err := http.Serve(ln, s.handler()); err != nil {
-		log.Fatal(err)
-	}
+
+	srv := &http.Server{Handler: s.handler()}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("serve: %v", err)
+		}
+	}()
+
+	// Graceful shutdown on SIGTERM/SIGINT (systemd stop/restart during a deploy):
+	// stop accepting + drain in-flight HTTP, then close WebSockets so clients
+	// reconnect to the new process. The router retries dials across the brief gap,
+	// so no request is dropped. See docs/instance-router.md.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	<-sigCh
+	log.Printf("lchat: draining and shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	hub.shutdown()
 }
 
 // listen returns the instance's listener. With -socket set it serves on a unix
