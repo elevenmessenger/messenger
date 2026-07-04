@@ -43,6 +43,16 @@ Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
 Keep branding to this narrow set; anything that is *user* content still gets
 encrypted client-side.
 
+Native iOS push goes through a central APNs relay (`push.elevenmessenger.com`,
+`push/`) so the Apple `.p8` signing key lives in exactly one place instead of on
+every instance. Like the admin token, the `.p8` is *auth*, not a decryption key:
+the relay forwards the same ciphertext blob Apple already sees (device token +
+opaque thread id + sealed bytes), never plaintext and never a usable key —
+instances authenticate to it with a per-instance bearer token. The one copy of
+the signer + aps envelope lives in `internal/apns/` (shared by the messenger and
+the relay so they can't drift). Web Push is unaffected (per-instance VAPID, no
+shared secret). See `docs/push-relay.md`.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
