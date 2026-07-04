@@ -80,8 +80,15 @@ in, so deploy is one file (no cgo).
 Frontend module layout:
 - `crypto.js` — AES-GCM helpers (`encrypt`/`decrypt` for JSON, `encryptBytes`/
   `decryptBytes` for binary). Format is base64url/`iv(12)||ciphertext`.
-- `chat.js` — the chat page (render, WebSocket, composer, reactions, attachments,
-  link previews).
+- `chat.js` — the chat page **host/shell**: sidebar, thread list, WebSocket,
+  crypto/keys, uploads, unfurl, push, and the bridge that mounts the app chat
+  engine. ⚠️ It also still holds the **retired original-chat feed** — the dead,
+  unreachable classic `#feed` renderer (`appendMessage`, `renderItem`,
+  `sendMessage`, `renderTyping`, `toggleReaction`, `openMessageSheet`,
+  `buildFileCard`, `openLightbox`, the classic composer/message-action wiring, …).
+  **Ignore that code — don't read it as a reference, edit it, or extend it. All
+  chat behaviour lives in `apps/chat.js`.** It is pending deletion (phase 2 of
+  retiring the original chat).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
 - `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
