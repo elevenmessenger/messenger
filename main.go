@@ -74,12 +74,25 @@ type Server struct {
 }
 
 func main() {
-	// Subcommands: `lchat router` runs the multi-instance front door; anything
-	// else (bare `lchat` plus all existing flags) runs a single instance, so
-	// existing invocations are unchanged. See docs/instance-router.md.
-	if len(os.Args) > 1 && os.Args[1] == "router" {
-		runRouter(os.Args[2:])
-		return
+	// Subcommands: `lchat router` runs the multi-instance front door and the
+	// add-instance/instances/admin-link commands manage it; anything else (bare
+	// `lchat` plus all existing flags) runs a single instance, so existing
+	// invocations are unchanged. See docs/instance-router.md.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "router":
+			runRouter(os.Args[2:])
+			return
+		case "add-instance":
+			runAddInstance(os.Args[2:])
+			return
+		case "instances":
+			runInstances(os.Args[2:])
+			return
+		case "admin-link":
+			runAdminLink(os.Args[2:])
+			return
+		}
 	}
 
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")

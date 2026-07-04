@@ -1,0 +1,15 @@
+[Unit]
+Description=lchat instance %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# add-instance writes /data/<host>.env (0600) with LCHAT_ADMIN_TOKEN + per-instance
+# config. The leading '-' makes it optional so a self-provisioning instance still boots.
+EnvironmentFile=-/data/%i.env
+ExecStart=/opt/lchat/lchat --socket /run/lchat/%i.sock --db /data/%i.db
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

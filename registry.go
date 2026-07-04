@@ -96,6 +96,24 @@ FROM routes ORDER BY host`)
 	return out, rows.Err()
 }
 
+// get returns the route for host, or (nil, nil) if there is none.
+func (r *Registry) get(host string) (*Route, error) {
+	var t Route
+	err := r.sql.QueryRow(`
+SELECT host, kind, socket, status, last_error, db_path, version,
+       app_store_url, home_origin, push_relay_url, push_relay_token, created_at
+FROM routes WHERE host = ?`, host).Scan(&t.Host, &t.Kind, &t.Socket, &t.Status,
+		&t.LastError, &t.DBPath, &t.Version, &t.AppStoreURL, &t.HomeOrigin,
+		&t.PushRelayURL, &t.PushRelayToken, &t.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
 // upsert inserts or updates a route by host. (add-instance / register will drive
 // this in a later step; it's here now so the router and its tests can seed
 // routes.)

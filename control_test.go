@@ -1,0 +1,77 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestValidHost(t *testing.T) {
+	ok := []string{"chat.example.com", "rtr-test.luan.chat", "a.b", "x1.y2.example.com"}
+	bad := []string{"", "nodots", "-bad.example.com", "bad-.example.com", "has space.com", "Chat.Example.com", "a/b.com", "a..b"}
+	for _, h := range ok {
+		if !validHost(h) {
+			t.Errorf("validHost(%q) = false, want true", h)
+		}
+	}
+	for _, h := range bad {
+		if validHost(h) {
+			t.Errorf("validHost(%q) = true, want false", h)
+		}
+	}
+}
+
+func TestCheckSocketLen(t *testing.T) {
+	if err := checkSocketLen("/run/lchat/chat.example.com.sock"); err != nil {
+		t.Errorf("short path: unexpected error %v", err)
+	}
+	long := "/run/lchat/" + strings.Repeat("a", 120) + ".sock"
+	if err := checkSocketLen(long); err == nil {
+		t.Error("long path: expected error, got nil")
+	}
+}
+
+func TestEnvFileRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chat.example.com.env")
+	in := map[string]string{"LCHAT_ADMIN_TOKEN": "tok-123", "LCHAT_HOME_ORIGIN": "https://home.example.com"}
+	if err := writeEnvFile(path, in); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("perms = %v, want -rw-------", fi.Mode().Perm())
+	}
+	out, err := readEnvFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for k, v := range in {
+		if out[k] != v {
+			t.Errorf("readEnvFile[%q] = %q, want %q", k, out[k], v)
+		}
+	}
+}
+
+func TestRegistryGet(t *testing.T) {
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reg.get("missing.example.com"); err != nil || got != nil {
+		t.Fatalf("get(missing) = %v, %v; want nil, nil", got, err)
+	}
+	if err := reg.upsert(Route{Host: "chat.example.com", Kind: "instance", Socket: "/run/lchat/chat.example.com.sock", Status: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reg.get("chat.example.com")
+	if err != nil || got == nil {
+		t.Fatalf("get(existing) = %v, %v", got, err)
+	}
+	if got.Socket != "/run/lchat/chat.example.com.sock" || got.Status != "ready" || got.Kind != "instance" {
+		t.Errorf("get returned %+v", *got)
+	}
+}

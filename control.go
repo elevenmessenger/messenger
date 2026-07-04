@@ -1,0 +1,245 @@
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// The control subcommands automate what an operator would otherwise do by hand to
+// stand up an instance behind the router: mint the admin token, write the unit's
+// EnvironmentFile, start the instance, register + reload the route. See
+// docs/instance-router.md.
+
+var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// validHost reports whether h is a plausible DNS hostname. It's strict because
+// <host> becomes a filename, a systemd instance name, and a unix socket path.
+func validHost(h string) bool {
+	return len(h) > 0 && len(h) <= 253 && hostnameRe.MatchString(h)
+}
+
+// checkSocketLen guards the unix sun_path limit (104 bytes on darwin/BSD, 108 on
+// Linux — stay under the smaller so a path is portable). A too-long path fails at
+// bind() with a cryptic error, so catch it early.
+func checkSocketLen(path string) error {
+	if len(path) >= 104 {
+		return fmt.Errorf("socket path %q is too long (%d bytes; unix limit ~104)", path, len(path))
+	}
+	return nil
+}
+
+func die(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", a...)
+	os.Exit(1)
+}
+
+// runAddInstance: `lchat add-instance <host>` — mint token + env file, start the
+// instance unit, register the route, reload the router.
+func runAddInstance(args []string) {
+	fs := flag.NewFlagSet("add-instance", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	dataDir := fs.String("data-dir", envOr("LCHAT_DATA_DIR", "/data"), "dir holding per-instance <host>.db and <host>.env")
+	socketDir := fs.String("socket-dir", envOr("LCHAT_SOCKET_DIR", "/run/lchat"), "dir holding per-instance <host>.sock")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	appStoreURL := fs.String("app-store-url", "", "per-instance LCHAT_APP_STORE_URL")
+	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
+	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
+	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
+	_ = fs.Parse(args)
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("add-instance: invalid host %q (want a hostname like chat.example.com)", host)
+	}
+	socket := filepath.Join(*socketDir, host+".sock")
+	if err := checkSocketLen(socket); err != nil {
+		die("add-instance: %v", err)
+	}
+
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("add-instance: open registry: %v", err)
+	}
+	if existing, err := reg.get(host); err != nil {
+		die("add-instance: %v", err)
+	} else if existing != nil {
+		die("add-instance: host %q already exists (status %s)", host, existing.Status)
+	}
+
+	// The instance stores only the token's hash, so this is the one chance to
+	// capture the plaintext. Persist it (and per-instance config) to an
+	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
+	token, err := randToken()
+	if err != nil {
+		die("add-instance: token: %v", err)
+	}
+	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
+	for k, v := range map[string]string{
+		"LCHAT_APP_STORE_URL":    *appStoreURL,
+		"LCHAT_HOME_ORIGIN":      *homeOrigin,
+		"LCHAT_PUSH_RELAY_URL":   *pushRelayURL,
+		"LCHAT_PUSH_RELAY_TOKEN": *pushRelayToken,
+	} {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	envPath := filepath.Join(*dataDir, host+".env")
+	if err := writeEnvFile(envPath, env); err != nil {
+		die("add-instance: write env file: %v", err)
+	}
+
+	dbPath := filepath.Join(*dataDir, host+".db")
+	route := Route{Host: host, Kind: "instance", Socket: socket, DBPath: dbPath, Status: "creating",
+		AppStoreURL: *appStoreURL, HomeOrigin: *homeOrigin, PushRelayURL: *pushRelayURL}
+	if err := reg.upsert(route); err != nil {
+		die("add-instance: register: %v", err)
+	}
+
+	unit := *unitTmpl + host
+	if err := systemctl("enable", "--now", unit); err != nil {
+		markFailed(reg, host, "start: "+err.Error())
+		die("add-instance: start %s: %v", unit, err)
+	}
+	if err := waitForSocket(socket, 15*time.Second); err != nil {
+		markFailed(reg, host, "socket: "+err.Error())
+		die("add-instance: %v", err)
+	}
+
+	route.Status = "ready"
+	if err := reg.upsert(route); err != nil {
+		die("add-instance: mark ready: %v", err)
+	}
+	if err := systemctl("reload", *routerUnit); err != nil {
+		die("add-instance: reload %s: %v (route added; run: systemctl reload %s)", *routerUnit, err, *routerUnit)
+	}
+
+	fmt.Printf("added %s\n  admin: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s)\n", host, host, token, host)
+}
+
+// runInstances: `lchat instances` — the route/status table.
+func runInstances(args []string) {
+	fs := flag.NewFlagSet("instances", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	_ = fs.Parse(args)
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("instances: %v", err)
+	}
+	routes, err := reg.list()
+	if err != nil {
+		die("instances: %v", err)
+	}
+	if len(routes) == 0 {
+		fmt.Println("(no routes)")
+		return
+	}
+	fmt.Printf("%-34s %-9s %-9s %s\n", "HOST", "KIND", "STATUS", "SOCKET")
+	for _, r := range routes {
+		fmt.Printf("%-34s %-9s %-9s %s\n", r.Host, r.Kind, r.Status, r.Socket)
+		if r.LastError != "" {
+			fmt.Printf("  last error: %s\n", r.LastError)
+		}
+	}
+}
+
+// runAdminLink: `lchat admin-link <host>` — recover the admin link from the
+// instance's EnvironmentFile (the DB holds only the token's hash).
+func runAdminLink(args []string) {
+	fs := flag.NewFlagSet("admin-link", flag.ExitOnError)
+	dataDir := fs.String("data-dir", envOr("LCHAT_DATA_DIR", "/data"), "dir holding <host>.env")
+	_ = fs.Parse(args)
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("admin-link: invalid host %q", host)
+	}
+	envPath := filepath.Join(*dataDir, host+".env")
+	env, err := readEnvFile(envPath)
+	if err != nil {
+		die("admin-link: %v", err)
+	}
+	tok := env["LCHAT_ADMIN_TOKEN"]
+	if tok == "" {
+		die("admin-link: no LCHAT_ADMIN_TOKEN in %s", envPath)
+	}
+	fmt.Printf("https://%s/admin#token=%s\n", host, tok)
+}
+
+// --- helpers ---------------------------------------------------------------
+
+func systemctl(args ...string) error {
+	out, err := exec.Command("systemctl", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// waitForSocket polls until path is a unix socket or the timeout elapses.
+func waitForSocket(path string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if fi, err := os.Stat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("socket %s did not appear within %s", path, timeout)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// writeEnvFile writes KEY=value lines (sorted for a stable file) at 0600 — it
+// holds the admin token, so it's operator-secret, like the platform env it
+// replaces.
+func writeEnvFile(path string, kv map[string]string) error {
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s=%s\n", k, kv[k])
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+// readEnvFile parses a KEY=value EnvironmentFile (blank lines and #comments
+// ignored).
+func readEnvFile(path string) (map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	m := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			m[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return m, sc.Err()
+}
+
+func markFailed(reg *Registry, host, msg string) {
+	if r, err := reg.get(host); err == nil && r != nil {
+		r.Status = "failed"
+		r.LastError = msg
+		_ = reg.upsert(*r)
+	}
+}

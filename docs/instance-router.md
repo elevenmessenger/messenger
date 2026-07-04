@@ -222,21 +222,26 @@ CREATE TABLE routes (
 );
 ```
 
-### Per-instance config: what moves out of env
+### Per-instance config: a per-instance EnvironmentFile
 
-| Today (process-global env) | New home |
+Config stays env-shaped — the instance reads the same `LCHAT_*` vars it always
+has — but instead of process-global env it comes from a per-instance systemd
+**EnvironmentFile**, `/data/<host>.env` (mode `0600`), written by `add-instance`.
+No instance code changes: `EnvironmentFile=-/data/%i.env` in the unit, and the
+existing `os.Getenv` calls just work.
+
+| Var | Source |
 |---|---|
-| `LCHAT_ADMIN_TOKEN` | already in each instance DB (`ensureAdminToken`) |
-| VAPID keypair | already in each instance DB (`ensureVAPID`) |
-| `LCHAT_APP_STORE_URL` | `routes.app_store_url` |
-| `LCHAT_HOME_ORIGIN` | `routes.home_origin` |
-| `LCHAT_PUSH_RELAY_URL` / `_TOKEN` | `routes.push_relay_*` (per-instance bearer) |
-| `LCHAT_DB` | derived from host |
+| `LCHAT_ADMIN_TOKEN` | `/data/<host>.env` — the DB stores only its *hash*, so this file is the one recoverable copy (`admin-link` reads it) |
+| VAPID keypair | the instance DB (`ensureVAPID`) — self-generated, no config needed |
+| `LCHAT_APP_STORE_URL`, `LCHAT_HOME_ORIGIN`, `LCHAT_PUSH_RELAY_URL`/`_TOKEN` | `/data/<host>.env` (from `add-instance` flags) |
+| `LCHAT_DB` / socket path | derived from `<host>` by the unit |
 | APNs `.p8` | **not on instances at all** — the push relay holds it (see `push-relay.md`) |
 
-The push-relay work already did the hardest part of this: the one secret that
-truly couldn't be per-instance-in-a-DB (the Apple signer) is out of instances
-entirely, so each instance only carries a revocable bearer token.
+The `routes` table tracks routing + status; the EnvironmentFile is the source of
+per-instance config and the admin token. The push-relay work already did the
+hardest part — the one secret that can't sit safely in a per-host file (the Apple
+signer) is out of instances entirely, so each carries only a revocable bearer.
 
 ## Provisioning the box
 
@@ -263,23 +268,24 @@ sidecar can be bundled into a single executable (Node SEA / `pkg`) or run
 not live on the router box at all. For the common case, installing Node is the
 pragmatic choice.
 
-## add-instance (async, with status)
+## add-instance
 
-`lchat add-instance <host>` returns immediately and drives a state machine; watch
-it with `lchat instances`. The slow, fallible step is **cert issuance** — DB
-creation is instant — so status is really about tracking that:
+`lchat add-instance <host>` runs the steps an operator would otherwise do by hand:
 
 ```
-pending → creating  (make DB, run schema, mint admin token)
-        → starting  (write systemd unit, start the process, health-check the socket)
-        → issuing   (register host in the map, then warm the cert:
-                     m.GetCertificate(&tls.ClientHelloInfo{ServerName: host}))
-        → ready
-        ↘ failed(reason)  — retried with backoff; last_error surfaced in the table
+mint token → write /data/<host>.env (0600, the unit's EnvironmentFile)
+           → register route (status: creating)
+           → systemctl enable --now lchat@<host>  → wait for the socket
+           → status: ready → systemctl reload lchat-router → print the admin link
 ```
 
-Order matters: the host must be in the atomic map **before** warming, because
-`HostPolicy` reads the map. `add-instance` prints the admin link on success.
+The route's `status` (`creating`/`ready`/`failed` + `last_error`) is recorded in
+the registry and shown by `lchat instances`. The cert issues lazily on the host's
+first HTTPS hit (proven fine in practice); pre-warming it
+(`m.GetCertificate(&tls.ClientHelloInfo{ServerName: host})`) and a fully async,
+retrying state machine are refinements the schema already allows.
+`lchat admin-link <host>` recovers the admin link from the EnvironmentFile (the DB
+holds only the token's hash).
 
 ## Zero-downtime deploy (per instance)
 
