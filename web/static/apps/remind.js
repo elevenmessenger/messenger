@@ -49,7 +49,15 @@ function nextClockTime(h, m, now) {
 function parseAbsolute(str) {
   const m = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2}))?$/);
   if (!m) return null;
-  const dt = new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 9, m[5] ? +m[5] : 0, 0, 0);
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const h = m[4] ? +m[4] : 9, min = m[5] ? +m[5] : 0;
+  // Reject out-of-range parts rather than letting Date silently roll them over
+  // (month 13 → next year, 24:00 → next day) — the same rigor nextClockTime uses.
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || min > 59) return null;
+  const dt = new Date(y, mo - 1, d, h, min, 0, 0);
+  // A day past its month's end still slides forward (2026-06-31 → Jul 1,
+  // 2026-02-29 off-leap → Mar 1), so confirm Date kept every field we asked for.
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
   const t = dt.getTime();
   return isNaN(t) ? null : t;
 }
@@ -165,6 +173,12 @@ export const app = defineApp({
 
   notify(e, ctx) {
     if (e.type !== "remind.fire") return null;
+    // The offline fallback fire() below already showed a system Notification on
+    // THIS device, then emitted remind.fire; its echo lands here. Consume the id
+    // so we don't double-alert. Other devices never populated the set, so they
+    // still speak (this is a personal app — every device shares our uid, so a
+    // uid check couldn't tell the firing device apart).
+    if (firedLocally.delete(e.id)) return null;
     const state = ctx.getState();
     const item = state && state.items ? state.items.find((x) => x.id === e.id) : null;
     if (item) return { title: "⏰ Reminder", body: item.text };
@@ -350,6 +364,11 @@ export const app = defineApp({
   },
 });
 
+// remind.fire ids we've already surfaced locally via the offline-fallback fire()
+// below. Device-local (module scope) on purpose: it discriminates the firing
+// device from the user's other devices, which a shared-uid check cannot.
+const firedLocally = new Set();
+
 // fire is the offline fallback: a best-effort local notification for a due
 // reminder that has no server schedule, recording that it fired (idempotent —
 // reduce flags it, so reopening won't alert again).
@@ -357,6 +376,10 @@ function fire(item, ctx) {
   try {
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       new Notification("⏰ Reminder", { body: item.text, tag: "lchat-remind-" + item.id });
+      // We just alerted locally; mark it so notify() swallows the incoming echo
+      // (only set when we actually showed a Notification — otherwise the echo's
+      // toast is this device's only alert and must not be suppressed).
+      firedLocally.add(item.id);
     }
   } catch {}
   ctx.emit({ type: "remind.fire", id: item.id });
