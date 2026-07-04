@@ -92,7 +92,9 @@ export function setConnected(v) {
   for (const c of composers.values()) c.refreshSend();
 }
 
-// Unfurl results cached by URL so a bubble re-render doesn't refetch.
+// Successful unfurl results cached by URL so a bubble re-render doesn't
+// refetch; a failed or empty unfurl is evicted (see addLinkPreview) so a later
+// render retries rather than staying blank until a full reload.
 const unfurls = new Map(); // url → Promise<preview | null>
 
 // One document-level hotkey listener, dispatching to the currently-active
@@ -1674,13 +1676,24 @@ function buildYouTubeCard(yt) {
   return card;
 }
 
-// The OpenGraph card (.link-preview), fetched through the host — cached per
-// URL so a bubble re-render never refetches.
+// The OpenGraph card (.link-preview), fetched through the host. A successful
+// preview is cached per URL so a bubble re-render never refetches; a failed or
+// empty unfurl is evicted below so a later render retries (the original never
+// cached and refetched every time).
 function addLinkPreview(content, url) {
   if (!host || !host.unfurl) return;
   if (!unfurls.has(url)) unfurls.set(url, host.unfurl(url).catch(() => null));
   unfurls.get(url).then((pv) => {
-    if (!pv || !pv.ok || (!pv.title && !pv.image) || !content.isConnected) return;
+    // A rejection resolves to null here, and the host itself may return null or
+    // {ok:false} for a transient failure. Don't cache that miss — drop it so a
+    // later render (e.g. reopening the thread) refetches and may show the card.
+    if (!pv || !pv.ok || (!pv.title && !pv.image)) {
+      unfurls.delete(url);
+      return;
+    }
+    // Usable preview but the bubble was torn down before it arrived: keep the
+    // cache entry so the next render of this URL reuses it.
+    if (!content.isConnected) return;
     const card = document.createElement("a");
     card.className = "link-preview";
     card.href = url;
@@ -1711,7 +1724,9 @@ function addLinkPreview(content, url) {
     try {
       const h = document.createElement("div");
       h.className = "lp-host";
-      h.textContent = new URL(url).hostname;
+      // .host (not .hostname) so an explicit non-default port shows, matching
+      // the original feed's link-preview label.
+      h.textContent = new URL(url).host;
       body.appendChild(h);
     } catch {}
     card.appendChild(body);
