@@ -571,10 +571,13 @@ await test("chat: folds original-shaped messages (text, attachments, replies), d
   // A reply carries its parent link + snippet through (the id feeds tallies).
   s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
   assert.deepEqual(s.msgs[2].reply, { id: 10, name: "Al", snippet: "hi" });
-  // The parent's viewItems row tallies it, and the tally rides the rev.
+  // The parent's viewItems row tallies it. The tally rides the SOFT rev (srev),
+  // so it patches the reply-count in place — it must NOT be in the hard vrev,
+  // which would rebuild the whole bubble (and reload a photo).
   const v = viewItems(s.msgs);
   assert.equal(v[0].replyCount, 1, "parent shows one reply");
-  assert.ok(v[0].vrev.endsWith("|1"), "tally changes re-render the parent");
+  assert.ok(v[0].srev.endsWith("|1"), "the tally rides the soft rev (patched in place)");
+  assert.equal(v[0].vrev, "0|D|0", "the tally is NOT in the hard rev — no bubble rebuild");
   s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
   assert.equal(s.msgs.length, 3);
 });
@@ -623,10 +626,13 @@ await test("chat: reactions, edits, deletes fold as host translations of server 
   const rev0 = s.msgs[0].rev;
   s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
   assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
-  assert.ok(s.msgs[0].rev > rev0, "rev bumps so exactly this bubble re-renders");
+  assert.equal(s.msgs[0].rev, rev0, "a reaction does NOT bump the hard rev — the row patches in place, no rebuild");
+  assert.ok(viewItems(s.msgs)[0].srev.startsWith("👍2"), "the reaction rides the soft rev instead");
+  const revBeforeEdit = s.msgs[0].rev;
   s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
   assert.equal(s.msgs[0].text, "hello again");
   assert.equal(s.msgs[0].edited, true);
+  assert.ok(s.msgs[0].rev > revBeforeEdit, "an edit DOES bump the hard rev — the bubble re-renders its text");
   s = reduce(s, { type: "chat.edit", msgId: 999, text: "ghost" }); // unknown target — no-op
   assert.equal(s.msgs.length, 1);
   s = reduce(s, { type: "chat.delete", msgId: 20 });
@@ -811,6 +817,41 @@ await test("keyedList appends without rebuilding, re-renders on rev, removes gon
   // Removal drops the node; order holds.
   draw([{ id: "a" }, { id: "c" }]);
   assert.deepEqual(el.children.map((n) => n.label), ["a:0", "c:0"]);
+});
+
+await test("keyedList patches a retained node in place when only its soft rev changed", () => {
+  const el = fakeContainer();
+  let built = 0;
+  const patched = [];
+  const draw = (items) =>
+    keyedList(el, items, {
+      key: (i) => i.id,
+      rev: (i) => i.rev || 0,
+      srev: (i) => i.srev || 0,
+      render: (i) => (built++, fakeNode(i.id)),
+      update: (node, i) => patched.push([node.label, i.srev]),
+    });
+
+  draw([{ id: "a", srev: 0 }]);
+  const nodeA = el.children[0];
+  assert.equal(built, 1);
+
+  // A soft-rev change patches the SAME node — no rebuild (a loaded image survives).
+  draw([{ id: "a", srev: 1 }]);
+  assert.equal(el.children[0], nodeA, "node reused, not replaced");
+  assert.equal(built, 1, "nothing rebuilt");
+  assert.deepEqual(patched, [["a", 1]], "update() ran once with the new item");
+
+  // A hard-rev change still rebuilds — and does NOT also fire update().
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.notEqual(el.children[0], nodeA, "rebuilt on the hard rev");
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]], "update() not called on a rebuild");
+
+  // No change at all → neither a rebuild nor a patch.
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]]);
 });
 
 // ---- app-contributed message actions ------------------------------------
