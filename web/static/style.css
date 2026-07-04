@@ -763,7 +763,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* mobile long-press message menu (WhatsApp-style): a dim backdrop, the emoji
    reactions floating above the message, and a labelled action menu below it
-   (see openMessageSheet in chat.js). */
+   (see openMessageSheet in shell.js). */
 .msg-sheet {
   position: fixed;
   inset: 0;
@@ -908,7 +908,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .reply-bar-cancel:hover { background: var(--bubble-them); }
 
 /* Subtle "… is typing" line. It renders INSIDE the feed, below the newest
-   message (chat.js appends/removes it), not in a band between feed and
+   message (shell.js appends/removes it), not in a band between feed and
    composer: a band resized the feed as it toggled — jolting the stream — and
    the native shells float their composer over the page bottom, which covered
    it entirely. In-stream it scrolls with the messages, like an incoming one. */
@@ -1242,14 +1242,14 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* admin: a labelled checkbox row (e.g. "let members invite people") */
 .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
-/* BOT badge on admin People rows (chat.js has its own inline-styled agentTag) */
+/* BOT badge on admin People rows (shell.js has its own inline-styled agentTag) */
 .bot-tag {
   margin-left: 6px; font-size: 0.7em; font-weight: 600; letter-spacing: 0.03em;
   padding: 1px 5px; border-radius: 6px; background: var(--accent, #888); color: #fff; vertical-align: middle;
 }
 .toggle-row input { width: 18px; height: 18px; }
 
-/* pending DM: waiting for an invited person to join (web/static/chat.js). While
+/* pending DM: waiting for an invited person to join (web/static/shell.js). While
    waiting there's no one to talk to, so the feed + composer are hidden and a single
    centered card fills the pane. It clears once the invitee joins and chats.
    .app-pane is included so the chat mini-app's full-pane feed/composer (which
@@ -1552,7 +1552,7 @@ html.native .thread-head {
 /* Native shell (iOS/macOS) embeds ONE thread's feed — the app draws its own
    sidebar, title bar, and composer. Hide the web sidebar / thread header / composer
    and let the feed fill the view (overriding the mobile one-pane-at-a-time rules).
-   Gated on body.native-embed, which only chat.js sets when window.__lchatEmbed is
+   Gated on body.native-embed, which only shell.js sets when window.__lchatEmbed is
    injected; browsers are unaffected. */
 .native-embed .sidebar { display: none !important; }
 .native-embed .thread-pane { display: flex !important; }
