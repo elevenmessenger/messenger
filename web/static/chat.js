@@ -3514,6 +3514,17 @@ function activeAppFor(id) {
   return threadApp[id] || chatAppFor(id);
 }
 
+// Whether a thread has a bot/agent member — gates the bot slash-commands (/help,
+// /theme, …) in the "/" typeahead to threads where a bot can actually answer them.
+function threadHasBot(id) {
+  const t = threads.find((x) => x.id === id);
+  if (!t) return false;
+  return (t.members || []).some((uid) => {
+    const e = roster.find((r) => r.user_id === uid);
+    return e && e.is_agent;
+  });
+}
+
 // The app to RENDER for a thread, honouring its chosen view: an app-thread
 // defaults to the chat view (a DM with its bot), or its own interactive UI in the
 // "interface" view; a normal group/dm renders the chat app. null = no full-pane.
@@ -6132,8 +6143,9 @@ function updateTypeahead() {
 function typeaheadItems(tok) {
   if (tok.kind === "command") {
     const q = tok.query.toLowerCase();
+    const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
     return commandCatalog()
-      .filter((c) => c.name.slice(1).toLowerCase().startsWith(q))
+      .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));
   }

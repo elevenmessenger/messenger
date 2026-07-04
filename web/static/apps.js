@@ -21,9 +21,11 @@
 // blob can make state survive reload/late-join without re-folding history — the
 // reducer shape here is deliberately snapshot-ready.
 
+import { BOT_COMMANDS } from "./bot-commands.js";
+
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
-const commandOwner = new Map(); // "/todo" → owning app
+const commandOwner = new Map(); // "/todo" → owning app (app commands; bot commands live in BOT_COMMANDS)
 
 // injectStyles adds a <style> once, keyed so re-registration never duplicates
 // it. This is how an app ships its own CSS *inside its own file* — no edits to
@@ -532,6 +534,10 @@ export function runCommand(text, activeThreadId, respond) {
     }
   };
   if (!cmd.app) {
+    // A bot command (e.g. /help, /theme — owned by Eleven, not a client app) is
+    // SENT so the bot answers it: return false to let the composer post it. Only a
+    // truly unknown "/word" is caught and answered privately.
+    if (BOT_COMMANDS[cmd.name]) return false;
     reply({ sender: defaultBotFn ? defaultBotFn() : null, text: `${cmd.name} isn't a command. Type / to see what's available.` });
     return true; // swallow — a failed command is answered, not broadcast
   }
@@ -549,13 +555,18 @@ export function runCommand(text, activeThreadId, respond) {
   return true;
 }
 
-// The registered commands as { name, desc, args } — feeds the "/" typeahead.
+// The registered commands as { name, desc, args, bot } — feeds the "/" typeahead.
+// App commands (client-run) come first, then bot commands (sent to the bot). The
+// caller may hide `bot` ones in threads with no bot (see chat.js typeaheadItems).
 export function commandCatalog() {
-  return [...commandOwner.entries()].map(([name, app]) => ({
+  const out = [...commandOwner.entries()].map(([name, app]) => ({
     name,
     desc: (app.commands[name] && app.commands[name].desc) || "",
     args: (app.commands[name] && app.commands[name].args) || "",
+    bot: false,
   }));
+  for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: true });
+  return out;
 }
 
 // The registered command names (e.g. ["/todo"]).
