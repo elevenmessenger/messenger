@@ -811,10 +811,16 @@ function attachSwipeReply(wrap, m, ctx) {
       dx = t.clientX - startX;
       const dy = t.clientY - startY;
       if (!mode) {
-        if (Math.abs(dy) > 12) mode = "no";
-        else if (dx > 12) {
+        // Mirror the original feed's axis-lock: ignore tiny jitter, then only
+        // enter swipe when the horizontal drag clearly dominates the vertical
+        // (by ~1.3×) — a diagonal drag the original reads as a scroll must not
+        // trip the reply here either.
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.3) {
           mode = "swipe";
           wrap.style.willChange = "transform"; // promote the bubble to its own layer for the drag
+        } else {
+          mode = "no";
         }
       }
       if (mode !== "swipe") return;
@@ -828,14 +834,22 @@ function attachSwipeReply(wrap, m, ctx) {
     },
     { passive: true },
   );
-  wrap.addEventListener("touchend", () => {
-    const trigger = mode === "swipe" && dx > TRIGGER;
+  // A pointer swipe ends on touchend, but a system interruption (incoming
+  // call, notification) fires touchcancel with no touchend — route both
+  // through one path so an interrupted swipe still resets, instead of leaving
+  // the bubble stuck mid-transform until the next touch. Only a real release
+  // can trigger the reply; a cancel just resets.
+  const onEnd = (interrupted) => {
+    const trigger = !interrupted && mode === "swipe" && dx > TRIGGER;
     cleanup();
+    mode = "";
     if (trigger) {
       const ctl = composers.get(ctx.threadId);
       if (ctl) ctl.startReply(m);
     }
-  });
+  };
+  wrap.addEventListener("touchend", () => onEnd(false));
+  wrap.addEventListener("touchcancel", () => onEnd(true));
 }
 
 // Rich text exactly like the original feed: block structure first (``` fences,
