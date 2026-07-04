@@ -1646,14 +1646,19 @@ function paintThreadHeader(id) {
   const isGroup = t && t.kind === "group";
   document.getElementById("thread-title").textContent = threadName[id] || "Chat";
   const sub = document.getElementById("thread-sub");
-  // Count people and bots separately (roster is_agent), so the subtitle reads
-  // "2 members, 3 bots" rather than lumping bots in as members.
+  // Count people, deterministic bots, and AI agents separately (roster is_agent
+  // + kind), so the subtitle reads "2 members, 2 bots, 1 AI agent" — mirroring
+  // the BOT/AI badges rather than lumping helpers in as members.
   const members = t ? t.members || [] : [];
-  const bots = members.filter((id) => {
+  let bots = 0;
+  let agents = 0;
+  for (const id of members) {
     const e = roster.find((x) => x.user_id === id);
-    return e && e.is_agent;
-  }).length;
-  sub.textContent = isGroup ? memberCountLabel(members.length - bots, bots) : "";
+    if (!e || !e.is_agent) continue;
+    if (e.kind === "ai") agents++;
+    else bots++;
+  }
+  sub.textContent = isGroup ? memberCountLabel(members.length - bots - agents, bots, agents) : "";
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
