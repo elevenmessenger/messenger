@@ -46,6 +46,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadOpener,
+  setInterfaceOpener,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -63,6 +64,9 @@ import {
   renderApp as renderMiniApp,
   appByName,
   appWantsChatView,
+  appWantsInterface,
+  interfaceApps,
+  appStateFor,
   personalApps,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -75,6 +79,7 @@ import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
+import "/static/apps/tasks.js";
 import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -1594,10 +1599,11 @@ function paintViewToggle(id) {
   const head = document.querySelector(".thread-head");
   const menuWrap = document.getElementById("thread-menu-wrap");
   let toggle = document.getElementById("view-toggle");
-  const owner = threadApp[id];
-  // Only a companion app-thread has more than one view to switch between; a
-  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
-  if (!owner || !head || !appWantsChatView(owner)) {
+  const iface = companionInterfaceFor(id);
+  // Only a thread with a companion split has more than one view to switch between:
+  // a personal companion app-thread, or a group chat hosting a full-surface shared
+  // app. A takeover app or a plain chat owns its single surface — no toggle.
+  if (!iface || !head) {
     if (toggle) toggle.remove();
     return;
   }
@@ -1609,8 +1615,8 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] || "split";
-  const glyph = (appByName(owner) || {}).glyph || "▦";
+  const view = appThreadView[id] || defaultAppView(id);
+  const glyph = (appByName(iface) || {}).glyph || "▦";
   // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
   // active and the (desktop-only) Split button is hidden.
   const narrow = matchMedia("(max-width: 720px)").matches;
@@ -1633,8 +1639,8 @@ function paintViewToggle(id) {
 // Switch an app-thread's view (chat | split | interface). Both panes are already
 // mounted, so this only flips the layout — instant, no re-render or re-fetch.
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] || "split";
-  if (cur === view || !threadApp[id]) return;
+  const cur = appThreadView[id] || defaultAppView(id);
+  if (cur === view || !companionInterfaceFor(id)) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
   paintViewToggle(id);
@@ -2103,6 +2109,18 @@ setThreadOpener((id) => {
     openThread(id);
   }
 });
+// "Open list" (an action chip on a shared command's reply) reveals a group chat's
+// hosted app in its Interface view. The thread IS the current chat, so switch its
+// view rather than navigating; if it's not the active thread (rare), open it there.
+setInterfaceOpener((id) => {
+  appThreadView[id] = "interface";
+  if (id === activeId) {
+    applyAppThreadView(id);
+    paintViewToggle(id);
+  } else {
+    openThread(id);
+  }
+});
 
 // "App mode": the app renders full-pane; the chat feed / composer / shared-app
 // panel are hidden (an app-thread has no chat feed).
@@ -2121,6 +2139,52 @@ function chatAppFor(id) {
   // just hidden behind the waiting-card banner (see .thread-view.waiting in
   // style.css), same as the original feed/composer always were.
   return "chat";
+}
+
+// companionInterfaceFor: the app to show in the Interface pane (#interface-pane)
+// for a thread, or null. Two sources of a companion split:
+//   - a PERSONAL companion app-thread — its own app (it implements chatMessage,
+//     so it has a Chat view + an Interface view), OR
+//   - a GROUP/DM chat that HOSTS a full-surface shared app with state here (a
+//     shared task list). Its Chat view is the real conversation; its Interface is
+//     the app.
+// Capped at one interface app per thread for now: the first registered
+// interfaceApp this thread has state for wins. A thread with neither has a single
+// pane (chat feed or a takeover app) — no toggle, no split.
+function companionInterfaceFor(id) {
+  const owner = threadApp[id];
+  if (owner) return appWantsChatView(owner) ? owner : null; // personal companion app-thread
+  if (!chatAppFor(id)) return null; // only a real group/dm chat hosts a shared interface
+  for (const app of interfaceApps()) {
+    if (appStateFor(id, app.name) !== undefined) return app.name;
+  }
+  return null;
+}
+
+// The view a thread opens in before the user picks one. A personal companion
+// app-thread opens SPLIT (both the bot chat and its interface, the todo/reminders
+// feel); a group chat opens to its CONVERSATION (chat) so a hosted task list is
+// opt-in reveal, never a surprise half-screen when you just wanted to talk.
+function defaultAppView(id) {
+  return threadApp[id] ? "split" : "chat";
+}
+
+// syncInterfacePane mounts (or clears) the Interface pane for the GROUP/DM chat
+// case: a chat hosting a full-surface shared app renders it into #interface-pane
+// and lights the [Chat|Interface] toggle; any other chat clears the pane (it's one
+// element reused across threads, so a stale interface must never linger) and drops
+// its view attribute. Personal companion app-threads mount their own interface
+// pane in openAppThreadView, so this bails for them.
+function syncInterfacePane(id) {
+  if (threadApp[id]) return; // personal companion handles its own panes
+  const iface = document.getElementById("interface-pane");
+  const ifaceApp = companionInterfaceFor(id);
+  if (iface) {
+    if (ifaceApp) renderMiniApp(id, ifaceApp, iface);
+    else iface.textContent = "";
+  }
+  applyAppThreadView(id);
+  paintViewToggle(id);
 }
 
 // chatAppFoldMessage folds one stored message into the chat app: the payload (or a
@@ -2294,6 +2358,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     const feed = pane.querySelector(".chatapp-feed");
     if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
     renderMiniApp(id, appName, pane);
+    syncInterfacePane(id); // a hosted task list rides alongside the restored feed
     if (chatAppFor(id)) catchUpActiveMessages();
     return;
   }
@@ -2320,6 +2385,7 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     }
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
+    syncInterfacePane(id); // mount a hosted task list's Interface pane + toggle
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
   } catch (e) {
     console.error("open app-thread", e);
@@ -2333,10 +2399,11 @@ function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
   if (!tv) return;
   // A data-attribute drives the split CSS across the three views (chat | split |
-  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
-  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
-  // interface pane hides), so neither can inherit a stale one.
-  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  // interface). A thread with a companion split (a personal companion app-thread,
+  // or a group chat hosting a full-surface shared app) gets the attribute; a
+  // normal chat OR a takeover app-thread has NONE (→ the single pane fills, the
+  // empty interface pane hides), so neither can inherit a stale one.
+  if (companionInterfaceFor(id)) tv.dataset.appView = appThreadView[id] || defaultAppView(id);
   else delete tv.dataset.appView;
 }
 
@@ -2358,8 +2425,14 @@ function renderActiveSurfaces() {
     return;
   }
   const appName = renderAppFor(activeId);
-  if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
-  else renderSurfaces(activeId, document.getElementById("app-surface"));
+  if (appName) {
+    renderMiniApp(activeId, appName, document.getElementById("app-pane"));
+    // A group/dm chat may host a full-surface shared app (a task list) — keep its
+    // Interface pane + view toggle in sync as its events fold in.
+    syncInterfacePane(activeId);
+  } else {
+    renderSurfaces(activeId, document.getElementById("app-surface"));
+  }
 }
 
 // The id of your most recent message that's still editable (yours, has text, and

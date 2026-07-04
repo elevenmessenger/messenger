@@ -242,6 +242,24 @@ export function appWantsChatView(name) {
   return !!(app && typeof app.chatMessage === "function");
 }
 
+// appWantsInterface is the SHARED-app counterpart to appWantsChatView. A shared
+// app renders as a panel above the chat feed by default; setting `interfaceView`
+// opts it into a full thread-level Interface view too — the group chat gains a
+// [Chat | Interface] toggle, the conversation on one side and the app on the
+// other (see chat.js companionInterfaceFor). "Wants a full interface" is a plain
+// declaration, mirroring how implementing chatMessage opts a personal app in.
+export function appWantsInterface(name) {
+  const app = appByName(name);
+  return !!(app && app.scope === "shared" && app.interfaceView && typeof app.render === "function");
+}
+
+// interfaceApps lists the shared apps that opt into a full Interface view, in
+// registration order — chat.js picks the one a given thread hosts (has state for)
+// as that thread's Interface companion.
+export function interfaceApps() {
+  return apps.filter((a) => a.scope === "shared" && a.interfaceView && typeof a.render === "function");
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
@@ -511,6 +529,15 @@ let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
 }
+// Show a shared app's full Interface view in the thread it's acting in — the
+// action chip a shared command offers ("Open list"), the counterpart to
+// openThreadFn for a personal app. chat.js injects it (switch the current chat to
+// its Interface pane); leaving the feed is always the user's tap, never the
+// command's side effect (see CLAUDE.md).
+let showInterfaceFn = null;
+export function setInterfaceOpener(fn) {
+  showInterfaceFn = fn;
+}
 
 function makeCtx(threadId, app) {
   return {
@@ -555,9 +582,14 @@ function makeCtx(threadId, app) {
     },
     // Register any teardown to run before the next render / on thread reset.
     onCleanup: (fn) => addCleanup(threadId, app.name, fn),
-    // Navigate to this app's thread — for an action chip a command offers, so
-    // moving out of the current context is always the user's tap.
-    open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
+    // Reveal this app's full surface — for an action chip a command offers, so
+    // moving out of the current context is always the user's tap. A personal app
+    // navigates to its own app-thread (Interface in view); a shared interface app
+    // switches THIS chat to its Interface pane (its thread is the current chat).
+    open: () =>
+      app.scope === "shared" && app.interfaceView
+        ? showInterfaceFn && showInterfaceFn(threadId, app.name)
+        : openThreadFn && openThreadFn(threadId),
   };
 }
 
@@ -611,11 +643,14 @@ export function runCommand(text, activeThreadId, respond) {
     if (!target) return;
     const ctx = makeCtx(target, app);
     // ctx.reply is the private "only visible to you" confirmation, rendered where
-    // you TYPED. Skip it when you're already IN the app's thread: there the event
-    // itself lands as a visible action line in the history, so a separate ephemeral
-    // reply would be redundant. From another chat, it confirms where the action went.
+    // you TYPED. For a PERSONAL app, skip it when you're already IN the app's thread:
+    // there the event lands as a visible action line in the history, so an ephemeral
+    // reply would be redundant (from another chat, it confirms where the action went).
+    // A SHARED app is different: its event folds into the app's surface, NOT the
+    // conversation feed, so nothing visibly confirms the command in place — always
+    // reply (the "Open list" chip is also how you reach its Interface view).
     ctx.reply = (r) => {
-      if (target === activeThreadId) return;
+      if (app.scope !== "shared" && target === activeThreadId) return;
       reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
     };
     await app.commands[cmd.name].run(cmd.args, ctx);
@@ -879,6 +914,7 @@ export function renderSurfaces(threadId, mount) {
   if (!mount) return;
   for (const app of apps) {
     if (app.scope !== "shared" || !app.render) continue;
+    if (app.interfaceView) continue; // full-surface shared apps render in the Interface pane, not the panel
     let el = mount.querySelector(`.app-panel[data-app="${app.name}"]`);
     if (!el) {
       el = document.createElement("section");

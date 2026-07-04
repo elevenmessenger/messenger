@@ -129,6 +129,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `notify`       |   | `(event, ctx) => {title, body} \| null`. Speak on a live event (see Voice). |
 | `ephemeral`    |   | `(event, ctx) => void`. Handle relay-only events (see Ephemeral events). |
 | `hostEvents`   |   | Like `events`, but HOST-ONLY: folded via `foldHostEvent`, never registered as wire types — a member can't trigger them by posting a typed message. For translating server-enforced mechanisms (chat's reactions/edits/deletes) into fold state. |
+| `interfaceView`|   | Shared apps only: set `true` to opt into a full thread-level Interface view (a Chat \| Interface toggle on the chat), not just the panel. See below. |
 | `snapshot`     |   | Set `false` to opt out of state snapshots (an app whose state IS the log). |
 | `incremental`  |   | Set `true` to keep the surface between renders and reconcile it yourself (see `keyedList`). |
 | `styles`       |   | A CSS string, injected once. |
@@ -143,9 +144,23 @@ That's a whole app. Everything below is reference detail and the optional hooks.
   command or message action typed in *any* chat routes into your app-thread, no
   matter where you triggered it. Use for private tools: to-do, reminders,
   bookmarks. (Examples: `todo.js`, `remind.js`, `bookmarks.js`.)
-- **`shared`** — the app runs **in the current chat**, visible to everyone in it,
-  and renders as a **panel above the feed**. A command targets the current chat.
-  Use for group tools: polls. (Example: `poll.js`.)
+- **`shared`** — the app runs **in the current chat**, visible to everyone in it.
+  Its events are ordinary encrypted messages on that thread, so **every member
+  folds the same log and shares the same state for free** — no separate roster or
+  key, and it inherits the chat's membership (someone who leaves stops receiving
+  new events, exactly like the chat itself). A command targets the current chat.
+  By default it renders as a **panel above the feed** (render nothing when empty).
+  Use for group tools: polls, a shared task list. (Examples: `poll.js`, `tasks.js`.)
+  - **Full Interface view (opt-in).** Set `interfaceView: true` and a chat hosting
+    the app gains a **Chat | Interface** header toggle: the conversation on one
+    side, the app's `render` on the other (Split shows both on desktop). This is
+    the shared counterpart to a personal app opting into companion via
+    `chatMessage` — the toggle appears once the chat has state for the app, and the
+    app renders full-pane instead of in the panel. `tasks.js` uses it; capped at
+    one Interface app per chat for now. A shared command's reply can offer an
+    `{ label, run: ctx.open }` chip to reveal that Interface (`ctx.open` switches
+    the current chat to the Interface view for a shared app, the same way it opens
+    a personal app's thread).
 - **`system`** — mounted explicitly by the host, never listed in the Apps menu
   and never given a shared panel. This is how chat-as-an-app is delivered
   (example: `shell.js`, the chat feed itself); you almost certainly want the other two.

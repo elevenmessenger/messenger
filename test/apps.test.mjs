@@ -34,6 +34,7 @@ import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
+import { app as tasksApp, metaLine } from "../web/static/apps/tasks.js"; // the shared /tasks app
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -43,6 +44,7 @@ const pollReduce = pollApp.reduce;
 const remindReduce = remindApp.reduce;
 const bookmarksReduce = bookmarksApp.reduce;
 const boardReduce = boardApp.reduce;
+const tasksReduce = tasksApp.reduce;
 
 // todo is a "personal" app: its command routes to the user's app-thread. In tests
 // we stub the resolver so it lands in a known thread, and give ctx a user id.
@@ -311,6 +313,58 @@ await test("poll: close is creator-only in the fold; legacy polls accept anyone"
   let legacy = pollReduce(undefined, { type: "poll.create", id: "p2", q: "Q?", options: ["a", "b"] });
   legacy = pollReduce(legacy, { type: "poll.close", pollId: "p2", uid: "whoever" });
   assert.deepEqual(legacy.polls, []);
+});
+
+// ---- tasks: the shared (group) task list --------------------------------
+
+await test("tasks: add / done / reopen / remove fold with attribution", () => {
+  let s = tasksReduce(undefined, { type: "tasks.add", id: "t1", text: "book venue", name: "Ada", uid: "u-ada", ts: 10 });
+  assert.equal(s.items.length, 1);
+  assert.deepEqual(s.items[0], { id: "t1", text: "book venue", done: false, by: "Ada", byId: "u-ada", at: 10 });
+  s = tasksReduce(s, { type: "tasks.add", id: "t1", text: "book venue", name: "Ben" }); // dup id
+  assert.equal(s.items.length, 1, "add is deduped by id (idempotent fold)");
+  s = tasksReduce(s, { type: "tasks.done", id: "t1", name: "Ben", uid: "u-ben" });
+  assert.equal(s.items[0].done, true);
+  assert.equal(s.items[0].doneBy, "Ben", "records who checked it off");
+  assert.equal(s.items[0].doneById, "u-ben");
+  s = tasksReduce(s, { type: "tasks.reopen", id: "t1" });
+  assert.equal(s.items[0].done, false);
+  assert.equal(s.items[0].doneBy, "", "reopen clears the done attribution");
+  s = tasksReduce(s, { type: "tasks.remove", id: "t1" });
+  assert.deepEqual(s.items, []);
+});
+
+await test("tasks: malformed/empty events fold to a no-op", () => {
+  let s = tasksReduce(undefined, { type: "tasks.add", id: "t1" }); // no text
+  assert.deepEqual(s.items, [], "an add with no text is ignored");
+  s = tasksReduce(s, { type: "tasks.done", id: "ghost" }); // unknown id → updateItem no-op
+  assert.deepEqual(s.items, []);
+});
+
+await test("tasks: metaLine attributes 'you' for your own name, name for others", () => {
+  const ctx = { me: "u-ada" };
+  assert.equal(metaLine({ text: "x", by: "Ada", byId: "u-ada" }, ctx), "added by you");
+  assert.equal(metaLine({ text: "x", by: "Ben", byId: "u-ben" }, ctx), "added by Ben");
+  assert.equal(metaLine({ text: "x", done: true, doneBy: "Ben", doneById: "u-ben" }, ctx), "done by Ben");
+  assert.equal(metaLine({ text: "x", done: true, doneBy: "Ada", doneById: "u-ada" }, ctx), "done by you");
+  assert.equal(metaLine({ text: "x" }, ctx), "", "no attribution → empty");
+});
+
+await test("tasks: is a shared app that opts into a full Interface view", () => {
+  assert.equal(tasksApp.scope, "shared");
+  assert.equal(tasksApp.interfaceView, true);
+  assert.deepEqual(tasksApp.types, ["tasks.add", "tasks.done", "tasks.reopen", "tasks.remove"]);
+});
+
+await test("tasks: /tasks routes to the CURRENT chat (shared), emitting an add", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/tasks book venue", "groupX"), true);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "groupX", "a shared command stays in the current chat, not an app-thread");
+  assert.equal(sent[0].event.type, "tasks.add");
+  assert.equal(sent[0].event.text, "book venue");
 });
 
 await test("poll: pollSummary reports counts and the verdict (win / tie / no votes)", () => {

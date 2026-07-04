@@ -143,6 +143,18 @@ Interface via `render`. No `chatMessage` → takeover. So "wants a chat view" an
 is opt-in, not mandatory. The gate is `appWantsChatView(name)` in `apps.js`; the
 decision lives there, not spread through `shell.js`.
 
+The two axes here are independent: **who folds the events** (personal = your own
+single-member thread; shared = the current group chat's thread, so all members
+fold it) and **how it presents** (panel vs full companion). A **shared** app is
+panel-above-the-feed by default, but opting into `interfaceView: true` gives its
+host chat the same `Chat | Interface` toggle — the conversation *is* the Chat
+view, the app is the Interface (`tasks.js`, the group task list). The gate is
+`appWantsInterface(name)`; `companionInterfaceFor(id)` in `chat.js` unifies both
+companion sources (a personal companion app-thread, or a chat hosting a
+full-surface shared app) so the toggle/panes/routing have one decision point.
+A group chat opens to its **conversation** by default (the list is an opt-in
+reveal, never a surprise half-screen); a personal companion opens to Split.
+
 ## Conventions
 
 - **Never `innerHTML` untrusted content.** Build DOM nodes / use `textContent`.
