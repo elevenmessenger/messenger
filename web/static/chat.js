@@ -513,7 +513,7 @@ async function bootEmbed() {
   document.body.classList.add("native-embed");
   try {
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId);
+    setCurrentUser(myUserId, session.name);
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -651,7 +651,7 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  setCurrentUser(myUserId); // let apps do per-user logic (e.g. poll "your vote")
+  setCurrentUser(myUserId, session.name); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
