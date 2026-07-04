@@ -17,8 +17,9 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { importKey, encrypt, decrypt, generateKey, wrapThreadKey, unwrapThreadKey } from "../web/static/crypto.js";
-import { BASE, requireBase } from "./config.mjs";
+import { BASE, requireBase, AI_ENABLED } from "./config.mjs";
 import { provision } from "./provision.mjs";
+import { commandSummary } from "./commands.mjs";
 
 const log = (m) => {
   try {
@@ -42,6 +43,9 @@ export const ELEVEN_PERSONA =
   "light/dark mode, browse themes, or edit their profile, call the matching tool — it attaches a button " +
   "they tap to apply (nothing happens without their tap, and only on their own device). Keep the " +
   "accompanying text short, like: 'Here you go — tap to switch.' " +
+  "You're not only an AI — you're also a bot: the very same actions are available as instant slash " +
+  "commands (like /dark or /theme lagoon) that work even when AI features are switched off. When it's " +
+  "natural, mention the quick command alongside the button so people learn the shortcut. " +
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
 export const ELEVEN_DOCS = [
@@ -55,6 +59,9 @@ export const ELEVEN_DOCS = [
   "Themes: the ⋮ menu has a Theme picker with light/dark and colour options — or people can just ask you to switch it (you offer a one-tap button).",
   "Notifications: enable them from the ⋮ menu; you won't be notified for chats you have open.",
   "The Announcer helper posts a note in groups it's added to whenever the app gets new features.",
+  "You answer these slash commands as well as free-form questions — they run instantly and work even " +
+    "when AI is off, so point people at the one that fits:\n" +
+    commandSummary(),
 ].join("\n");
 
 const readJSON = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);
@@ -71,13 +78,18 @@ export async function loadElevenSession() {
   return session;
 }
 
-const welcomeText = (name) =>
+// The closing line adapts to whether Eleven has its model brain: with AI it
+// invites free-form questions; without, it points at the commands it can
+// actually run — so the welcome never promises what this instance can't do.
+const welcomeText = (name, aiEnabled) =>
   `Hi ${name || "there"}, welcome! 👋 I'm ${ELEVEN_NAME}, your guide to this app.\n\n` +
   `A few things worth knowing:\n` +
   `• Everything here is end-to-end encrypted — only the people in a chat can read it.\n` +
   `• Tap ➕ to start a chat or a group. Helpers (like me) have their own section there.\n` +
   `• Double-tap a message to react, swipe right to reply.\n\n` +
-  `Ask me anything about how the app works — I'm happy to help!`;
+  (aiEnabled
+    ? `Ask me anything about how the app works — I'm happy to help!`
+    : `Try /help to see what I can do.`);
 
 // Member display names are encrypted under the instance key (the server is
 // blind to them). Fetch + unwrap our copy; null if a holder hasn't granted it to
@@ -135,6 +147,14 @@ export async function welcomeTick() {
   // re-run after a partial failure): don't create a duplicate, post into it.
   const { threads = [] } = await get("/api/threads");
 
+  // Admin-tweakable welcome text (console → bot_configs.welcome). Falls back to
+  // the shipped template; a literal "{name}" is replaced with the member's name.
+  let welcomeTmpl = "";
+  try {
+    const cfg = await get("/api/bot-config");
+    if (cfg && cfg.welcome) welcomeTmpl = cfg.welcome;
+  } catch {}
+
   for (const person of newcomers) {
     try {
       let dm = threads.find((t) => t.kind === "dm" && (t.members || []).includes(person.user_id));
@@ -161,7 +181,8 @@ export async function welcomeTick() {
         dm = { id: r.thread_id };
       }
       const name = await memberName(person, instanceKey);
-      const blob = await encrypt(key, { name: ELEVEN_NAME, text: welcomeText(name), ts: Date.now() });
+      const text = welcomeTmpl ? welcomeTmpl.replaceAll("{name}", name || "there") : welcomeText(name, AI_ENABLED);
+      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now() });
       const pr = await fetch(`${BASE}/api/messages?token=${encodeURIComponent(session.token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },

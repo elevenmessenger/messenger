@@ -1,0 +1,1 @@
+On the Mac app, the "⋮" menus (next to New chat, and in a chat's header) now open as proper macOS menus — the same options, doing the same things, but with native look, keyboard navigation, and placement.

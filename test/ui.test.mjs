@@ -188,19 +188,23 @@ await test("sanitizeActions: caps the count and tolerates garbage", () => {
   assert.equal(longLabel[0].label.length, 40);
 });
 
-await test("memberCountLabel: people and bots counted separately", () => {
-  assert.equal(memberCountLabel(2, 3), "2 members, 3 bots");
-  assert.equal(memberCountLabel(1, 1), "1 member, 1 bot");
+await test("memberCountLabel: people, bots, and AI agents counted separately", () => {
+  assert.equal(memberCountLabel(2, 2, 1), "2 members, 2 bots, 1 AI agent");
+  assert.equal(memberCountLabel(1, 1, 2), "1 member, 1 bot, 2 AI agents");
+  assert.equal(memberCountLabel(2, 3), "2 members, 3 bots"); // agents defaults to 0
 });
 
-await test("memberCountLabel: no bots → members only (no ', 0 bots')", () => {
-  assert.equal(memberCountLabel(5, 0), "5 members");
-  assert.equal(memberCountLabel(1, 0), "1 member");
-  assert.equal(memberCountLabel(0, 0), "0 members");
+await test("memberCountLabel: zero categories are dropped", () => {
+  assert.equal(memberCountLabel(5, 0, 0), "5 members");
+  assert.equal(memberCountLabel(1, 0, 0), "1 member");
+  assert.equal(memberCountLabel(0, 0, 0), "0 members");
+  assert.equal(memberCountLabel(2, 0, 1), "2 members, 1 AI agent"); // bots dropped, agents kept
 });
 
-await test("memberCountLabel: all bots → bots only (no '0 members')", () => {
-  assert.equal(memberCountLabel(0, 2), "2 bots");
+await test("memberCountLabel: all helpers → no '0 members'", () => {
+  assert.equal(memberCountLabel(0, 2, 0), "2 bots");
+  assert.equal(memberCountLabel(0, 0, 3), "3 AI agents");
+  assert.equal(memberCountLabel(0, 1, 1), "1 bot, 1 AI agent");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

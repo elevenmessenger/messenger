@@ -100,10 +100,17 @@ final class FeedWebCache {
         let web = WKWebView(frame: .zero, configuration: cfg)
         bridge.webView = web
         web.navigationDelegate = bridge
-        web.uiDelegate = bridge
+        web.uiDelegate = bridge // opens target="_blank" message links in the system browser
         // The shell owns the insets (they ride in as CSS vars) — don't let WebKit
         // add its own on top when the webview runs full-bleed.
         web.scrollView.contentInsetAdjustmentBehavior = .never
+        // A downward drag that meets the keyboard should carry it away with the
+        // finger (the Messages feel). The feed scrolls in a nested WebKit overflow
+        // scroll view — the page body is pinned at 100% so this outer scrollView
+        // never scrolls — so the bridge re-applies .interactive to that inner
+        // scroller on load / attach / keyboard-show (see WebBridge below).
+        web.scrollView.keyboardDismissMode = .interactive
+        bridge.enableInteractiveKeyboardDismiss()
         #if DEBUG
         if #available(iOS 16.4, macCatalyst 16.4, *) { web.isInspectable = true }
         #endif

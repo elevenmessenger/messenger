@@ -1,6 +1,6 @@
 name: LChat
 options:
-  bundleIdPrefix: com.lchat
+  bundleIdPrefix: com.elevenmessenger
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -8,12 +8,15 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
+    # The Eleven Messenger Apple Developer team. Overridable on the xcodebuild
+    # line for building with a personal team instead.
+    DEVELOPMENT_TEAM: J5NDF5PCD8
     # One knob for the app id; the extension derives from it so a per-machine
     # override (e.g. LCHAT_APP_BUNDLE_ID=com.example.mine on the xcodebuild
     # line for device signing) can never collide the two bundle ids.
-    LCHAT_APP_BUNDLE_ID: com.lchat.client
+    LCHAT_APP_BUNDLE_ID: com.elevenmessenger.messenger
 targets:
   LChat:
     type: application
@@ -35,8 +38,23 @@ targets:
     info:
       path: LChat/Info.plist
       properties:
+        # Drive the bundle version from the build settings (single source of
+        # truth) — xcodegen otherwise bakes a literal "1", so bumping
+        # CURRENT_PROJECT_VERSION for a new TestFlight build had no effect.
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        # Only OS-standard crypto (TLS + CryptoKit/WebCrypto) — exempt, so TestFlight
+        # builds don't stall on the per-build "Missing Compliance" prompt.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleDisplayName: Eleven
+        NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
         UILaunchScreen: {}
+        # The welcome page's "Open the app" button fires
+        # elevenmessenger://add?url=<invite link> (see web/pages/join.html).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.elevenmessenger.messenger
+            CFBundleURLSchemes:
+              - elevenmessenger
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UISupportedInterfaceOrientations~ipad:
@@ -61,19 +79,29 @@ targets:
       - path: LChatMac
       - path: LChat/Models.swift
       - path: LChat/LChatAPI.swift
+      - path: LChat/InviteLink.swift
     settings:
       base:
         PRODUCT_NAME: Eleven
-        PRODUCT_BUNDLE_IDENTIFIER: com.lchat.mac
+        PRODUCT_BUNDLE_IDENTIFIER: com.elevenmessenger.messenger.mac
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: LChatMac/Info.plist
       properties:
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Eleven
         CFBundleName: Eleven
         LSApplicationCategoryType: public.app-category.social-networking
+        # Same custom scheme as the iOS app, so the welcome page's "Open the app"
+        # button works on the Mac too. (No associated domains here — the Mac app
+        # is ad-hoc signed, so universal links can't validate.)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.elevenmessenger.messenger
+            CFBundleURLSchemes:
+              - elevenmessenger
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
   # Notification service extension: decrypts pushed ciphertext on-device (the
@@ -93,6 +121,10 @@ targets:
     info:
       path: LChatNSE/Info.plist
       properties:
+        # Must match the host app's version, or App Store validation rejects the
+        # bundle (extension/app version mismatch).
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleDisplayName: Eleven Notifications
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service

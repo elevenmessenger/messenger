@@ -30,6 +30,37 @@ func (db *DB) setGroupName(name string) error {
 	return db.setConfig("group_name", name)
 }
 
+// getInstanceAvatar returns the admin-set instance branding photo (bytes + MIME +
+// an updated-at stamp for cache validation), or ok=false when none is set. Like the
+// group name, this is plaintext branding the server serves in the clear.
+func (db *DB) getInstanceAvatar() (data []byte, mime string, updatedAt int64, ok bool) {
+	err := db.sql.QueryRow("SELECT data, mime, updated_at FROM instance_avatar WHERE id = 1").
+		Scan(&data, &mime, &updatedAt)
+	if err == sql.ErrNoRows {
+		return nil, "", 0, false
+	}
+	if err != nil {
+		return nil, "", 0, false
+	}
+	return data, mime, updatedAt, true
+}
+
+// setInstanceAvatar stores (or replaces) the instance branding photo.
+func (db *DB) setInstanceAvatar(data []byte, mime string, updatedAt int64) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO instance_avatar(id, data, mime, updated_at) VALUES(1, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET data = excluded.data, mime = excluded.mime, updated_at = excluded.updated_at`,
+		data, mime, updatedAt,
+	)
+	return err
+}
+
+// clearInstanceAvatar removes the branding photo (reverting to the default icon).
+func (db *DB) clearInstanceAvatar() error {
+	_, err := db.sql.Exec("DELETE FROM instance_avatar WHERE id = 1")
+	return err
+}
+
 // usersCanInvite reports whether ordinary members (not just the admin) may invite
 // new people. Off by default — the safest posture — and loosened only as an
 // explicit admin opt-in.
@@ -193,6 +224,42 @@ CREATE TABLE IF NOT EXISTS bot_configs (
   system_prompt TEXT NOT NULL DEFAULT '',
   docs          TEXT NOT NULL DEFAULT '',
   updated_at    INTEGER NOT NULL
+);
+-- Mini-app scheduling (docs: web/static/apps/README.md): a "future message" —
+-- client-encrypted ciphertext the server holds until deliver_at, then inserts
+-- into the thread's message log and fans out exactly like a posted message.
+-- The server learns only (thread, time); the payload stays opaque.
+CREATE TABLE IF NOT EXISTS scheduled_messages (
+  id         TEXT PRIMARY KEY,
+  thread_id  TEXT NOT NULL,
+  deliver_at INTEGER NOT NULL,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,          -- creator's user id (delivery attribution)
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_deliver ON scheduled_messages(deliver_at);
+-- Mini-app state snapshots: one client-encrypted blob per (thread, slot), with a
+-- version counter for optimistic concurrency (two devices saving concurrently —
+-- the loser gets a conflict and refolds). The server can't read it; it's the same
+-- trust boundary as the thread's messages.
+CREATE TABLE IF NOT EXISTS thread_state (
+  thread_id  TEXT NOT NULL,
+  slot       TEXT NOT NULL,
+  blob       TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, slot)
+);
+-- One optional per-instance avatar: an admin-set branding photo shown where a
+-- person first meets the instance (onboarding, native add-chat, the home
+-- Save-passkey card). Like the group name, this is plaintext instance branding
+-- the server holds and serves in the clear — never user content, so it doesn't
+-- weaken E2E. Single row (id = 1); absent until an admin uploads one.
+CREATE TABLE IF NOT EXISTS instance_avatar (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  data       BLOB NOT NULL,
+  mime       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -248,6 +315,16 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// = only on an @mention (the default), 'name' = also when spoken to by
 		// bare name (the sidecar still gates that through a classifier).
 		"ALTER TABLE bot_configs ADD COLUMN listen TEXT NOT NULL DEFAULT ''",
+		// Helper kind (docs/bots.md): 'ai' (LLM-backed — messages it sees are sent
+		// to a model provider) vs 'bot' (deterministic — nothing leaves the server).
+		// The sidecar SELF-DECLARES this on connect, so Eleven reads BOT while it
+		// runs commands-only and AI once its model brain is live. Badge only; no
+		// privilege. Default 'ai' so a pre-declare agent row reads as an assistant.
+		"ALTER TABLE bot_configs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ai'",
+		// Admin-tweakable welcome DM text used by the guide (Eleven's welcomer).
+		// '' = the shipped default; a literal '{name}' is replaced with the new
+		// member's name. Operator copy, like the persona — never message content.
+		"ALTER TABLE bot_configs ADD COLUMN welcome TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -443,6 +520,8 @@ type User struct {
 	PendingDM bool `json:"pending_dm"`
 	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
 	IsAgent bool `json:"is_agent,omitempty"`
+	// Kind is "ai" or "bot" for agents (drives the admin AI/BOT badge); "" for people.
+	Kind string `json:"kind,omitempty"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -463,7 +542,8 @@ func (db *DB) listUsers() ([]User, error) {
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL)
+		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
+		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai')
 		FROM users u ORDER BY u.created_at DESC`, now)
 	if err != nil {
 		return nil, err
@@ -474,7 +554,8 @@ func (db *DB) listUsers() ([]User, error) {
 		var u User
 		var joinedAt sql.NullInt64
 		var pending, pendingDM, isAgent int
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM); err != nil {
+		var kind string
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM, &kind); err != nil {
 			return nil, err
 		}
 		if joinedAt.Valid {
@@ -484,6 +565,9 @@ func (db *DB) listUsers() ([]User, error) {
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0
+		if u.IsAgent {
+			u.Kind = kind
+		}
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -715,6 +799,9 @@ type RosterEntry struct {
 	// One-line admin-authored blurb for agents (the Helpers catalog entry —
 	// doubles as the consent hint). Always "" for people.
 	Description string `json:"description,omitempty"`
+	// Kind is "ai" (LLM-backed) or "bot" (deterministic) for agents; "" for
+	// people. Drives the AI/BOT badge — the honest "where do my words go?" cue.
+	Kind string `json:"kind,omitempty"`
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -895,7 +982,31 @@ type BotConfig struct {
 	Model        string `json:"model"`
 	SystemPrompt string `json:"system_prompt"`
 	Docs         string `json:"docs"`
-	Listen       string `json:"listen"` // ''/'mention' = @mention only, 'name' = also bare name
+	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
+	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
+}
+
+// setBotKind records an agent's kind ("ai" | "bot"), self-declared by the sidecar
+// on connect (LLM-backed vs deterministic). A narrow upsert: it touches only the
+// kind column, so it never clobbers admin-edited config — and setBotConfig never
+// clobbers kind. Order-independent.
+func (db *DB) setBotKind(userID, kind string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, kind, updated_at) VALUES(?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET kind = excluded.kind, updated_at = excluded.updated_at`,
+		userID, kind, time.Now().Unix())
+	return err
+}
+
+// setBotWelcome stores the admin-tweakable welcome DM text (same narrow-upsert
+// discipline as setBotKind, so it composes with setBotConfig without a signature
+// change or clobbering other fields).
+func (db *DB) setBotWelcome(userID, welcome string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, welcome, updated_at) VALUES(?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET welcome = excluded.welcome, updated_at = excluded.updated_at`,
+		userID, welcome, time.Now().Unix())
+	return err
 }
 
 func (db *DB) setBotConfig(userID, model, systemPrompt, docs, listen, description string, available bool) error {
@@ -915,8 +1026,8 @@ func (db *DB) setBotConfig(userID, model, systemPrompt, docs, listen, descriptio
 // botConfig returns an agent's config (ok=false if none has been set).
 func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
 	var c BotConfig
-	err := db.sql.QueryRow("SELECT model, system_prompt, docs, listen FROM bot_configs WHERE user_id = ?", userID).
-		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen)
+	err := db.sql.QueryRow("SELECT model, system_prompt, docs, listen, COALESCE(welcome, '') FROM bot_configs WHERE user_id = ?", userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Welcome)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
@@ -937,9 +1048,9 @@ func (db *DB) fullBotConfig(userID string) (FullBotConfig, bool, error) {
 	var c FullBotConfig
 	var av int
 	err := db.sql.QueryRow(
-		`SELECT model, system_prompt, docs, COALESCE(listen, ''), COALESCE(description, ''), COALESCE(available_to_members, 0)
+		`SELECT model, system_prompt, docs, COALESCE(listen, ''), COALESCE(welcome, ''), COALESCE(description, ''), COALESCE(available_to_members, 0)
 		 FROM bot_configs WHERE user_id = ?`, userID).
-		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Description, &av)
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Welcome, &c.Description, &av)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
@@ -961,7 +1072,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -984,7 +1095,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1007,11 +1118,14 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	for rows.Next() {
 		var e RosterEntry
 		var isAgent int
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description); err != nil {
+		var kind string
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description, &kind); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
-		if !e.IsAgent {
+		if e.IsAgent {
+			e.Kind = kind // "ai" | "bot" — badge cue; only meaningful for agents
+		} else {
 			e.Description = "" // description is Helpers-catalog metadata, agents only
 		}
 		out = append(out, e)
@@ -1662,6 +1776,193 @@ func (db *DB) getBlob(id string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// ---- scheduled messages (mini-app "future messages") ---------------------
+//
+// A scheduled message is client-encrypted ciphertext the server holds until
+// deliver_at, then moves into the thread's message log (one transaction, so a
+// crash can't deliver twice) and fans out like any posted message. The server
+// only ever learns (thread, time) — never what is scheduled.
+
+type ScheduledMessage struct {
+	ID        string `json:"id"`
+	ThreadID  string `json:"thread_id"`
+	DeliverAt int64  `json:"deliver_at"`
+	Blob      string `json:"blob"`
+	AuthorID  string `json:"-"`
+}
+
+func (db *DB) createScheduledMessage(threadID, blob, authorID string, deliverAt int64) (string, error) {
+	id, err := randToken()
+	if err != nil {
+		return "", err
+	}
+	_, err = db.sql.Exec(
+		"INSERT INTO scheduled_messages(id, thread_id, deliver_at, blob, author_id, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, threadID, deliverAt, blob, authorID, time.Now().Unix(),
+	)
+	return id, err
+}
+
+// scheduledMessageThread returns which thread a pending schedule belongs to, so
+// the cancel handler can check the caller's membership of THAT thread. A missing
+// row reports (found=false, nil); a real DB failure is propagated as an error so
+// the caller can't mistake an outage for "already cancelled" and skip the delete.
+func (db *DB) scheduledMessageThread(id string) (string, bool, error) {
+	var tid string
+	err := db.sql.QueryRow("SELECT thread_id FROM scheduled_messages WHERE id = ?", id).Scan(&tid)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return tid, true, nil
+}
+
+func (db *DB) deleteScheduledMessage(id string) error {
+	_, err := db.sql.Exec("DELETE FROM scheduled_messages WHERE id = ?", id)
+	return err
+}
+
+// listScheduledMessages returns a thread's pending schedules (soonest first) so a
+// client can reconcile — e.g. a fresh device matching schedule ids to app items.
+func (db *DB) listScheduledMessages(threadID string) ([]ScheduledMessage, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, thread_id, deliver_at, blob FROM scheduled_messages WHERE thread_id = ? ORDER BY deliver_at ASC",
+		threadID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduledMessage{}
+	for rows.Next() {
+		var sm ScheduledMessage
+		if err := rows.Scan(&sm.ID, &sm.ThreadID, &sm.DeliverAt, &sm.Blob); err != nil {
+			return nil, err
+		}
+		out = append(out, sm)
+	}
+	return out, rows.Err()
+}
+
+// countScheduledMessages caps runaway scheduling per thread (see postSchedule).
+func (db *DB) countScheduledMessages(threadID string) int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM scheduled_messages WHERE thread_id = ?", threadID).Scan(&n)
+	return n
+}
+
+// dueScheduledMessages returns schedules whose time has come, oldest first.
+func (db *DB) dueScheduledMessages(now int64, limit int) ([]ScheduledMessage, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, thread_id, deliver_at, blob, author_id FROM scheduled_messages WHERE deliver_at <= ? ORDER BY deliver_at ASC LIMIT ?",
+		now, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScheduledMessage{}
+	for rows.Next() {
+		var sm ScheduledMessage
+		if err := rows.Scan(&sm.ID, &sm.ThreadID, &sm.DeliverAt, &sm.Blob, &sm.AuthorID); err != nil {
+			return nil, err
+		}
+		out = append(out, sm)
+	}
+	return out, rows.Err()
+}
+
+// deliverScheduledMessage moves one due schedule into the message log: insert the
+// message and delete the schedule row in a single transaction, so a crash between
+// the two can't deliver the same schedule twice on restart. The WHERE-guarded
+// delete also makes concurrent sweeps safe: only the sweep that actually removes
+// the row (ok=true) broadcasts.
+func (db *DB) deliverScheduledMessage(sm ScheduledMessage) (Message, bool, error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return Message{}, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("DELETE FROM scheduled_messages WHERE id = ?", sm.ID)
+	if err != nil {
+		return Message{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Message{}, false, tx.Commit() // another sweep won the race
+	}
+	now := time.Now().Unix()
+	ins, err := tx.Exec(
+		"INSERT INTO messages(created_at, blob, author_hash, thread_id) VALUES(?, ?, ?, ?)",
+		now, sm.Blob, sm.AuthorID, sm.ThreadID,
+	)
+	if err != nil {
+		return Message{}, false, err
+	}
+	id, err := ins.LastInsertId()
+	if err != nil {
+		return Message{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, false, err
+	}
+	// New activity reopens the thread for anyone who'd closed it (best-effort),
+	// mirroring insertMessage.
+	_ = db.clearThreadHidden(sm.ThreadID)
+	return Message{ID: id, CreatedAt: now, Blob: sm.Blob}, true, nil
+}
+
+// ---- thread state (mini-app snapshots) ------------------------------------
+
+// getThreadState returns a slot's blob + version (ok=false when none saved yet).
+func (db *DB) getThreadState(threadID, slot string) (string, int64, bool, error) {
+	var blob string
+	var version int64
+	err := db.sql.QueryRow(
+		"SELECT blob, version FROM thread_state WHERE thread_id = ? AND slot = ?", threadID, slot,
+	).Scan(&blob, &version)
+	if err == sql.ErrNoRows {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	return blob, version, true, nil
+}
+
+// putThreadState writes a slot iff the caller's expected version matches what's
+// stored (0 = create). Returns the new version, or ok=false on a version
+// conflict — the caller reloads, refolds, and retries. Both branches enforce the
+// check in the statement itself, so two racing writers can't both win.
+func (db *DB) putThreadState(threadID, slot, blob string, expect int64) (int64, bool, error) {
+	now := time.Now().Unix()
+	if expect == 0 {
+		res, err := db.sql.Exec(
+			"INSERT INTO thread_state(thread_id, slot, blob, version, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(thread_id, slot) DO NOTHING",
+			threadID, slot, blob, now,
+		)
+		if err != nil {
+			return 0, false, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return 0, false, nil // someone created it first
+		}
+		return 1, true, nil
+	}
+	res, err := db.sql.Exec(
+		"UPDATE thread_state SET blob = ?, version = version + 1, updated_at = ? WHERE thread_id = ? AND slot = ? AND version = ?",
+		blob, now, threadID, slot, expect,
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, false, nil // stale version — conflict
+	}
+	return expect + 1, true, nil
 }
 
 // ---- reactions ----------------------------------------------------------

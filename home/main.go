@@ -1,0 +1,462 @@
+// The Eleven home server: a tiny, anonymous, content-blind, passkey-gated blob
+// store (docs/onboarding-and-home-server.md). It holds, per user: WebAuthn
+// credential public keys, ONE opaque client-encrypted blob (padded client-side
+// so length leaks nothing), and hashed device link tokens. No email, no
+// username, no display name — the credential is the identity. It is strictly
+// additive to the messenger: clients with no enrolment never contact it.
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"flag"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// maxBlobBytes caps a blob upload. The client pads the plaintext to a fixed
+// 16 KiB before encrypting (see web/static/crypto.js), so every blob's
+// ciphertext is the same size; the extra headroom here is the envelope header
+// (one wrapped DEK per enrolled passkey) plus AES-GCM overhead. The cap is a
+// hard abuse control, not a privacy boundary — sizes below it are already
+// uniform by construction.
+const maxBlobBytes = 18 << 10
+
+//go:embed web/pages/*.html web/static/*
+var webFS embed.FS
+
+type Server struct {
+	db *DB
+	wa *waRelyingParty
+	// sessions holds in-flight WebAuthn ceremony state (challenge -> finish).
+	// In-memory on purpose: ceremonies live seconds, and losing them on a
+	// redeploy just means re-tapping the button.
+	sessions *sessionStore
+	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
+	// surface of an open, anonymous registration endpoint.
+	limiter     *rateLimiter
+	page        []byte
+	enrollPage  []byte
+	restorePage []byte
+}
+
+func main() {
+	addr := flag.String("addr", envOr("ADDR", ":1748"), "listen address (env: ADDR)")
+	dbPath := flag.String("db", envOr("LCHAT_HOME_DB", "home.db"), "path to SQLite database file (env: LCHAT_HOME_DB)")
+	origin := flag.String("origin", envOr("LCHAT_HOME_ORIGIN", "http://localhost:1748"),
+		"public origin, e.g. https://home.elevenmessenger.com (env: LCHAT_HOME_ORIGIN) — WebAuthn RP identity")
+	flag.Parse()
+
+	db, err := openDB(*dbPath)
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	s, err := newServer(db, *origin)
+	if err != nil {
+		log.Fatalf("server: %v", err)
+	}
+	log.Printf("home listening on %s (db: %s, origin: %s)", *addr, *dbPath, *origin)
+	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func newServer(db *DB, origin string) (*Server, error) {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return nil, err
+	}
+	wa, err := newRelyingParty(u.Hostname(), origin)
+	if err != nil {
+		return nil, err
+	}
+	page, err := webFS.ReadFile("web/pages/index.html")
+	if err != nil {
+		return nil, err
+	}
+	enrollPage, err := webFS.ReadFile("web/pages/enroll.html")
+	if err != nil {
+		return nil, err
+	}
+	restorePage, err := webFS.ReadFile("web/pages/restore.html")
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		db:          db,
+		enrollPage:  enrollPage,
+		restorePage: restorePage,
+		wa:         wa,
+		sessions:   newSessionStore(),
+		limiter:    newRateLimiter(10, 10.0/60), // burst of 10, refills 10/minute
+		page:       page,
+	}, nil
+}
+
+// handler wires up all routes. It's a method so tests can exercise the full
+// router via httptest without starting a real listener.
+func (s *Server) handler() http.Handler {
+	staticFS, err := fs.Sub(webFS, "web/static")
+	if err != nil {
+		log.Fatalf("static fs: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", s.servePage)
+	// The enrolment popup: an instance opens this to add itself to the backup.
+	// The server-entry payload rides in the URL fragment (never reaches here);
+	// this just serves the page.
+	mux.HandleFunc("GET /enroll", s.serveEnroll)
+	// The restore page: a signed-out instance opens this to sign back in from the
+	// backup. Like /enroll, the request rides in the fragment; this just serves it.
+	mux.HandleFunc("GET /restore", s.serveRestore)
+	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+
+	// WebAuthn ceremonies. begin endpoints are rate-limited: they're the open,
+	// anonymous surface (finish requires a signed response, which is its own gate).
+	mux.HandleFunc("POST /api/register/begin", s.rateLimited(s.registerBegin))
+	mux.HandleFunc("POST /api/register/finish", s.registerFinish)
+	mux.HandleFunc("POST /api/login/begin", s.rateLimited(s.loginBegin))
+	mux.HandleFunc("POST /api/login/finish", s.loginFinish)
+
+	// The blob: read/write with a link token; delete only with a fresh ceremony.
+	mux.HandleFunc("GET /api/blob", s.getBlobHandler)
+	mux.HandleFunc("PUT /api/blob", s.putBlobHandler)
+	mux.HandleFunc("DELETE /api/blob", s.deleteBlobHandler)
+
+	// Devices: list with a link token; revoke only with a fresh ceremony. The
+	// asymmetry is deliberate — a stolen link token must never reduce access.
+	mux.HandleFunc("GET /api/devices", s.listDevicesHandler)
+	mux.HandleFunc("DELETE /api/devices/{id}", s.deleteDeviceHandler)
+
+	// Credentials: removing a passkey reduces who can ever unlock the blob, so
+	// it's ceremony-gated like the other destructive ops.
+	mux.HandleFunc("DELETE /api/credentials/{id}", s.deleteCredentialHandler)
+
+	return securityHeaders(mux)
+}
+
+// securityHeaders adds defense-in-depth headers to every response (mirrors the
+// messenger's). The blob download gets nosniff like any other response here.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
+	// "GET /" matches everything; only the exact root serves the page.
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	// No inline scripts on this page, so no nonce needed — everything the CSP
+	// allows is our own embedded modules and styles.
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.page)
+}
+
+// serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
+// scripts, no cross-origin fetches; the only cross-origin move is a postMessage
+// back to the opener, which CSP doesn't govern.
+func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.enrollPage)
+}
+
+// serveRestore serves the restore page (same CSP as the others).
+func (s *Server) serveRestore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; connect-src 'self'; "+
+			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(s.restorePage)
+}
+
+func noCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---- auth helpers ---------------------------------------------------------
+
+// bearerToken pulls the token out of "Authorization: Bearer <t>".
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	return ""
+}
+
+// linkUser authenticates a request by device link token; ""/false when absent
+// or unknown.
+func (s *Server) linkUser(r *http.Request) (string, bool) {
+	tok := bearerToken(r)
+	if tok == "" {
+		return "", false
+	}
+	return s.db.linkTokenUser(tok)
+}
+
+// ceremonyUser authenticates a request by fresh ceremony proof (the
+// X-Ceremony-Proof header, minted by login/register finish within
+// ceremonyWindow). Required for destructive ops — never accept a link token.
+func (s *Server) ceremonyUser(r *http.Request) (string, bool) {
+	proof := r.Header.Get("X-Ceremony-Proof")
+	if proof == "" {
+		return "", false
+	}
+	return s.db.ceremonyUser(proof)
+}
+
+// ---- blob -------------------------------------------------------------------
+
+func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	data, version, found, err := s.db.getBlob(uid)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(w, "no blob", http.StatusNotFound)
+		return
+	}
+	etag := `"` + strconv.FormatInt(version, 10) + `"`
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Write(data)
+}
+
+func (s *Server) putBlobHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	// If-Match is mandatory: `"0"` claims "no blob yet", anything else names the
+	// version being replaced. A mismatch means another device wrote first — the
+	// client re-fetches, merges its (small) list, and retries.
+	ifMatch := strings.Trim(r.Header.Get("If-Match"), `"`)
+	if ifMatch == "" {
+		http.Error(w, "If-Match required", http.StatusPreconditionRequired)
+		return
+	}
+	want, err := strconv.ParseInt(ifMatch, 10, 64)
+	if err != nil || want < 0 {
+		http.Error(w, "bad If-Match", http.StatusBadRequest)
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBlobBytes))
+	if err != nil {
+		http.Error(w, "blob too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if len(data) == 0 {
+		http.Error(w, "empty blob", http.StatusBadRequest)
+		return
+	}
+	newVersion, conflict, err := s.db.putBlob(uid, data, want)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	if conflict {
+		w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
+		http.Error(w, "version conflict", http.StatusConflict)
+		return
+	}
+	w.Header().Set("ETag", `"`+strconv.FormatInt(newVersion, 10)+`"`)
+	writeJSON(w, http.StatusOK, map[string]any{"version": newVersion})
+}
+
+func (s *Server) deleteBlobHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.ceremonyUser(r)
+	if !ok {
+		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
+		return
+	}
+	if err := s.db.deleteBlob(uid); err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- devices ----------------------------------------------------------------
+
+func (s *Server) listDevicesHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	devices, err := s.db.listDevices(uid)
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	current := s.db.linkTokenID(bearerToken(r))
+	for i := range devices {
+		devices[i].Current = devices[i].ID == current
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func (s *Server) deleteDeviceHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.ceremonyUser(r)
+	if !ok {
+		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
+		return
+	}
+	deleted, err := s.db.deleteDevice(uid, r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.Error(w, "no such device", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- credentials -----------------------------------------------------------------
+
+func (s *Server) deleteCredentialHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.ceremonyUser(r)
+	if !ok {
+		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
+		return
+	}
+	deleted, last, err := s.db.deleteCredential(uid, r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "db error", http.StatusInternalServerError)
+		return
+	}
+	if last {
+		// Removing the last passkey would orphan the blob — nothing left could
+		// ever unwrap its DEK — while leaving it live on the server. Winding an
+		// account down is the (ceremony-gated) blob delete, explicitly.
+		http.Error(w, "cannot remove the last passkey — delete the backup instead", http.StatusConflict)
+		return
+	}
+	if !deleted {
+		http.Error(w, "no such credential", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ---- rate limiting ------------------------------------------------------------
+
+// rateLimiter is a per-key (IP) token bucket. Buckets refill continuously and
+// idle ones are swept when the map grows, so memory stays bounded.
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*bucket
+	burst   float64
+	perSec  float64
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newRateLimiter(burst, perSec float64) *rateLimiter {
+	return &rateLimiter{buckets: map[string]*bucket{}, burst: burst, perSec: perSec}
+}
+
+func (rl *rateLimiter) allow(key string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := time.Now()
+	if len(rl.buckets) > 10000 {
+		for k, b := range rl.buckets {
+			if b.tokens >= rl.burst || now.Sub(b.last) > time.Hour {
+				delete(rl.buckets, k)
+			}
+		}
+	}
+	b, ok := rl.buckets[key]
+	if !ok {
+		b = &bucket{tokens: rl.burst, last: now}
+		rl.buckets[key] = b
+	}
+	b.tokens += now.Sub(b.last).Seconds() * rl.perSec
+	if b.tokens > rl.burst {
+		b.tokens = rl.burst
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+func (s *Server) rateLimited(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if !s.limiter.allow(ip) {
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// ---- small helpers -------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write json: %v", err)
+	}
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

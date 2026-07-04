@@ -21,16 +21,29 @@ trap 'rm -rf "$TMP"' EXIT
 
 # Build context = the source, with instance-specific app name + disk name.
 cp -R "$REPO"/. "$TMP"/
-rm -rf "$TMP/.git"
+# Trim the context before Miren uploads it. Docker applies .dockerignore at BUILD
+# time, but Miren uploads this dir FIRST — so a fat working tree makes every
+# deploy slow. Drop what the server image never needs: the native ios/ build
+# output (~700MB), the sibling Node apps' node_modules (~260MB), VCS/editor/agent
+# dirs, the local binary, and *.db (local SQLite holding user data — must never
+# leave the machine). Mirrors .dockerignore, plus node_modules everywhere.
+rm -rf "$TMP/.git" "$TMP/ios" "$TMP/.claude" "$TMP/lchat" \
+       "$TMP"/*.db "$TMP"/*.db-wal "$TMP"/*.db-shm
+find "$TMP" -name node_modules -type d -prune -exec rm -rf {} + 2>/dev/null || true
 sed -e "s/^name = \"lchat\"\$/name = \"$INSTANCE\"/" \
     -e "s/^name = \"lchat-data\"\$/name = \"${INSTANCE}-data\"/" \
     "$REPO/.miren/app.toml" > "$TMP/.miren/app.toml"
 
 echo "Deploying '$INSTANCE'  (disk: ${INSTANCE}-data,  host: $HOST,  cluster: $CLUSTER)"
-# APNs for the native app: forward the LCHAT_APNS_* vars when the caller has
-# them set (the transport is a no-op on instances deployed without them).
+# APNs for the native app: forward whichever transport the caller configured.
+# Relay mode (LCHAT_PUSH_RELAY_URL + _TOKEN) points the instance at
+# push.elevenmessenger.com and needs no .p8 here; direct mode forwards the raw
+# LCHAT_APNS_* signing key (legacy — the p8 lives on the box). The app prefers
+# relay when both are set, so an instance can migrate in two steps. All are
+# no-ops when unset.
 EXTRA=()
-for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC; do
+for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC \
+         LCHAT_PUSH_RELAY_URL LCHAT_PUSH_RELAY_TOKEN; do
   [ -n "${!v:-}" ] && EXTRA+=(-e "$v=${!v}")
 done
 miren deploy -d "$TMP" -C "$CLUSTER" -f \

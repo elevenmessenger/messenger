@@ -6,7 +6,7 @@
 	     let the extension decrypt pushed ciphertext on-device. -->
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)com.rushedsunlight.eleven.shared</string>
+		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>
 	</array>
 </dict>
 </plist>

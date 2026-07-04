@@ -73,7 +73,17 @@ try {
   process.exit(1);
 }
 if (elevenSession) {
-  runBot({ name: ELEVEN_NAME, session: elevenSession, builtinPersona: ELEVEN_PERSONA, builtinDocs: ELEVEN_DOCS, tools: CHIP_TOOLS });
+  // Eleven runs a deterministic command floor (welcome + slash commands) that
+  // works with no API key, and "upgrades" to conversational AI when one is set —
+  // its badge (BOT vs AI) follows, self-declared on connect. See runtime.mjs.
+  runBot({
+    name: ELEVEN_NAME,
+    session: elevenSession,
+    builtinPersona: ELEVEN_PERSONA,
+    builtinDocs: ELEVEN_DOCS,
+    tools: CHIP_TOOLS,
+    commands: true,
+  });
   startWelcomer();
 }
 

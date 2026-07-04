@@ -47,6 +47,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         cfg.userContentController.add(context.coordinator, name: "lchatDrag")
         cfg.userContentController.add(context.coordinator, name: "lchatNotify")
         cfg.userContentController.add(context.coordinator, name: "lchatTheme")
+        cfg.userContentController.add(context.coordinator, name: "lchatMenu")
         cfg.userContentController.addUserScript(
             WKUserScript(source: Self.injectedScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
@@ -212,6 +213,7 @@ struct ChatFeedWebView: NSViewRepresentable {
             switch message.name {
             case "lchatDrag": moveWindow(message)
             case "lchatNotify": showNotification(message)
+            case "lchatMenu": showNativeMenu(message)
             case "lchatTheme":
                 if let body = message.body as? [String: Any], let mode = body["mode"] as? String {
                     app.setAppearance(mode: mode, for: chat.id)
@@ -247,6 +249,53 @@ struct ChatFeedWebView: NSViewRepresentable {
             )
         }
 
+        // Render a web kebab dropdown as a real NSMenu. chat.js posts the visible
+        // items (mirroring its own DOM menu) plus the button's rect; we pop up a
+        // native menu and, on selection, call back so the web layer clicks the
+        // real item — one source of truth for what each option does. A `.danger`
+        // item (Leave / Delete) gets a leading separator, the native idiom for a
+        // destructive action set off from the rest.
+        private func showNativeMenu(_ message: WKScriptMessage) {
+            guard let web = message.webView ?? webView,
+                  let body = message.body as? [String: Any],
+                  let token = body["token"] as? Int,
+                  let rawItems = body["items"] as? [[String: Any]] else { return }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            for raw in rawItems {
+                guard let id = raw["id"] as? String, let label = raw["label"] as? String else { continue }
+                if (raw["danger"] as? Bool) == true, let last = menu.items.last, !last.isSeparatorItem {
+                    menu.addItem(.separator())
+                }
+                let item = NSMenuItem(title: label, action: #selector(nativeMenuPicked(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ["token": token, "id": id, "web": web]
+                menu.addItem(item)
+            }
+            guard !menu.items.isEmpty else { return }
+            // Drop the menu from the button's bottom-left. The web rect is
+            // top-left origin / y-down; convert into the webview's coordinate
+            // space (which may or may not be flipped).
+            let anchor = body["anchor"] as? [String: Any]
+            let x = (anchor?["x"] as? Double) ?? 0
+            let bottom = ((anchor?["y"] as? Double) ?? 0) + ((anchor?["h"] as? Double) ?? 0)
+            let point = NSPoint(x: x, y: web.isFlipped ? bottom : web.bounds.height - bottom)
+            // popUp blocks until the menu closes; the item action (if any) has
+            // fired by then. The trailing null-pick clears the pending token on
+            // dismissal, and is a no-op if an item was already picked.
+            menu.popUp(positioning: nil, at: point, in: web)
+            web.evaluateJavaScript("window.__lchatMenuPick && window.__lchatMenuPick(\(token), null)", completionHandler: nil)
+        }
+
+        @objc private func nativeMenuPicked(_ sender: NSMenuItem) {
+            guard let info = sender.representedObject as? [String: Any],
+                  let token = info["token"] as? Int,
+                  let id = info["id"] as? String,
+                  let web = info["web"] as? WKWebView else { return }
+            let safeID = id.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+            web.evaluateJavaScript("window.__lchatMenuPick && window.__lchatMenuPick(\(token), '\(safeID)')", completionHandler: nil)
+        }
+
         // After the origin loads, if this origin has no stored session, claim the
         // invite once via the join link. Guarded so we never loop or re-claim.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -254,6 +303,15 @@ struct ChatFeedWebView: NSViewRepresentable {
             // so re-assert file-drop registration after every page load.
             webView.registerForDraggedTypes([.fileURL])
             guard !didAttemptJoin, let joinURL = URL(string: chat.url) else { return }
+            // Only the instance's OWN origin may trigger the join fallback. The page
+            // can navigate to another origin (a link, or the passkey-backup flow
+            // visiting the home server), and "no session" on a foreign origin must
+            // NEVER replay the one-time invite — that's what produced a spurious
+            // "this invite was just used" after a backup redirect.
+            if let cur = webView.url, let base = chat.origin,
+               !(cur.scheme == base.scheme && cur.host == base.host && cur.port == base.port) {
+                return
+            }
             webView.evaluateJavaScript("localStorage.getItem('lchat_session')") { [weak self] result, _ in
                 guard let self, !self.didAttemptJoin else { return }
                 let hasSession = (result as? String).map { !$0.isEmpty } ?? false
@@ -277,6 +335,20 @@ struct ChatFeedWebView: NSViewRepresentable {
             completionHandler()
         }
 
+        // confirm() ("Delete this message for everyone?" …) needs a real answer:
+        // without this hook WKWebView resolves it to false silently, so the tap
+        // looks dead — the same failure alert() had above.
+        func webView(_ webView: WKWebView,
+                     runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (Bool) -> Void) {
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            completionHandler(alert.runModal() == .alertFirstButtonReturn)
+        }
+
         // macOS WKWebView needs this hook or the composer's "+" file picker does
         // nothing (unlike iOS).
         func webView(_ webView: WKWebView,
@@ -290,6 +362,45 @@ struct ChatFeedWebView: NSViewRepresentable {
             panel.begin { [weak self] response in
                 completionHandler(response == .OK ? panel.urls : nil)
                 if response == .OK { self?.focusComposer() }
+            }
+        }
+
+        // WKUIDelegate shows nothing for window.confirm()/alert() unless we implement
+        // these — chat.js's "Cancel invite", "Remove from group", "Leave group", "Sign
+        // out", and delete-message confirms all silently no-op without them. Use a
+        // sheet, not NSAlert.runModal(): confirm()/alert() block the page's JS thread
+        // until completionHandler fires, and a nested runModal loop risks the same
+        // webview freeze the notifyError() comment in chat.js warns about.
+        func webView(_ webView: WKWebView,
+                     runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping (Bool) -> Void) {
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            if let window = webView.window {
+                alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+            } else {
+                completionHandler(alert.runModal() == .alertFirstButtonReturn)
+            }
+        }
+
+        // Same gap as runJavaScriptConfirmPanelWithMessage above, for window.alert() —
+        // on Mac chat.js's `embed` is always nil, so notifyError() and upload-error
+        // messages call plain alert() rather than posting to the native shell.
+        func webView(_ webView: WKWebView,
+                     runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping () -> Void) {
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.addButton(withTitle: "OK")
+            if let window = webView.window {
+                alert.beginSheetModal(for: window) { _ in completionHandler() }
+            } else {
+                alert.runModal()
+                completionHandler()
             }
         }
 

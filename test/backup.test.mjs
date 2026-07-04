@@ -1,0 +1,79 @@
+// Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
+import assert from "node:assert/strict";
+import { backupBannerState, parseReturnNonce, parseRestoreReturn } from "../web/static/backup.js";
+
+let failures = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log("PASS  " + name);
+  } catch (e) {
+    console.log("FAIL  " + name + "  —  " + (e && e.message));
+    failures++;
+  }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+const now = 1_700_000_000_000; // a fixed "now" so snooze comparisons are deterministic
+
+await test("not enrolled + not snoozed → show", () => {
+  assert.equal(backupBannerState({ enrolled: false, dismissed: false, snoozedUntil: 0, now }), "show");
+});
+
+await test("enrolled → hidden", () => {
+  assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: 0, now }), "hidden");
+});
+
+await test("snoozed in the future → hidden", () => {
+  assert.equal(backupBannerState({ enrolled: false, dismissed: false, snoozedUntil: now + 7 * DAY, now }), "hidden");
+});
+
+await test("snooze expired → show", () => {
+  assert.equal(backupBannerState({ enrolled: false, dismissed: false, snoozedUntil: now - DAY, now }), "show");
+});
+
+await test("permanently dismissed → hidden", () => {
+  assert.equal(backupBannerState({ enrolled: false, dismissed: true, snoozedUntil: 0, now }), "hidden");
+});
+
+await test("enrolled wins even if the snooze has expired", () => {
+  assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: now - DAY, now }), "hidden");
+});
+
+// parseReturnNonce: pull our one-time nonce out of the /enroll return fragment.
+await test("return nonce parses from a lone marker", () => {
+  assert.equal(parseReturnNonce("#lchat_backup=abc123"), "abc123");
+});
+await test("return nonce is URL-decoded", () => {
+  assert.equal(parseReturnNonce("#lchat_backup=a%2Fb%2Bc"), "a/b+c");
+});
+await test("return nonce parses when not first in the fragment", () => {
+  assert.equal(parseReturnNonce("#foo=1&lchat_backup=xyz"), "xyz");
+});
+await test("no marker → empty", () => {
+  assert.equal(parseReturnNonce("#something-else"), "");
+  assert.equal(parseReturnNonce(""), "");
+  assert.equal(parseReturnNonce("#lchat_backupZZZ=nope"), "");
+});
+
+// parseRestoreReturn: pull { nonce, wrapped } out of the /restore return fragment.
+function b64url(s) {
+  return Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+await test("restore return parses nonce + wrapped", () => {
+  const h = "#lchat_restore=" + b64url(JSON.stringify({ nonce: "n1", wrapped: "w1" }));
+  assert.deepEqual(parseRestoreReturn(h), { nonce: "n1", wrapped: "w1" });
+});
+await test("restore return: no marker → null", () => {
+  assert.equal(parseRestoreReturn("#something"), null);
+  assert.equal(parseRestoreReturn(""), null);
+});
+await test("restore return: malformed base64 → null", () => {
+  assert.equal(parseRestoreReturn("#lchat_restore=%%%"), null);
+});
+await test("restore return: valid base64 but missing fields → null", () => {
+  assert.equal(parseRestoreReturn("#lchat_restore=" + b64url(JSON.stringify({ nonce: "n" }))), null);
+});
+
+console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
+process.exit(failures === 0 ? 0 : 1);

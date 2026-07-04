@@ -9,23 +9,40 @@ struct ThreadListView: View {
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
     @Binding var showServers: Bool
+    // Freezes this list's scroll while a finger that might be opening the drawer
+    // is down, so the panel slides in without the list scrolling under it.
+    var lockScroll: Bool = false
     @State private var showNew = false
     @State private var search = ""
 
-    // Mirrors the web's sidebar filter: case-insensitive match on the chat name.
+    // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
+    // that matches (so a closed chat can be found and reopened), while the default
+    // list hides closed (hidden) chats. Case-insensitive match on the chat name.
     private var visibleThreads: [Thread] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return store.threads }
+        guard !q.isEmpty else { return store.threads.filter { !$0.hidden } }
         return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
     }
 
+    // The active server's name (falls back to the host until the group name loads).
+    private var serverTitle: String {
+        store.instanceName.isEmpty ? store.instance.displayName : store.instanceName
+    }
+
     var body: some View {
-        List {
-            ForEach(visibleThreads) { t in
-                NavigationLink(value: t.id) { row(t) }
-            }
-        }
-        .listStyle(.plain)
+        // A UIKit UICollectionView list, not SwiftUI's List — see ThreadListCollection
+        // for why (stock UITableView row highlight that SwiftUI's List can't match).
+        ThreadListCollection(
+            threads: visibleThreads,
+            lockScroll: lockScroll,
+            onSelect: { path.append($0) },
+            onClose: { store.setHidden($0, true) },
+            onRefresh: { await load() }
+        )
+        // Extend under the nav bar (and home indicator) so the list scrolls *behind*
+        // the frosted bar; the collection view's automatic content inset still rests
+        // the first row below the bar, and setContentScrollView frosts it once scrolled.
+        .ignoresSafeArea(edges: [.top, .bottom])
         .searchable(text: $search, prompt: "Search chats")
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
@@ -34,15 +51,23 @@ struct ThreadListView: View {
                 ContentUnavailableView.search(text: search)
             }
         }
-        .navigationTitle("Chats")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(serverTitle) // backs the chat screen's back button
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { withAnimation(.easeOut(duration: 0.22)) { showServers = true } } label: {
-                    Avatar(name: store.instanceName.isEmpty ? store.instance.displayName : store.instanceName,
-                           size: 30)
+                Button { showServers = true } label: {
+                    Avatar(name: serverTitle, size: 30)
                 }
                 .accessibilityLabel("Servers")
+            }
+            // Centered two-line title: server name over its host (the NetNewsWire
+            // pattern). A large collapsing title doesn't work over the UIKit list.
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(serverTitle).font(.headline).lineLimit(1)
+                    Text(store.instance.hostLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
@@ -55,35 +80,12 @@ struct ThreadListView: View {
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id)
         }
-        .refreshable { await load() }
+        // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
+        // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
         .task(id: store.instance.id) { await load() }
-    }
-
-    private func row(_ t: Thread) -> some View {
-        HStack(spacing: 12) {
-            Avatar(name: t.title, size: 44)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(t.title).font(.headline).lineLimit(1)
-                    Spacer()
-                    if t.lastAt > 0 {
-                        Text(relTime(t.lastAt)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                HStack(spacing: 6) {
-                    Text(t.preview.isEmpty ? " " : t.preview)
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    if t.unread {
-                        Circle().fill(Color.accentColor).frame(width: 9, height: 9)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
     }
 
     private var empty: some View {
@@ -118,11 +120,12 @@ struct ThreadDestination: View {
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
-            ChatView(instance: store.instance, thread: t,
+            ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                 .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
                 .onAppear {
                     store.markRead(t)
+                    store.reopenIfHidden(t) // opening a closed chat reopens it (mirrors web openThread)
                     PushManager.activeThreadID = t.id // suppress banners for the open chat
                 }
                 .onDisappear {
@@ -135,19 +138,4 @@ struct ThreadDestination: View {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
         }
     }
-}
-
-// A compact "last activity" label — mirrors relTime in web/static/chat.js.
-private func relTime(_ sec: Int64) -> String {
-    guard sec > 0 else { return "" }
-    let d = Date(timeIntervalSince1970: TimeInterval(sec))
-    let cal = Calendar.current
-    if cal.isDateInToday(d) {
-        return d.formatted(date: .omitted, time: .shortened)
-    }
-    if cal.isDateInYesterday(d) { return "Yesterday" }
-    if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
-        return d.formatted(.dateTime.weekday(.abbreviated))
-    }
-    return d.formatted(.dateTime.day().month(.twoDigits))
 }

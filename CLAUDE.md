@@ -34,6 +34,25 @@ fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
 message text). This was an explicit, accepted trade-off and is easy to gate
 behind a setting later.
 
+Instance **branding** is plaintext by design and doesn't count against the rule —
+it's admin-set, never user content. Two things: the **group name** (`config`
+`group_name`), and the optional **server avatar** (`instance_avatar` table, served
+in the clear at `GET /api/server-avatar`). Both must render where no key exists
+yet — the join/onboarding cards, the native add-chat screens, and the home
+Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
+Keep branding to this narrow set; anything that is *user* content still gets
+encrypted client-side.
+
+Native iOS push goes through a central APNs relay (`push.elevenmessenger.com`,
+`push/`) so the Apple `.p8` signing key lives in exactly one place instead of on
+every instance. Like the admin token, the `.p8` is *auth*, not a decryption key:
+the relay forwards the same ciphertext blob Apple already sees (device token +
+opaque thread id + sealed bytes), never plaintext and never a usable key —
+instances authenticate to it with a per-instance bearer token. The one copy of
+the signer + aps envelope lives in `internal/apns/` (shared by the messenger and
+the relay so they can't drift). Web Push is unaffected (per-instance VAPID, no
+shared secret). See `docs/push-relay.md`.
+
 ## Architecture
 
 Single static Go binary; the frontend and a pure-Go SQLite engine are compiled
@@ -47,6 +66,11 @@ in, so deploy is one file (no cgo).
   safe.
 - `hub.go` — WebSocket fan-out (`coder/websocket`). Handles `msg` / `react` /
   `unreact`; ignores unknown types (e.g. the client keepalive `ping`).
+- `miniapps.go` — the mini-app server surface: scheduled "future messages"
+  (encrypted blobs delivered into a thread at a set time by a sweep goroutine)
+  and per-thread encrypted state snapshots with optimistic versioning.
+  **Authoring guide: `web/static/apps/README.md`** — read it before writing or
+  changing a mini-app.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
@@ -60,13 +84,19 @@ Frontend module layout:
   link previews).
 - `format.js`, `ui.js` — **pure, framework-free helpers kept separate so they're
   unit-testable in Node** (`tokenizeText`, `formatBytes`, `shouldSend`).
+- `apps.js` + `apps/*.js` — the mini-app framework and the apps themselves (one
+  self-contained file each). See `web/static/apps/README.md`.
 - `push.js` / `sw.js` — push subscription + service worker.
-- `admin.js` — admin console (invites, group name, encryption key).
+- `admin.js` — admin console (invites, group name, server photo, encryption key).
 
 ## Conventions
 
 - **Never `innerHTML` untrusted content.** Build DOM nodes / use `textContent`.
   `innerHTML` is only acceptable with static, in-code strings (e.g. `ICON_X`).
+- **Never show a toast that floats over UI.** Nudges, warnings, and status
+  render inline, occupying layout space — nothing overlays content someone may
+  be reading or about to tap. Existing floating-`#toast` uses migrate to
+  inline feedback as they're touched (see `docs/onboarding-and-home-server.md`).
 - **Token-gate every data endpoint** with `s.tokenOK(token)` (or the equivalent
   invite check) — messages, uploads, blob downloads, unfurl, push subscribe.
 - **Pull pure logic into a testable module** rather than burying it in DOM code,

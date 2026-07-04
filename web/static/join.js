@@ -4,16 +4,14 @@
 // person, or unwrapped from the link for an added device — registers the public
 // key in the roster, claims a device token, and stores the session.
 import { decrypt, generateUserKeypair, deriveInvite, wrapThreadKey } from "/static/crypto.js";
+import { parseInviteFragment } from "/static/invite.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
 const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
-const frag = location.hash.slice(1);
-const tilde = frag.indexOf("~");
-const T = tilde < 0 ? frag : frag.slice(0, tilde);
-const fragName = tilde < 0 ? "" : safeDecode(frag.slice(tilde + 1));
+const { T, name: fragName } = parseInviteFragment(location.hash.slice(1));
 
 init();
 
@@ -28,6 +26,11 @@ function init() {
 // The claim secret derived from T (proves knowledge of the invite secret when
 // claiming/adopting). Set once in start(); read by finish()/adoptExisting().
 let inviteClaimSecret = "";
+
+// Whether this instance has a branding photo (public, unencrypted — like the
+// group name). Fetched in start() and shown on the onboarding cards in place of
+// the generic emoji. See docs/onboarding-and-home-server.md.
+let serverHasAvatar = false;
 
 async function start() {
   let id, wrapKey, info;
@@ -44,47 +47,109 @@ async function start() {
     return showError("This invite has been used or is no longer valid. Ask for a new one.");
   }
 
+  // Note whether this instance has a branding photo (a public flag), so the
+  // onboarding cards below can show it instead of the placeholder emoji.
+  try {
+    serverHasAvatar = !!(await (await fetch("/api/group")).json()).avatar;
+  } catch {}
+
+  // Everything below only *decides* what continuing means for this link — the
+  // claim itself waits for an explicit choice on the welcome card. Claiming on
+  // page-load burned the one-time secret in whatever context rendered the link
+  // first (a hidden webview, a second tab) — see docs/onboarding-and-home-server.md.
+  let payload = null;
   if (info.wrapped) {
-    let payload;
     try {
       payload = await decrypt(wrapKey, info.wrapped);
     } catch {
       return showError("Couldn't unlock this link (wrong or corrupt secret).");
     }
-    if (payload.priv) {
-      // Add-device link: it carries this user's keypair (and name) — just sign in.
+  }
+
+  if (payload && payload.priv) {
+    // Add-device link: it carries this user's keypair (and name) — signing in
+    // is the only possible action, but it still waits for the click.
+    return showWelcome("device", () => {
       showStatus("Signing you in…");
-      return finish(id, fragName || "Me", payload.pub, payload.priv);
-    }
-    if (payload.threadKey) {
-      // User invite: it drops the joiner into a DM with the person who invited them.
-      // In the native embed the shell owns identities (Keychain) — never adopt a
-      // stray webview session; always run the fresh-person flow and hand back.
-      const existing = window.__lchatEmbed ? null : loadSession();
-      if (existing && existing.token && existing.userPub && existing.userPriv) {
-        // Already a member on this device → join that DM as your existing self.
+      finish(id, fragName || "Me", payload.pub, payload.priv);
+    });
+  }
+  if (payload && payload.threadKey) {
+    // User invite: it drops the joiner into a DM with the person who invited them.
+    // In the native embed the shell owns identities (Keychain) — never adopt a
+    // stray webview session; always run the fresh-person flow and hand back.
+    const existing = window.__lchatEmbed ? null : loadSession();
+    if (existing && existing.token && existing.userPub && existing.userPriv) {
+      // Already a member on this device → join that DM as your existing self.
+      return showWelcome("adopt", () => {
         showStatus("Opening your chat…");
-        return adoptExisting(id, payload.threadKey, existing);
-      }
-      // New person: pick a screen name (pre-filled with the inviter's suggestion),
-      // generate a keypair, join into the DM.
-      return showForm(fragName, async (name) => {
+        adoptExisting(id, payload.threadKey, existing);
+      });
+    }
+    // New person: pick a screen name (pre-filled with the inviter's suggestion),
+    // generate a keypair, join into the DM.
+    return showWelcome("join", () =>
+      showForm(fragName, async (name) => {
         showStatus("Setting up…");
         const kp = await generateUserKeypair();
         const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
         finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
-      });
-    }
-    // Unknown payload shape — fall through and treat as a fresh join.
+      }),
+    );
   }
 
-  // New person: pick a screen name (pre-filled if the inviter suggested one), then
-  // generate a fresh keypair.
-  showForm(fragName, async (name) => {
-    showStatus("Setting up…");
-    const kp = await generateUserKeypair();
-    finish(id, name, kp.publicKey, kp.privateKey);
-  });
+  // New person (or unknown payload shape): pick a screen name (pre-filled if the
+  // inviter suggested one), then generate a fresh keypair.
+  showWelcome("join", () =>
+    showForm(fragName, async (name) => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      finish(id, name, kp.publicKey, kp.privateKey);
+    }),
+  );
+}
+
+// The welcome card: the invite is inspected (a non-consuming GET) but nothing is
+// claimed until a button is pressed. In the native add-chat flow (__lchatEmbed)
+// the person already chose explicitly in the app, so continue straight on.
+function showWelcome(kind, onContinue) {
+  if (window.__lchatEmbed) return onContinue();
+  card.classList.add("onboard");
+  card.classList.remove("status");
+  card.innerHTML = "";
+  const tpl = document.getElementById("welcome-tpl");
+  card.appendChild(tpl.content.cloneNode(true));
+  applyServerPhoto(card);
+  if (kind === "device") {
+    // document.title carries the substituted group name.
+    card.querySelector("#welcome-title").textContent = `Sign in to ${document.title} on this device`;
+    card.querySelector("#welcome-sub").textContent = "This link signs this device in as you.";
+    card.querySelector("#welcome-caveat").remove();
+    card.querySelector("#welcome-web").textContent = "Sign in here in the browser";
+  } else if (kind === "adopt") {
+    card.querySelector("#welcome-sub").textContent =
+      "You're already in this chat on this device — continue to open the new conversation.";
+    card.querySelector("#welcome-caveat").remove();
+    card.querySelector("#welcome-web").textContent = "Continue";
+  }
+  // "Open in the app" hands the full link — fragment included — to the installed
+  // app via its scheme; the scheme URL never reaches any server. There's no way
+  // to detect the app from here: if nothing claims the scheme this is a no-op
+  // and the other buttons stand. Inside the Mac app's own webview it's noise.
+  const appBtn = card.querySelector("#welcome-app");
+  if (document.documentElement.classList.contains("native")) {
+    appBtn.closest(".row").remove();
+  } else {
+    appBtn.onclick = () => {
+      location.href = "elevenmessenger://add?url=" + encodeURIComponent(location.href);
+    };
+  }
+  // "Get the app" is per-instance config (LCHAT_APP_STORE_URL); hidden until set.
+  const storeURL = tpl.dataset.storeUrl || "";
+  const storeBtn = card.querySelector("#welcome-store");
+  if (storeURL) storeBtn.onclick = () => window.open(storeURL, "_blank", "noopener");
+  else storeBtn.closest(".row").remove();
+  card.querySelector("#welcome-web").onclick = () => onContinue();
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
@@ -164,10 +229,24 @@ function loadSession() {
 
 // ---- views --------------------------------------------------------------
 
+// Reveal the instance branding photo on a freshly-rendered onboarding card (and
+// hide the placeholder emoji) when one is set. The <img> src is our own
+// same-origin endpoint — never fragment or user input.
+function applyServerPhoto(root) {
+  if (!serverHasAvatar) return;
+  const img = root.querySelector(".onboard-photo");
+  if (!img) return;
+  img.src = "/api/server-avatar";
+  img.classList.remove("hidden");
+  const emoji = root.querySelector(".onboard-icon");
+  if (emoji) emoji.classList.add("hidden");
+}
+
 function showForm(defaultName, onSubmit) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
+  applyServerPhoto(card);
   const input = card.querySelector("#name");
   if (defaultName) input.value = defaultName;
   input.focus();
@@ -199,10 +278,3 @@ function showError(msg) {
   card.querySelector("#error-msg").textContent = msg;
 }
 
-function safeDecode(s) {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return "";
-  }
-}

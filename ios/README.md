@@ -96,8 +96,10 @@ CoreSimulator), target the SDK directly instead — swap the `-destination` flag
 for `-sdk iphonesimulator`. The Mac Catalyst build is the most reliable headless
 gate since it never touches the Simulator service.
 
-To run on a physical iOS device or on the Mac, set your signing team in Xcode
-(Signing & Capabilities) — the bundle id is `com.lchat.client`.
+To run on a physical iOS device or on the Mac, sign in with an Apple ID that's
+a member of the Eleven Messenger team (`J5NDF5PCD8`, set as `DEVELOPMENT_TEAM`
+in `project.yml`) — the bundle id is `com.elevenmessenger.messenger`. Not a
+team member? See the personal-team fallback at the bottom of this file.
 
 ### macOS (Mac Catalyst) notes
 
@@ -172,10 +174,12 @@ To go live (needs a paid Apple Developer membership):
 2. Deploy each instance with the extra env (base64 the key to survive env
    quoting): `LCHAT_APNS_KEY` (p8 PEM or its base64), `LCHAT_APNS_KEY_ID`,
    `LCHAT_APNS_TEAM_ID`, `LCHAT_APNS_TOPIC` (the app bundle id).
-3. In the app project: add the `aps-environment` entitlement to LChat, sign
-   LChat + LChatNSE with the paid team, and give BOTH targets the same
-   keychain access group (update the constant in `SharedThreadKeys.swift` to
-   `<TeamID>.<bundle id>.shared`).
+3. In the app project (already done for the Eleven Messenger team
+   `J5NDF5PCD8` — redo only if the team or bundle id changes): the
+   `aps-environment` entitlement on LChat, the paid team as `DEVELOPMENT_TEAM`
+   in `project.yml`, and the same keychain access group on BOTH targets
+   (`<TeamID>.<bundle id>.shared`, mirrored by the constant in
+   `SharedThreadKeys.swift`).
 4. Dev builds register with `sandbox: true` (`#if DEBUG`) and are delivered via
    Apple's sandbox gateway; TestFlight/App Store builds use production.
 
@@ -186,32 +190,26 @@ Connect → Users and Access, **Developer** or Admin role), you build with **you
 own Apple ID** — no shared credentials:
 
 1. Xcode → Settings → Accounts → add your Apple ID (the one that was invited).
-2. Sign with the **shared team** and the **existing bundle id** so you reuse the
-   already-configured App ID (it carries the Push capability + the shared
-   keychain group). Easiest is the command line — automatic signing mints *your*
-   development cert and registers your device under the team:
+2. Build with the repo defaults — `project.yml` already sets the team
+   (`J5NDF5PCD8`) and bundle id (`com.elevenmessenger.messenger`), whose App ID
+   carries the Push capability + the shared keychain group. Easiest is the
+   command line — automatic signing mints *your* development cert and registers
+   your device under the team:
 
    ```sh
    cd ios && xcodegen generate
    xcodebuild -project LChat.xcodeproj -scheme LChat -destination 'generic/platform=iOS' \
      -derivedDataPath build -allowProvisioningUpdates \
-     DEVELOPMENT_TEAM=<TEAM_ID> LCHAT_APP_BUNDLE_ID=com.rushedsunlight.eleven \
      CODE_SIGN_STYLE=Automatic build
    xcrun devicectl device install app --device <YOUR_UDID> \
      build/Build/Products/Debug-iphoneos/LChat.app
    ```
 
-   In Xcode's UI instead: pick the team in Signing & Capabilities and set the
-   bundle id to `com.rushedsunlight.eleven`, then ⌘R.
+   In Xcode's UI instead: just ⌘R — the team and bundle id come from the
+   generated project.
 
-Do **not** build with the default `com.lchat.client` bundle id against the shared
-team — that would try to mint a new App ID without the Push/keychain setup, and
-enabling push on it needs an Admin. Reusing `com.rushedsunlight.eleven` gives you
-push + on-device decryption with no further config. (`<TEAM_ID>` and the shared
-keychain group's prefix are the same team, so `SharedThreadKeys` matches for
-every member automatically.)
-
-If you'd rather not join the team, build with your **own** free personal team and
-a unique `LCHAT_APP_BUNDLE_ID` — but first remove `aps-environment` and the
-`keychain-access-groups` from `LChat/LChat.entitlements` (a free team can't
-provision them); you'll lose push locally but everything else runs.
+If you'd rather not join the team, build with your **own** free personal team
+(`DEVELOPMENT_TEAM=<yours>`) and a unique `LCHAT_APP_BUNDLE_ID` — but first
+remove `aps-environment` and the `keychain-access-groups` from
+`LChat/LChat.entitlements` (a free team can't provision them); you'll lose push
+locally but everything else runs.

@@ -1,0 +1,34 @@
+# Miren deployment config template for the home server (see deploy-home.sh,
+# which copies this to .miren/app.toml with the instance name substituted —
+# mirrors how deploy-instance.sh templates the messenger's app.toml).
+
+name = "home"
+
+[build]
+# deploy-home.sh places home/Dockerfile at the context root under this name.
+dockerfile = "Dockerfile.home"
+
+[services.web]
+# Miren terminates TLS and routes external HTTPS to this container port.
+# The app listens on :1748 by default (or $ADDR), so these must match.
+port = 1748
+
+# A persistent disk requires fixed concurrency; single instance also suits
+# SQLite's single-writer model.
+[services.web.concurrency]
+mode = "fixed"
+num_instances = 1
+
+[[services.web.disks]]
+name = "home-data"
+mount_path = "/data"
+size_gb = 1
+
+[[env]]
+key = "LCHAT_HOME_DB"
+value = "/data/home.db"
+
+# LCHAT_HOME_ORIGIN (the public https origin — the WebAuthn RP identity) is set
+# at deploy time by deploy-home.sh via `miren deploy -e`, since it depends on
+# the hostname being routed. There is deliberately NO admin token: the server
+# has no admin surface, and no key material to protect.

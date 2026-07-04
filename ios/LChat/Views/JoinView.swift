@@ -24,9 +24,20 @@ struct AddInstanceView: View {
     @State private var origin = ""
     @State private var error: String?
     @State private var pending: Task<Void, Never>?
+    // A valid link resolves to a branded confirmation ("You're joining <Name>",
+    // with the server's photo when it has one) before the web join flow opens.
+    @State private var confirming = false
+    @State private var serverName = ""
+    @State private var serverPhoto: Data?
+    @State private var brandingTask: Task<Void, Never>?
     #if !targetEnvironment(macCatalyst)
     @State private var showScanner = false
     #endif
+
+    // A link handed to us by the OS (custom scheme / universal link) — seeded into
+    // the paste field on appear so it runs the exact same validate/debounce/start
+    // path as a manual paste.
+    var initialLink: String = ""
 
     // Called after the new chat is added, so the caller can select it (and show
     // its threads straight away).
@@ -40,6 +51,8 @@ struct AddInstanceView: View {
                         error = msg
                         self.joinURL = nil
                     })
+                } else if confirming {
+                    confirmCard
                 } else {
                     pasteForm
                 }
@@ -49,6 +62,11 @@ struct AddInstanceView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
             }
+        }
+        // Assigning fires the field's onChange, so an OS-opened link takes the
+        // same debounce → start() route as a paste (no second code path).
+        .onAppear {
+            if link.isEmpty, !initialLink.isEmpty { link = initialLink }
         }
     }
 
@@ -73,7 +91,7 @@ struct AddInstanceView: View {
                         guard parseJoinLink(new) != nil else { return }
                         pending = Task {
                             try? await Task.sleep(for: .milliseconds(500))
-                            if !Task.isCancelled { start() }
+                            if !Task.isCancelled { prepareConfirm() }
                         }
                     }
 
@@ -116,7 +134,7 @@ struct AddInstanceView: View {
             error = "That QR code doesn't look like an invite link."
             return
         }
-        start()
+        prepareConfirm()
     }
     #endif
 
@@ -130,6 +148,78 @@ struct AddInstanceView: View {
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
+    }
+
+    // A valid link → a branded confirmation card. The card is populated instantly
+    // (host as a placeholder name) and enriched with the real name + photo when the
+    // public branding fetch returns — a failed fetch just leaves the placeholder,
+    // so an unreachable/plain instance can still be joined.
+    private func prepareConfirm() {
+        error = nil
+        guard let parsed = parseJoinLink(link), let url = URL(string: parsed.origin) else { return }
+        origin = parsed.origin
+        serverName = url.host ?? parsed.origin
+        serverPhoto = nil
+        confirming = true
+        brandingTask?.cancel()
+        brandingTask = Task {
+            let api = LChatAPI(baseURL: url, token: "")
+            let info = await api.serverInfo()
+            if Task.isCancelled { return }
+            serverName = info.name
+            if info.hasAvatar {
+                let data = await api.serverAvatar()
+                if Task.isCancelled { return }
+                serverPhoto = data
+            }
+        }
+    }
+
+    private var confirmCard: some View {
+        VStack(spacing: 16) {
+            Spacer(minLength: 0)
+            serverBadge
+            Text("You're joining").font(.callout).foregroundStyle(.secondary)
+            Text(serverName).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+            Button {
+                start() // proceed to the web join flow (pick a screen name)
+            } label: {
+                Text("Join").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            Button("Use a different link") {
+                brandingTask?.cancel()
+                confirming = false
+                serverPhoto = nil
+                link = ""
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+    }
+
+    @ViewBuilder private var serverBadge: some View {
+        if let data = serverPhoto, let ui = UIImage(data: data) {
+            Image(uiImage: ui).resizable().scaledToFill()
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        } else {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.accentColor.opacity(0.15))
+                .frame(width: 84, height: 84)
+                .overlay(
+                    Text(firstLetter(serverName))
+                        .font(.largeTitle.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                )
+        }
+    }
+
+    private func firstLetter(_ s: String) -> String {
+        s.first.map { String($0).uppercased() } ?? "?"
     }
 
     private func start() {
@@ -161,24 +251,8 @@ struct JoinedIdentity {
     let userPriv: String
 }
 
-// Validate a new-format `/join/<slug>#<T>` link and reduce it to (origin, joinURL).
-// Legacy `#k=` links are rejected — this client targets only the keypair model.
-func parseJoinLink(_ raw: String) -> (origin: String, joinURL: URL)? {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let c = URLComponents(string: trimmed),
-          let scheme = c.scheme, let host = c.host,
-          scheme == "http" || scheme == "https",
-          c.path.contains("/join/"),
-          let frag = c.fragment, !frag.isEmpty, !frag.contains("k="),
-          let joinURL = URL(string: trimmed)
-    else { return nil }
-    var o = URLComponents()
-    o.scheme = scheme
-    o.host = host
-    o.port = c.port
-    guard let origin = o.url else { return nil }
-    return (origin.absoluteString, joinURL)
-}
+// parseJoinLink (validation + origin extraction) lives in InviteLink.swift,
+// shared with the Mac target and the standalone parser test.
 
 // Hosts join.js with window.__lchatEmbed set, so it posts the resolved identity back
 // on the "lchat" handler instead of navigating to "/".

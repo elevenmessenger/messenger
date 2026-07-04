@@ -50,6 +50,23 @@
     </section>
 
     <section>
+      <h2>Server photo</h2>
+      <p class="sub" style="margin:0 0 8px">
+        An optional photo for this chat, shown when people are invited, while they
+        join, and on the passkey-backup screen. Like the name, it's public
+        branding — it isn't encrypted, so don't use anything private.
+      </p>
+      <div class="row" style="align-items:center;gap:12px;margin:0 0 8px">
+        <img id="serverAvatarPreview" alt="" class="hidden"
+             style="width:56px;height:56px;border-radius:14px;object-fit:cover" />
+        <button type="button" id="serverAvatarPick">Upload photo</button>
+        <button type="button" class="secondary hidden" id="serverAvatarRemove">Remove</button>
+      </div>
+      <input type="file" id="serverAvatarFile" accept="image/png,image/jpeg,image/webp" style="display:none" />
+      <p id="serverAvatarStatus" class="sub" style="margin:0" aria-live="polite"></p>
+    </section>
+
+    <section>
       <h2>Who can invite</h2>
       <p class="sub" style="margin:0 0 8px">
         By default only you (the admin) can invite people. Turn this on to let members

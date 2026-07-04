@@ -447,29 +447,34 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(0, 0, 0, 0.9);
+  background: transparent; /* the dark backing is its own layer (.lightbox-backdrop) */
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
 }
+/* separate layer so dimming animates via opacity (GPU-composited) — no repaint */
+.lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: rgba(0, 0, 0, 0.9);
+  will-change: opacity;
+}
 .lightbox img {
+  position: relative;
+  z-index: 1; /* sit above the backdrop */
   max-width: 100%;
   max-height: 100%;
   border-radius: 8px;
-  touch-action: none; /* we own the drag: flick-to-dismiss, no browser pan/zoom */
+  touch-action: none; /* we own the gesture: pinch-zoom, pan, flick-to-dismiss */
   user-select: none;
   -webkit-user-drag: none;
   will-change: transform;
 }
 
-/* open animation: the backdrop fades, the image rises into place */
-.lightbox { animation: fade-in 0.18s ease; }
-.lightbox img { animation: lightbox-img-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* the lightbox open/close is driven in JS (a FLIP fly-in/out from the thumbnail) */
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes lightbox-img-in {
-  from { opacity: 0; transform: translateY(14px) scale(0.98); }
-}
 
 /* a newly-sent/arrived message eases up into the feed (initial history doesn't) */
 .msg.appear { animation: msg-appear 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -478,8 +483,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lightbox,
-  .lightbox img,
   .msg.appear { animation: none; }
 }
 
@@ -870,6 +873,43 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* DM variant: an iMessage-style incoming bubble with pulsing dots — the typer
+   can only be the one other person, so no name (groups keep the line above). */
+.typing.typing-bubble {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 13px 14px;
+  border-radius: var(--radius);
+  border-bottom-left-radius: 6px;
+  background: var(--bubble-them);
+  overflow: visible; /* the dots bob upward, out of the content box */
+}
+.typing-bubble .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 45%, transparent);
+  animation: typing-dot 1.3s ease-in-out infinite;
+}
+.typing-bubble .dot:nth-child(2) { animation-delay: 0.18s; }
+.typing-bubble .dot:nth-child(3) { animation-delay: 0.36s; }
+@keyframes typing-dot {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing-bubble .dot { animation: none; opacity: 0.5; }
+}
+/* screen-reader-only text (the bubble's dots carry no words) */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 /* composer autocomplete (:emoji / @mention) — sits above the composer, in flow */
 .typeahead {
@@ -936,7 +976,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      (see the pointer:coarse rule), which desktop never picks up. */
   padding: 12px 16px;
   padding-bottom: env(safe-area-inset-bottom, 0px);
-  border-top: 1px solid var(--border);
   background: var(--panel);
 }
 /* Touch: 12px of breathing room ABOVE the Home indicator / swipe bar (the inset),
@@ -949,7 +988,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .composer.editing { padding-bottom: 0; }
   /* Long-press opens the message menu, so suppress the native selection/callout that
      would otherwise fight it (Copy lives in the menu instead). */
-  .feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .feed .bubble, .chatapp-feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   /* A phone is held further from the eye than a laptop screen sits — bump the
      core reading + typing text up a notch so messages are comfortable. Desktop
      (fine pointer) keeps its sizes. Composer stays ≥16px so iOS doesn't
@@ -977,7 +1016,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 20px;
   font-family: inherit;
   overflow: hidden;
-  background: color-mix(in srgb, var(--panel) 50%, white 50%);
+  /* Light: lift the field a touch above the panel. Dark: no fill — mixing the
+     dark panel toward white read as a bright grey slab, so blend into the band. */
+  background: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
 }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
@@ -1120,6 +1161,13 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .card.onboard .row { justify-content: center; }
 .card.onboard p { margin-bottom: 14px; }
 .onboard-icon { font-size: 46px; line-height: 1; margin-bottom: 10px; }
+/* the instance branding photo, when set — replaces the emoji on onboarding cards */
+.onboard-photo {
+  width: 72px; height: 72px; border-radius: 18px; object-fit: cover;
+  margin: 0 auto 12px; display: block;
+}
+/* the browser-only caveat on the welcome card: present but quiet */
+.welcome-caveat { font-size: 13px; margin: 12px 0 0; }
 .steps {
   text-align: left;
   color: var(--muted);
@@ -1141,8 +1189,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* pending DM: waiting for an invited person to join (web/static/chat.js). While
    waiting there's no one to talk to, so the feed + composer are hidden and a single
-   centered card fills the pane. It clears once the invitee joins and chats. */
+   centered card fills the pane. It clears once the invitee joins and chats.
+   .app-pane is included so the chat mini-app's full-pane feed/composer (which
+   mount there instead of .feed/.composer) get the same treatment. */
 .thread-view.waiting .feed,
+.thread-view.waiting .app-pane,
 .thread-view.waiting .composer,
 .thread-view.waiting .composer-reply,
 .thread-view.waiting .composer-edit,
@@ -1190,6 +1241,33 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .conn-status.hidden { display: none; }
 .sidebar { width: 320px; flex: none; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); min-height: 0; }
+/* Inline passkey-backup nudge: sits in the sidebar between the search box and the
+   chat list, occupying its own layout band (never a floating toast). A subtle
+   accent tint sets it apart without shouting. Contents are built in backup.js. */
+.backup-banner {
+  flex: none;
+  margin: 8px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.backup-banner.hidden { display: none; }
+.backup-banner-title { font-weight: 700; font-size: 14px; color: var(--ink); }
+.backup-banner-body { font-size: 13px; line-height: 1.4; color: var(--muted); }
+.backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
+/* Full-width + left-aligned so the escalated "I can lose access…" label wraps
+   inside the banner instead of overflowing its right edge. */
+.backup-banner-dismiss {
+  align-self: stretch;
+  text-align: left;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 /* Both headers share a height so the thread pane's header lines up with the
    sidebar's. Only the thread header carries a divider — the sidebar's "Chats"
    header flows straight into the chat list (with the search field below it). */
@@ -1229,7 +1307,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    header/profile/reaction avatars keep their sizes. */
 .thread-row .avatar { width: 52px; height: 52px; font-size: 21px; }
 .thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.thread-row-name { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row-name { font-size: 16px; font-weight: 600; display: flex; align-items: center; min-width: 0; }
+.thread-row-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Up to two lines of the latest message, then ellipsize (the spacious look).
    white-space:normal undoes the nowrap inherited from the global `button` rule
    (.thread-row is a <button>) — without it the line-clamp can't wrap and the
@@ -1383,7 +1462,15 @@ html.native .thread-head {
    vars default to 0, so a shell that doesn't inject them gets the plain layout. */
 .native-embed #feed {
   padding-top: calc(18px + var(--native-top-inset, 0px));
-  padding-bottom: calc(18px + var(--native-bottom-inset, 0px));
+  /* Bottom clearance is a real in-flow spacer (::after), NOT padding: WebKit drops
+     a scroll container's trailing padding at the scroll end, so padding-bottom here
+     let the last message slip under the floating composer once a chat scrolled. */
+  padding-bottom: 0;
+}
+.native-embed #feed::after {
+  content: "";
+  flex: none;
+  height: calc(18px + var(--native-bottom-inset, 0px));
 }
 /* Keep the attachment preview visible: it's how a staged photo shows up just above
    the native composer (drag-drop or the native + button stage into it). The composer

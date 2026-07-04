@@ -63,10 +63,41 @@ struct LChatAPI {
         return r.thread_id
     }
 
+    /// Pin/unpin a chat for this user — a per-user marker the server syncs across
+    /// the user's devices and floats to the top of their list.
+    func setPinned(thread: String, pinned: Bool) async {
+        await postJSON("/api/threads/\(thread)/pinned", ["token": token, "pinned": pinned])
+    }
+
+    /// Close (hidden=true) / reopen (hidden=false) a chat for this user — a per-user
+    /// marker synced across their devices; a closed chat drops off the list.
+    func setHidden(thread: String, hidden: Bool) async {
+        await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
+    }
+
     /// The instance's display name (public; substituted into pages too).
     func groupName() async -> String {
         struct Resp: Codable { let name: String? }
         return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
+    }
+
+    /// Public per-instance branding: the display name plus whether a server photo
+    /// is set. Both are public (shown during add-a-chat, before any key exists).
+    func serverInfo() async -> (name: String, hasAvatar: Bool) {
+        struct Resp: Codable { let name: String?; let avatar: Bool? }
+        let r = try? await getJSON("/api/group", Resp.self, authed: false)
+        return (r?.name ?? "lchat", r?.avatar ?? false)
+    }
+
+    /// The instance's public branding photo bytes, or nil if none is set. Served
+    /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
+    func serverAvatar() async -> Data? {
+        guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
+              let (data, resp) = try? await session.data(from: url),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              !data.isEmpty
+        else { return nil }
+        return data
     }
 
     // MARK: Plumbing

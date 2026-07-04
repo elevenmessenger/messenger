@@ -45,11 +45,13 @@ struct ServerThread: Codable {
     var last_at: Int64?
     var avatar: String?
     var pinned: Bool?
+    var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
 }
 
 struct RosterEntry: Codable, Equatable {
     let user_id: String
-    let label: String
+    var label: String           // display name; decrypted from label_blob when present
+    var label_blob: String?     // name encrypted under the instance key (server blanks `label` once set this way)
     let public_key: String
     var avatar: String?
     var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
@@ -98,6 +100,7 @@ struct Thread: Identifiable, Equatable {
     var lastAt: Int64         // seconds; drives ordering + the relative time
     var unread: Bool
     var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
+    var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
     var members: [String]
     var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
 }

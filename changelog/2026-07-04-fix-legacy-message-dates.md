@@ -1,0 +1,1 @@
+Fixed old messages showing up dated "January 1970" (and adding a stray "January 1970" day divider) in the newer chat engine. Messages sent before we started stamping a send time now fall back to the server's received time, so they sit in the right place in the history again.

@@ -1,0 +1,884 @@
+// Tests for the mini-app framework + the /todo app.  node test/apps.test.mjs
+import assert from "node:assert/strict";
+import {
+  parseCommand,
+  runCommand,
+  isAppType,
+  foldEvent,
+  appStateFor,
+  resetThread,
+  defineApp,
+  setEmitTransport,
+  setScheduleTransport,
+  setEphemeralTransport,
+  setAppThreadResolver,
+  setCurrentUser,
+  setToast,
+  messageActionsFor,
+  notifyLive,
+  deliverEphemeral,
+  appPreview,
+  appUnread,
+  foldHostEvent,
+  seedThread,
+  takeSnapshot,
+  addItem,
+  updateItem,
+  removeItem,
+  keyedList,
+} from "../web/static/apps.js";
+import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
+import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
+import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
+import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
+import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
+import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
+
+// Each app's fold is synthesised from its `events` map by defineApp — the same
+// (state, event) → state reducer the framework folds with. Test it directly.
+const reduce = todoApp.reduce;
+const pollReduce = pollApp.reduce;
+const remindReduce = remindApp.reduce;
+const bookmarksReduce = bookmarksApp.reduce;
+const boardReduce = boardApp.reduce;
+
+// todo is a "personal" app: its command routes to the user's app-thread. In tests
+// we stub the resolver so it lands in a known thread, and give ctx a user id.
+setCurrentUser("u1");
+setAppThreadResolver(async () => "todoThread");
+const tick = () => new Promise((r) => setTimeout(r, 0)); // let runCommand's async emit flush
+
+let failures = 0;
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log("PASS  " + name);
+  } catch (e) {
+    console.log("FAIL  " + name + "  —  " + (e && e.message));
+    failures++;
+  }
+}
+
+// ---- command parsing ----------------------------------------------------
+
+await test("parseCommand splits a registered command and its args", () => {
+  assert.deepEqual(parseCommand("/todo buy milk"), { name: "/todo", args: "buy milk" });
+});
+
+await test("parseCommand trims surrounding arg whitespace", () => {
+  assert.deepEqual(parseCommand("/todo   buy milk  "), { name: "/todo", args: "buy milk" });
+});
+
+await test("parseCommand allows a bare command with no args", () => {
+  assert.deepEqual(parseCommand("/todo"), { name: "/todo", args: "" });
+});
+
+await test("parseCommand ignores plain text and unknown commands", () => {
+  assert.equal(parseCommand("hello"), null);
+  assert.equal(parseCommand("/nope do a thing"), null); // no app owns /nope → sends as chat
+  assert.equal(parseCommand(""), null);
+});
+
+// ---- command execution → emitted event ----------------------------------
+
+await test("runCommand routes a personal /todo into the app-thread and emits", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => {
+    sent.push({ threadId, event });
+    return Promise.resolve(true);
+  });
+  // typed from some chat "chatX" — it must land in the resolved app-thread, not chatX
+  assert.equal(runCommand("/todo buy milk", "chatX"), true);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "todoThread"); // routed to the app-thread, not "chatX"
+  assert.equal(sent[0].event.type, "todo.add");
+  assert.equal(sent[0].event.text, "buy milk");
+  assert.ok(sent[0].event.id, "add carries a generated id");
+});
+
+await test("runCommand returns false (and emits nothing) for non-commands", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("just a message", "chatX"), false);
+  await tick();
+  assert.equal(sent.length, 0);
+});
+
+await test("an empty /todo emits nothing", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/todo   ", "chatX"), true); // handled (consumed), but no event
+  await tick();
+  assert.equal(sent.length, 0);
+});
+
+// ---- type ownership (derived from each app's events map) ----------------
+
+await test("isAppType recognises todo events, not chat", () => {
+  assert.equal(isAppType("todo.add"), true);
+  assert.equal(isAppType("todo.done"), true);
+  assert.equal(isAppType("chat"), false);
+  assert.equal(isAppType(null), false);
+  assert.equal(isAppType(undefined), false);
+});
+
+await test("an app's owned types are the keys of its events map", () => {
+  // defineApp derives app.types from Object.keys(events) — one source of truth,
+  // so a handled event can never be missing from the owned-type set.
+  assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
+  assert.deepEqual(pollApp.types, ["poll.create", "poll.vote", "poll.close"]);
+});
+
+// ---- collection helpers (the immutable list ops reducers build on) -------
+
+await test("addItem appends, dedupes by id, and never mutates the input", () => {
+  const a = [{ id: "1", v: 1 }];
+  const b = addItem(a, { id: "2", v: 2 });
+  assert.deepEqual(b.map((i) => i.id), ["1", "2"]);
+  assert.equal(a.length, 1, "input array untouched");
+  const c = addItem(b, { id: "2", v: 99 }); // duplicate id → no-op add
+  assert.deepEqual(c.map((i) => i.id), ["1", "2"]);
+  assert.equal(c.find((i) => i.id === "2").v, 2, "existing item wins, not overwritten");
+  assert.notEqual(c, b, "still returns a fresh array (safe to sort in place)");
+});
+
+await test("updateItem patches one item into a fresh array; removeItem drops it", () => {
+  const a = [{ id: "1", done: false }, { id: "2", done: false }];
+  const b = updateItem(a, "2", { done: true });
+  assert.equal(b.find((i) => i.id === "2").done, true);
+  assert.equal(a.find((i) => i.id === "2").done, false, "input untouched");
+  assert.notEqual(b, a);
+  const c = removeItem(b, "1");
+  assert.deepEqual(c.map((i) => i.id), ["2"]);
+  assert.equal(b.length, 2, "input untouched");
+});
+
+// ---- the reducer (pure) -------------------------------------------------
+
+await test("reduce adds, completes, reopens, and removes items", () => {
+  let s = reduce(undefined, { type: "todo.add", id: "a", text: "apples", name: "Jo" });
+  assert.deepEqual(s.items, [{ id: "a", text: "apples", done: false, by: "Jo" }]);
+
+  s = reduce(s, { type: "todo.add", id: "b", text: "bread" });
+  assert.equal(s.items.length, 2);
+
+  s = reduce(s, { type: "todo.done", id: "a" });
+  assert.equal(s.items.find((i) => i.id === "a").done, true);
+
+  s = reduce(s, { type: "todo.reopen", id: "a" });
+  assert.equal(s.items.find((i) => i.id === "a").done, false);
+
+  s = reduce(s, { type: "todo.remove", id: "a" });
+  assert.deepEqual(s.items.map((i) => i.id), ["b"]);
+});
+
+await test("reduce ignores a malformed add (missing text) and unknown events", () => {
+  let s = reduce(undefined, { type: "todo.add", id: "a" }); // no text
+  assert.deepEqual(s.items, []);
+  s = reduce(s, { type: "todo.done", id: "ghost" }); // unknown id — no-op
+  assert.deepEqual(s.items, []);
+  s = reduce(s, { type: "something.else" }); // not ours
+  assert.deepEqual(s.items, []);
+});
+
+await test("reduce does not mutate the previous state (snapshot-safe)", () => {
+  const s0 = reduce(undefined, { type: "todo.add", id: "a", text: "apples" });
+  const s1 = reduce(s0, { type: "todo.done", id: "a" });
+  assert.equal(s0.items[0].done, false, "prior state untouched");
+  assert.equal(s1.items[0].done, true);
+  assert.notEqual(s0, s1);
+});
+
+// ---- folding a stream into per-thread state -----------------------------
+
+await test("foldEvent accumulates a thread's app state and isolates threads", () => {
+  resetThread("t1");
+  resetThread("t2");
+  const app = foldEvent("t1", { type: "todo.add", id: "a", text: "apples" }, {});
+  assert.equal(app.name, "todo");
+  foldEvent("t1", { type: "todo.add", id: "b", text: "bread" }, {});
+  foldEvent("t2", { type: "todo.add", id: "c", text: "cheese" }, {});
+  foldEvent("t1", { type: "todo.done", id: "a" }, {});
+
+  const s1 = appStateFor("t1", "todo");
+  assert.deepEqual(s1.items.map((i) => i.id), ["a", "b"]);
+  assert.equal(s1.items.find((i) => i.id === "a").done, true);
+  assert.deepEqual(appStateFor("t2", "todo").items.map((i) => i.id), ["c"]);
+});
+
+await test("foldEvent returns null for a type no app owns", () => {
+  assert.equal(foldEvent("t1", { type: "chat", text: "hi" }, {}), null);
+});
+
+await test("resetThread clears a thread's folded state", () => {
+  foldEvent("t3", { type: "todo.add", id: "x", text: "x" }, {});
+  assert.ok(appStateFor("t3", "todo"));
+  resetThread("t3");
+  assert.equal(appStateFor("t3", "todo"), undefined);
+});
+
+await test("foldEvent is idempotent per server message id (no dup on re-fold)", () => {
+  resetThread("t4");
+  // The same message (msg id 42) folded twice — as happens when catch-up re-reads
+  // the window on every thread re-open — must add the item only once.
+  const first = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  const again = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  assert.equal(first.name, "todo"); // first fold applied, returns the app
+  assert.equal(again, null); // duplicate message → skipped, returns null (no line)
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a"]);
+  // A genuinely different message still folds.
+  foldEvent("t4", { type: "todo.add", id: "b", text: "bread" }, { id: 43 });
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a", "b"]);
+  // After reset, the same message id may fold again (fresh window rebuild).
+  resetThread("t4");
+  const afterReset = foldEvent("t4", { type: "todo.add", id: "a", text: "apples" }, { id: 42 });
+  assert.equal(afterReset.name, "todo");
+  assert.deepEqual(appStateFor("t4", "todo").items.map((i) => i.id), ["a"]);
+});
+
+// ---- the other apps' reducers (pure) ------------------------------------
+
+await test("poll: create then votes tally, last-writer-wins per user", () => {
+  let s = pollReduce(undefined, { type: "poll.create", id: "p1", q: "Lunch?", options: ["Pizza", "Sushi"] });
+  assert.equal(s.polls.length, 1);
+  s = pollReduce(s, { type: "poll.create", id: "p1", q: "Lunch?", options: ["Pizza", "Sushi"] }); // dup id
+  assert.equal(s.polls.length, 1, "poll.create is deduped by id");
+  s = pollReduce(s, { type: "poll.vote", pollId: "p1", choice: 0, uid: "a" });
+  s = pollReduce(s, { type: "poll.vote", pollId: "p1", choice: 1, uid: "b" });
+  s = pollReduce(s, { type: "poll.vote", pollId: "p1", choice: 1, uid: "a" }); // a changes vote
+  const votes = s.polls[0].votes;
+  assert.equal(votes["a"], 1, "last vote wins");
+  assert.equal(votes["b"], 1);
+  s = pollReduce(s, { type: "poll.vote", pollId: "ghost", choice: 0, uid: "a" }); // unknown poll
+  assert.equal(Object.keys(s.polls[0].votes).length, 2);
+});
+
+await test("poll: close is creator-only in the fold; legacy polls accept anyone", () => {
+  let s = pollReduce(undefined, { type: "poll.create", id: "p1", q: "Lunch?", options: ["Pizza", "Sushi"], uid: "alice" });
+  s = pollReduce(s, { type: "poll.vote", pollId: "p1", choice: 0, uid: "bob" });
+  // A non-creator's close folds to a no-op — the poll stays.
+  s = pollReduce(s, { type: "poll.close", pollId: "p1", uid: "bob" });
+  assert.equal(s.polls.length, 1, "only the creator may close");
+  // The creator's close removes it from the panel.
+  s = pollReduce(s, { type: "poll.close", pollId: "p1", uid: "alice" });
+  assert.deepEqual(s.polls, []);
+  // A pre-`by` poll (older event log) can be closed by anyone.
+  let legacy = pollReduce(undefined, { type: "poll.create", id: "p2", q: "Q?", options: ["a", "b"] });
+  legacy = pollReduce(legacy, { type: "poll.close", pollId: "p2", uid: "whoever" });
+  assert.deepEqual(legacy.polls, []);
+});
+
+await test("poll: pollSummary reports counts and the verdict (win / tie / no votes)", () => {
+  const base = { q: "Lunch?", options: ["Pizza", "Sushi"] };
+  assert.equal(
+    pollSummary({ ...base, votes: { a: 0, b: 0, c: 1 } }),
+    "📊 Poll closed: Lunch?\n• Pizza — 2\n• Sushi — 1\nPizza wins (3 votes)",
+  );
+  assert.equal(
+    pollSummary({ ...base, votes: { a: 0, b: 1 } }),
+    "📊 Poll closed: Lunch?\n• Pizza — 1\n• Sushi — 1\nTied: Pizza & Sushi (2 votes)",
+  );
+  assert.equal(pollSummary({ ...base, votes: {} }), "📊 Poll closed: Lunch?\n• Pizza — 0\n• Sushi — 0\nNo votes were cast.");
+});
+
+// ---- board (shared whiteboard) -------------------------------------------
+
+await test("board: sanitizePoints filters bad entries, clamps to canvas, requires 2+", () => {
+  assert.equal(sanitizePoints("nope"), null, "not an array");
+  assert.equal(sanitizePoints([[1, 2]]), null, "fewer than 2 points");
+  assert.equal(
+    sanitizePoints([
+      [1, 2],
+      ["x", 2],
+      [3, 4],
+    ]).length,
+    2,
+    "non-numeric entries are dropped",
+  );
+  assert.deepEqual(sanitizePoints([[-5, -5], [9999, 9999]]), [
+    [0, 0],
+    [640, 320],
+  ]);
+});
+
+await test("board: open is idempotent; stroke is dropped without valid points or id", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  assert.equal(s.open, true);
+  const same = boardReduce(s, { type: "board.open" });
+  assert.equal(same, s, "re-opening returns the same state object");
+
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0]] }); // 1 point
+  assert.deepEqual(s.strokes, [], "a single-point stroke is not a line");
+  s = boardReduce(s, { type: "board.stroke", points: [[0, 0], [1, 1]] }); // no id
+  assert.deepEqual(s.strokes, [], "no id, no stroke");
+});
+
+await test("board: stroke folds with sane color/width fallbacks; add is deduped by id", () => {
+  let s = boardReduce(undefined, {
+    type: "board.stroke",
+    id: "s1",
+    points: [[0, 0], [10, 10]],
+    color: "not-a-color",
+    width: 999,
+  });
+  assert.equal(s.strokes.length, 1);
+  assert.equal(s.strokes[0].color, "#2a211b", "unknown color falls back to the default");
+  assert.equal(s.strokes[0].width, 6, "unknown width falls back to the medium brush");
+
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[5, 5], [6, 6]], color: "#c2410c" });
+  assert.equal(s.strokes.length, 1, "duplicate id is a no-op add");
+  assert.equal(s.strokes[0].color, "#2a211b", "the original stroke wins, not overwritten");
+});
+
+await test("board: clear empties strokes but leaves the panel open", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0], [1, 1]] });
+  s = boardReduce(s, { type: "board.clear" });
+  assert.deepEqual(s.strokes, []);
+  assert.equal(s.open, true, "clearing the drawing doesn't hide the panel");
+});
+
+await test("board: close hides the panel without touching strokes; idempotent", () => {
+  let s = boardReduce(undefined, { type: "board.open" });
+  s = boardReduce(s, { type: "board.stroke", id: "s1", points: [[0, 0], [1, 1]] });
+  s = boardReduce(s, { type: "board.close" });
+  assert.equal(s.open, false);
+  assert.equal(s.strokes.length, 1, "closing preserves the drawing for next time");
+  const same = boardReduce(s, { type: "board.close" });
+  assert.equal(same, s, "re-closing returns the same state object");
+
+  // Reopening picks up right where it left off.
+  s = boardReduce(s, { type: "board.open" });
+  assert.equal(s.open, true);
+  assert.equal(s.strokes.length, 1);
+});
+
+await test("board: owned types are exactly open/close/stroke/clear", () => {
+  assert.deepEqual(boardApp.types, ["board.open", "board.close", "board.stroke", "board.clear"]);
+});
+
+await test("remind: parseReminder handles relative, clock, and explicit times", () => {
+  // Relative: text before "in <n><unit>", when = now + offset.
+  assert.deepEqual(parseReminder("Call mom in 2h", 0), { text: "Call mom", when: 2 * 3600000 });
+  assert.deepEqual(parseReminder("stretch in 45m", 1000), { text: "stretch", when: 1000 + 45 * 60000 });
+  // Clock time: next occurrence of 9:00, always in the future, within a day.
+  const at = parseReminder("Standup at 9:00", 0);
+  assert.equal(at.text, "Standup");
+  assert.ok(at.when > 0 && at.when <= 24 * 3600000, "next 9:00 is within a day");
+  // Explicit date after "|" (local midnight → 09:00 default), text preserved.
+  const abs = parseReminder("Renew passport | 2026-08-01", 0);
+  assert.equal(abs.text, "Renew passport");
+  const d = new Date(abs.when);
+  assert.equal(d.getFullYear(), 2026);
+  assert.equal(d.getMonth(), 7); // August (0-based)
+  assert.equal(d.getDate(), 1);
+});
+
+await test("remind: parseReminder rejects text with no time or a bad unit", () => {
+  assert.equal(parseReminder("just a note", 0), null);
+  assert.equal(parseReminder("", 0), null);
+  assert.equal(parseReminder("do it in 3x", 0), null); // unknown unit
+  assert.equal(parseReminder("in 2h", 0), null); // no text before the time
+  // Explicit dates/times must be rejected, not rolled over, when out of range.
+  assert.equal(parseReminder("bad | 2026-06-31", 0), null); // June has 30 days
+  assert.equal(parseReminder("bad | 2026-02-29", 0), null); // 2026 isn't a leap year
+  assert.equal(parseReminder("bad | 2026-13-01", 0), null); // month > 12
+  assert.equal(parseReminder("bad | 2026-08-01 24:00", 0), null); // hour > 23
+  assert.equal(parseReminder("bad | 2026-08-01 12:60", 0), null); // minute > 59
+});
+
+await test("remind: reduce adds (soonest first), fires, and dismisses", () => {
+  let s = remindReduce(undefined, { type: "remind.add", id: "r1", text: "later", when: 300, ts: 1 });
+  s = remindReduce(s, { type: "remind.add", id: "r1", text: "later", when: 300, ts: 1 }); // dup id
+  assert.equal(s.items.length, 1);
+  s = remindReduce(s, { type: "remind.add", id: "r2", text: "sooner", when: 100, ts: 2 });
+  assert.equal(s.items[0].id, "r2", "sorted soonest-first");
+  s = remindReduce(s, { type: "remind.fire", id: "r2" });
+  assert.equal(s.items.find((i) => i.id === "r2").fired, true);
+  s = remindReduce(s, { type: "remind.done", id: "r2" });
+  assert.deepEqual(s.items.map((i) => i.id), ["r1"]);
+});
+
+await test("bookmarks: adds dedupe by id, newest first, carry `from`, removable", () => {
+  let s = bookmarksReduce(undefined, { type: "bookmark.add", id: "b1", url: "https://a.com", note: "", ts: 1 });
+  s = bookmarksReduce(s, { type: "bookmark.add", id: "b1", url: "https://a.com", note: "", ts: 1 }); // dup
+  assert.equal(s.items.length, 1);
+  s = bookmarksReduce(s, { type: "bookmark.add", id: "b2", url: "https://b.com", from: "Bob", ts: 2 });
+  assert.equal(s.items[0].id, "b2", "newest first");
+  assert.equal(s.items[0].from, "Bob", "keeps who shared it");
+  s = bookmarksReduce(s, { type: "bookmark.remove", id: "b1" });
+  assert.deepEqual(s.items.map((i) => i.id), ["b2"]);
+});
+
+// ---- snapshots: state that outlives the message window -------------------
+
+await test("seedThread + foldEvent: snapshot state, skip covered ids, fold newer", () => {
+  resetThread("s1");
+  // Seed a snapshot covering message ids <= 100 with one existing item.
+  seedThread("s1", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old"]);
+  // An event AT or BELOW the horizon is recognised (returns the app — its inline
+  // line may render) but not re-reduced: the snapshot already contains it.
+  const covered = foldEvent("s1", { type: "todo.add", id: "old", text: "from snapshot" }, { id: 100 });
+  assert.equal(covered && covered.name, "todo");
+  assert.equal(appStateFor("s1", "todo").items.length, 1, "covered event not re-folded");
+  // An event past the horizon folds normally on top of the seeded state.
+  foldEvent("s1", { type: "todo.add", id: "new", text: "after snapshot" }, { id: 101 });
+  assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old", "new"]);
+});
+
+await test("seedThread reinstalls the snapshot as the authoritative base, superseding a stale live fold", () => {
+  resetThread("s2");
+  // A live event folded before the snapshot loaded (the openThread race). Its id (5)
+  // is BELOW the snapshot horizon (99), so the snapshot at 99 already accounts for it
+  // — the snapshot is the authoritative floor and supersedes the partial live fold.
+  // (An event ABOVE the horizon is instead restored by the caller's catch-up; see the
+  // race test below.) The old guard kept the live fold and dropped the snapshot, which
+  // lost every item the interim events don't re-cover.
+  foldEvent("s2", { type: "todo.add", id: "a", text: "live" }, { id: 5 });
+  seedThread("s2", { todo: { items: [] } }, 99);
+  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), []);
+});
+
+await test("seedThread survives a live event that raced the snapshot load (no lost history)", () => {
+  resetThread("race");
+  // The data-loss race: openThread resets, then awaits the snapshot; a live app event
+  // for the thread folds FIRST (id 150, above the eventual horizon), creating the store.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  // The snapshot (older history, horizon 100) then loads and installs. It must NOT be
+  // skipped just because interim state exists — the older item has to survive.
+  seedThread("race", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  // The caller's catch-up re-reads everything after the horizon and re-folds the interim
+  // event onto the base — seedThread cleared its dedupe mark, so this isn't skipped.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  assert.deepEqual(
+    appStateFor("race", "todo").items.map((i) => i.id),
+    ["old", "live"],
+    "snapshot history survived AND the raced event was restored",
+  );
+  // And the persisted snapshot is NOT truncated at an advanced horizon: it covers both,
+  // anchored at the highest folded id (150), so the next open won't skip the old history.
+  const snap = takeSnapshot("race");
+  assert.equal(snap.upTo, 150);
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old", "live"]);
+});
+
+await test("takeSnapshot returns new state once, anchored at the highest folded id", () => {
+  resetThread("s3");
+  assert.equal(takeSnapshot("s3"), null, "nothing folded → nothing to save");
+  foldEvent("s3", { type: "todo.add", id: "a", text: "apples" }, { id: 7 });
+  foldEvent("s3", { type: "todo.add", id: "b", text: "bread" }, { id: 9 });
+  const snap = takeSnapshot("s3");
+  assert.equal(snap.upTo, 9);
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["a", "b"]);
+  assert.equal(takeSnapshot("s3"), null, "clean after taking — no re-save loop");
+  foldEvent("s3", { type: "todo.done", id: "a" }, { id: 10 });
+  const snap2 = takeSnapshot("s3");
+  assert.equal(snap2.upTo, 10, "re-dirtied by the next fold");
+});
+
+// ---- scheduling: ctx.schedule / ctx.unschedule ----------------------------
+
+await test("/remind schedules a server-delivered fire, then records the sid", async () => {
+  const sent = [];
+  const scheduled = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  setScheduleTransport({
+    schedule: async (threadId, event, whenMs) => {
+      scheduled.push({ threadId, event, whenMs });
+      return "sid-1";
+    },
+    cancel: async () => true,
+  });
+  assert.equal(runCommand("/remind Call mom in 2h", "chatX"), true);
+  await tick();
+  // The future remind.fire went to the scheduler, carrying its own notice
+  // (what the service worker shows when the app is closed).
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].threadId, "todoThread"); // the resolved app-thread
+  assert.equal(scheduled[0].event.type, "remind.fire");
+  assert.equal(scheduled[0].event.notice.title, "⏰ Reminder");
+  assert.equal(scheduled[0].event.notice.body, "Call mom");
+  // The recorded reminder carries the schedule id, so ANY device can cancel it.
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "remind.add");
+  assert.equal(sent[0].event.sid, "sid-1");
+  assert.equal(sent[0].event.id, scheduled[0].event.id, "fire targets the same reminder id");
+});
+
+await test("a failed schedule still records the reminder, sid-less (client fallback)", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  setScheduleTransport({ schedule: async () => null, cancel: async () => false });
+  runCommand("/remind stretch in 5m", "chatX");
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].sid, "", "no sid — the render ticker owns firing");
+});
+
+// ---- spontaneous app → user communication ---------------------------------
+
+await test("notifyLive toasts an event's own notice (no hook needed)", () => {
+  // A hook-less app: the notice riding the event speaks by itself.
+  defineApp({
+    name: "notix",
+    title: "Notix",
+    glyph: "×",
+    scope: "system",
+    initialState: () => ({}),
+    events: { "notix.ping": (s) => s },
+  });
+  const toasts = [];
+  setToast((m) => toasts.push(m));
+  resetThread("n1");
+  notifyLive("n1", { type: "notix.ping", notice: { title: "⏰ Reminder", body: "Call mom" } });
+  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"]);
+  // An event with no notice (and no notify hook) stays silent.
+  notifyLive("n1", { type: "notix.ping" });
+  assert.equal(toasts.length, 1);
+  // A type no app owns stays silent too.
+  notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
+  assert.equal(toasts.length, 1);
+});
+
+await test("remind: notify prefers the folded item, falls back to the event's notice", () => {
+  const toasts = [];
+  setToast((m) => toasts.push(m));
+  resetThread("nr");
+  foldEvent("nr", { type: "remind.add", id: "r1", text: "Call mom", when: 99 }, { id: 70 });
+  notifyLive("nr", { type: "remind.fire", id: "r1" });
+  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"], "wording from the folded item");
+  // Not folded on this device (fresh open / race): the event's own notice speaks.
+  notifyLive("nr", { type: "remind.fire", id: "ghost", notice: { title: "⏰ Reminder", body: "From the notice" } });
+  assert.equal(toasts[1], "⏰ Reminder — From the notice");
+  // No item AND no notice → silence, not a crash.
+  notifyLive("nr", { type: "remind.fire", id: "ghost2" });
+  assert.equal(toasts.length, 2);
+});
+
+// ---- chat as an app (the lab) --------------------------------------------
+// The chat app consumes the EXISTING protocol: original-shaped messages fold as host
+// events keyed by server message id, and reactions/edits/deletes are host-only
+// translations of the server's own frames.
+
+await test("chat: folds original-shaped messages (text, attachments, replies), dedupes by server id", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 });
+  s = reduce(s, { type: "chat.msg", text: "hi", name: "Al", uid: "u-al", ts: 1 }, { id: 10 }); // re-fold
+  assert.equal(s.msgs.length, 1);
+  assert.equal(s.msgs[0].id, "m10", "keyed by the server message id — the original identity");
+  // Attachment-only messages (a photo with no caption) still fold, with the RAW
+  // metadata preserved (blob id, dimensions — needed to rebuild an edit payload).
+  const att = { id: "blob1", name: "cat.jpg", type: "image/jpeg", size: 1024, w: 640, h: 480 };
+  s = reduce(s, { type: "chat.msg", attachments: [att], name: "Bo" }, { id: 11 });
+  assert.deepEqual(s.msgs[1].attachments, [att]);
+  assert.deepEqual(s.msgs[1].raw.attachments, [att], "raw payload kept for { ...orig, text } edits");
+  // A reply carries its parent link + snippet through (the id feeds tallies).
+  s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
+  assert.deepEqual(s.msgs[2].reply, { id: 10, name: "Al", snippet: "hi" });
+  // The parent's viewItems row tallies it. The tally rides the SOFT rev (srev),
+  // so it patches the reply-count in place — it must NOT be in the hard vrev,
+  // which would rebuild the whole bubble (and reload a photo).
+  const v = viewItems(s.msgs);
+  assert.equal(v[0].replyCount, 1, "parent shows one reply");
+  assert.ok(v[0].srev.endsWith("|1"), "the tally rides the soft rev (patched in place)");
+  assert.equal(v[0].vrev, "0|D|0", "the tally is NOT in the hard rev — no bubble rebuild");
+  s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
+  assert.equal(s.msgs.length, 3);
+});
+
+await test("chat: a scroll-back page folded later still sorts before newer messages", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "newer", ts: 5 }, { id: 30 });
+  s = reduce(s, { type: "chat.msg", text: "older", ts: 1 }, { id: 10 }); // paged in afterwards
+  assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
+});
+
+await test("chat: a legacy row with no payload ts dates from the fold meta (created_at), not 1970", () => {
+  const reduce = chatApp.reduce;
+  // Rows predating ts-stamping carry no inline ts; chatAppFoldMessage passes the
+  // server's created_at (ms) through as meta.ts so they date correctly, not Jan 1970.
+  const s = reduce(undefined, { type: "chat.msg", text: "legacy" }, { id: 40, ts: 1720000000000 });
+  assert.equal(s.msgs[0].ts, 1720000000000, "falls back to meta.ts, not 0");
+});
+
+await test("chat: viewItems derives time separators and sender runs (original feed rules)", () => {
+  const DAY = 24 * 3600 * 1000;
+  const base = Date.UTC(2026, 6, 1, 12, 0, 0);
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", ts: base, rev: 0 },
+    { id: "m2", sid: 2, name: "Al", ts: base + 60 * 1000, rev: 0 }, // same run: 1 min later
+    { id: "m3", sid: 3, name: "Bo", ts: base + 2 * 60 * 1000, rev: 0 }, // new sender
+    { id: "m4", sid: 4, name: "Bo", ts: base + 20 * 60 * 1000, rev: 0 }, // >15 min gap, same day
+    { id: "m5", sid: 5, name: "Bo", ts: base + DAY, rev: 0 }, // next day
+  ];
+  const v = viewItems(msgs);
+  assert.deepEqual(v[0].timeSep, { withDay: true }, "the oldest message opens with a dated separator");
+  assert.equal(v[0].cont, false);
+  assert.equal(v[1].timeSep, null);
+  assert.equal(v[1].cont, true, "same sender, no separator — a continuation");
+  assert.equal(v[2].cont, false, "sender changed");
+  assert.deepEqual(v[3].timeSep, { withDay: false }, ">15 min gap gets a time-only separator");
+  assert.equal(v[3].cont, false, "a separator restarts the run even for the same sender");
+  assert.deepEqual(v[4].timeSep, { withDay: true }, "a calendar-day change gets a dated separator");
+  // Presentation rides the rev, so a neighbour change re-renders the right bubble.
+  assert.notEqual(v[1].vrev, v[2].vrev);
+});
+
+await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
+  const reduce = chatApp.reduce;
+  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1 }, { id: 20 });
+  const rev0 = s.msgs[0].rev;
+  s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
+  assert.equal(s.msgs[0].rev, rev0, "a reaction does NOT bump the hard rev — the row patches in place, no rebuild");
+  assert.ok(viewItems(s.msgs)[0].srev.startsWith("👍2"), "the reaction rides the soft rev instead");
+  const revBeforeEdit = s.msgs[0].rev;
+  s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
+  assert.equal(s.msgs[0].text, "hello again");
+  assert.equal(s.msgs[0].edited, true);
+  assert.ok(s.msgs[0].rev > revBeforeEdit, "an edit DOES bump the hard rev — the bubble re-renders its text");
+  s = reduce(s, { type: "chat.edit", msgId: 999, text: "ghost" }); // unknown target — no-op
+  assert.equal(s.msgs.length, 1);
+  s = reduce(s, { type: "chat.delete", msgId: 20 });
+  assert.deepEqual(s.msgs, []);
+});
+
+await test("chat mutations are host-only: wire payloads can't spoof them", () => {
+  resetThread("c0");
+  // A member posting {type:"chat.delete"} as a message must fold NOTHING — the
+  // type is not wire-owned (deletes are server-verified, author-only).
+  assert.equal(foldEvent("c0", { type: "chat.delete", msgId: 1 }, { id: 2 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.react", msgId: 1, reactions: [] }, { id: 3 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 4 }), null);
+  // The host doorway reaches them.
+  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 5 });
+  assert.equal(app && app.name, "chat");
+  assert.equal(appStateFor("c0", "chat").msgs.length, 1);
+});
+
+await test("chat: opts out of snapshots — its state IS the log", () => {
+  resetThread("c1");
+  foldHostEvent("c1", "chat", { type: "chat.msg", text: "hi" }, { id: 5 });
+  assert.equal(appStateFor("c1", "chat").msgs.length, 1);
+  assert.equal(takeSnapshot("c1"), null, "chat folds never dirty the snapshot");
+  // A snapshotting app in the SAME thread still snapshots — without chat state.
+  foldEvent("c1", { type: "poll.create", id: "p", q: "Q?", options: ["a", "b"] }, { id: 6 });
+  const snap = takeSnapshot("c1");
+  assert.ok(snap.states.poll, "poll state saved");
+  assert.equal(snap.states.chat, undefined, "chat state excluded");
+});
+
+await test("another app's snapshot horizon never blocks chat folds", () => {
+  resetThread("c2");
+  // A poll snapshot covers message ids <= 100 — chat isn't in any snapshot, so
+  // an untyped chat message at id 50 must still fold into the chat feed.
+  seedThread("c2", { poll: { polls: [] } }, 100);
+  foldHostEvent("c2", "chat", { type: "chat.msg", text: "history" }, { id: 50 });
+  assert.equal(appStateFor("c2", "chat").msgs.length, 1, "folded despite the horizon");
+});
+
+// ---- sidebar presence hooks (preview / unread) -----------------------------
+
+await test("apps opt into sidebar presence: poll previews + marks unread on create", () => {
+  assert.equal(appPreview({ type: "poll.create", q: "Lunch?", options: ["a", "b"] }), "📊 Lunch?");
+  assert.equal(appUnread({ type: "poll.create", q: "Lunch?" }), true);
+  // Votes stay silent — the tally updates live anyway.
+  assert.equal(appPreview({ type: "poll.vote", pollId: "p", choice: 0 }), null);
+  assert.equal(appUnread({ type: "poll.vote", pollId: "p" }), false);
+  // Apps without the hooks keep the old behaviour: silent in the sidebar.
+  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk" }), null);
+  assert.equal(appUnread({ type: "todo.add", id: "a" }), false);
+  // Unowned types are silent too.
+  assert.equal(appPreview({ type: "mystery.event" }), null);
+});
+
+await test("board previews + marks unread on open; strokes stay silent", () => {
+  assert.equal(appPreview({ type: "board.open" }), "🎨 opened the whiteboard");
+  assert.equal(appUnread({ type: "board.open" }), true);
+  assert.equal(appPreview({ type: "board.stroke", id: "s1" }), null);
+  assert.equal(appUnread({ type: "board.stroke", id: "s1" }), false);
+});
+
+// ---- ephemeral events (relay-only, never folded) ---------------------------
+
+await test("deliverEphemeral routes to the owning app's hook; fold state untouched", () => {
+  const pings = [];
+  defineApp({
+    name: "probe",
+    title: "Probe",
+    glyph: "×",
+    scope: "system",
+    initialState: () => ({ n: 0 }),
+    events: { "probe.ping": (s) => s }, // owned via a no-op fold, like chat.typing
+    ephemeral(e, ctx) {
+      pings.push({ from: e.name, thread: ctx.threadId });
+    },
+  });
+  resetThread("e1");
+  deliverEphemeral("e1", { type: "probe.ping", name: "Al" });
+  assert.deepEqual(pings, [{ from: "Al", thread: "e1" }]);
+  deliverEphemeral("e1", { type: "unowned.type", name: "Al" }); // silently ignored
+  assert.equal(pings.length, 1);
+  assert.equal(takeSnapshot("e1"), null, "nothing folded, nothing to save");
+});
+
+await test("ctx.emitEphemeral goes through the ephemeral transport, not emit", async () => {
+  const stored = [];
+  const relayed = [];
+  setEmitTransport((tid, e) => (stored.push(e), Promise.resolve(true)));
+  setEphemeralTransport((tid, e) => (relayed.push({ tid, e }), Promise.resolve(true)));
+  // The probe app registered above owns "probe.ping"; drive its hook via a
+  // second app? No — reach ctx directly through a command on a fresh app.
+  defineApp({
+    name: "probe2",
+    title: "Probe2",
+    glyph: "×",
+    scope: "shared",
+    initialState: () => ({}),
+    events: { "probe2.beat": (s) => s },
+    commands: { "/beat": (args, ctx) => ctx.emitEphemeral({ type: "probe2.beat" }) },
+  });
+  runCommand("/beat", "chatY");
+  await tick();
+  assert.equal(stored.length, 0, "nothing persisted");
+  assert.deepEqual(relayed[0].tid, "chatY");
+  assert.equal(relayed[0].e.type, "probe2.beat");
+});
+
+// ---- keyedList (incremental list reconciliation) ---------------------------
+
+// A minimal DOM stand-in: just the surface keyedList touches (children,
+// firstChild, insertBefore, replaceWith, remove, dataset, nextSibling).
+function fakeContainer() {
+  const el = {
+    children: [],
+    get firstChild() {
+      return el.children[0] || null;
+    },
+    insertBefore(node, ref) {
+      const cur = el.children.indexOf(node);
+      if (cur !== -1) el.children.splice(cur, 1);
+      const i = ref ? el.children.indexOf(ref) : el.children.length;
+      el.children.splice(i === -1 ? el.children.length : i, 0, node);
+      node.parent = el;
+    },
+  };
+  return el;
+}
+function fakeNode(label) {
+  return {
+    label,
+    dataset: {},
+    parent: null,
+    get nextSibling() {
+      const sib = this.parent ? this.parent.children : [];
+      const i = sib.indexOf(this);
+      return i === -1 ? null : sib[i + 1] || null;
+    },
+    replaceWith(other) {
+      const sib = this.parent.children;
+      sib[sib.indexOf(this)] = other;
+      other.parent = this.parent;
+      this.parent = null;
+    },
+    remove() {
+      if (!this.parent) return;
+      const sib = this.parent.children;
+      const i = sib.indexOf(this);
+      if (i !== -1) sib.splice(i, 1);
+      this.parent = null;
+    },
+  };
+}
+
+await test("keyedList appends without rebuilding, re-renders on rev, removes gone", () => {
+  const el = fakeContainer();
+  let built = 0;
+  const draw = (items) =>
+    keyedList(el, items, {
+      key: (i) => i.id,
+      rev: (i) => i.rev || 0,
+      render: (i) => (built++, fakeNode(i.id + ":" + (i.rev || 0))),
+    });
+
+  draw([{ id: "a" }, { id: "b" }]);
+  assert.deepEqual(el.children.map((n) => n.label), ["a:0", "b:0"]);
+  assert.equal(built, 2);
+  const [nodeA, nodeB] = el.children;
+
+  // Append: existing nodes are reused untouched (scroll/focus/images survive).
+  draw([{ id: "a" }, { id: "b" }, { id: "c" }]);
+  assert.equal(el.children[0], nodeA, "a reused");
+  assert.equal(el.children[1], nodeB, "b reused");
+  assert.equal(built, 3, "only c was built");
+
+  // A rev change re-renders just that item, in place.
+  draw([{ id: "a" }, { id: "b", rev: 1 }, { id: "c" }]);
+  assert.equal(el.children[0], nodeA, "a still reused");
+  assert.equal(el.children[1].label, "b:1", "b re-rendered");
+  assert.equal(built, 4);
+
+  // Removal drops the node; order holds.
+  draw([{ id: "a" }, { id: "c" }]);
+  assert.deepEqual(el.children.map((n) => n.label), ["a:0", "c:0"]);
+});
+
+await test("keyedList patches a retained node in place when only its soft rev changed", () => {
+  const el = fakeContainer();
+  let built = 0;
+  const patched = [];
+  const draw = (items) =>
+    keyedList(el, items, {
+      key: (i) => i.id,
+      rev: (i) => i.rev || 0,
+      srev: (i) => i.srev || 0,
+      render: (i) => (built++, fakeNode(i.id)),
+      update: (node, i) => patched.push([node.label, i.srev]),
+    });
+
+  draw([{ id: "a", srev: 0 }]);
+  const nodeA = el.children[0];
+  assert.equal(built, 1);
+
+  // A soft-rev change patches the SAME node — no rebuild (a loaded image survives).
+  draw([{ id: "a", srev: 1 }]);
+  assert.equal(el.children[0], nodeA, "node reused, not replaced");
+  assert.equal(built, 1, "nothing rebuilt");
+  assert.deepEqual(patched, [["a", 1]], "update() ran once with the new item");
+
+  // A hard-rev change still rebuilds — and does NOT also fire update().
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.notEqual(el.children[0], nodeA, "rebuilt on the hard rev");
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]], "update() not called on a rebuild");
+
+  // No change at all → neither a rebuild nor a patch.
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]]);
+});
+
+// ---- app-contributed message actions ------------------------------------
+
+await test("messageActionsFor offers Save link only on messages with a link", () => {
+  assert.deepEqual(messageActionsFor({ text: "no links here", from: "Bob" }), []);
+  const acts = messageActionsFor({ text: "look at https://x.com now", from: "Bob" });
+  assert.equal(acts.length, 1);
+  assert.equal(acts[0].label, "Save link");
+});
+
+await test("Save link routes into the bookmarks app-thread with attribution", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  const acts = messageActionsFor({ text: "read https://x.com/post today", from: "Bob" });
+  await acts[0].run(); // resolves the app-thread (stubbed → "todoThread") and emits
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "bookmark.add");
+  assert.equal(sent[0].event.url, "https://x.com/post");
+  assert.equal(sent[0].event.from, "Bob", "records who posted the link");
+});
+
+console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
+process.exit(failures === 0 ? 0 : 1);

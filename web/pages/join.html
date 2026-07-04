@@ -65,6 +65,7 @@
 </template>
 
 <template id="form-tpl">
+  <img id="form-photo" class="onboard-photo hidden" alt="" />
   <h1>Pick a screen name</h1>
   <p>This is what everyone in the chat will see. You can use your first name or a nickname.</p>
   <form id="join-form" autocomplete="off">
@@ -78,6 +79,24 @@
 <template id="error-tpl">
   <h1>This link doesn't work</h1>
   <p id="error-msg">This invite link is invalid or has been turned off. Ask for a new one.</p>
+</template>
+
+<!-- The welcome card (deferred claim — see docs/onboarding-and-home-server.md).
+     Nothing is claimed until a button is pressed; the one-time secret stays in
+     the URL fragment. data-store-url is per-instance config (LCHAT_APP_STORE_URL),
+     empty when no app link is configured. -->
+<template id="welcome-tpl" data-store-url="__APP_STORE_URL__">
+  <img id="welcome-photo" class="onboard-photo hidden" alt="" />
+  <div class="onboard-icon" id="welcome-icon">💬</div>
+  <h1 id="welcome-title">You're invited to __GROUP_NAME__</h1>
+  <p id="welcome-sub">Private, end-to-end encrypted chat.</p>
+  <div class="row"><button id="welcome-app">Open in the app</button></div>
+  <div class="row"><button id="welcome-store" class="secondary">Get the app</button></div>
+  <div class="row"><button id="welcome-web" class="secondary">Continue in the browser</button></div>
+  <p id="welcome-caveat" class="welcome-caveat">
+    Joining in the browser keeps your access in this browser only — if it's
+    cleared or lost, you'll need a new invite.
+  </p>
 </template>
 
 <script type="module" src="/static/join.js"></script>

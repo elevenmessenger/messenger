@@ -20,12 +20,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/internal/apns"
 )
 
 // maxUploadBytes caps an encrypted attachment upload: ~25 MB of plaintext (the
 // client's MAX_UPLOAD ceiling) plus AES-GCM overhead. The blob is opaque
 // ciphertext — the server can't tell an image from a document.
 const maxUploadBytes = 26 << 20
+
+// maxServerAvatarBytes caps the admin-set instance branding photo. It's tiny by
+// design (the admin console downscales it to ~400px first), so a small cap is
+// plenty and keeps this plaintext asset from being abused as bulk storage.
+const maxServerAvatarBytes = 1 << 20
 
 //go:embed web/pages/*.html web/static/*
 var webFS embed.FS
@@ -45,9 +52,16 @@ type Server struct {
 	pages     map[string][]byte
 	changelog []ChangelogEntry
 	version   string // frontend build hash; clients reload when it changes (see frontendVersion)
-	vapidPub  string
-	vapidPriv string
-	apns      *apnsClient // nil unless LCHAT_APNS_* env is configured
+	// Where the welcome page's "Get the app" button points (TestFlight / App
+	// Store link). Empty hides the button — set LCHAT_APP_STORE_URL per instance.
+	appStoreURL string
+	// The home server that hosts passkey backup enrolment. The chat page opens
+	// <homeOrigin>/enroll as a user-initiated popup to back this instance up (see
+	// the enrolment cross-origin contract); set LCHAT_HOME_ORIGIN per deployment.
+	homeOrigin string
+	vapidPub   string
+	vapidPriv  string
+	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -62,7 +76,13 @@ func main() {
 	addr := flag.String("addr", envOr("ADDR", ":1747"), "listen address (env: ADDR)")
 	dbPath := flag.String("db", envOr("LCHAT_DB", "lchat.db"), "path to SQLite database file (env: LCHAT_DB)")
 	resetAdmin := flag.Bool("reset-admin", false, "generate a new admin token and print its link")
+	resetDB := flag.Bool("reset-db", false, "delete and recreate the database")
 	flag.Parse()
+
+	if *resetDB {
+		_ = os.Remove(*dbPath)
+		log.Printf("database reset: %s deleted", *dbPath)
+	}
 
 	db, err := openDB(*dbPath)
 	if err != nil {
@@ -92,7 +112,14 @@ func main() {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion()}
+	// TrimSpace guards against env-injection paths that add surrounding whitespace;
+	// fall back to the shared home server when unset.
+	homeOrigin := strings.TrimSpace(os.Getenv("LCHAT_HOME_ORIGIN"))
+	if homeOrigin == "" {
+		homeOrigin = defaultHomeOrigin
+	}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
+		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -101,6 +128,10 @@ func main() {
 		s.vapidPub, s.vapidPriv = pub, priv
 	}
 	s.apns = newAPNsClient()
+
+	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
+	// call sweepDueScheduled directly, so only the real server runs the ticker.
+	go s.runScheduler()
 
 	log.Printf("lchat listening on %s (db: %s)", *addr, *dbPath)
 	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
@@ -133,6 +164,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/pubkey", s.setPubkey)
 	mux.HandleFunc("GET /api/roster", s.getRoster)
 	mux.HandleFunc("GET /api/bot-config", s.getBotConfig)
+	mux.HandleFunc("POST /api/bot-config", s.declareBotKind)
 	mux.HandleFunc("GET /api/me", s.getMe)
 	mux.HandleFunc("POST /api/device/signout", s.signout)
 	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
@@ -153,6 +185,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+
+	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
+	// snapshots. Both carry only client-encrypted blobs; both are member-gated.
+	mux.HandleFunc("POST /api/schedule", s.postSchedule)
+	mux.HandleFunc("GET /api/schedule", s.getSchedules)
+	mux.HandleFunc("DELETE /api/schedule/{id}", s.deleteSchedule)
+	mux.HandleFunc("GET /api/threads/{id}/state", s.getThreadStateHandler)
+	mux.HandleFunc("PUT /api/threads/{id}/state", s.putThreadStateHandler)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
@@ -181,6 +221,12 @@ func (s *Server) handler() http.Handler {
 
 	// Group name (public read so the page/manifest can show it; admin write)
 	mux.HandleFunc("GET /api/group", s.getGroup)
+	// Server avatar: per-instance branding photo. Public read (shown in onboarding,
+	// the home Save-passkey card, and native add-chat — all before any key exists);
+	// admin write/clear. Served in the clear like the group name (see getServerAvatar).
+	mux.HandleFunc("GET /api/server-avatar", s.getServerAvatar)
+	mux.HandleFunc("POST /api/admin/server-avatar", s.setServerAvatar)
+	mux.HandleFunc("DELETE /api/admin/server-avatar", s.deleteServerAvatar)
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
@@ -200,6 +246,10 @@ func (s *Server) handler() http.Handler {
 	// PWA: the service worker must be served from the root scope; manifest for install
 	mux.HandleFunc("GET /sw.js", s.serveSW)
 	mux.HandleFunc("GET /manifest.webmanifest", s.serveManifest)
+	// Universal links: lets invite links on this instance's domain open straight
+	// into the iOS app when it's installed (every instance is its own domain, and
+	// every instance is this same binary, so each serves its own association file).
+	mux.HandleFunc("GET /.well-known/apple-app-site-association", serveAASA)
 
 	return securityHeaders(mux)
 }
@@ -274,9 +324,30 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		// Whether ordinary members may invite people (gates the invite UI; the server
 		// enforces it regardless). Injected so the client needs no extra round trip.
 		page = strings.ReplaceAll(page, "__USER_INVITES__", boolStr(s.db.usersCanInvite()))
+		// The welcome page's "Get the app" destination; empty hides the button.
+		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
+		// The home server the chat page enrols into for passkey backup.
+		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
+}
+
+// The home server that hosts passkey backup enrolment when LCHAT_HOME_ORIGIN is
+// unset. See the enrolment cross-origin contract (web/static/backup.js).
+const defaultHomeOrigin = "https://home.elevenmessenger.com"
+
+// The iOS app this deployment's instances associate with (team + bundle id) —
+// public by definition (it ships in every AASA file and in the app itself).
+const appleAppID = "J5NDF5PCD8.com.elevenmessenger.messenger"
+
+// serveAASA answers Apple's app-site-association probe. Apple's CDN fetches it
+// when the app installs/updates; matching /join/* links then open in the app
+// instead of Safari, with the URL (fragment included) handed to the app. Public,
+// unauthenticated, and identical on every instance by design.
+func serveAASA(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"applinks":{"details":[{"appIDs":[%q],"components":[{"/":"/join/*"}]}]}}`, appleAppID)
 }
 
 // frontendVersion is a short hash of the embedded frontend (web/), computed once at
@@ -1188,12 +1259,47 @@ func (s *Server) getBotConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, c)
 }
 
+// declareBotKind lets a sidecar self-report its identity's kind — "ai" (LLM-backed:
+// what it reads is sent to a model provider) or "bot" (deterministic: nothing
+// leaves the server). Authed by the bot's OWN device token, not the admin token:
+// it can only set its own kind, and only for an agent. This is why Eleven can
+// badge BOT when it runs commands-only and AI once its model brain is live —
+// the sidecar knows which, and the badge follows the truth.
+func (s *Server) declareBotKind(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+		Kind  string `json:"kind"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || !s.db.isAgent(uid) {
+		httpError(w, http.StatusBadRequest, "not a bot")
+		return
+	}
+	if body.Kind != "ai" && body.Kind != "bot" {
+		httpError(w, http.StatusBadRequest, "bad kind")
+		return
+	}
+	if err := s.db.setBotKind(uid, body.Kind); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
 	var body struct {
-		Label   string `json:"label"`
+		Label     string `json:"label"`
 		UserID    string `json:"user_id"`
 		ID        string `json:"id"`
 		Wrapped   string `json:"wrapped"`
@@ -1379,7 +1485,17 @@ func (s *Server) setAdminBotConfig(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad listen")
 		return
 	}
+	if len(body.Welcome) > 2000 {
+		httpError(w, http.StatusBadRequest, "welcome too long")
+		return
+	}
 	if err := s.db.setBotConfig(id, body.Model, body.SystemPrompt, body.Docs, body.Listen, strings.TrimSpace(body.Description), body.Available); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Welcome text is a narrow upsert (see setBotWelcome) so it composes with the
+	// config write above without widening setBotConfig's signature.
+	if err := s.db.setBotWelcome(id, strings.TrimSpace(body.Welcome)); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1638,7 +1754,6 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-
 // ---- push notifications -------------------------------------------------
 
 func (s *Server) getVAPID(w http.ResponseWriter, r *http.Request) {
@@ -1755,7 +1870,83 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 // ---- group name ---------------------------------------------------------
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName()})
+	// `avatar` lets clients decide whether to render /api/server-avatar without a
+	// speculative image fetch (used by the join cards, home Save-passkey card, and
+	// the native add-chat screens).
+	_, _, _, hasAvatar := s.db.getInstanceAvatar()
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar})
+}
+
+// ---- server avatar (instance branding photo) ----------------------------
+//
+// A per-instance branding photo, admin-set and served in the clear like the
+// group name — it must render before any key exists (onboarding) and to the
+// instance-agnostic home server, so it can't be E2E-encrypted. Never user
+// content; message/profile-photo E2E is untouched.
+
+// getServerAvatar serves the branding photo unauthenticated (like getGroup). 404
+// when unset so clients fall back to the built-in app icon.
+func (s *Server) getServerAvatar(w http.ResponseWriter, r *http.Request) {
+	data, mime, updatedAt, ok := s.db.getInstanceAvatar()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	// ETag from the update stamp so an admin's change propagates but unchanged
+	// photos revalidate cheaply. X-Content-Type-Options: nosniff is set globally.
+	etag := fmt.Sprintf(`"%d"`, updatedAt)
+	if match := r.Header.Get("If-None-Match"); match == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	w.Write(data)
+}
+
+// setServerAvatar (admin) stores a new branding photo. The body is the raw image
+// bytes; the type is sniffed from the content, not trusted from a header.
+func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxServerAvatarBytes)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		httpError(w, http.StatusRequestEntityTooLarge, "image too large (max 1 MB)")
+		return
+	}
+	if len(data) == 0 {
+		httpError(w, http.StatusBadRequest, "empty upload")
+		return
+	}
+	// Sniff the real type rather than trusting the client. Only raster images we
+	// know are safe to serve inline — no SVG (it can carry script).
+	mime := http.DetectContentType(data)
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		httpError(w, http.StatusUnsupportedMediaType, "must be a PNG, JPEG, or WebP image")
+		return
+	}
+	if err := s.db.setInstanceAvatar(data, mime, time.Now().Unix()); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// deleteServerAvatar (admin) clears the branding photo (reverts to the app icon).
+func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if err := s.db.clearInstanceAvatar(); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
@@ -1872,7 +2063,7 @@ func (s *Server) apnsSubscribe(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	if body.APNsToken == "" || len(body.APNsToken) > 200 {
+	if !apns.ValidDeviceToken(body.APNsToken) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
