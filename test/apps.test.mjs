@@ -380,6 +380,12 @@ await test("remind: parseReminder rejects text with no time or a bad unit", () =
   assert.equal(parseReminder("", 0), null);
   assert.equal(parseReminder("do it in 3x", 0), null); // unknown unit
   assert.equal(parseReminder("in 2h", 0), null); // no text before the time
+  // Explicit dates/times must be rejected, not rolled over, when out of range.
+  assert.equal(parseReminder("bad | 2026-06-31", 0), null); // June has 30 days
+  assert.equal(parseReminder("bad | 2026-02-29", 0), null); // 2026 isn't a leap year
+  assert.equal(parseReminder("bad | 2026-13-01", 0), null); // month > 12
+  assert.equal(parseReminder("bad | 2026-08-01 24:00", 0), null); // hour > 23
+  assert.equal(parseReminder("bad | 2026-08-01 12:60", 0), null); // minute > 59
 });
 
 await test("remind: reduce adds (soonest first), fires, and dismisses", () => {
