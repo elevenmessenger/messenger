@@ -1109,7 +1109,9 @@ function renderRichText(el, text) {
       span.className = "mention";
       span.textContent = mt[0];
       const label = mt[0].slice(1);
-      if (host && host.mention) {
+      // Only OTHER members get the tappable link/menu; a self-mention (or an
+      // unresolved name) stays a plain bold chip, matching the classic feed.
+      if (host && host.mention && (!host.mentionable || host.mentionable(label))) {
         span.classList.add("mention-link");
         span.setAttribute("role", "button");
         span.tabIndex = 0;
