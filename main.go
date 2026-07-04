@@ -188,7 +188,9 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	<-sigCh
 	log.Printf("lchat: draining and shutting down")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Drain in-flight HTTP; kept below the router's dial-retry window so the
+	// socket-absent gap during a deploy stays within what the router masks.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
 	hub.shutdown()
@@ -197,12 +199,18 @@ func main() {
 // listen returns the instance's listener. With -socket set it serves on a unix
 // domain socket (how the router fronts an instance — see docs/instance-router.md);
 // otherwise it's a TCP listener on addr (the standalone default, unchanged). A
-// stale socket left by a crashed process is removed first, and the socket is
-// chmod 0600 so only the router (same user) can dial it.
+// stale socket left by a crashed process is removed first (but a socket another
+// process is still serving on refuses to start), and the socket is chmod 0600 so
+// only the router (same user) can dial it.
 func listen(addr, socketPath string) (net.Listener, string, error) {
 	if socketPath == "" {
 		ln, err := net.Listen("tcp", addr)
 		return ln, addr, err
+	}
+	// Don't clobber a live socket: only a stale one (nothing listening) is removed.
+	if c, err := net.DialTimeout("unix", socketPath, 200*time.Millisecond); err == nil {
+		c.Close()
+		return nil, "", fmt.Errorf("socket %s is already in use by another process", socketPath)
 	}
 	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
 		return nil, "", fmt.Errorf("remove stale socket %s: %w", socketPath, err)

@@ -21,6 +21,14 @@ import (
 // EnvironmentFile, start the instance, register + reload the route. See
 // docs/instance-router.md.
 
+// Instance paths are fixed by the systemd units (deploy/systemd/lchat@.service),
+// so the control commands use these constants rather than per-invocation flags
+// that would silently diverge from where the instance actually listens + stores.
+const (
+	instanceDataDir   = "/data"      // <host>.db + <host>.env live here
+	instanceSocketDir = "/run/lchat" // <host>.sock lives here
+)
+
 var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // validHost reports whether h is a plausible DNS hostname. It's strict because
@@ -68,7 +76,9 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) []string {
 			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
 				continue // bool flag takes no value
 			}
-			if i+1 < len(args) { // value-taking flag: pull its value along
+			// Pull the value along, unless the next token is itself a flag (a
+			// missing value) — let Parse report that rather than silently eating it.
+			if i+1 < len(args) && !(len(args[i+1]) > 1 && args[i+1][0] == '-') {
 				i++
 				flags = append(flags, args[i])
 			}
@@ -84,8 +94,6 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) []string {
 func runAddInstance(args []string) {
 	fs := flag.NewFlagSet("add-instance", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	dataDir := fs.String("data-dir", envOr("LCHAT_DATA_DIR", "/data"), "dir holding per-instance <host>.db and <host>.env")
-	socketDir := fs.String("socket-dir", envOr("LCHAT_SOCKET_DIR", "/run/lchat"), "dir holding per-instance <host>.sock")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
 	appStoreURL := fs.String("app-store-url", "", "per-instance LCHAT_APP_STORE_URL")
@@ -98,7 +106,7 @@ func runAddInstance(args []string) {
 	if !validHost(host) {
 		die("add-instance: invalid host %q (want a hostname like chat.example.com)", host)
 	}
-	socket := filepath.Join(*socketDir, host+".sock")
+	socket := filepath.Join(instanceSocketDir, host+".sock")
 	if err := checkSocketLen(socket); err != nil {
 		die("add-instance: %v", err)
 	}
@@ -131,12 +139,12 @@ func runAddInstance(args []string) {
 			env[k] = v
 		}
 	}
-	envPath := filepath.Join(*dataDir, host+".env")
+	envPath := filepath.Join(instanceDataDir, host+".env")
 	if err := writeEnvFile(envPath, env); err != nil {
 		die("add-instance: write env file: %v", err)
 	}
 
-	dbPath := filepath.Join(*dataDir, host+".db")
+	dbPath := filepath.Join(instanceDataDir, host+".db")
 	route := Route{Host: host, Kind: "instance", Socket: socket, DBPath: dbPath, Status: "creating",
 		AppStoreURL: *appStoreURL, HomeOrigin: *homeOrigin, PushRelayURL: *pushRelayURL}
 	if err := reg.upsert(route); err != nil {
@@ -145,11 +153,11 @@ func runAddInstance(args []string) {
 
 	unit := *unitTmpl + host
 	if err := systemctl("enable", "--now", unit); err != nil {
-		markFailed(reg, host, "start: "+err.Error())
+		rollbackInstance(reg, host, unit, envPath)
 		die("add-instance: start %s: %v", unit, err)
 	}
-	if err := waitForSocket(socket, 15*time.Second); err != nil {
-		markFailed(reg, host, "socket: "+err.Error())
+	if err := waitHealthy(socket, 15*time.Second); err != nil {
+		rollbackInstance(reg, host, unit, envPath)
 		die("add-instance: %v", err)
 	}
 
@@ -283,13 +291,12 @@ func runInstances(args []string) {
 // instance's EnvironmentFile (the DB holds only the token's hash).
 func runAdminLink(args []string) {
 	fs := flag.NewFlagSet("admin-link", flag.ExitOnError)
-	dataDir := fs.String("data-dir", envOr("LCHAT_DATA_DIR", "/data"), "dir holding <host>.env")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
 	if !validHost(host) {
 		die("admin-link: invalid host %q", host)
 	}
-	envPath := filepath.Join(*dataDir, host+".env")
+	envPath := filepath.Join(instanceDataDir, host+".env")
 	env, err := readEnvFile(envPath)
 	if err != nil {
 		die("admin-link: %v", err)
@@ -309,7 +316,6 @@ func runAdminLink(args []string) {
 func runDeploy(args []string) {
 	fs := flag.NewFlagSet("deploy", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
-	socketDir := fs.String("socket-dir", envOr("LCHAT_SOCKET_DIR", "/run/lchat"), "dir holding per-instance <host>.sock")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	all := fs.Bool("all", false, "deploy every instance, one at a time")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
@@ -349,11 +355,12 @@ func runDeploy(args []string) {
 		if rt == nil {
 			die("deploy %s: unknown host (run add-instance first)", host)
 		}
-		socket := filepath.Join(*socketDir, host+".sock")
 		if err := systemctl("restart", *unitTmpl+host); err != nil {
 			die("deploy %s: restart: %v", host, err)
 		}
-		if err := waitHealthy(socket, 20*time.Second); err != nil {
+		// rt.Socket is what the router actually dials (stored at add-instance time),
+		// so health-check exactly that rather than recomputing a path.
+		if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
 			die("deploy %s: %v", host, err)
 		}
 		fmt.Printf("deployed %s\n", host)
@@ -380,9 +387,13 @@ func waitHealthy(socket string, timeout time.Duration) error {
 		resp, err := client.Get("http://lchat/")
 		if err == nil {
 			resp.Body.Close()
-			return nil
+			if resp.StatusCode < 500 {
+				return nil
+			}
+			last = fmt.Errorf("unhealthy: HTTP %d", resp.StatusCode)
+		} else {
+			last = err
 		}
-		last = err
 		time.Sleep(150 * time.Millisecond)
 	}
 	return fmt.Errorf("instance not healthy within %s: %v", timeout, last)
@@ -396,20 +407,6 @@ func systemctl(args ...string) error {
 		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-// waitForSocket polls until path is a unix socket or the timeout elapses.
-func waitForSocket(path string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		if fi, err := os.Stat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("socket %s did not appear within %s", path, timeout)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 }
 
 // writeEnvFile writes KEY=value lines (sorted for a stable file) at 0600 — it
@@ -450,10 +447,11 @@ func readEnvFile(path string) (map[string]string, error) {
 	return m, sc.Err()
 }
 
-func markFailed(reg *Registry, host, msg string) {
-	if r, err := reg.get(host); err == nil && r != nil {
-		r.Status = "failed"
-		r.LastError = msg
-		_ = reg.upsert(*r)
-	}
+// rollbackInstance undoes a partial add-instance so a retry starts clean: stop +
+// disable the unit, drop the env file, and delete the route (all best-effort). A
+// DB that was created is left in place — it's data, not scaffolding.
+func rollbackInstance(reg *Registry, host, unit, envPath string) {
+	_ = systemctl("disable", "--now", unit)
+	_ = os.Remove(envPath)
+	_ = reg.delete(host)
 }

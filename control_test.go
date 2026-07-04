@@ -27,6 +27,18 @@ func TestFlagsAfterPositional(t *testing.T) {
 	}
 }
 
+func TestReorderDoesNotPullFlagAsValue(t *testing.T) {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fs.String("socket", "", "")
+	fs.String("router-unit", "", "")
+	// --socket is given no value (next token is another flag); reorder must not
+	// swallow --router-unit as --socket's value.
+	out := reorderFlagsFirst(fs, []string{"host", "--socket", "--router-unit", "foo"})
+	if !strings.Contains(strings.Join(out, " "), "--router-unit foo") {
+		t.Errorf("reorder paired a flag as a value: %v", out)
+	}
+}
+
 func TestValidHost(t *testing.T) {
 	ok := []string{"chat.example.com", "rtr-test.luan.chat", "a.b", "x1.y2.example.com"}
 	bad := []string{"", "nodots", "-bad.example.com", "bad-.example.com", "has space.com", "Chat.Example.com", "a/b.com", "a..b"}

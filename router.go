@@ -44,7 +44,9 @@ func (rt *router) reload() error {
 	}
 	m := make(map[string]*httputil.ReverseProxy, len(routes))
 	for _, t := range routes {
-		if t.Socket == "" {
+		// Only serve ready routes: a 'creating'/'failed' entry has no working
+		// backend, so proxying it (and minting a cert for it) would just stall → 502.
+		if t.Socket == "" || t.Status != "ready" {
 			continue
 		}
 		m[t.Host] = unixProxy(t.Socket)
@@ -96,6 +98,10 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return dialUnixWithRetry(ctx, dialer, socketPath)
 			},
+			// Bound idle keep-alives so proxies replaced on reload don't leak their
+			// pooled connections + reader goroutines on the long-running router.
+			MaxIdleConns:    32,
+			IdleConnTimeout: 90 * time.Second,
 		},
 	}
 }
@@ -104,10 +110,11 @@ func unixProxy(socketPath string) *httputil.ReverseProxy {
 // process has exited and the new one hasn't rebound the socket, dials fail with
 // ENOENT/ECONNREFUSED. Retry those for a short window so no in-flight request is
 // dropped; any other error, or a genuinely down instance after the window, fails
-// fast. (The window is deliberately short so a crash-looping instance doesn't
-// hang every request for long.)
+// fast. The window must exceed a normal deploy's socket-absent gap (kept in step
+// with the instance drain timeout in main.go) yet stay short, since a
+// crash-looping backend hangs every request for this long.
 func dialUnixWithRetry(ctx context.Context, d *net.Dialer, socketPath string) (net.Conn, error) {
-	const window = 8 * time.Second
+	const window = 5 * time.Second
 	deadline := time.Now().Add(window)
 	for {
 		conn, err := d.DialContext(ctx, "unix", socketPath)
@@ -173,21 +180,35 @@ func runRouter(args []string) {
 		}
 	}()
 
+	// ReadHeaderTimeout guards the public front door against Slowloris-style slow-
+	// header connection exhaustion. No ReadTimeout/WriteTimeout — those would break
+	// long-lived proxied WebSockets.
+	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second}
+	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: m.TLSConfig(), ReadHeaderTimeout: 10 * time.Second}
+
 	// :80 serves the ACME HTTP-01 challenge and redirects everything else to https.
 	go func() {
-		if err := http.ListenAndServe(*httpAddr, m.HTTPHandler(nil)); err != nil {
+		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("router: http listener %s: %v", *httpAddr, err)
 		}
 	}()
+	go func() {
+		log.Printf("router: serving %d route(s) on %s (registry %s, acme cache %s)",
+			len(rt.current()), *httpsAddr, *registryPath, *acmeCache)
+		if err := httpsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("router: https listener %s: %v", *httpsAddr, err)
+		}
+	}()
 
-	srv := &http.Server{
-		Addr:      *httpsAddr,
-		Handler:   rt,
-		TLSConfig: m.TLSConfig(),
-	}
-	log.Printf("router: serving %d route(s) on %s (registry %s, acme cache %s)",
-		len(rt.current()), *httpsAddr, *registryPath, *acmeCache)
-	if err := srv.ListenAndServeTLS("", ""); err != nil {
-		log.Fatalf("router: https listener %s: %v", *httpsAddr, err)
-	}
+	// Graceful shutdown on SIGTERM/SIGINT (e.g. a router binary upgrade): stop
+	// accepting and drain in-flight HTTP before exiting. Proxied WebSockets are
+	// hijacked (not drained); they reconnect through the new router.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	<-stop
+	log.Printf("router: draining and shutting down")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpsSrv.Shutdown(ctx)
+	_ = httpSrv.Shutdown(ctx)
 }

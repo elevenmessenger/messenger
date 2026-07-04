@@ -197,6 +197,55 @@ func TestRouterRetriesAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestReloadOnlyServesReady(t *testing.T) {
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []Route{
+		{Host: "ready.example.com", Kind: "instance", Socket: "/run/lchat/a.sock", Status: "ready"},
+		{Host: "failed.example.com", Kind: "instance", Socket: "/run/lchat/b.sock", Status: "failed"},
+		{Host: "creating.example.com", Kind: "instance", Socket: "/run/lchat/c.sock", Status: "creating"},
+	} {
+		if err := reg.upsert(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt, err := newRouter(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.allowed("ready.example.com") {
+		t.Error("ready route should be served")
+	}
+	if rt.allowed("failed.example.com") {
+		t.Error("failed route should not be served or cert-eligible")
+	}
+	if rt.allowed("creating.example.com") {
+		t.Error("creating route should not be served")
+	}
+}
+
+func TestWaitHealthy(t *testing.T) {
+	serve := func(status int) string {
+		sock := tmpSock(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		return sock
+	}
+	if err := waitHealthy(serve(200), 3*time.Second); err != nil {
+		t.Errorf("200 backend: waitHealthy = %v, want nil", err)
+	}
+	if err := waitHealthy(serve(500), 1*time.Second); err == nil {
+		t.Error("500 backend: waitHealthy = nil, want error (a broken binary must fail the deploy gate)")
+	}
+}
+
 // proxyGet sends GET base+"/" with an overridden Host header and returns the
 // response body + status code.
 func proxyGet(t *testing.T, base, host string) (string, int) {
