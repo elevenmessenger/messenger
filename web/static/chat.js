@@ -2093,6 +2093,15 @@ function visibleThreadIds() {
   return ids.filter(Boolean).slice(0, PREBUILD_MAX);
 }
 
+// ============================================================================
+// RETIRED — original-chat feed. DEAD, UNREACHABLE CODE (pending deletion).
+// The app engine (web/static/apps/chat.js) is the sole chat; `chatAppFor` never
+// routes here anymore. Everything from here to the "mini-apps" section below is
+// the classic `#feed` renderer + composer + message actions.
+// DO NOT edit, extend, or copy from this — all chat behaviour lives in
+// apps/chat.js. (See CLAUDE.md.) Shared helpers still used by the app host
+// (processImage, loadBlob, encryptBytes, unfurl fetch) live outside this block.
+// ============================================================================
 // `container` lets the first open build the whole history into a detached fragment
 // (see openThread) so there's no per-message reflow; live appends omit it and
 // target the real #feed. Scroll/query still resolve against #feed either way.
