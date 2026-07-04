@@ -248,11 +248,12 @@ func runRemove(args []string) {
 		die("remove: reload %s: %v", *routerUnit, err)
 	}
 	if *stop && rt.Kind == "instance" {
+		_ = systemctl("disable", "--now", "lchat-bot@"+host) // best-effort: a sidecar may not exist
 		if err := systemctl("disable", "--now", *unitTmpl+host); err != nil {
 			fmt.Printf("removed %s (route deleted), but stopping the unit failed: %v\n", host, err)
 			return
 		}
-		fmt.Printf("removed %s (route deleted, unit stopped; DB/env kept in place)\n", host)
+		fmt.Printf("removed %s (route deleted, instance + sidecar stopped; DB/env kept in place)\n", host)
 		return
 	}
 	fmt.Printf("removed %s (route deleted, router reloaded)\n", host)

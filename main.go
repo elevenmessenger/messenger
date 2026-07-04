@@ -98,6 +98,9 @@ func main() {
 		case "add-service":
 			runAddService(os.Args[2:])
 			return
+		case "add-bot":
+			runAddBot(os.Args[2:])
+			return
 		case "remove":
 			runRemove(os.Args[2:])
 			return

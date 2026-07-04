@@ -17,6 +17,9 @@ var unitRouter string
 //go:embed deploy/systemd/lchat@.service
 var unitInstance string
 
+//go:embed deploy/systemd/lchat-bot@.service
+var unitBot string
+
 // tmpfilesConf keeps /run/lchat across reboots (/run is tmpfs); bootstrap also
 // creates it now.
 const tmpfilesConf = "d /run/lchat 0710 root root -\n"
@@ -48,6 +51,7 @@ func runBootstrap(args []string) {
 	}
 	write(filepath.Join(*unitDir, "lchat-router.service"), unitRouter)
 	write(filepath.Join(*unitDir, "lchat@.service"), unitInstance)
+	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
 
 	if err := systemctl("daemon-reload"); err != nil {

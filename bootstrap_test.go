@@ -17,4 +17,10 @@ func TestEmbeddedUnits(t *testing.T) {
 	if !strings.Contains(unitInstance, "ExecStart=/opt/lchat/lchat --socket /run/lchat/%i.sock --db /data/%i.db") {
 		t.Error("instance unit missing its ExecStart line")
 	}
+	if !strings.Contains(unitBot, "ExecStart=/usr/bin/node /opt/lchat/agent/agent.mjs") {
+		t.Error("bot unit missing its node ExecStart line")
+	}
+	if !strings.Contains(unitBot, "EnvironmentFile=-/data/%i-bot.env") {
+		t.Error("bot unit missing its EnvironmentFile")
+	}
 }
