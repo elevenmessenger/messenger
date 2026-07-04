@@ -165,9 +165,15 @@ export const app = defineApp({
     "remind.done": (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
-    "/remind": (args, ctx) => {
-      const p = parseReminder(args);
-      if (p) addReminder(ctx, p.text, p.when);
+    "/remind": {
+      desc: "Set a reminder",
+      args: "<what> <when>",
+      run: (args, ctx) => {
+        const p = parseReminder(args);
+        if (!p) return ctx.reply({ text: "Try: /remind <what> <when> — e.g. /remind call mum at 6pm" });
+        addReminder(ctx, p.text, p.when);
+        ctx.reply({ text: `I'll remind you: “${p.text}”.`, actions: [{ label: "View reminders", run: ctx.open }] });
+      },
     },
   },
 

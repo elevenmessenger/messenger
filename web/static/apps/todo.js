@@ -27,9 +27,15 @@ export const app = defineApp({
     "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
-    "/todo": (args, ctx) => {
-      const text = args.trim();
-      if (text) ctx.emit({ type: "todo.add", id: ctx.id(), text });
+    "/todo": {
+      desc: "Add a to-do",
+      args: "<task>",
+      run: (args, ctx) => {
+        const text = args.trim();
+        if (!text) return ctx.reply({ text: "Usage: /todo <task> — e.g. /todo buy milk" });
+        ctx.emit({ type: "todo.add", id: ctx.id(), text });
+        ctx.reply({ text: `Added “${text}” to your to-do list.`, actions: [{ label: "View to-do", run: ctx.open }] });
+      },
     },
   },
 

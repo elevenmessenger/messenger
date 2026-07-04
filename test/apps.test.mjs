@@ -62,21 +62,33 @@ async function test(name, fn) {
 // ---- command parsing ----------------------------------------------------
 
 await test("parseCommand splits a registered command and its args", () => {
-  assert.deepEqual(parseCommand("/todo buy milk"), { name: "/todo", args: "buy milk" });
+  const c = parseCommand("/todo buy milk");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "buy milk");
+  assert.ok(c.app, "a registered command resolves its owning app");
 });
 
 await test("parseCommand trims surrounding arg whitespace", () => {
-  assert.deepEqual(parseCommand("/todo   buy milk  "), { name: "/todo", args: "buy milk" });
+  const c = parseCommand("/todo   buy milk  ");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "buy milk");
 });
 
 await test("parseCommand allows a bare command with no args", () => {
-  assert.deepEqual(parseCommand("/todo"), { name: "/todo", args: "" });
+  const c = parseCommand("/todo");
+  assert.equal(c.name, "/todo");
+  assert.equal(c.args, "");
+  assert.ok(c.app);
 });
 
-await test("parseCommand ignores plain text and unknown commands", () => {
-  assert.equal(parseCommand("hello"), null);
-  assert.equal(parseCommand("/nope do a thing"), null); // no app owns /nope → sends as chat
+await test("parseCommand flags an unknown /command (app:null) but ignores plain text", () => {
+  assert.equal(parseCommand("hello"), null); // no leading "/" → not a command attempt
   assert.equal(parseCommand(""), null);
+  assert.equal(parseCommand("/ hi"), null); // a lone "/" is punctuation, sent as chat
+  const c = parseCommand("/nope do a thing");
+  assert.equal(c.name, "/nope");
+  assert.equal(c.args, "do a thing");
+  assert.equal(c.app, null); // unowned verb → a failed command, not chat (caller replies)
 });
 
 // ---- command execution → emitted event ----------------------------------
