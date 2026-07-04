@@ -154,12 +154,20 @@ export function removeItem(list, id) {
 // don't append other children to it. Pair with `incremental: true` so the
 // framework doesn't wipe the container between renders.
 //   keyedList(el, items, {
-//     key:    (item) => string   — stable identity
-//     rev:    (item) => any      — re-render the item when this changes (optional)
-//     render: (item) => Node     — build one item's DOM
+//     key:    (item) => string      — stable identity
+//     rev:    (item) => any         — rebuild the item when this changes (optional)
+//     srev:   (item) => any         — a "soft" rev: when it changes but `rev` doesn't,
+//                                     update() patches the node in place (optional)
+//     update: (node, item) => void  — reconcile a retained node's soft parts without
+//                                     rebuilding it, keeping loaded images/embeds (optional)
+//     render: (item) => Node        — build one item's DOM
 //   })
+// The rev/srev split keeps expensive, stateful subtrees (a decrypted image, a
+// playing embed) alive across changes that only touch peripheral chrome: bump
+// `rev` for a content change (full rebuild), but move a peripheral signal into
+// `srev` and reconcile it in update() so the node itself is never re-rendered.
 export function keyedList(el, items, opts) {
-  const { key, render, rev = () => "" } = opts;
+  const { key, render, rev = () => "", srev = () => "", update } = opts;
   const existing = new Map();
   for (const child of [...el.children]) {
     if (child.dataset && child.dataset.k !== undefined) existing.set(child.dataset.k, child);
@@ -168,18 +176,26 @@ export function keyedList(el, items, opts) {
   for (const item of items) {
     const k = String(key(item));
     const r = String(rev(item));
+    const sr = String(srev(item));
     let node = existing.get(k);
     existing.delete(k);
     if (node && node.dataset.rev !== r) {
       const fresh = render(item);
       fresh.dataset.k = k;
       fresh.dataset.rev = r;
+      fresh.dataset.srev = sr;
       node.replaceWith(fresh);
       node = fresh;
     } else if (!node) {
       node = render(item);
       node.dataset.k = k;
       node.dataset.rev = r;
+      node.dataset.srev = sr;
+    } else if (update && node.dataset.srev !== sr) {
+      // Retained node, hard rev unchanged: patch only its soft parts in place —
+      // never a rebuild, so any loaded image / live embed inside it survives.
+      update(node, item);
+      node.dataset.srev = sr;
     }
     const want = cursor ? cursor.nextSibling : el.firstChild;
     if (node !== want) el.insertBefore(node, want);
@@ -269,14 +285,37 @@ export function resetThread(threadId) {
 
 // seedThread installs a loaded snapshot: per-app states plus the horizon it
 // covers. Events with meta.id <= upTo are already inside it, so foldEvent skips
-// re-reducing them. Idempotent: a thread that already has state keeps it (a
-// re-seed can only be the same or older snapshot).
+// re-reducing them.
+//
+// The snapshot at `upTo` is the AUTHORITATIVE floor for a thread's state, so we
+// install it even when the thread already carries folded state. The old code
+// skipped a re-seed ("a thread that already has state keeps it"), which lost data
+// in a race: openThread does resetThread(id) then `await seedAppState(id)`, and a
+// live app event arriving during the snapshot-load await folds into store[id]
+// first. Returning early then dropped every item the interim events don't re-cover,
+// and — because maxFolded had advanced to the interim id — persisted that truncated
+// state at an advanced horizon, after which foldInto's `mid <= upTo` skip drops the
+// pre-horizon history forever (it never self-heals).
+//
+// So reinstall the snapshot as the base and clear the forward-fold bookkeeping:
+// below-horizon interim folds are superseded by the snapshot, and ABOVE-horizon
+// interim events are restored by the caller's catch-up (seedAppState re-reads
+// everything after upTo immediately after this). That restore is load-bearing —
+// seedThread's only caller runs that catch-up; a future caller that seeds WITHOUT
+// one would silently drop interim events. Clearing foldedIds/maxFolded is safe
+// because dedupe is an optimization, not the correctness boundary: every reducer is
+// idempotent by entity id (Invariant #1), so re-folding the interim + window events
+// converges. Clearing maxFolded + dirty also closes the second half of the bug — a
+// debounced save firing between seed and catch-up can no longer anchor base-only
+// state at the interim horizon.
 export function seedThread(threadId, states, upTo) {
-  if (store.has(threadId)) return;
   const m = new Map();
   for (const [app, state] of Object.entries(states || {})) m.set(app, state);
   store.set(threadId, m);
   seededUpTo.set(threadId, upTo || 0);
+  foldedIds.delete(threadId);
+  maxFolded.delete(threadId);
+  dirty.delete(threadId);
 }
 
 // takeSnapshot returns { states, upTo } when the thread has folded anything new
@@ -410,8 +449,10 @@ export function deliverEphemeral(threadId, event) {
 // resolver that finds-or-creates the user's app-thread for a personal app, and a
 // toast fn for the "filed into your list" confirmation.
 let currentUser = null;
-export function setCurrentUser(uid) {
+let currentUserName = null; // your screen name — the fallback for uid-less legacy messages
+export function setCurrentUser(uid, name) {
   currentUser = uid;
+  currentUserName = name || null;
 }
 let resolveAppThread = null; // (appName) → Promise<threadId>
 export function setAppThreadResolver(fn) {
@@ -435,6 +476,9 @@ function makeCtx(threadId, app) {
     id: () => crypto.randomUUID(),
     // The current user's id — for per-user logic (whose vote, etc).
     me: currentUser,
+    // Your screen name — lets an app recognise your own legacy (uid-less)
+    // messages by name, mirroring ownMessage()'s fallback in the original feed.
+    meName: currentUserName,
     // Latest state: a derived read over the app's folded event log. No second
     // store — two devices folding the same events converge by construction.
     getState: () => appStateFor(threadId, app.name),

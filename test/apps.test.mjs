@@ -380,6 +380,12 @@ await test("remind: parseReminder rejects text with no time or a bad unit", () =
   assert.equal(parseReminder("", 0), null);
   assert.equal(parseReminder("do it in 3x", 0), null); // unknown unit
   assert.equal(parseReminder("in 2h", 0), null); // no text before the time
+  // Explicit dates/times must be rejected, not rolled over, when out of range.
+  assert.equal(parseReminder("bad | 2026-06-31", 0), null); // June has 30 days
+  assert.equal(parseReminder("bad | 2026-02-29", 0), null); // 2026 isn't a leap year
+  assert.equal(parseReminder("bad | 2026-13-01", 0), null); // month > 12
+  assert.equal(parseReminder("bad | 2026-08-01 24:00", 0), null); // hour > 23
+  assert.equal(parseReminder("bad | 2026-08-01 12:60", 0), null); // minute > 59
 });
 
 await test("remind: reduce adds (soonest first), fires, and dismisses", () => {
@@ -422,11 +428,40 @@ await test("seedThread + foldEvent: snapshot state, skip covered ids, fold newer
   assert.deepEqual(appStateFor("s1", "todo").items.map((i) => i.id), ["old", "new"]);
 });
 
-await test("seedThread is a no-op once the thread has live state", () => {
+await test("seedThread reinstalls the snapshot as the authoritative base, superseding a stale live fold", () => {
   resetThread("s2");
+  // A live event folded before the snapshot loaded (the openThread race). Its id (5)
+  // is BELOW the snapshot horizon (99), so the snapshot at 99 already accounts for it
+  // — the snapshot is the authoritative floor and supersedes the partial live fold.
+  // (An event ABOVE the horizon is instead restored by the caller's catch-up; see the
+  // race test below.) The old guard kept the live fold and dropped the snapshot, which
+  // lost every item the interim events don't re-cover.
   foldEvent("s2", { type: "todo.add", id: "a", text: "live" }, { id: 5 });
-  seedThread("s2", { todo: { items: [] } }, 99); // must not clobber the live fold
-  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), ["a"]);
+  seedThread("s2", { todo: { items: [] } }, 99);
+  assert.deepEqual(appStateFor("s2", "todo").items.map((i) => i.id), []);
+});
+
+await test("seedThread survives a live event that raced the snapshot load (no lost history)", () => {
+  resetThread("race");
+  // The data-loss race: openThread resets, then awaits the snapshot; a live app event
+  // for the thread folds FIRST (id 150, above the eventual horizon), creating the store.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  // The snapshot (older history, horizon 100) then loads and installs. It must NOT be
+  // skipped just because interim state exists — the older item has to survive.
+  seedThread("race", { todo: { items: [{ id: "old", text: "from snapshot", done: false, by: "" }] } }, 100);
+  // The caller's catch-up re-reads everything after the horizon and re-folds the interim
+  // event onto the base — seedThread cleared its dedupe mark, so this isn't skipped.
+  foldEvent("race", { type: "todo.add", id: "live", text: "raced in" }, { id: 150 });
+  assert.deepEqual(
+    appStateFor("race", "todo").items.map((i) => i.id),
+    ["old", "live"],
+    "snapshot history survived AND the raced event was restored",
+  );
+  // And the persisted snapshot is NOT truncated at an advanced horizon: it covers both,
+  // anchored at the highest folded id (150), so the next open won't skip the old history.
+  const snap = takeSnapshot("race");
+  assert.equal(snap.upTo, 150);
+  assert.deepEqual(snap.states.todo.items.map((i) => i.id), ["old", "live"]);
 });
 
 await test("takeSnapshot returns new state once, anchored at the highest folded id", () => {
@@ -542,10 +577,13 @@ await test("chat: folds original-shaped messages (text, attachments, replies), d
   // A reply carries its parent link + snippet through (the id feeds tallies).
   s = reduce(s, { type: "chat.msg", text: "yes!", replyTo: { id: 10, name: "Al", snippet: "hi" } }, { id: 12 });
   assert.deepEqual(s.msgs[2].reply, { id: 10, name: "Al", snippet: "hi" });
-  // The parent's viewItems row tallies it, and the tally rides the rev.
+  // The parent's viewItems row tallies it. The tally rides the SOFT rev (srev),
+  // so it patches the reply-count in place — it must NOT be in the hard vrev,
+  // which would rebuild the whole bubble (and reload a photo).
   const v = viewItems(s.msgs);
   assert.equal(v[0].replyCount, 1, "parent shows one reply");
-  assert.ok(v[0].vrev.endsWith("|1"), "tally changes re-render the parent");
+  assert.ok(v[0].srev.endsWith("|1"), "the tally rides the soft rev (patched in place)");
+  assert.equal(v[0].vrev, "0|D|0", "the tally is NOT in the hard rev — no bubble rebuild");
   s = reduce(s, { type: "chat.msg", text: "   " }, { id: 13 }); // nothing to say
   assert.equal(s.msgs.length, 3);
 });
@@ -555,6 +593,14 @@ await test("chat: a scroll-back page folded later still sorts before newer messa
   let s = reduce(undefined, { type: "chat.msg", text: "newer", ts: 5 }, { id: 30 });
   s = reduce(s, { type: "chat.msg", text: "older", ts: 1 }, { id: 10 }); // paged in afterwards
   assert.deepEqual(s.msgs.map((m) => m.sid), [10, 30], "sorted by server id, not fold order");
+});
+
+await test("chat: a legacy row with no payload ts dates from the fold meta (created_at), not 1970", () => {
+  const reduce = chatApp.reduce;
+  // Rows predating ts-stamping carry no inline ts; chatAppFoldMessage passes the
+  // server's created_at (ms) through as meta.ts so they date correctly, not Jan 1970.
+  const s = reduce(undefined, { type: "chat.msg", text: "legacy" }, { id: 40, ts: 1720000000000 });
+  assert.equal(s.msgs[0].ts, 1720000000000, "falls back to meta.ts, not 0");
 });
 
 await test("chat: viewItems derives time separators and sender runs (original feed rules)", () => {
@@ -586,10 +632,13 @@ await test("chat: reactions, edits, deletes fold as host translations of server 
   const rev0 = s.msgs[0].rev;
   s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
   assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
-  assert.ok(s.msgs[0].rev > rev0, "rev bumps so exactly this bubble re-renders");
+  assert.equal(s.msgs[0].rev, rev0, "a reaction does NOT bump the hard rev — the row patches in place, no rebuild");
+  assert.ok(viewItems(s.msgs)[0].srev.startsWith("👍2"), "the reaction rides the soft rev instead");
+  const revBeforeEdit = s.msgs[0].rev;
   s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
   assert.equal(s.msgs[0].text, "hello again");
   assert.equal(s.msgs[0].edited, true);
+  assert.ok(s.msgs[0].rev > revBeforeEdit, "an edit DOES bump the hard rev — the bubble re-renders its text");
   s = reduce(s, { type: "chat.edit", msgId: 999, text: "ghost" }); // unknown target — no-op
   assert.equal(s.msgs.length, 1);
   s = reduce(s, { type: "chat.delete", msgId: 20 });
@@ -774,6 +823,41 @@ await test("keyedList appends without rebuilding, re-renders on rev, removes gon
   // Removal drops the node; order holds.
   draw([{ id: "a" }, { id: "c" }]);
   assert.deepEqual(el.children.map((n) => n.label), ["a:0", "c:0"]);
+});
+
+await test("keyedList patches a retained node in place when only its soft rev changed", () => {
+  const el = fakeContainer();
+  let built = 0;
+  const patched = [];
+  const draw = (items) =>
+    keyedList(el, items, {
+      key: (i) => i.id,
+      rev: (i) => i.rev || 0,
+      srev: (i) => i.srev || 0,
+      render: (i) => (built++, fakeNode(i.id)),
+      update: (node, i) => patched.push([node.label, i.srev]),
+    });
+
+  draw([{ id: "a", srev: 0 }]);
+  const nodeA = el.children[0];
+  assert.equal(built, 1);
+
+  // A soft-rev change patches the SAME node — no rebuild (a loaded image survives).
+  draw([{ id: "a", srev: 1 }]);
+  assert.equal(el.children[0], nodeA, "node reused, not replaced");
+  assert.equal(built, 1, "nothing rebuilt");
+  assert.deepEqual(patched, [["a", 1]], "update() ran once with the new item");
+
+  // A hard-rev change still rebuilds — and does NOT also fire update().
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.notEqual(el.children[0], nodeA, "rebuilt on the hard rev");
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]], "update() not called on a rebuild");
+
+  // No change at all → neither a rebuild nor a patch.
+  draw([{ id: "a", rev: 1, srev: 2 }]);
+  assert.equal(built, 2);
+  assert.deepEqual(patched, [["a", 1]]);
 });
 
 // ---- app-contributed message actions ------------------------------------

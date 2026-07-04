@@ -25,7 +25,7 @@
 import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend, composerToken } from "../ui.js";
+import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -47,6 +47,12 @@ export function setHost(h) {
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🎉"]; // mirrors allowedReactions (hub.go)
 const EDIT_WINDOW_MS = 15 * 60 * 1000; // mirrors editWindow (hub.go); server enforces it
 const TIME_SEPARATOR_GAP_MS = 15 * 60 * 1000; // mirrors the original feed's separator rule
+// Typing beats, mirroring the original composer: while you're typing we re-emit a
+// beat every TYPING_INTERVAL_MS so the receiver's indicator survives a pause, and
+// each beat expires after TYPING_EXPIRY_S — comfortably longer than the interval,
+// so a single late/dropped beat doesn't blink the indicator out.
+const TYPING_INTERVAL_MS = 10000;
+const TYPING_EXPIRY_S = 15;
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
 
@@ -75,13 +81,26 @@ const myReactions = new Set();
 
 // The composer controller for each mounted thread, so bubble actions (Reply,
 // Edit) can reach the composer they share a pane with.
-const composers = new Map(); // threadId → { startReply(item), startEdit(item) }
+const composers = new Map(); // threadId → { refreshSend(), startReply(item), startEdit(item) }
 
-// Unfurl results cached by URL so a bubble re-render doesn't refetch.
+// Whether the socket is currently open. chat.js flips this on ws open/close so
+// each composer can grey its send button while a message can't reach the server
+// — a send while down is kept in the composer, never dropped (see compose.onsubmit).
+let connected = true;
+export function setConnected(v) {
+  connected = v;
+  for (const c of composers.values()) c.refreshSend();
+}
+
+// Successful unfurl results cached by URL so a bubble re-render doesn't
+// refetch; a failed or empty unfurl is evicted (see addLinkPreview) so a later
+// render retries rather than staying blank until a full reload.
 const unfurls = new Map(); // url → Promise<preview | null>
 
-// One document-level hotkey listener, dispatching to the most recent mount's
-// handler (replaced on each open, so a torn-down pane never leaks listeners).
+// One document-level hotkey listener, dispatching to the currently-active
+// mount's handler. render() re-points this on every open — including the
+// instant-restore path where buildSkeleton is skipped — and only ever to a
+// connected root, so a parked/torn-down pane never hijacks the shortcuts.
 let hotkeys = null;
 if (typeof document !== "undefined") {
   document.addEventListener("keydown", (e) => {
@@ -107,16 +126,21 @@ function dayLabel(ms) {
   const d = new Date(ms);
   if (now - ms < 7 * 86400000) return d.toLocaleDateString([], { weekday: "long" });
   const sameYear = new Date(now).getFullYear() === d.getFullYear();
-  return d.toLocaleDateString([], sameYear ? { month: "long", day: "numeric" } : { year: "numeric", month: "long", day: "numeric" });
+  return d.toLocaleDateString([], sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
 }
 
 // viewItems derives the render list from folded messages, with the original
 // feed's exact grouping rules: a .time-sep when a message opens the feed, the
 // calendar day changes (dated), or >15 min passed (time only); `cont` (tighter
 // spacing + hidden repeated name) for a same-sender run with no separator
-// between; and each message's reply tally. Pure and exported for tests; the
-// composite rev makes keyedList re-render a bubble when its own content OR its
-// neighbour-derived presentation changes.
+// between; and each message's reply tally. Pure and exported for tests.
+//
+// Two revs, so keyedList rebuilds a bubble only when it truly must: `vrev` is the
+// HARD rev — content (text/edit) and neighbour-derived layout (separator, run) —
+// and any change to it re-renders the whole bubble. `srev` is the SOFT rev —
+// reactions and the reply tally — and a change to it patches only those rows in
+// place (see patchBubble), never rebuilding, so a decrypted photo's <img> and a
+// playing YouTube embed survive a reaction or an incoming reply landing on it.
 export function viewItems(msgs) {
   const replyCounts = new Map(); // parent sid → replies
   for (const m of msgs) {
@@ -133,12 +157,17 @@ export function viewItems(msgs) {
     }
     const cont = !timeSep && !!prev && prev.name === m.name;
     const replyCount = replyCounts.get(m.sid) || 0;
+    // The soft rev is derived purely from reactions + tally (never myReactions —
+    // viewItems stays pure/exported/tested); a chip's count moves on every
+    // react/unreact, so this signature captures mine-flips too.
+    const reactSig = (m.reactions || []).map((r) => `${r.emoji}${r.count}`).join(",");
     out.push({
       ...m,
       timeSep,
       cont,
       replyCount,
-      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}|${replyCount}`,
+      vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
+      srev: `${reactSig}|${replyCount}`,
     });
     prev = m;
   }
@@ -167,8 +196,10 @@ export const app = defineApp({
   // scroll-back page folded later still lands before newer messages. `raw`
   // keeps the original payload fields (attachments with w/h, replyTo, name…)
   // so an edit can rebuild the full payload exactly like the original composer
-  // ({ ...orig, text }). `rev` bumps on every in-place mutation so keyedList
-  // re-renders exactly that bubble.
+  // ({ ...orig, text }). `rev` is the HARD rev: it bumps only on a content change
+  // (edit) so keyedList rebuilds that bubble. A reaction does NOT bump it —
+  // reactions ride viewItems' soft rev and patch the row in place (see patchBubble),
+  // so reacting never recreates the bubble's photo or its playing YouTube embed.
   hostEvents: {
     "chat.msg": (s, e, meta) => {
       const text = typeof e.text === "string" ? e.text : "";
@@ -203,7 +234,7 @@ export const app = defineApp({
       return { msgs };
     },
     "chat.react": (s, e) => ({
-      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [], rev: m.rev + 1 } : m)),
+      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
     }),
     "chat.edit": (s, e) => ({
       msgs: s.msgs.map((m) => {
@@ -215,10 +246,14 @@ export const app = defineApp({
     "chat.delete": (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
-  // Typing: relay-only, never stored or folded. The sender's own echo is
-  // filtered by name at display time (typingNames' exceptName).
+  // Typing: relay-only, never stored or folded. The server echoes your own beat
+  // back to you, so drop it here rather than at display time — matching by uid is
+  // robust even in a fresh thread, where myName() stays null until one of your
+  // messages folds into view. A uid-less legacy beat falls back to the screen
+  // name, mirroring the original feed's `payload.name === session.name` guard.
   ephemeral(e, ctx) {
     if (e.type !== "chat.typing" || !e.name) return;
+    if (e.uid ? e.uid === ctx.me : e.name === ctx.meName) return;
     let m = typing.get(ctx.threadId);
     if (!m) typing.set(ctx.threadId, (m = new Map()));
     const secs = Math.min(Math.max(Number(e.expiry) || 0, 0), 60);
@@ -268,6 +303,20 @@ export const app = defineApp({
     if (!root) {
       root = buildSkeleton(el, ctx);
     }
+    // Point the single document-level hotkey listener at THIS mount. On the
+    // instant-restore path buildSkeleton is skipped, so this — not the build —
+    // is what keeps the shortcuts live after switching threads. Guard on
+    // isConnected so a parked thread re-rendering off-screen can't steal the
+    // active pane's shortcuts.
+    if (root.isConnected) hotkeys = root._hotkeys;
+    // Same for the native shell's composer bridge: registerNative sets one
+    // dispatcher in the host, so without re-pointing it here a native
+    // send/typing/attach after revisiting a chat would route to the last-built
+    // (now detached) thread. Guarded on isConnected — like the hotkeys re-point
+    // above — so a parked pane re-rendering off-screen can't grab the bridge.
+    if (root.isConnected && root._native && host && host.registerNative) {
+      host.registerNative(root._native);
+    }
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
@@ -288,7 +337,9 @@ export const app = defineApp({
     keyedList(feed, viewItems(msgs), {
       key: (m) => m.id,
       rev: (m) => m.vrev,
+      srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
+      update: (node, m) => patchBubble(node, m, ctx),
     });
     if (wasAtBottom) {
       // History builds jump straight to the newest; a live append glides (the
@@ -351,6 +402,13 @@ export const app = defineApp({
     ctx.onCleanup(() => {
       if (refreshTyping.get(ctx.threadId) === drawTyping) refreshTyping.delete(ctx.threadId);
     });
+    // Keep the composer's outbound typing beat alive across a mid-message pause.
+    // Like drawTyping this has to live on the render path, not in buildSkeleton:
+    // the framework clears every interval before each render, so a once-per-mount
+    // ticker would be torn down here and never re-armed (state lives in the
+    // composer, so re-registering the timer each draw is harmless).
+    const composer = composers.get(ctx.threadId);
+    if (composer && composer.tickTyping) ctx.interval(composer.tickTyping, 1000);
   },
 });
 
@@ -377,7 +435,10 @@ function renderItem(m, ctx) {
     item.appendChild(sep);
   }
 
-  const mine = !!m.uid && m.uid === ctx.me;
+  // Mirror the original feed's attribution (ownMessage): prefer the inline uid,
+  // but fall back to a screen-name match so your own legacy (uid-less) messages
+  // still render as yours — right-aligned, name hidden in group runs, editable.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
   const wrap = document.createElement("div");
   wrap.className = "msg " + (mine ? "me" : "them") + (m.cont ? " cont" : "");
   if (Date.now() - m.ts < 3000) wrap.classList.add("appear"); // live arrivals ease in, history doesn't
@@ -492,38 +553,13 @@ function renderItem(m, ctx) {
 
   wrap.appendChild(content);
 
-  // Reactions below the bubble: seed the load-time "mine" flags, then chips.
-  for (const r of m.reactions || []) {
-    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
-  }
-  if (m.reactions && m.reactions.length) {
-    const row = document.createElement("div");
-    row.className = "reactions";
-    for (const r of m.reactions) {
-      if (!r.count) continue;
-      const chip = document.createElement("button");
-      chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
-      chip.textContent = `${r.emoji} ${r.count}`;
-      chip.onclick = (e) => {
-        e.stopPropagation();
-        toggleReaction(m.sid, r.emoji, ctx);
-      };
-      row.appendChild(chip);
-    }
-    wrap.appendChild(row);
-  }
+  // Reactions below the bubble (buildReactionsRow seeds the load-time "mine"
+  // flags). It's the SAME builder patchBubble reuses, so a later reaction
+  // reconciles this row in place rather than rebuilding the whole bubble.
+  const reactions = buildReactionsRow(m, ctx);
+  if (reactions) wrap.appendChild(reactions);
 
-  if (m.replyCount) {
-    const rc = document.createElement("div");
-    rc.className = "reply-count";
-    rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
-    rc.onclick = () => {
-      const feed = wrap.closest(".chatapp-feed");
-      const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
-      if (first) scrollToMessage(wrap, first.dataset.id);
-    };
-    wrap.appendChild(rc);
-  }
+  if (m.replyCount) wrap.appendChild(buildReplyCount(m, wrap));
 
   if (m.edited) {
     const e = document.createElement("div");
@@ -544,6 +580,77 @@ function renderItem(m, ctx) {
 
   item.appendChild(wrap);
   return item;
+}
+
+// The reactions row below a bubble (or null when there are none). Seeds the
+// load-time "mine" flags first — add-only and idempotent (live frames carry
+// counts only, never a mine flag), so it's safe to run from BOTH the initial
+// render and the in-place reaction patch (patchBubble). Mirrors the original
+// feed's renderReactions, minus the direct wrap mutation.
+function buildReactionsRow(m, ctx) {
+  for (const r of m.reactions || []) {
+    if (r.mine) myReactions.add(`${m.sid}|${r.emoji}`);
+  }
+  const row = document.createElement("div");
+  row.className = "reactions";
+  for (const r of m.reactions || []) {
+    if (!r.count) continue;
+    const chip = document.createElement("button");
+    chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
+    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      toggleReaction(m.sid, r.emoji, ctx);
+    };
+    row.appendChild(chip);
+  }
+  return row.childElementCount ? row : null;
+}
+
+// The "N Replies" tally below a bubble, tappable to jump to the first reply.
+function buildReplyCount(m, wrap) {
+  const rc = document.createElement("div");
+  rc.className = "reply-count";
+  rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+  rc.onclick = () => {
+    const feed = wrap.closest(".chatapp-feed");
+    const first = feed && feed.querySelector(`.msg[data-reply-to="${m.sid}"]`);
+    if (first) scrollToMessage(wrap, first.dataset.id);
+  };
+  return rc;
+}
+
+// Patch a retained bubble's SOFT parts in place — the reactions row and the reply
+// tally, both siblings AFTER .content. keyedList calls this (never a rebuild) when
+// only the soft rev changed, so it MUST NOT descend into .content: that subtree
+// holds the decrypted <img> and the YouTube embed, and leaving it untouched is
+// precisely what stops a photo reloading and a playing video resetting when a
+// reaction lands or a reply tallies. Mirrors the original feed's renderReactions /
+// paintReplyCount, which likewise only ever touched these two rows.
+function patchBubble(node, m, ctx) {
+  const wrap = node.querySelector(":scope > .msg");
+  if (!wrap) return;
+  const content = wrap.querySelector(":scope > .content");
+  // Reactions: rebuild the row and reinsert it right after .content, so it stays
+  // above the reply/edited tags regardless of which of them are present.
+  const oldRow = wrap.querySelector(":scope > .reactions");
+  if (oldRow) oldRow.remove();
+  const newRow = buildReactionsRow(m, ctx);
+  if (newRow && content) content.after(newRow);
+  // Reply tally: create (0→N), update (N→M), or remove (N→0 — a reply can be
+  // deleted, dropping the parent's tally on the next viewItems).
+  let rc = wrap.querySelector(":scope > .reply-count");
+  if (m.replyCount) {
+    if (rc) rc.textContent = m.replyCount === 1 ? "1 Reply" : m.replyCount + " Replies";
+    else {
+      rc = buildReplyCount(m, wrap);
+      const edited = wrap.querySelector(":scope > .edited-tag");
+      if (edited) edited.before(rc);
+      else wrap.appendChild(rc);
+    }
+  } else if (rc) {
+    rc.remove();
+  }
 }
 
 function icon(name) {
@@ -592,9 +699,12 @@ function toggleReaction(sid, emoji, ctx) {
   if (!host) return;
   const key = `${sid}|${emoji}`;
   const mine = myReactions.has(key);
+  // Only record the toggle locally once the frame is actually on the wire —
+  // host.react no-ops (returns false) on a closed/reconnecting socket, and a
+  // premature mine-flag flip would drift from the server until the next render.
+  if (!host.react(ctx.threadId, sid, emoji, !mine)) return;
   if (mine) myReactions.delete(key);
   else myReactions.add(key);
-  host.react(ctx.threadId, sid, emoji, !mine);
 }
 
 // The emoji picker over a message — the original .emoji-picker markup: the six
@@ -633,13 +743,20 @@ function openMessagePicker(m, ctx, anchor) {
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
-    action(icon("copy"), "Copy", () => {
+    action(icon("copy"), "Copy", async () => {
+      // Mirror the classic feed's copyMessageText: await the write and confirm
+      // via the host's status pill so success and failure both show up.
       try {
-        navigator.clipboard.writeText(m.text);
-      } catch {}
+        await navigator.clipboard.writeText(m.text);
+        if (host && host.toast) host.toast("Copied");
+      } catch {
+        if (host && host.toast) host.toast("Couldn't copy");
+      }
     });
   }
-  const mine = !!m.uid && m.uid === ctx.me;
+  // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
+  // on your own legacy (uid-less) messages too.
+  const mine = ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName);
   if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
     action(icon("edit"), "Edit", () => {
       const ctl = composers.get(ctx.threadId);
@@ -695,6 +812,214 @@ function openMessagePicker(m, ctx, anchor) {
   document.addEventListener("keydown", onKey, true);
 }
 
+// The actions in the touch long-press sheet, in the original feed's order: Reply,
+// Copy, then app-contributed actions (Save link…), then your-own Edit (in-window)
+// and Delete. Each is { label, icon | glyph, danger?, run } — mirrors messageActions
+// in the original chat.js.
+function sheetActions(m, ctx) {
+  const acts = [];
+  acts.push({
+    label: "Reply",
+    icon: icon("reply"),
+    run: () => {
+      const ctl = composers.get(ctx.threadId);
+      if (ctl) ctl.startReply(m);
+    },
+  });
+  // Native selection is suppressed on bubbles (long-press opens this sheet), so
+  // Copy must live here.
+  if (m.text.trim()) {
+    acts.push({
+      label: "Copy",
+      icon: icon("copy"),
+      run: async () => {
+        // Mirror the classic feed's copyMessageText: await the write and confirm
+        // via the host's status pill so success and failure both show up.
+        try {
+          await navigator.clipboard.writeText(m.text);
+          if (host && host.toast) host.toast("Copied");
+        } catch {
+          if (host && host.toast) host.toast("Couldn't copy");
+        }
+      },
+    });
+  }
+  // Actions other mini-apps contribute (e.g. Bookmarks' "Save link") — each an
+  // emoji glyph rendered as textContent, never innerHTML.
+  for (const act of messageActionsFor({ text: m.text, from: m.name })) {
+    acts.push({ label: act.label, glyph: act.glyph, run: act.run });
+  }
+  const mine = !!m.uid && m.uid === ctx.me;
+  if (mine && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS) {
+    acts.push({
+      label: "Edit",
+      icon: icon("edit"),
+      run: () => {
+        const ctl = composers.get(ctx.threadId);
+        if (ctl) ctl.startEdit(m);
+      },
+    });
+  }
+  if (mine) {
+    acts.push({
+      label: "Delete",
+      icon: icon("trash"),
+      danger: true,
+      run: () => {
+        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+      },
+    });
+  }
+  return acts;
+}
+
+// Touch long-press → the labelled message sheet (WhatsApp-style): a dim backdrop
+// with the emoji reactions floating above the lifted message and a labelled
+// Reply/Copy/Edit/Delete menu below it. Mirrors openMessageSheet in the original
+// feed and reuses its .msg-sheet CSS.
+function openMessageSheet(m, ctx, wrap) {
+  document.querySelector(".msg-sheet")?.remove();
+  const bubble = wrap.querySelector(".bubble") || wrap;
+  const brect = bubble.getBoundingClientRect(); // for horizontal alignment
+  const rect = wrap.getBoundingClientRect(); // the whole message (what we lift)
+  const mine = !!m.uid && m.uid === ctx.me;
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "msg-sheet";
+
+  // A non-interactive copy of the message, lifted above the dim so it stays legible
+  // while the reactions float above it and the menu below — the whole cluster is
+  // repositioned vertically so both fit even when the message is at the screen edge.
+  const clone = wrap.cloneNode(true);
+  clone.classList.add("msg-sheet-clone");
+  clone.classList.remove("appear");
+  clone.style.transform = ""; // drop any residual swipe-to-reply translate
+  clone.style.left = rect.left + "px";
+  clone.style.width = rect.width + "px";
+
+  const reactions = document.createElement("div");
+  reactions.className = "msg-sheet-reactions";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "sheet-emoji";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      close();
+    };
+    reactions.appendChild(b);
+  }
+
+  const menu = document.createElement("div");
+  menu.className = "msg-sheet-menu";
+  for (const a of sheetActions(m, ctx)) {
+    const item = document.createElement("button");
+    item.className = "msg-sheet-item" + (a.danger ? " danger" : "");
+    const label = document.createElement("span");
+    label.textContent = a.label;
+    const ic = document.createElement("span");
+    ic.className = "msg-sheet-icon";
+    if (a.glyph) ic.textContent = a.glyph; // app action: emoji glyph (textContent)
+    else ic.innerHTML = a.icon; // static in-code SVG from the host (safe)
+    item.appendChild(label);
+    item.appendChild(ic);
+    item.onclick = () => {
+      a.run();
+      close();
+    };
+    menu.appendChild(item);
+  }
+
+  backdrop.appendChild(clone);
+  backdrop.appendChild(reactions);
+  backdrop.appendChild(menu);
+  document.body.appendChild(backdrop);
+
+  const M = 8;
+  const GAP = 10;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const rH = reactions.offsetHeight;
+  const mH = menu.offsetHeight;
+  // Cap the lifted message so the reactions + menu always fit around it.
+  const maxMsgH = Math.max(60, vh - 2 * M - rH - mH - 2 * GAP);
+  const bH = Math.min(rect.height, maxMsgH);
+  if (rect.height > bH) {
+    clone.style.maxHeight = bH + "px";
+    clone.style.overflow = "hidden";
+  }
+  // Keep the message near where it was, but slide it just enough that the reactions
+  // fit above and the menu below.
+  const minTop = M + rH + GAP;
+  const maxTop = Math.max(minTop, vh - M - mH - GAP - bH);
+  const msgTop = Math.max(minTop, Math.min(rect.top, maxTop));
+  clone.style.top = msgTop + "px";
+
+  const placeX = (el) => {
+    const w = el.offsetWidth;
+    const left = mine ? brect.right - w : brect.left;
+    return Math.max(M, Math.min(left, vw - w - M));
+  };
+  reactions.style.top = msgTop - GAP - rH + "px";
+  reactions.style.left = placeX(reactions) + "px";
+  menu.style.top = msgTop + bH + GAP + "px";
+  menu.style.left = placeX(menu) + "px";
+
+  // Hide the original while its lifted copy is shown; restore on close.
+  wrap.style.visibility = "hidden";
+
+  function close() {
+    wrap.style.visibility = "";
+    backdrop.remove();
+    document.removeEventListener("pointerdown", onDoc, true);
+    document.removeEventListener("keydown", onEsc);
+  }
+  const onDoc = (e) => {
+    if (!reactions.contains(e.target) && !menu.contains(e.target)) close();
+  };
+  const onEsc = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    }
+  };
+  // Deferred so the press that opened the sheet doesn't immediately close it.
+  setTimeout(() => {
+    document.addEventListener("pointerdown", onDoc, true);
+    document.addEventListener("keydown", onEsc);
+  }, 0);
+}
+
+// Touch double-tap → a quick emoji-only reactions bar. Just the emojis: the actions
+// (reply/copy/edit/delete) live in the long-press sheet. Reuses the compact
+// .emoji-picker, mirrors openReactionBar in the original feed.
+function openReactionBar(m, ctx, anchor) {
+  document.querySelector(".emoji-picker")?.remove();
+  const pop = document.createElement("div");
+  pop.className = "emoji-picker";
+  for (const emoji of REACTIONS) {
+    const b = document.createElement("button");
+    b.className = "emoji-opt";
+    b.textContent = emoji;
+    b.onclick = () => {
+      toggleReaction(m.sid, emoji, ctx);
+      pop.remove();
+    };
+    pop.appendChild(b);
+  }
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 8)}px`;
+  pop.style.left = `${Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)}px`;
+  const close = (e) => {
+    if (!pop.contains(e.target)) {
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+    }
+  };
+  setTimeout(() => document.addEventListener("pointerdown", close, true), 0);
+}
+
 // Desktop press-and-hold on the bubble opens the picker (the hover strip is
 // the discoverable path; this mirrors the original gesture).
 function attachPressHold(wrap, m, ctx) {
@@ -709,22 +1034,33 @@ function attachPressHold(wrap, m, ctx) {
   wrap.addEventListener("pointermove", cancel);
 }
 
-// Touch long-press / double-tap opens the picker (original long-press opens the
-// labelled sheet; the picker carries the same actions in compact form).
+// Touch: long-press (≈500ms) → the labelled message sheet; a quick double-tap →
+// the emoji-only reactions bar. Mirrors attachReactionGesture's coarse branch in
+// the original feed (a drag past 10px is a swipe/scroll, not a long-press).
 function attachTouchPicker(wrap, m, ctx) {
   let timer = null;
   let sx = 0;
   let sy = 0;
   let lastTap = 0;
+  let longFired = false;
+  const cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
   wrap.addEventListener(
     "touchstart",
     (e) => {
+      cancel();
+      longFired = false;
       if (e.touches.length !== 1) return;
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
       timer = setTimeout(() => {
         timer = null;
-        openMessagePicker(m, ctx, wrap);
+        longFired = true;
+        openMessageSheet(m, ctx, wrap);
       }, 500);
     },
     { passive: true },
@@ -734,21 +1070,29 @@ function attachTouchPicker(wrap, m, ctx) {
     (e) => {
       if (!timer) return;
       const t = e.touches[0];
-      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) {
-        clearTimeout(timer);
-        timer = null;
-      }
+      // A drag (swipe-to-reply or a scroll) isn't a long-press.
+      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) cancel();
     },
     { passive: true },
   );
   wrap.addEventListener("touchend", () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-      const now = Date.now();
-      if (now - lastTap < 300) openMessagePicker(m, ctx, wrap);
+    const wasLong = longFired;
+    cancel();
+    if (wasLong) {
+      lastTap = 0; // the long-press already opened the sheet — not a tap
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTap < 300) {
+      lastTap = 0;
+      openReactionBar(m, ctx, wrap); // second quick tap
+    } else {
       lastTap = now;
     }
+  });
+  wrap.addEventListener("touchcancel", () => {
+    cancel();
+    lastTap = 0;
   });
 }
 
@@ -811,10 +1155,16 @@ function attachSwipeReply(wrap, m, ctx) {
       dx = t.clientX - startX;
       const dy = t.clientY - startY;
       if (!mode) {
-        if (Math.abs(dy) > 12) mode = "no";
-        else if (dx > 12) {
+        // Mirror the original feed's axis-lock: ignore tiny jitter, then only
+        // enter swipe when the horizontal drag clearly dominates the vertical
+        // (by ~1.3×) — a diagonal drag the original reads as a scroll must not
+        // trip the reply here either.
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.3) {
           mode = "swipe";
           wrap.style.willChange = "transform"; // promote the bubble to its own layer for the drag
+        } else {
+          mode = "no";
         }
       }
       if (mode !== "swipe") return;
@@ -828,14 +1178,22 @@ function attachSwipeReply(wrap, m, ctx) {
     },
     { passive: true },
   );
-  wrap.addEventListener("touchend", () => {
-    const trigger = mode === "swipe" && dx > TRIGGER;
+  // A pointer swipe ends on touchend, but a system interruption (incoming
+  // call, notification) fires touchcancel with no touchend — route both
+  // through one path so an interrupted swipe still resets, instead of leaving
+  // the bubble stuck mid-transform until the next touch. Only a real release
+  // can trigger the reply; a cancel just resets.
+  const onEnd = (interrupted) => {
+    const trigger = !interrupted && mode === "swipe" && dx > TRIGGER;
     cleanup();
+    mode = "";
     if (trigger) {
       const ctl = composers.get(ctx.threadId);
       if (ctl) ctl.startReply(m);
     }
-  });
+  };
+  wrap.addEventListener("touchend", () => onEnd(false));
+  wrap.addEventListener("touchcancel", () => onEnd(true));
 }
 
 // Rich text exactly like the original feed: block structure first (``` fences,
@@ -865,7 +1223,9 @@ function renderRichText(el, text) {
       span.className = "mention";
       span.textContent = mt[0];
       const label = mt[0].slice(1);
-      if (host && host.mention) {
+      // Only OTHER members get the tappable link/menu; a self-mention (or an
+      // unresolved name) stays a plain bold chip, matching the classic feed.
+      if (host && host.mention && (!host.mentionable || host.mentionable(label))) {
         span.classList.add("mention-link");
         span.setAttribute("role", "button");
         span.tabIndex = 0;
@@ -1398,13 +1758,24 @@ function buildYouTubeCard(yt) {
   return card;
 }
 
-// The OpenGraph card (.link-preview), fetched through the host — cached per
-// URL so a bubble re-render never refetches.
+// The OpenGraph card (.link-preview), fetched through the host. A successful
+// preview is cached per URL so a bubble re-render never refetches; a failed or
+// empty unfurl is evicted below so a later render retries (the original never
+// cached and refetched every time).
 function addLinkPreview(content, url) {
   if (!host || !host.unfurl) return;
   if (!unfurls.has(url)) unfurls.set(url, host.unfurl(url).catch(() => null));
   unfurls.get(url).then((pv) => {
-    if (!pv || !pv.ok || (!pv.title && !pv.image) || !content.isConnected) return;
+    // A rejection resolves to null here, and the host itself may return null or
+    // {ok:false} for a transient failure. Don't cache that miss — drop it so a
+    // later render (e.g. reopening the thread) refetches and may show the card.
+    if (!pv || !pv.ok || (!pv.title && !pv.image)) {
+      unfurls.delete(url);
+      return;
+    }
+    // Usable preview but the bubble was torn down before it arrived: keep the
+    // cache entry so the next render of this URL reuses it.
+    if (!content.isConnected) return;
     const card = document.createElement("a");
     card.className = "link-preview";
     card.href = url;
@@ -1435,7 +1806,9 @@ function addLinkPreview(content, url) {
     try {
       const h = document.createElement("div");
       h.className = "lp-host";
-      h.textContent = new URL(url).hostname;
+      // .host (not .hostname) so an explicit non-default port shows, matching
+      // the original feed's link-preview label.
+      h.textContent = new URL(url).host;
       body.appendChild(h);
     } catch {}
     card.appendChild(body);
@@ -1510,6 +1883,35 @@ function buildSkeleton(el, ctx) {
 
   root.append(surface, feed, float, taBox, replyBanner, editBanner, compose);
   el.appendChild(root);
+
+  // Keep the feed pinned to the newest message when the composer, its staged
+  // reply/edit banner, or the preview strip grows and steals vertical space —
+  // they're in-flow siblings, so the flex feed shrinks and this observer fires.
+  // (The original re-pins the same way; render() alone can't, since a resize
+  // isn't a state change.) Track "at bottom" from real scrolls so the decision
+  // reflects the state *before* the feed shrank — reading the gap inside the
+  // callback would already show it past the threshold and wrongly bail. The
+  // `< 60` matches render()'s pin check.
+  let feedAtBottom = true;
+  feed.addEventListener(
+    "scroll",
+    () => {
+      feedAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    },
+    { passive: true },
+  );
+  new ResizeObserver(() => {
+    if (!feedAtBottom) return;
+    feed.scrollTop = feed.scrollHeight;
+    // WebKit restores the pre-resize scrollTop *after* observers run, undoing
+    // the line above (Chrome doesn't); re-assert next frame, once that
+    // restoration has happened — unconditionally, since the was-at-bottom call
+    // was made above and the restoration's own scroll event may have already
+    // flipped feedAtBottom false.
+    requestAnimationFrame(() => {
+      feed.scrollTop = feed.scrollHeight;
+    });
+  }).observe(feed);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----
   let replyTo = null; // { id, name, snippet } — the original payload shape
@@ -1616,13 +2018,15 @@ function buildSkeleton(el, ctx) {
     }
   };
   // The send button shows with text or staged files, and disables while an
-  // upload is in flight — the original rules exactly.
+  // upload is in flight — the original rules exactly. It also greys while the
+  // socket is down (a send would be dropped), mirroring the original composer.
   const refreshSend = () => {
     send.hidden = input.value.trim() === "" && pending.length === 0;
-    send.disabled = pending.some((p) => !p.att);
+    send.disabled = pending.some((p) => !p.att) || !connected;
   };
 
   composers.set(ctx.threadId, {
+    refreshSend,
     startReply(m) {
       editing = null;
       replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
@@ -1643,23 +2047,43 @@ function buildSkeleton(el, ctx) {
     },
   });
 
+  // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
+  // only to word the "too big" message; the host bridge does the real limiting.
+  const MAX_UPLOAD = 25 * 1024 * 1024;
+  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, PDFs, text, CSV, JSON, and Office documents.";
+  // alert() would freeze an embedded webview (modal blocks the native message
+  // channel) — route the error to the shell instead.
+  const stageError = (msg) => {
+    if (inEmbed) host.native({ error: msg });
+    else alert(msg);
+  };
   // One staging path — attach button, paste, and drag-drop all land here.
   const stageFiles = async (files) => {
     if (!host || !host.upload) return;
     for (const file of files) {
-      const entry = { att: null, isImage: !!(file.type && file.type.startsWith("image/")) };
+      const isImage = !!(file.type && file.type.startsWith("image/"));
+      // Reject unsupported types before staging so no loading chip flashes for a
+      // file we were never going to accept (the same allow-list the bridge uses).
+      if (!isImage && !fileAllowed(file.name)) {
+        stageError(UNSUPPORTED_TYPE);
+        continue;
+      }
+      const entry = { att: null, isImage };
       pending.push(entry);
       refreshStaged();
       refreshSend();
       const att = await host.upload(ctx.threadId, file);
       if (!pending.includes(entry)) continue; // removed while uploading
-      if (att) entry.att = att;
+      if (att && typeof att === "object") entry.att = att;
       else {
         pending = pending.filter((q) => q !== entry);
-        // alert() would freeze an embedded webview (modal blocks the native
-        // message channel) — route the error to the shell instead.
-        if (inEmbed) host.native({ error: "Couldn't add that file." });
-        else alert("Couldn't add that file.");
+        // The bridge returns a reason string (not a bare null) so each rejection
+        // gets the original composer's distinct wording.
+        const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
+          : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
+          : att === "type" ? UNSUPPORTED_TYPE
+          : "Couldn't add that file.";
+        stageError(msg);
       }
       refreshStaged();
       refreshSend();
@@ -1677,37 +2101,66 @@ function buildSkeleton(el, ctx) {
       e.preventDefault();
       stageFiles(files);
     }
+    // Blockquote continuation: pasting multi-line text onto a bare "> " line
+    // prefixes every line after the first with "> " so the whole quote stays a
+    // quote — matches the original composer's paste behaviour.
+    if (!files.length) {
+      const textItem = [...(e.clipboardData?.items || [])].find((i) => i.type === "text/plain");
+      if (textItem) {
+        const start = input.selectionStart;
+        const beforeCursor = input.value.substring(0, start);
+        const currentLine = beforeCursor.split("\n").pop();
+        if (/^>\s*$/.test(currentLine)) {
+          e.preventDefault();
+          textItem.getAsString((pastedText) => {
+            const blockquoted = pastedText.split("\n").map((line, i) => i === 0 ? line : "> " + line).join("\n");
+            const end = input.selectionEnd;
+            const before = input.value.substring(0, start);
+            const after = input.value.substring(end);
+            input.value = before + blockquoted + after;
+            input.selectionStart = input.selectionEnd = start + blockquoted.length;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+        }
+      }
+    }
   });
   // Drag-drop with the original overlay affordance (.drop-overlay — the same
-  // class the original pane uses, so it looks identical).
-  const overlay = document.createElement("div");
-  overlay.className = "drop-overlay hidden";
-  overlay.textContent = "Drop a photo or file to send";
-  root.appendChild(overlay);
-  let dragDepth = 0;
-  root.addEventListener("dragenter", (e) => {
-    if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
-    dragDepth++;
-    overlay.classList.remove("hidden");
-  });
-  root.addEventListener("dragleave", () => {
-    if (--dragDepth <= 0) {
+  // class the original pane uses, so it looks identical). The native macOS
+  // wrapper (Eleven) intercepts Finder file-drops itself — a WKWebView doesn't
+  // hand the page the dropped files on macOS, and merely *registering* a web
+  // drop handler makes WebKit claim the drop, bypassing the native path, so
+  // nothing uploads. Skip the web drop listeners in the native app (html.native).
+  if (!document.documentElement.classList.contains("native")) {
+    const overlay = document.createElement("div");
+    overlay.className = "drop-overlay hidden";
+    overlay.textContent = "Drop a photo or file to send";
+    root.appendChild(overlay);
+    let dragDepth = 0;
+    root.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
+      dragDepth++;
+      overlay.classList.remove("hidden");
+    });
+    root.addEventListener("dragleave", () => {
+      if (--dragDepth <= 0) {
+        dragDepth = 0;
+        overlay.classList.add("hidden");
+      }
+    });
+    root.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+    });
+    root.addEventListener("drop", (e) => {
       dragDepth = 0;
       overlay.classList.add("hidden");
-    }
-  });
-  root.addEventListener("dragover", (e) => {
-    if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
-  });
-  root.addEventListener("drop", (e) => {
-    dragDepth = 0;
-    overlay.classList.add("hidden");
-    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
-    if (files.length) {
-      e.preventDefault();
-      stageFiles(files);
-    }
-  });
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+      if (files.length) {
+        e.preventDefault();
+        stageFiles(files);
+      }
+    });
+  }
 
   // ---- :emoji / @mention typeahead — the original menu, verbatim ----
   // composerToken (pure) detects the in-progress token at the caret; the host
@@ -1782,21 +2235,46 @@ function buildSkeleton(el, ctx) {
     renderTa();
   };
 
-  // Auto-grow + send-button reveal + throttled typing beats (8s expiry, like
-  // the original composer; receivers expire them on their own; an explicit
-  // expiry-0 beat clears immediately — used when the field empties).
-  let lastBeat = 0;
+  // Auto-grow + send-button reveal + typing beats. Emitting only on keystrokes
+  // let the receiver's indicator lapse during a mid-message pause, so we mirror
+  // the original composer: `lastBeat` tracks the last keystroke (while there's
+  // text), and tickTyping — driven by a render-scoped interval (see render) —
+  // re-emits a beat every TYPING_INTERVAL_MS through a pause and issues the idle
+  // stop once the keystrokes dry up. Each beat carries TYPING_EXPIRY_S, so a
+  // single one outlives the interval. An explicit expiry-0 beat clears the
+  // indicator now on empty / send / idle.
+  let lastBeat = 0; // ms timestamp of the last keystroke while text was present (0 = not typing)
+  let lastEmit = 0; // ms timestamp of the last beat we actually sent
+  let beating = false; // a beat receivers are currently showing
+  const sendBeat = (expiry) => {
+    lastEmit = Date.now();
+    ctx.emitEphemeral({ type: "chat.typing", expiry });
+  };
   const beatTyping = () => {
-    const now = Date.now();
-    if (now - lastBeat > 4000) {
-      lastBeat = now;
-      ctx.emitEphemeral({ type: "chat.typing", expiry: 8 });
+    lastBeat = Date.now();
+    // First keystroke of a burst beats now (once per burst, not per keystroke —
+    // the old 4s throttle's intent); the ticker sustains it through the pause.
+    if (!beating) {
+      beating = true;
+      sendBeat(TYPING_EXPIRY_S);
     }
   };
   const stopTypingBeat = () => {
     lastBeat = 0;
-    ctx.emitEphemeral({ type: "chat.typing", expiry: 0 });
+    if (!beating) return; // nothing in flight — don't emit a spurious expiry-0
+    beating = false;
+    sendBeat(0);
   };
+  // Keyed off absolute timestamps (not fire-count), so render() re-registering
+  // this interval every draw can't break it — it just has to fire once past the
+  // threshold to re-beat, or to stop once the keystrokes have gone idle.
+  const tickTyping = () => {
+    if (!beating) return;
+    const now = Date.now();
+    if (now - lastBeat >= TYPING_INTERVAL_MS) stopTypingBeat(); // idle since the last keystroke
+    else if (now - lastEmit >= TYPING_INTERVAL_MS) sendBeat(TYPING_EXPIRY_S); // sustain the indicator
+  };
+  composers.get(ctx.threadId).tickTyping = tickTyping; // render() re-arms the ticker each draw
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
@@ -1842,7 +2320,7 @@ function buildSkeleton(el, ctx) {
     if (e.key === "ArrowUp" && !input.value && !editing) {
       const state = ctx.getState();
       const mine = ((state && state.msgs) || [])
-        .filter((m) => m.uid && m.uid === ctx.me && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
+        .filter((m) => ownMessage({ uid: m.uid, name: m.name }, ctx.me, ctx.meName) && m.text.trim() && Date.now() - m.ts < EDIT_WINDOW_MS)
         .pop();
       if (mine) {
         e.preventDefault();
@@ -1870,6 +2348,7 @@ function buildSkeleton(el, ctx) {
       input.value = "";
       input.style.height = "auto";
       refreshSend();
+      stopTypingBeat(); // command / edit / send all clear the field — end the beat now
     };
     // A slash command handled by a mini-app emits its event instead of sending
     // a chat message — skipped while editing, exactly like the original composer.
@@ -1878,21 +2357,36 @@ function buildSkeleton(el, ctx) {
       return;
     }
     if (editing) {
-      if (text && host && host.edit) host.edit(ctx.threadId, editing.sid, { ...editing.raw, text });
-      resetInput();
-      cancelEdit();
+      // An empty edit just cancels; otherwise only clear once the edit actually
+      // reaches the server — host.edit resolves false on a down socket, so the
+      // typed changes survive to be resent after reconnecting.
+      if (!text || !host || !host.edit) {
+        resetInput();
+        cancelEdit();
+        return;
+      }
+      Promise.resolve(host.edit(ctx.threadId, editing.sid, { ...editing.raw, text })).then((sent) => {
+        if (!sent) return;
+        resetInput();
+        cancelEdit();
+      });
       return;
     }
     if (!text && !pending.length) return;
     const payload = { text };
     if (pending.length) payload.attachments = pending.map((p) => p.att);
     if (replyTo) payload.replyTo = replyTo;
-    ctx.emit(payload); // original wire shape — no type, one protocol
-    resetInput();
-    pending = [];
-    cancelReply();
-    refreshStaged();
-    input.focus();
+    // Only clear the composer once the send actually reaches the server: ctx.emit
+    // resolves false when the socket is down/reconnecting, so keep the text, staged
+    // files, and reply target intact to resend — never silently drop what was typed.
+    ctx.emit(payload).then((sent) => {
+      if (!sent) return;
+      resetInput();
+      pending = [];
+      cancelReply();
+      refreshStaged();
+      input.focus();
+    });
   };
 
   // Scroll-back pagination: nearing the top folds the previous history page
@@ -1926,7 +2420,10 @@ function buildSkeleton(el, ctx) {
     }
     return null;
   };
-  hotkeys = (e) => {
+  // Stashed on the root so render() can re-point the shared dispatcher at
+  // whichever mount is live now — including the instant-restore path, which
+  // re-attaches this parked root without rebuilding the skeleton.
+  root._hotkeys = (e) => {
     if (!root.isConnected) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "t" && !input.value) {
       e.preventDefault();
@@ -1957,8 +2454,13 @@ function buildSkeleton(el, ctx) {
   // window.lchatNative bridge (see installNativeBridge in chat.js) — text,
   // typing beats, staged photos, and reply cancels all land in the same code
   // paths the hidden web composer uses, so behaviour can't fork.
+  //
+  // Stashed on the root (like _hotkeys) rather than registered here: the host
+  // keeps a SINGLE native dispatcher, so render() re-points it at whichever
+  // mount is live now — including the instant-restore path that re-attaches a
+  // parked root without rebuilding — so a stale thread never gets the events.
   if (inEmbed && host.registerNative) {
-    host.registerNative({
+    root._native = {
       sendText(text) {
         if (pending.some((p) => !p.att)) return false; // still uploading
         input.value = text || "";
@@ -1982,7 +2484,7 @@ function buildSkeleton(el, ctx) {
         const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
         if (force || atBottom) feed.scrollTop = feed.scrollHeight;
       },
-    });
+    };
   }
 
   return root;

@@ -70,7 +70,7 @@ import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
-import { setHost as setChatAppHost } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
@@ -513,7 +513,7 @@ async function bootEmbed() {
   document.body.classList.add("native-embed");
   try {
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId);
+    setCurrentUser(myUserId, session.name);
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -651,7 +651,7 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  setCurrentUser(myUserId); // let apps do per-user logic (e.g. poll "your vote")
+  setCurrentUser(myUserId, session.name); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -3103,13 +3103,17 @@ setScheduleTransport({
 // original machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
   react: (threadId, messageId, emoji, on) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
+    return true;
   },
   del: (threadId, messageId) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
   },
+  // Status pill for app-side actions (e.g. Copy) — reuses the classic feed's
+  // toast so confirmations look identical to the original chat.
+  toast: (msg) => toast(msg),
   // Re-encrypt the full payload (the app passes { ...orig, text }, exactly like
   // the original edit path) and send the original edit frame.
   edit: (threadId, messageId, payload) => {
@@ -3140,6 +3144,12 @@ setChatAppHost({
   mention: (label, anchor) => {
     const entry = roster.find((e) => e.label === label);
     if (entry && entry.user_id !== myUserId) openMentionMenu(entry, anchor);
+  },
+  // Renderers gate the tappable @mention affordance on this so a self-mention
+  // stays a plain bold chip (no link, no menu) — matching the classic feed.
+  mentionable: (label) => {
+    const entry = roster.find((e) => e.label === label);
+    return !!entry && entry.user_id !== myUserId;
   },
   // Presentation facts the app needs to render the CLASSIC markup exactly:
   // sender names show only in groups; helper senders get the AI/BOT badge; the
@@ -3180,14 +3190,15 @@ setChatAppHost({
 let chatAppNative = null;
 
 // chatAppUpload stages one file for the chat app: the same downscale / extension
-// allow-list / client-side encryption path as the original composer, returning
-// the attachment metadata that rides inside the encrypted payload (null when
-// rejected or failed — the app shows a generic error).
+// allow-list / client-side encryption path as the original composer. On success
+// it returns the attachment metadata that rides inside the encrypted payload; on
+// failure it returns a reason string ("type" / "photo" / "size" / "generic") so
+// the app can restore the original composer's three distinct error messages.
 async function chatAppUpload(threadId, file) {
   const key = threadKeys[threadId];
-  if (!key || !file) return null;
+  if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
-  if (!isImage && !fileAllowed(file.name)) return null;
+  if (!isImage && !fileAllowed(file.name)) return "type";
   try {
     const post = async (bytes) => {
       const enc = await encryptBytes(key, bytes);
@@ -3197,16 +3208,16 @@ async function chatAppUpload(threadId, file) {
     };
     if (isImage) {
       const { bytes, type, w, h } = await processImage(file);
-      if (bytes.length > MAX_UPLOAD) return null;
+      if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
       return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.length > MAX_UPLOAD) return null;
+    if (bytes.length > MAX_UPLOAD) return "size";
     const id = await post(bytes);
     return { id, name: file.name || "file", type: fileMime(file.name, file.type), size: bytes.length };
   } catch {
-    return null;
+    return "generic";
   }
 }
 
@@ -3417,7 +3428,7 @@ async function chatAppFoldMessage(threadId, m) {
       return;
     }
     if (data.type || (!data.text && !data.attachments)) return;
-    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts });
+    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts || m.created_at * 1000 });
     if (m.reactions && m.reactions.length) {
       foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
     }
@@ -4268,6 +4279,7 @@ function connectWS() {
     showConnStatus("");
     wsConnected = true;
     updateSendVisibility(); // re-enable the send button now the socket's back
+    setChatAppConnected(true); // and the mini-app composer's send button
     if (pingTimer) clearInterval(pingTimer);
     // Idle proxies drop WebSockets after ~60s; a tiny ping every 25s keeps it open.
     // The server ignores unknown frame types (see hub.go).
@@ -4485,7 +4497,11 @@ function connectWS() {
       if (tid === activeId) renderActiveSurfaces();
     }
     if (tid === activeId) {
-      await appendMessage(tid, msg, true);
+      // A chat-app thread already drew this message via renderActiveSurfaces()
+      // above; the classic-feed appendMessage would only re-decrypt the same blob
+      // and paint a phantom bubble into the hidden #feed, so skip it there. Original
+      // clients (chatAppFor null, incl. useOriginalChat) still get the real append.
+      if (!chatAppFor(tid)) await appendMessage(tid, msg, true);
     } else {
       unread[tid] = !ownMessage(payload, myUserId, session.name);
       bumpThread(tid);
@@ -4508,6 +4524,7 @@ function connectWS() {
   ws.onclose = () => {
     wsConnected = false;
     updateSendVisibility(); // grey out send — a message now would be dropped
+    setChatAppConnected(false); // and grey the mini-app composer's send button too
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
