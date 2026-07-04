@@ -743,10 +743,15 @@ function openMessagePicker(m, ctx, anchor) {
   // Copy — the original touch sheet's action; native selection is suppressed on
   // bubbles (long-press opens this menu), so Copy must live here.
   if (m.text.trim()) {
-    action(icon("copy"), "Copy", () => {
+    action(icon("copy"), "Copy", async () => {
+      // Mirror the classic feed's copyMessageText: await the write and confirm
+      // via the host's status pill so success and failure both show up.
       try {
-        navigator.clipboard.writeText(m.text);
-      } catch {}
+        await navigator.clipboard.writeText(m.text);
+        if (host && host.toast) host.toast("Copied");
+      } catch {
+        if (host && host.toast) host.toast("Couldn't copy");
+      }
     });
   }
   // Same uid-or-name attribution as the feed, so the Edit/Delete actions show up
@@ -827,10 +832,15 @@ function sheetActions(m, ctx) {
     acts.push({
       label: "Copy",
       icon: icon("copy"),
-      run: () => {
+      run: async () => {
+        // Mirror the classic feed's copyMessageText: await the write and confirm
+        // via the host's status pill so success and failure both show up.
         try {
-          navigator.clipboard.writeText(m.text);
-        } catch {}
+          await navigator.clipboard.writeText(m.text);
+          if (host && host.toast) host.toast("Copied");
+        } catch {
+          if (host && host.toast) host.toast("Couldn't copy");
+        }
       },
     });
   }

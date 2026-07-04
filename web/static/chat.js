@@ -3111,6 +3111,9 @@ setChatAppHost({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
   },
+  // Status pill for app-side actions (e.g. Copy) — reuses the classic feed's
+  // toast so confirmations look identical to the original chat.
+  toast: (msg) => toast(msg),
   // Re-encrypt the full payload (the app passes { ...orig, text }, exactly like
   // the original edit path) and send the original edit frame.
   edit: (threadId, messageId, payload) => {
