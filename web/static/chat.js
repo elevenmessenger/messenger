@@ -1104,24 +1104,6 @@ function renderApp() {
   wireItem("menu-rename", editProfile);
   wireItem("menu-leave", leave);
 
-  // Chat engine switch: the app feed is the default; this flips a device to
-  // the original feed (and back) and reloads. The label reflects the state.
-  const engineItem = document.getElementById("menu-original-chat");
-  if (engineItem) {
-    engineItem.textContent = useOriginalChat ? "Use new chat" : "Use original chat";
-    engineItem.onclick = () => {
-      if (useOriginalChat) localStorage.removeItem("lchat-original-chat");
-      else localStorage.setItem("lchat-original-chat", "1");
-      location.reload();
-    };
-  }
-  // The subtle mode indicator: on the original feed, the composer placeholder
-  // says so — visible exactly where you type, no extra chrome.
-  if (useOriginalChat) {
-    const composerText = document.getElementById("text");
-    if (composerText) composerText.placeholder = "Message (original chat)";
-  }
-
   // Notifications toggle (hidden where push isn't usable, e.g. iOS before install).
   const notif = document.getElementById("menu-notif");
   const refreshNotif = async () => {
@@ -3509,16 +3491,10 @@ function setAppThreadMode(on) {
   if (tv) tv.classList.toggle("app-mode", on);
 }
 
-// The chat mini-app (web/static/apps/chat.js) is the DEFAULT chat experience:
-// group/DM threads render it full-pane. The original feed remains available
-// per device — ⋮ menu → "Use original chat", or
-//   localStorage.setItem("lchat-original-chat", "1")
-// — and the native shell can pin its webview to it by setting originalChat on
-// the injected __lchatEmbed config. Both feeds speak one protocol, so mixed
-// groups interoperate seamlessly.
-const useOriginalChat = embed ? !!embed.originalChat : localStorage.getItem("lchat-original-chat") === "1";
+// The chat mini-app (web/static/apps/chat.js) is the sole chat experience:
+// every group/DM thread renders it full-pane.
 function chatAppFor(id) {
-  if (useOriginalChat || threadApp[id]) return null;
+  if (threadApp[id]) return null;
   const t = threads.find((x) => x.id === id);
   if (!t || (t.kind !== "group" && t.kind !== "dm")) return null;
   // A pending DM (invitee not joined) still renders the chat app — its pane is
@@ -4763,8 +4739,7 @@ function connectWS() {
     if (tid === activeId) {
       // A chat-app thread already drew this message via renderActiveSurfaces()
       // above; the classic-feed appendMessage would only re-decrypt the same blob
-      // and paint a phantom bubble into the hidden #feed, so skip it there. Original
-      // clients (chatAppFor null, incl. useOriginalChat) still get the real append.
+      // and paint a phantom bubble into the hidden #feed, so skip it there.
       if (!chatAppFor(tid)) await appendMessage(tid, msg, true);
     } else {
       unread[tid] = !ownMessage(payload, myUserId, session.name);
