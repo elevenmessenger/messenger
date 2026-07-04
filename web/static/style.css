@@ -700,10 +700,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* App-thread action line: a centered, muted /me-style record of an interaction
    ("added 'milk'") — deliberately unlike a chat bubble. */
 .chatapp-action { align-self: center; text-align: center; color: var(--muted); font-size: 13px; padding: 3px 14px; max-width: 90%; }
-/* Empty-state intro at the start of a bot's chat: a calm, centered explainer. */
+/* The "start of your chat history" intro: a calm, centered explainer pinned at
+   the top of a bot's chat (a persistent first row that scrolls up with history). */
 .chatapp-intro {
-  align-self: center; margin: auto 0; max-width: 32ch; text-align: center;
-  color: var(--muted); font-size: 14px; line-height: 1.5; padding: 20px 16px;
+  align-self: center; max-width: 40ch; text-align: center;
+  color: var(--muted); font-size: 14px; line-height: 1.5; padding: 18px 16px 22px;
 }
 .chatapp-notices { flex: none; }
 .chatapp-notices:empty { display: none; }

@@ -340,28 +340,20 @@ export const app = defineApp({
       if (tm) tm.delete(last.name);
     }
     const firstBuild = !feed.childElementCount;
-    keyedList(feed, viewItems(msgs), {
+    const items = viewItems(msgs);
+    // The bot's intro ("This is the start of your chat history with To-do…") is a
+    // PERSISTENT first item — a keyed row that scrolls up as the conversation and
+    // its action lines grow, marking the beginning, rather than a vanishing
+    // empty-state. host.chatIntro is null for a normal chat (no intro row).
+    const introText = host && host.chatIntro && host.chatIntro(ctx.threadId);
+    if (introText) items.unshift({ id: "chatapp-intro", intro: true, text: introText, vrev: "intro" });
+    keyedList(feed, items, {
       key: (m) => m.id,
       rev: (m) => m.vrev,
       srev: (m) => m.srev,
       render: (m) => renderItem(m, ctx),
       update: (node, m) => patchBubble(node, m, ctx),
     });
-    // Empty-state intro for a bot's chat ("This is the start of your chat history
-    // with To-do…"). Shown only while the feed is empty — once there's history it's
-    // removed (keyedList owns the feed's keyed rows; this is the one extra child).
-    const introText = host && host.chatIntro && host.chatIntro(ctx.threadId);
-    let intro = feed.querySelector(":scope > .chatapp-intro");
-    if (!msgs.length && introText) {
-      if (!intro) {
-        intro = document.createElement("div");
-        intro.className = "chatapp-intro";
-        feed.appendChild(intro);
-      }
-      intro.textContent = introText;
-    } else if (intro) {
-      intro.remove();
-    }
     if (wasAtBottom) {
       // History builds jump straight to the newest; a live append glides (the
       // original ease), respecting reduced-motion.
@@ -454,6 +446,15 @@ function renderItem(m, ctx) {
       sep.textContent = formatTime(m.ts);
     }
     item.appendChild(sep);
+  }
+
+  // The persistent "start of your chat history" intro row (keyed first).
+  if (m.intro) {
+    const el = document.createElement("div");
+    el.className = "chatapp-intro";
+    el.textContent = m.text;
+    item.appendChild(el);
+    return item;
   }
 
   // An app-thread action ("added 'milk'") — a centered /me-style line, not a
