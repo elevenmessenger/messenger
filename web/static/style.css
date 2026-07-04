@@ -1372,6 +1372,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .sheet-input { margin-bottom: 10px; }
 /* full-bleed list inside the sheet: rows span the card edges (which pads 28px) */
 .pick-list { margin: 4px -28px 0; max-height: 56vh; overflow-y: auto; }
+/* Picker sheets (new chat / add people) had nested scrolling — the sheet AND the
+   .pick-list both scrolled — plus a stray horizontal scrollbar (overflow-y:auto
+   promotes overflow-x to auto, so a sub-pixel overflow showed a bar). Make the
+   sheet a clipped flex column so its head, search, and Apps footer stay put and
+   ONLY the list scrolls: one clean scroll region. :has() scopes this to sheets
+   that actually hold a pick-list, leaving every other modal untouched. */
+.sheet:has(.pick-list) { display: flex; flex-direction: column; overflow: hidden; }
+.sheet:has(.pick-list) > * { flex: none; }
+.sheet:has(.pick-list) .pick-list {
+  flex: 0 1 auto; min-height: 0; max-height: none;
+  overflow-y: auto; overflow-x: hidden;
+}
 .list-row {
   display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
   background: transparent; color: var(--ink); border: none; border-bottom: 1px solid var(--border);
