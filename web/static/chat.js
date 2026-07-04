@@ -5122,30 +5122,28 @@ function showNewChat() {
     }
   };
 
-  // An "Apps" section at the bottom of the picker: start (or reopen) a personal
-  // app — its own thread in the sidebar. Returns a block, or null if no apps.
-  const appsSection = () => {
-    const list = personalApps();
-    if (!list.length) return null;
-    const wrap = document.createElement("div");
-    wrap.appendChild(pickerSection("Apps"));
-    for (const app of list) {
-      const b = document.createElement("button");
-      b.className = "list-row";
-      const g = document.createElement("span");
-      g.className = "avatar app-avatar";
-      g.textContent = app.glyph || "▦";
-      const nm = document.createElement("span");
-      nm.textContent = app.title || app.name;
-      b.append(g, nm);
-      b.onclick = async () => {
-        backdrop.remove();
-        const id = await resolveAppThread(app.name);
-        if (id) openThread(id);
-      };
-      wrap.appendChild(b);
-    }
-    return wrap;
+  // Apps (To-do, Reminders, …) share the ONE scrollable list with people and
+  // helpers, as their own "Apps" group. They aren't roster members you DM,
+  // though: tapping one opens (or reopens) its personal app-thread via
+  // resolveAppThread, never createThread. matchingApps filters the registry's
+  // scope:"personal" set by the same query as the people search.
+  const matchingApps = (q) =>
+    personalApps().filter((a) => (a.title || a.name).toLowerCase().includes(q));
+  const addAppRow = (listEl, app) => {
+    const b = document.createElement("button");
+    b.className = "list-row";
+    const g = document.createElement("span");
+    g.className = "avatar app-avatar";
+    g.textContent = app.glyph || "▦";
+    const nm = document.createElement("span");
+    nm.textContent = app.title || app.name;
+    b.append(g, nm);
+    b.onclick = async () => {
+      backdrop.remove();
+      const id = await resolveAppThread(app.name);
+      if (id) openThread(id);
+    };
+    listEl.appendChild(b);
   };
 
   // "people": tap a name → DM. "group": multi-select + name → group.
@@ -5222,8 +5220,14 @@ function showNewChat() {
         p.textContent = "No one else to chat with yet. Ask the admin to invite people.";
         card.appendChild(p);
       }
-      const as = appsSection();
-      if (as) card.appendChild(as);
+      const apps = matchingApps("");
+      if (apps.length) {
+        const list = document.createElement("div");
+        list.className = "pick-list";
+        list.appendChild(pickerSection("Apps"));
+        for (const app of apps) addAppRow(list, app);
+        card.appendChild(list);
+      }
       return;
     }
 
@@ -5237,7 +5241,7 @@ function showNewChat() {
     }
 
     const filter = document.createElement("input");
-    filter.placeholder = "Search people";
+    filter.placeholder = "Search";
     filter.className = "sheet-input";
     card.appendChild(filter);
 
@@ -5251,15 +5255,6 @@ function showNewChat() {
     const renderList = () => {
       const q = filter.value.trim().toLowerCase();
       list.innerHTML = "";
-      const matches = others.filter((e) => e.label.toLowerCase().includes(q));
-      if (!matches.length) {
-        const p = document.createElement("p");
-        p.className = "sub";
-        p.style.padding = "12px 28px";
-        p.textContent = "No matches.";
-        list.appendChild(p);
-        return;
-      }
       const addRow = (e) => {
         if (mode === "group") {
           const row = document.createElement("label");
@@ -5290,23 +5285,31 @@ function showNewChat() {
           list.appendChild(b);
         }
       };
-      // People first, then bots under their own "Helpers" heading — distinct from
-      // People on purpose ("not a person"), with the admin's blurb as consent hint.
-      const people = matches.filter((e) => !e.is_agent);
-      const helpers = matches.filter((e) => e.is_agent);
-      if (people.length && helpers.length) list.appendChild(pickerSection("People"));
+      // Three groups in the one scrollable list: people, then bots/AI under
+      // "Helpers", then personal apps under "Apps" (people picker only — a group's
+      // member list can't include an app). People get a heading only when another
+      // group sits alongside them (a lone people list needs no label); helpers and
+      // apps always get theirs, since each is deliberately "not a person".
+      const people = others.filter((e) => !e.is_agent && e.label.toLowerCase().includes(q));
+      const helpers = others.filter((e) => e.is_agent && e.label.toLowerCase().includes(q));
+      const apps = mode === "people" ? matchingApps(q) : [];
+      if (!people.length && !helpers.length && !apps.length) {
+        const p = document.createElement("p");
+        p.className = "sub";
+        p.style.padding = "12px 28px";
+        p.textContent = "No matches.";
+        list.appendChild(p);
+        return;
+      }
+      if (people.length && (helpers.length || apps.length)) list.appendChild(pickerSection("People"));
       for (const e of people) addRow(e);
       if (helpers.length) list.appendChild(pickerSection("Helpers"));
       for (const e of helpers) addRow(e);
+      if (apps.length) list.appendChild(pickerSection("Apps"));
+      for (const app of apps) addAppRow(list, app);
     };
     filter.addEventListener("input", renderList);
     renderList();
-
-    // Apps live at the bottom of the people picker (start one as its own thread).
-    if (mode === "people") {
-      const as = appsSection();
-      if (as) card.appendChild(as);
-    }
 
     // Enter submits: in a group, create it; in the picker, open the top match.
     submitOnEnter(filter, () => {
