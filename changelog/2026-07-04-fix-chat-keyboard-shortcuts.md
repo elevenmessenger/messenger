@@ -1,0 +1,1 @@
+Fixed desktop keyboard shortcuts going dead after switching between chats. Once you'd opened a couple of threads, the reply (Cmd/Ctrl-R), message-menu (Cmd/Ctrl-T) and Escape-to-cancel shortcuts only worked on one of them; now they follow whichever chat you're actually looking at.
