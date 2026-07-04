@@ -1392,6 +1392,13 @@ function renderThreadList() {
     const name = document.createElement("span");
     name.className = "thread-row-name";
     name.textContent = threadName[t.id] || "Chat";
+    // Badge a DM whose other member is a helper, so the chat index shows AI/BOT
+    // like the picker and message senders do (muted — it repeats per row).
+    if (t.kind === "dm") {
+      const other = (t.members || []).find((id) => id !== myUserId);
+      const e = roster.find((x) => x.user_id === other);
+      if (e && e.is_agent) name.appendChild(agentTag(true, e.kind));
+    }
     body.appendChild(name);
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
