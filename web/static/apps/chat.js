@@ -321,7 +321,8 @@ export const app = defineApp({
     // Same again for the native macOS shell's Finder file-drop: it fills the
     // page's single static #file-input and fires `change`, so point that input at
     // the thread on screen (not the last-built one). Idempotent .onchange = so
-    // re-rendering doesn't stack listeners; overrides the retired classic wiring.
+    // re-rendering doesn't stack listeners. (The classic composer that used to own
+    // #file-input is gone, so nothing else is listening.)
     if (root.isConnected && root._dropFiles) {
       const fileDropInput = document.getElementById("file-input");
       if (fileDropInput) fileDropInput.onchange = root._dropFiles;
@@ -2204,10 +2205,6 @@ function buildSkeleton(el, ctx) {
       const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
       if (files.length) {
         e.preventDefault();
-        // Don't let the retired classic #thread-view drop handler (chat.js) also
-        // fire as this bubbles up — it would stage the same files a second time
-        // into the dead composer (a wasted upload).
-        e.stopPropagation();
         stageFiles(files);
       }
     });

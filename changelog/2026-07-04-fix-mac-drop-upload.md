@@ -1,1 +1,1 @@
-Fixed drag-and-drop file uploads in the Mac app again: a photo or file dropped onto a chat now lands in the message box ready to send, instead of being silently swallowed. (The drop was reaching the retired original composer; it now goes to the live one.)
+Fixed drag-and-drop file uploads in the Mac app again: a photo or file dropped onto a chat now lands in the message box ready to send, instead of being silently swallowed.
