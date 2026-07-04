@@ -96,6 +96,7 @@ func runAddInstance(args []string) {
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	routerUnit := fs.String("router-unit", envOr("LCHAT_ROUTER_UNIT", "lchat-router"), "router systemd unit to reload")
+	adminToken := fs.String("admin-token", "", "import: use this admin token instead of minting a new one (preserves saved admin links when migrating an instance whose DB is already in place)")
 	appStoreURL := fs.String("app-store-url", "", "per-instance LCHAT_APP_STORE_URL")
 	homeOrigin := fs.String("home-origin", "", "per-instance LCHAT_HOME_ORIGIN")
 	pushRelayURL := fs.String("push-relay-url", "", "per-instance LCHAT_PUSH_RELAY_URL")
@@ -125,9 +126,15 @@ func runAddInstance(args []string) {
 	// The instance stores only the token's hash, so this is the one chance to
 	// capture the plaintext. Persist it (and per-instance config) to an
 	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
-	token, err := randToken()
-	if err != nil {
-		die("add-instance: token: %v", err)
+	// --admin-token imports an existing token (migration): the instance's boot
+	// rewrites admin_token_hash from the env, so passing the old token over a
+	// pre-placed migrated DB leaves the hash — and every saved admin link — intact.
+	token := *adminToken
+	if token == "" {
+		var err error
+		if token, err = randToken(); err != nil {
+			die("add-instance: token: %v", err)
+		}
 	}
 	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
 	for k, v := range map[string]string{
