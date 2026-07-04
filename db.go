@@ -248,6 +248,16 @@ CREATE TABLE IF NOT EXISTS bot_configs (
 		// = only on an @mention (the default), 'name' = also when spoken to by
 		// bare name (the sidecar still gates that through a classifier).
 		"ALTER TABLE bot_configs ADD COLUMN listen TEXT NOT NULL DEFAULT ''",
+		// Helper kind (docs/bots.md): 'ai' (LLM-backed — messages it sees are sent
+		// to a model provider) vs 'bot' (deterministic — nothing leaves the server).
+		// The sidecar SELF-DECLARES this on connect, so Eleven reads BOT while it
+		// runs commands-only and AI once its model brain is live. Badge only; no
+		// privilege. Default 'ai' so a pre-declare agent row reads as an assistant.
+		"ALTER TABLE bot_configs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ai'",
+		// Admin-tweakable welcome DM text used by the guide (Eleven's welcomer).
+		// '' = the shipped default; a literal '{name}' is replaced with the new
+		// member's name. Operator copy, like the persona — never message content.
+		"ALTER TABLE bot_configs ADD COLUMN welcome TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -443,6 +453,8 @@ type User struct {
 	PendingDM bool `json:"pending_dm"`
 	// IsAgent marks a bot, so the console can badge it and offer "Edit bot".
 	IsAgent bool `json:"is_agent,omitempty"`
+	// Kind is "ai" or "bot" for agents (drives the admin AI/BOT badge); "" for people.
+	Kind string `json:"kind,omitempty"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -463,7 +475,8 @@ func (db *DB) listUsers() ([]User, error) {
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
 		     AND k.used_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
-		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL)
+		     AND k.thread_id IS NOT NULL AND k.used_at IS NULL),
+		  COALESCE((SELECT kind FROM bot_configs b WHERE b.user_id = u.id), 'ai')
 		FROM users u ORDER BY u.created_at DESC`, now)
 	if err != nil {
 		return nil, err
@@ -474,7 +487,8 @@ func (db *DB) listUsers() ([]User, error) {
 		var u User
 		var joinedAt sql.NullInt64
 		var pending, pendingDM, isAgent int
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM); err != nil {
+		var kind string
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM, &kind); err != nil {
 			return nil, err
 		}
 		if joinedAt.Valid {
@@ -484,6 +498,9 @@ func (db *DB) listUsers() ([]User, error) {
 		u.Pending = pending > 0
 		u.PendingDM = pendingDM > 0
 		u.IsAgent = isAgent != 0
+		if u.IsAgent {
+			u.Kind = kind
+		}
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -715,6 +732,9 @@ type RosterEntry struct {
 	// One-line admin-authored blurb for agents (the Helpers catalog entry —
 	// doubles as the consent hint). Always "" for people.
 	Description string `json:"description,omitempty"`
+	// Kind is "ai" (LLM-backed) or "bot" (deterministic) for agents; "" for
+	// people. Drives the AI/BOT badge — the honest "where do my words go?" cue.
+	Kind string `json:"kind,omitempty"`
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -895,7 +915,31 @@ type BotConfig struct {
 	Model        string `json:"model"`
 	SystemPrompt string `json:"system_prompt"`
 	Docs         string `json:"docs"`
-	Listen       string `json:"listen"` // ''/'mention' = @mention only, 'name' = also bare name
+	Listen       string `json:"listen"`  // ''/'mention' = @mention only, 'name' = also bare name
+	Welcome      string `json:"welcome"` // admin-tweakable welcome DM (the guide uses it); "" = shipped default
+}
+
+// setBotKind records an agent's kind ("ai" | "bot"), self-declared by the sidecar
+// on connect (LLM-backed vs deterministic). A narrow upsert: it touches only the
+// kind column, so it never clobbers admin-edited config — and setBotConfig never
+// clobbers kind. Order-independent.
+func (db *DB) setBotKind(userID, kind string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, kind, updated_at) VALUES(?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET kind = excluded.kind, updated_at = excluded.updated_at`,
+		userID, kind, time.Now().Unix())
+	return err
+}
+
+// setBotWelcome stores the admin-tweakable welcome DM text (same narrow-upsert
+// discipline as setBotKind, so it composes with setBotConfig without a signature
+// change or clobbering other fields).
+func (db *DB) setBotWelcome(userID, welcome string) error {
+	_, err := db.sql.Exec(
+		`INSERT INTO bot_configs(user_id, welcome, updated_at) VALUES(?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET welcome = excluded.welcome, updated_at = excluded.updated_at`,
+		userID, welcome, time.Now().Unix())
+	return err
 }
 
 func (db *DB) setBotConfig(userID, model, systemPrompt, docs, listen, description string, available bool) error {
@@ -915,8 +959,8 @@ func (db *DB) setBotConfig(userID, model, systemPrompt, docs, listen, descriptio
 // botConfig returns an agent's config (ok=false if none has been set).
 func (db *DB) botConfig(userID string) (BotConfig, bool, error) {
 	var c BotConfig
-	err := db.sql.QueryRow("SELECT model, system_prompt, docs, listen FROM bot_configs WHERE user_id = ?", userID).
-		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen)
+	err := db.sql.QueryRow("SELECT model, system_prompt, docs, listen, COALESCE(welcome, '') FROM bot_configs WHERE user_id = ?", userID).
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Welcome)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
@@ -937,9 +981,9 @@ func (db *DB) fullBotConfig(userID string) (FullBotConfig, bool, error) {
 	var c FullBotConfig
 	var av int
 	err := db.sql.QueryRow(
-		`SELECT model, system_prompt, docs, COALESCE(listen, ''), COALESCE(description, ''), COALESCE(available_to_members, 0)
+		`SELECT model, system_prompt, docs, COALESCE(listen, ''), COALESCE(welcome, ''), COALESCE(description, ''), COALESCE(available_to_members, 0)
 		 FROM bot_configs WHERE user_id = ?`, userID).
-		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Description, &av)
+		Scan(&c.Model, &c.SystemPrompt, &c.Docs, &c.Listen, &c.Welcome, &c.Description, &av)
 	if err == sql.ErrNoRows {
 		return c, false, nil
 	}
@@ -961,7 +1005,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -984,7 +1028,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, '')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1007,11 +1051,14 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 	for rows.Next() {
 		var e RosterEntry
 		var isAgent int
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description); err != nil {
+		var kind string
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description, &kind); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
-		if !e.IsAgent {
+		if e.IsAgent {
+			e.Kind = kind // "ai" | "bot" — badge cue; only meaningful for agents
+		} else {
 			e.Description = "" // description is Helpers-catalog metadata, agents only
 		}
 		out = append(out, e)

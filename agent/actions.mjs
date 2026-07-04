@@ -6,7 +6,10 @@
 // small, harmless, and reversible. Dependency-free so tests can import it.
 
 // Keep the theme list + descriptions in step with web/static/ui.js THEMES.
-const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+// Exported so the deterministic command floor (commands.mjs) validates against
+// the same lists the model tools do.
+export const THEMES = ["litroom", "lagoon", "sunny", "plum", "linen", "classic"];
+export const APPEARANCES = ["light", "dark", "system"];
 
 export const CHIP_TOOLS = [
   {
@@ -54,7 +57,7 @@ export function actionsFromToolUse(content) {
     if (b.type !== "tool_use") continue;
     const input = b.input || {};
     if (b.name === "set_theme" && THEMES.includes(input.theme)) out.push({ type: "set_theme", theme: input.theme });
-    else if (b.name === "set_appearance" && ["light", "dark", "system"].includes(input.appearance))
+    else if (b.name === "set_appearance" && APPEARANCES.includes(input.appearance))
       out.push({ type: "set_appearance", appearance: input.appearance });
     else if (b.name === "open_theme_picker") out.push({ type: "open_theme_picker" });
     else if (b.name === "open_profile") out.push({ type: "open_profile" });
