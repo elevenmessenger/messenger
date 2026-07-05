@@ -434,6 +434,10 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				"script-src 'self' 'nonce-"+nonce+"'; "+
 				"style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data: blob: https:; "+
+				// Video/audio play from client-decrypted blob: URLs (E2E — the server
+				// only holds ciphertext), so media-src must allow blob: or the
+				// <video> is refused. Without this it falls back to default-src 'self'.
+				"media-src 'self' blob:; "+
 				"connect-src 'self'; "+
 				"frame-src https://www.youtube-nocookie.com; "+
 				"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
