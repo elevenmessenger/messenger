@@ -1,10 +1,14 @@
-# lchat
+# Eleven Messenger
 
-A tiny, kid-friendly chat — DMs and group chats, no logins, no passwords, just
-secret invite links. Messages are **end-to-end encrypted**: the server only ever
-sees ciphertext, so a stolen database or server snapshot exposes no message
+A small, self-hostable messenger — DMs and group chats, no logins, no passwords,
+just secret invite links. Messages are **end-to-end encrypted**: the server only
+ever sees ciphertext, so a stolen database or server snapshot exposes no message
 content. (It does see metadata — screen names and who shares a thread with whom;
 see Trade-offs.)
+
+> **`lchat`** is the engine — the Go binary + CLI, and the name used throughout
+> this repo. **Eleven Messenger** is the product built on it (the web client plus
+> the native iOS/macOS apps).
 
 ## How the encryption works
 
