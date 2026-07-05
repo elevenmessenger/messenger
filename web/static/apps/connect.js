@@ -91,7 +91,25 @@ export const app = defineApp({
       btn.onclick = async () => {
         if (busy) return;
         if (on) {
-          await host.disconnect("dnsimple");
+          // Confirm first — disconnecting removes the stored token. Inline (no
+          // floating dialog), per the house style: the prompt occupies layout.
+          note.textContent = "";
+          const confirm = document.createElement("div");
+          confirm.className = "connect-confirm";
+          const q = document.createElement("span");
+          q.textContent = "Disconnect DNSimple? Your saved token will be removed from this server.";
+          const yes = document.createElement("button");
+          yes.type = "button";
+          yes.className = "connect-btn connect-danger";
+          yes.textContent = "Disconnect";
+          yes.onclick = () => host.disconnect("dnsimple"); // onChange repaints + notes on completion
+          const cancel = document.createElement("button");
+          cancel.type = "button";
+          cancel.className = "connect-btn connect-cancel";
+          cancel.textContent = "Cancel";
+          cancel.onclick = () => (note.textContent = "");
+          confirm.append(q, yes, cancel);
+          note.appendChild(confirm);
           return;
         }
         note.textContent = "";
@@ -127,5 +145,9 @@ export const app = defineApp({
     .connect-btn { padding: 8px 14px; border-radius: 9px; border: 0; background: var(--accent, #2f6fed); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
     .connect-btn:disabled { opacity: .6; cursor: default; }
     .connect-note { margin-top: 12px; min-height: 18px; font-size: 13px; color: var(--muted, #667); }
+    .connect-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .connect-confirm span { flex: 1 1 200px; color: var(--ink, #222); }
+    .connect-danger { background: #d64545; }
+    .connect-cancel { background: transparent; color: var(--muted, #667); border: 1px solid var(--line, #e3e3e8); }
   `,
 });

@@ -1082,15 +1082,12 @@ await test("dnsimple: a fetched list replaces state; normalises + drops malforme
   assert.deepEqual(s4.domains.map((d) => d.name), ["ok.com"], "entries without a string name are dropped");
 });
 
-await test("dnsimple: it's a companion app and projects fetches into chat", () => {
-  assert.equal(appWantsChatView("dnsimple"), true, "chatMessage present → companion");
+await test("dnsimple: takeover app — the table is the whole thread, no chat echo", () => {
+  // No chatMessage → takeover (Interface only), so a fetched list never echoes as
+  // a chat bubble. The domain list lives in the table, nowhere else.
+  assert.equal(dnsimpleApp.chatMessage, undefined, "no chatMessage hook (takeover, not companion)");
+  assert.equal(appWantsChatView("dnsimple"), false, "no chatMessage → not a companion (takeover)");
   assert.equal(dnsimpleApp.requiresService, "dnsimple", "gated on the connected service");
-  const bubble = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [{ name: "a.com" }, { name: "b.com" }] });
-  assert.match(bubble.text, /2\)/); // "Your domains (2):"
-  assert.match(bubble.text, /a\.com/);
-  const empty = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [] });
-  assert.match(empty.text, /no domains/i);
-  assert.equal(dnsimpleApp.chatMessage({ type: "other.thing" }), null, "ignores events it doesn't own");
 });
 
 await test("dnsimple: registers no slash command (the Interface IS the list)", () => {

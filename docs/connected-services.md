@@ -68,15 +68,17 @@ origin and issues a token. No human in the loop, and safe: **you can only regist
 an origin you control**, so no open-redirect and no code hijacking. (A self-hoster
 running their *own* broker needs nothing from us.)
 
-### Connected services as companion apps (prototyped)
+### Connected services as installed apps (prototyped)
 
-Once connected, a service *installs as a companion app*. The DNSimple app
+Once connected, a service *installs as its own app*. The DNSimple app
 (`web/static/apps/dnsimple.js`) is the working proof-of-concept: it appears in
 New chat **only after** you've linked DNSimple (a new `requiresService` gate on
-the app spec), opens as its own thread with an **Interface** view (your domains)
-and a **Chat** view (a bot-style read-back of each fetch), and takes a
-`/dnsimple` command. Answering in natural language — "register this domain" —
-comes with AI (the next step).
+the app spec) and opens as its own thread showing a **table** of your domains
+(name → status, expiry, renewal price, auto-renew) — filterable, keyboard-navigable
+(↑/↓/Enter to open a domain on dnsimple.com), with a Refresh. It's a **takeover**
+app: the table *is* the thread, with no chat view, so a fetch never echoes the
+list into a chat bubble. (Conversational AI — "register this domain" — would
+reintroduce a chat view later, once there's a bot to actually converse with.)
 
 It's a **client-side mini-app**, a "dynamic bot" — **no per-service sidecar**.
 DNSimple's API has no browser CORS (confirmed — same as the token endpoint), so
@@ -84,11 +86,12 @@ the app can't call it directly. It **delegates each operation to the existing
 per-instance sidecar via a time-boxed grant**: `ctx.host.connected.requestData`
 seals the token to the bot for one op, the sidecar makes the call and answers
 with a non-rendering `connect.result` (correlated by a request id), and the app
-folds the result into state — so the Interface and Chat both update and the list
-syncs across your devices. *Not* the broker: proxying per-call there would make
-the shared broker see every user's token on every call (breaking "shared infra
-leaks nothing"). On **native** there's no CORS wall, so the app could later call
-the API directly.
+folds the result into state (which syncs across your devices). The bot **never
+posts the result as a message** — it only returns the invisible `connect.result`,
+so connected-service data never surfaces in the bot's DM. *Not* the broker:
+proxying per-call there would make the shared broker see every user's token on
+every call (breaking "shared infra leaks nothing"). On **native** there's no CORS
+wall, so the app could later call the API directly.
 
 Known follow-ups from this POC:
 - **No slash command.** The Interface view *is* the domain list (auto-loaded, with

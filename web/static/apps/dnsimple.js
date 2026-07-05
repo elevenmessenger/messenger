@@ -55,21 +55,11 @@ export const app = defineApp({
       Array.isArray(e.domains) ? { domains: normalizeDomains(e.domains), fetchedAt: e.ts || s.fetchedAt } : s,
   },
 
-  // Project each fetch into the Chat view as a reply from DNSimple. Read-only:
-  // this app has no bot member to converse with (conversational AI is a
-  // follow-up — see the doc), so Chat is a log of what the Interface pulled.
-  chatMessage(e) {
-    if (e.type !== "dnsimple.domains") return null;
-    const domains = normalizeDomains(e.domains);
-    return { text: domains.length ? `Your domains (${domains.length}):\n${domains.map((d) => `• ${d.name}`).join("\n")}` : "That DNSimple account has no domains yet." };
-  },
-
-  chatIntro:
-    "This is DNSimple, connected to your account. Open the Interface view to see your domains — filter them and open any on dnsimple.com, and hit ↻ Refresh to pull the latest. (Chatting with it — asking it to register or manage domains — comes with AI.)",
-
-  // No commands: the Interface view IS the domain list (auto-loaded, with a
-  // Refresh), so a `/list` verb would be redundant — and routing it through the
-  // bot only risks the bot speaking. Fetching is the app's own job.
+  // Takeover app (NO chatMessage): the domain table IS the whole thread — no Chat
+  // view, so a fetch never echoes the list into a chat bubble. (Conversational AI
+  // would re-introduce a Chat view later, once there's a bot to actually talk to.)
+  // No commands either: the Interface auto-loads + Refreshes; a /list verb would be
+  // redundant, and routing it through the bot only risks the bot speaking.
 
   styles: `
 .dns-head { display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; }
