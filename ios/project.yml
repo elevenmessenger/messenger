@@ -17,6 +17,14 @@ settings:
     # override (e.g. LCHAT_APP_BUNDLE_ID=com.example.mine on the xcodebuild
     # line for device signing) can never collide the two bundle ids.
     LCHAT_APP_BUNDLE_ID: com.elevenmessenger.messenger
+packages:
+  # Mac-only auto-update framework (LChatMac). Pin a specific release rather
+  # than floating on `from:` so `xcodegen generate` is reproducible; bump
+  # deliberately and re-check ios/release-mac.sh still matches the CLI tool
+  # flags for that version.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.9.4
 targets:
   LChat:
     type: application
@@ -80,6 +88,8 @@ targets:
       - path: LChat/Models.swift
       - path: LChat/LChatAPI.swift
       - path: LChat/InviteLink.swift
+    dependencies:
+      - package: Sparkle
     settings:
       base:
         PRODUCT_NAME: Eleven
@@ -87,6 +97,10 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Required for notarization (Developer ID distribution, see
+        # ios/release-mac.sh). Sparkle's bundled XPC helpers need no entitlement
+        # exceptions on top of this for a non-sandboxed app.
+        ENABLE_HARDENED_RUNTIME: YES
     info:
       path: LChatMac/Info.plist
       properties:
@@ -104,6 +118,18 @@ targets:
               - elevenmessenger
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Sparkle auto-update feed, published by ios/release-mac.sh to the
+        # separate public elevenmessenger/releases repo (this repo is private,
+        # so GitHub Releases here aren't publicly fetchable). The "latest"
+        # alias always resolves to whatever release-mac.sh most recently
+        # published. SUPublicEDKey is generated once via Sparkle's
+        # generate_keys tool — see ios/release-mac.sh for the matching private
+        # key usage.
+        SUFeedURL: https://github.com/elevenmessenger/releases/releases/latest/download/appcast.xml
+        SUPublicEDKey: "TkXBJrY0JvTeeCaHbEZlT5v5apJaOsG1op8uq7n1TsM="
+        # Skips Sparkle's own first-run "should Eleven check for updates
+        # automatically?" prompt — background checking is the default we want.
+        SUEnableAutomaticChecks: true
   # Notification service extension: decrypts pushed ciphertext on-device (the
   # E2EE half of APNs). Shares the crypto/keychain sources with the app.
   LChatNSE:
@@ -150,3 +176,12 @@ schemes:
       config: Debug
       targets:
         - LChatUITests
+  # Needed to archive/export the Mac app at all (see ios/release-mac.sh).
+  LChatMac:
+    build:
+      targets:
+        LChatMac: all
+    run:
+      config: Debug
+    archive:
+      config: Release
