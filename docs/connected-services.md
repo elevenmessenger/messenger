@@ -68,6 +68,25 @@ origin and issues a token. No human in the loop, and safe: **you can only regist
 an origin you control**, so no open-redirect and no code hijacking. (A self-hoster
 running their *own* broker needs nothing from us.)
 
+### Next: connected services as companion apps (POC direction)
+
+Once connected, a service should *install as a companion app*: DNSimple appears in
+your app list, opens as its own thread with a **Chat** view (a bot-style
+conversation) and an **Interface** view (your domains), takes `/`-commands, and —
+with AI enabled — answers in natural language. It's a **client-side mini-app**, a
+"dynamic bot" — **no per-service sidecar**.
+
+The catch: DNSimple's API has no browser CORS (confirmed — same as the token
+endpoint), so the app can't call it directly. It **delegates each operation to the
+existing per-instance sidecar via a time-boxed grant** — exactly how `/list` works
+today; the sidecar makes the call and the result folds into the app's Interface +
+Chat. *Not* the broker: proxying per-call there would make the shared broker see
+every user's token on every call (breaking "shared infra leaks nothing"). On
+**native** there's no CORS wall, so the app could call the API directly.
+
+Longer term these companion apps should be **installable and maintained outside
+this repo** rather than baked in; the in-repo `connect` app is the proof-of-concept.
+
 ## The one split that unlocks it: storage vs. execution
 
 - **Storage** — where the credential rests, and in what form.
