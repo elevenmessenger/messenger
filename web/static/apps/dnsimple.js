@@ -83,11 +83,15 @@ export const app = defineApp({
 .dns-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .dns-table th { text-align: left; font-weight: 600; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .dns-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
+.dns-table tbody tr { cursor: default; }
 .dns-table tbody tr:hover { background: var(--bubble-them); }
+.dns-table tbody tr.dns-active { background: var(--bubble-them); box-shadow: inset 2px 0 0 var(--accent); }
 .dns-name { font-weight: 500; overflow-wrap: anywhere; }
 .dns-name a { color: var(--accent); text-decoration: none; }
 .dns-name a:hover { text-decoration: underline; }
+.dns-status { color: var(--muted); text-transform: capitalize; white-space: nowrap; }
 .dns-exp { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dns-price { font-variant-numeric: tabular-nums; }
 .dns-c { text-align: right; white-space: nowrap; }
 .dns-on { color: #1a8f4c; }
 .dns-empty { color: var(--muted); padding: 8px 0; }
@@ -104,6 +108,12 @@ export const app = defineApp({
     // version may hold the string form, which is seeded straight in (bypassing the
     // reducer) — the table render needs objects with a .name.
     const domains = normalizeDomains(state.domains);
+
+    // Keyboard-nav state (typeahead style): the active row index, plus the rows
+    // currently shown and their <tr> nodes so ↑/↓/Enter can drive them.
+    let activeIndex = 0;
+    let currentRows = [];
+    let rowEls = [];
 
     const head = document.createElement("div");
     head.className = "dns-head";
@@ -123,12 +133,32 @@ export const app = defineApp({
     const filter = document.createElement("input");
     filter.className = "dns-filter";
     filter.type = "search";
-    filter.placeholder = "Filter domains…";
+    filter.placeholder = "Filter domains…  (↑ ↓ to move, Enter to open)";
     filter.value = filterText;
     filter.hidden = true;
     filter.addEventListener("input", () => {
       filterText = filter.value;
+      activeIndex = 0; // a new filter re-anchors selection to the top match
       drawList();
+    });
+    // Typeahead keyboard nav: move the active row and open it, right from the box.
+    filter.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActive(activeIndex + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive(activeIndex - 1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        openActive();
+      } else if (e.key === "Escape" && filterText) {
+        e.preventDefault();
+        filter.value = "";
+        filterText = "";
+        activeIndex = 0;
+        drawList();
+      }
     });
     el.appendChild(filter);
 
@@ -154,6 +184,8 @@ export const app = defineApp({
       filter.hidden = !domains.length; // only offer the filter once there's something to filter
       listOrEmpty.textContent = "";
       if (!domains.length) {
+        currentRows = [];
+        rowEls = [];
         listOrEmpty.className = "dns-empty";
         listOrEmpty.textContent = state.fetchedAt ? "No domains in this account yet." : "No domains loaded yet — hit Refresh.";
         return;
@@ -162,11 +194,14 @@ export const app = defineApp({
       const rows = domains
         .filter((d) => !q || d.name.toLowerCase().includes(q))
         .sort((a, b) => a.name.localeCompare(b.name));
+      currentRows = rows;
+      rowEls = [];
       if (!rows.length) {
         listOrEmpty.className = "dns-empty";
         listOrEmpty.textContent = `No domains match “${filterText.trim()}”.`;
         return;
       }
+      activeIndex = Math.max(0, Math.min(activeIndex, rows.length - 1));
       listOrEmpty.className = "";
       const scroll = document.createElement("div");
       scroll.className = "dns-scroll";
@@ -175,7 +210,7 @@ export const app = defineApp({
 
       const thead = document.createElement("thead");
       const hr = document.createElement("tr");
-      for (const [label, cls] of [["Domain", ""], ["Expires", "dns-exp"], ["Auto-renew", "dns-c"]]) {
+      for (const [label, cls] of [["Domain", ""], ["Status", ""], ["Expires", "dns-exp"], ["Renewal", "dns-c"], ["Auto-renew", "dns-c"]]) {
         const th = document.createElement("th");
         th.textContent = label;
         if (cls === "dns-c") th.className = "dns-c";
@@ -185,8 +220,10 @@ export const app = defineApp({
       table.appendChild(thead);
 
       const tbody = document.createElement("tbody");
-      for (const d of rows) {
+      rows.forEach((d, i) => {
         const tr = document.createElement("tr");
+        tr.onclick = () => setActive(i); // clicking a row makes it the keyboard-active one
+
         const nameCell = document.createElement("td");
         nameCell.className = "dns-name";
         // Link straight to the domain's page on dnsimple.com when we have the
@@ -202,18 +239,52 @@ export const app = defineApp({
         } else {
           nameCell.textContent = d.name;
         }
+
+        const statusCell = document.createElement("td");
+        statusCell.className = "dns-status";
+        statusCell.textContent = d.state || "—"; // e.g. "registered" / "hosted"
+
         const expCell = document.createElement("td");
         expCell.className = "dns-exp";
         expCell.textContent = d.expires_on || "—";
+
+        const priceCell = document.createElement("td");
+        priceCell.className = "dns-c dns-price";
+        priceCell.textContent = typeof d.price === "number" ? `$${d.price.toFixed(2)}` : "—";
+
         const renewCell = document.createElement("td");
         renewCell.className = "dns-c" + (d.auto_renew ? " dns-on" : "");
         renewCell.textContent = d.auto_renew ? "On" : "Off";
-        tr.append(nameCell, expCell, renewCell);
+
+        tr.append(nameCell, statusCell, expCell, priceCell, renewCell);
+        rowEls.push(tr);
         tbody.appendChild(tr);
-      }
+      });
       table.appendChild(tbody);
       scroll.appendChild(table);
       listOrEmpty.appendChild(scroll);
+      highlight();
+      // Focus the filter so ↑/↓/Enter work immediately — but only when focus is
+      // free (never steal it from the chat composer). On a re-render the old,
+      // focused filter was removed so activeElement falls back to <body>, which
+      // lets us restore focus to the fresh one.
+      if (!document.activeElement || document.activeElement === document.body) filter.focus({ preventScroll: true });
+    };
+
+    // Keyboard-nav helpers (used by the filter's keydown + row clicks).
+    const highlight = () => {
+      rowEls.forEach((tr, i) => tr.classList.toggle("dns-active", i === activeIndex));
+      const active = rowEls[activeIndex];
+      if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+    };
+    const setActive = (i) => {
+      if (!currentRows.length) return;
+      activeIndex = Math.max(0, Math.min(i, currentRows.length - 1));
+      highlight();
+    };
+    const openActive = () => {
+      const url = domainUrl(currentRows[activeIndex]);
+      if (url) window.open(url, "_blank", "noopener");
     };
 
     // Transient bits (busy label, count line) live outside folded state, so paint

@@ -73,6 +73,11 @@ function startMock() {
       const d = decodeURIComponent(m[1]);
       return send({ data: { domain: d, available: d === "free.example", premium: false } });
     }
+    const pm = req.url.match(/^\/v2\/4242\/registrar\/domains\/([^/]+)\/prices$/);
+    if (pm) {
+      const d = decodeURIComponent(pm[1]);
+      return send({ data: { domain: d, premium: false, registration_price: 14.0, renewal_price: 14.0, transfer_price: 14.0 } });
+    }
     send({ message: "not found" }, 404);
   });
   return new Promise((resolve) => server.listen(0, () => resolve(server)));
@@ -101,6 +106,7 @@ async function testClient() {
   const one = domains.find((d) => d.name === "one.example");
   assert(one.expires_on === "2027-01-01" && one.auto_renew === true, "rows carry expiry + auto-renew for the table");
   assert(one.account_id === 4242, "rows carry the account id so the app can deep-link to dnsimple.com");
+  assert(one.price === 14, "rows carry the renewal price (best-effort per-domain lookup) for the cost column");
 
   const free = await checkAvailability("free.example", token);
   assert(free.available === true, "an unregistered domain reports available");
