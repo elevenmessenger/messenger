@@ -11,7 +11,7 @@ import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed } from "../web
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
-import { checkAvailability } from "./dnsimple.mjs";
+import { listDomains } from "./dnsimple.mjs";
 
 const log = (m) => {
   try {
@@ -316,20 +316,17 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       return;
     }
     try {
-      if (p.op !== "register") {
+      if (p.op !== "list") {
         await postReply(threadId, entry, `I don't know the "${p.op}" action.`);
         return;
       }
-      const domain = String(p.domain || "").toLowerCase();
-      const { available, premium } = await checkAvailability(domain, grant.token);
-      // The prototype stops at the read-only availability check; the paid,
-      // irreversible registration is the confirm step (a chip), left for the next slice.
+      const domains = await listDomains(grant.token);
       await postReply(
         threadId,
         entry,
-        available
-          ? `${domain} is available to register${premium ? " (premium pricing)" : ""}.`
-          : `${domain} is already registered — it's taken.`,
+        domains.length
+          ? `Your DNSimple domains (${domains.length}):\n${domains.map((d) => `• ${d}`).join("\n")}`
+          : "That DNSimple account has no domains yet.",
       );
     } catch (e) {
       await postReply(threadId, entry, `DNSimple error: ${e.message}`);

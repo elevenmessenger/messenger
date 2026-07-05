@@ -32,6 +32,14 @@ export async function whoami(token) {
   return id;
 }
 
+// listDomains returns the domain names on the token's account — the read-only
+// call `/list` makes. GET /v2/{account}/domains -> { data: [ { name, ... } ] }.
+export async function listDomains(token) {
+  const account = await whoami(token);
+  const d = await api(token, "GET", `/v2/${account}/domains?per_page=100`);
+  return ((d && d.data) || []).map((r) => r && r.name).filter(Boolean);
+}
+
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](-?[a-z0-9])*\.)+[a-z]{2,}$/i;
 
 // checkAvailability is the read-only call `/register` makes first: is the domain

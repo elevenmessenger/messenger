@@ -145,6 +145,37 @@ custom-scheme redirect and skip the bouncer entirely, like DNSimple's own CLI.
   command answers in place — irreversible actions confirm via an **action chip**,
   never silent execution.
 
+## Command namespacing (why a connected service is an *app*)
+
+A connected service's commands want generic verbs — `/list` should list *your
+domains* inside the DNSimple app. But today command registration is a single
+global map (`apps.js` `commandOwner`, last-write-wins): the moment two apps want
+`/list`, the second silently clobbers the first. Convention (every app uses its
+own name: `/todo`, `/poll`) has hidden this; generic verbs break it.
+
+The fix fits the architecture we already have: **a thread is owned by an app**
+(takeover) or **has a companion app**. That's the scope. Commands resolve
+**context-local first + a namespaced alias**:
+
+- Inside the DNSimple app: bare `/list` → DNSimple's list. No *global* `/list`
+  exists, so no other app can clobber it — each app owns its own verbs.
+- From any chat: `/dnsimple list` (the namespaced alias, Slack-familiar — `/jira
+  create`) always resolves unambiguously.
+- Only a small, explicit set stays global: bot/system commands (`/help`,
+  `/theme`).
+
+This is why a connected service is a **first-class app** (a companion view on the
+bot thread, or its own app-thread), not just a bot you DM: the app owns the
+commands and the rendering (a place to *show* your domains); the bot stays the
+*actor* that holds the grant and calls the API.
+
+Implementing this means moving command resolution off the global map onto
+per-app tables keyed by the current context (`parseCommand`/`runCommand`/the `/`
+typeahead), and migrating the existing apps — a focused change to the core
+command system, tracked as its own follow-up. **Interim (this PR):** `/list` is
+registered globally and DNSimple owns it because nothing else claims it; the
+follow-up scopes it and adds the `/dnsimple list` alias.
+
 ## Phasing
 
 Ship **v1 on scoped PATs** — no shared infra, least-privilege, and it forces the

@@ -44,17 +44,19 @@ export const app = defineApp({
         });
       },
     },
-    "/register": {
-      desc: "Check a domain with your connected registrar",
-      args: "<domain>",
-      run: async (args, ctx) => {
+    // NOTE: `/list` is a generic verb. Until the context-scoped command resolver
+    // lands (docs/connected-services.md § Command namespacing), it's registered
+    // globally and DNSimple owns it because nothing else claims it. The follow-up
+    // makes it resolve to the app you're in, with `/dnsimple list` as the alias.
+    "/list": {
+      desc: "List your domains from your connected registrar",
+      args: "",
+      run: async (_args, ctx) => {
         if (!ctx.host || !ctx.host.connected) return unavailable(ctx);
-        const domain = args.trim().toLowerCase();
-        if (!domain) return ctx.reply({ text: "Usage: /register <domain> — e.g. /register example.com" });
-        const res = await ctx.host.connected.request("dnsimple", "register", domain);
+        const res = await ctx.host.connected.request("dnsimple", "list");
         ctx.reply({
           text: res.ok
-            ? `Asked ${res.bot} to look up ${domain} — the answer will land in your chat with them.`
+            ? `Asked ${res.bot} for your domains — the list will land in your chat with them.`
             : `Can't do that: ${res.error}`,
         });
       },

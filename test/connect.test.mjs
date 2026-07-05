@@ -43,6 +43,7 @@ function startMock() {
     };
     if (!/^Bearer scoped_/.test(req.headers.authorization || "")) return send({ message: "Authentication failed" }, 401);
     if (req.url === "/v2/whoami") return send({ data: { account: { id: 4242 } } });
+    if (req.url.startsWith("/v2/4242/domains")) return send({ data: [{ name: "one.example" }, { name: "two.example" }] });
     const m = req.url.match(/^\/v2\/4242\/registrar\/domains\/([^/]+)\/check$/);
     if (m) {
       const d = decodeURIComponent(m[1]);
@@ -56,7 +57,11 @@ function startMock() {
 async function testDnsimple() {
   const server = await startMock();
   process.env.LCHAT_DNSIMPLE_BASE = `http://127.0.0.1:${server.address().port}`;
-  const { checkAvailability } = await import("../agent/dnsimple.mjs");
+  const { checkAvailability, listDomains } = await import("../agent/dnsimple.mjs");
+
+  // /list — the wired, read-only command.
+  const domains = await listDomains("scoped_tok");
+  assert(domains.length === 2 && domains.includes("one.example"), "listDomains returns the account's domain names");
 
   const free = await checkAvailability("free.example", "scoped_tok");
   assert(free.available === true, "an unregistered domain reports available");
