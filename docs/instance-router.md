@@ -193,7 +193,16 @@ bot deploy is a plain restart — no socket-swap, no drain. Two notes:
 - The sidecar is Node, so its host needs a **Node runtime** (the Go server is a
   static binary; the bot is not); its `agent/` deps install with `npm`.
 - It reaches its instance at the public URL through the router — a normal client
-  connection that happens to originate on the same box, so no special wiring.
+  connection that happens to originate on the same box. One wrinkle: the box must
+  resolve that public hostname **to itself**. Pin every hostname the box hosts to
+  loopback in `/etc/hosts` (`127.0.0.1 chat.example.com …`) so on-box clients —
+  sidecars, and an instance's own calls to a sibling service like the push relay —
+  reach the local router directly (still over TLS+SNI, so the right cert is served)
+  instead of hair-pinning out to the public IP. This also sidesteps a migration
+  trap: after you move onto this box and flip DNS, an external resolver may still
+  cache the *old* box's IP for these hosts, so an on-box client that resolves them
+  externally can silently talk to the old box — or fail once it's gone. (On cloud
+  images that regenerate `/etc/hosts` on boot, disable that so the pins persist.)
 
 Its secrets (an API key, the persisted agent sessions) live in its own env + disk,
 the same way the messenger's admin token lives in the instance DB.
