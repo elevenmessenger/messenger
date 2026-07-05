@@ -826,9 +826,13 @@ export function appUnread(event) {
 //     shows it when the app is closed, this shows it when the app is open;
 //   - or the app defines a `notify(event, ctx)` hook returning { title, body }
 //     (or null for silence) — for wording that depends on current state.
-// The framework shows a toast (in-app) plus a system notification when permitted
-// and the page is hidden. Never called during history refolds: replaying the
-// past must not re-alert it.
+// An app event that arrives while the page is HIDDEN raises a system
+// notification (permission permitting) — the background equivalent of the push
+// a closed app gets. There is deliberately no in-app floating toast: a live app
+// event announces itself where it belongs — the event lands in its thread, which
+// floats up the chat list with an unread dot and preview (see bumpThread). A
+// pop-up that overlays whatever you're reading is exactly the thing CLAUDE.md
+// bans. Never called during history refolds: replaying the past must not re-alert.
 export function notifyLive(threadId, event) {
   const app = typeOwner.get(event && event.type);
   if (!app) return;
@@ -841,7 +845,6 @@ export function notifyLive(threadId, event) {
     spec = event.notice;
   }
   if (!spec || !spec.title) return;
-  if (toastFn) toastFn(spec.body ? `${spec.title} — ${spec.body}` : spec.title);
   try {
     if (
       typeof Notification !== "undefined" &&

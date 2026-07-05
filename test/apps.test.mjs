@@ -581,8 +581,8 @@ await test("a failed schedule still records the reminder, sid-less (client fallb
 
 // ---- spontaneous app → user communication ---------------------------------
 
-await test("notifyLive toasts an event's own notice (no hook needed)", () => {
-  // A hook-less app: the notice riding the event speaks by itself.
+await test("notifyLive: app events never floating-toast; a hidden page gets a system notification", () => {
+  // A hook-less app: the notice riding the event is what speaks.
   defineApp({
     name: "notix",
     title: "Notix",
@@ -594,14 +594,40 @@ await test("notifyLive toasts an event's own notice (no hook needed)", () => {
   const toasts = [];
   setToast((m) => toasts.push(m));
   resetThread("n1");
-  notifyLive("n1", { type: "notix.ping", notice: { title: "⏰ Reminder", body: "Call mom" } });
-  assert.deepEqual(toasts, ["⏰ Reminder — Call mom"]);
-  // An event with no notice (and no notify hook) stays silent.
-  notifyLive("n1", { type: "notix.ping" });
-  assert.equal(toasts.length, 1);
-  // A type no app owns stays silent too.
-  notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
-  assert.equal(toasts.length, 1);
+
+  // Stand in for the browser: a hidden page with notifications granted.
+  const notes = [];
+  const priorDoc = globalThis.document;
+  const priorNote = globalThis.Notification;
+  globalThis.document = { visibilityState: "hidden" };
+  globalThis.Notification = function (title, opts) {
+    notes.push({ title, body: opts && opts.body });
+  };
+  globalThis.Notification.permission = "granted";
+  try {
+    notifyLive("n1", { type: "notix.ping", notice: { title: "⏰ Reminder", body: "Call mom" } });
+    // No floating toast — a live app event announces itself via its thread (which
+    // floats up the chat list with an unread dot), never a pop-up over your reading.
+    assert.deepEqual(toasts, []);
+    // But a hidden page still gets the background system notification — the
+    // in-session equivalent of the push a fully-closed app would receive.
+    assert.deepEqual(notes, [{ title: "⏰ Reminder", body: "Call mom" }]);
+
+    // A VISIBLE page raises no system notification (you're already here) — and still no toast.
+    globalThis.document.visibilityState = "visible";
+    notifyLive("n1", { type: "notix.ping", notice: { title: "⏰ Reminder", body: "again" } });
+    assert.equal(notes.length, 1);
+    assert.equal(toasts.length, 0);
+
+    // An event with no notice (and no notify hook) stays silent; so does a type no app owns.
+    globalThis.document.visibilityState = "hidden";
+    notifyLive("n1", { type: "notix.ping" });
+    notifyLive("n1", { type: "mystery.event", notice: { title: "spoof" } });
+    assert.equal(notes.length, 1);
+  } finally {
+    globalThis.document = priorDoc;
+    globalThis.Notification = priorNote;
+  }
 });
 
 await test("remind: chatMessage — fire is a bot message, setting is an action line", () => {
