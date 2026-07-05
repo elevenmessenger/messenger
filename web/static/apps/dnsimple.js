@@ -108,7 +108,10 @@ export const app = defineApp({
     // freshly-opened app-thread), so normalise before touching any field — an
     // unguarded state.fetchedAt here is exactly what crashed the pane.
     state = state || { domains: [], fetchedAt: 0 };
-    const domains = state.domains || [];
+    // Normalise here too, not just in the reducer: a snapshot folded by an older
+    // version may hold the string form, which is seeded straight in (bypassing the
+    // reducer) — the table render needs objects with a .name.
+    const domains = normalizeDomains(state.domains);
 
     const head = document.createElement("div");
     head.className = "dns-head";
