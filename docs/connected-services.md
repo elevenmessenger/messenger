@@ -1,8 +1,11 @@
 # Connecting third-party services (`/register`, and friends)
 
-Status: **design note — nothing shipped.** This captures the trust model we
-settled on so it's decided before any code. DNSimple is the worked example; the
-shape is meant to generalise to any bearer-token / OAuth API.
+Status: **prototype shipping.** A connect broker is live at
+`connect.elevenmessenger.com` and `test-bots.luan.chat` is wired to it (branch
+`connect-oauth`). DNSimple is the worked example; the shape generalises to any
+OAuth API. **The plan evolved during implementation** — DNSimple turned out to be
+confidential-only, so the public/PKCE sections further down are **superseded** by
+*What shipped* immediately below.
 
 ## The goal
 
@@ -15,6 +18,74 @@ nothing usable.
 "Anyone can already `scp` a `DNSIMPLE_TOKEN` onto a bot" is exactly what we're
 *not* building. That path is manual, per-operator, and puts a live secret on the
 box forever. We want connect-through-the-app as a first-class flow.
+
+## What shipped: DNSimple is confidential-only → the connect broker
+
+Implementation reality overrode the PKCE plan below: **DNSimple offers no
+public/PKCE client** — every OAuth app is *confidential*, with a `client_secret`.
+So there IS a secret. Rather than copy it onto every instance (the old
+`.p8`-on-every-box problem), it lives in **one shared broker** — the same move as
+the push relay.
+
+The **connect broker** (`broker/`, deployed as `connect.elevenmessenger.com`)
+holds the `client_id` + `client_secret` and does two jobs:
+
+- **Redirect relay** (`GET /oauth/dnsimple/callback`) — the single registered
+  redirect_uri for the whole fleet. DNSimple redirects here with a one-time
+  `code`; the broker bounces it back to the originating instance, read from an
+  **allowlisted** `state` (`base64url(origin).nonce`). It sees only a single-use
+  code → **safe if compromised**.
+- **Token exchange** (`POST /api/exchange`) — a bot sidecar sends `{code, state}`
+  with a per-instance bearer token; the broker swaps it for an access token using
+  the secret and returns it. It stores nothing; the sidecar seals the token to the
+  member. This is the one place holding the secret + transiently seeing a token.
+
+Instances fetch the public params (`client_id`, `authorize_url`, `redirect_uri`)
+from the broker's `GET /config`, so **a stock instance needs no DNSimple config at
+all**; the broker URL defaults to `connect.elevenmessenger.com`
+(`LCHAT_CONNECT_BROKER_URL` overrides for a self-hosted broker).
+
+| Compromised | Holds | Usable to an attacker? |
+|---|---|---|
+| Redirect relay (public endpoint) | nothing | single-use codes only → **no** |
+| Messenger instance | opaque ciphertext blobs | **no** |
+| Exchange broker | `client_secret` + in-flight tokens | secret is *app-identity* (impersonation, not account access); tokens in-flight only, never stored |
+| Per-instance sidecar | a user token transiently (to seal it) | scoped to that instance |
+
+The `client_secret` is *app-identity auth* — same tier as the admin token / APNs
+`.p8`. A leak enables impersonation in an OAuth prompt, not access to anyone's
+account (DNSimple still requires the user's consent to mint a token).
+
+### Self-hosting: on-the-fly broker registration (planned, not built)
+
+Today the broker admin hand-mints a per-instance token (fine for our fleet, but a
+barrier for a self-hoster pointing at our broker — they'd have to ask us). The
+plan is **dynamic registration with a domain-control proof**: an instance POSTs
+its origin to the broker; the broker verifies the instance actually serves at that
+origin (ACME/HTTP-01-style — fetch a challenge from
+`https://<origin>/.well-known/lchat-connect`); on success it auto-allowlists the
+origin and issues a token. No human in the loop, and safe: **you can only register
+an origin you control**, so no open-redirect and no code hijacking. (A self-hoster
+running their *own* broker needs nothing from us.)
+
+### Next: connected services as companion apps (POC direction)
+
+Once connected, a service should *install as a companion app*: DNSimple appears in
+your app list, opens as its own thread with a **Chat** view (a bot-style
+conversation) and an **Interface** view (your domains), takes `/`-commands, and —
+with AI enabled — answers in natural language. It's a **client-side mini-app**, a
+"dynamic bot" — **no per-service sidecar**.
+
+The catch: DNSimple's API has no browser CORS (confirmed — same as the token
+endpoint), so the app can't call it directly. It **delegates each operation to the
+existing per-instance sidecar via a time-boxed grant** — exactly how `/list` works
+today; the sidecar makes the call and the result folds into the app's Interface +
+Chat. *Not* the broker: proxying per-call there would make the shared broker see
+every user's token on every call (breaking "shared infra leaks nothing"). On
+**native** there's no CORS wall, so the app could call the API directly.
+
+Longer term these companion apps should be **installable and maintained outside
+this repo** rather than baked in; the in-repo `connect` app is the proof-of-concept.
 
 ## The one split that unlocks it: storage vs. execution
 

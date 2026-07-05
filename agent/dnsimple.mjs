@@ -21,6 +21,25 @@ async function api(token, method, path) {
   return data;
 }
 
+// exchangeViaBroker swaps an authorization code for an access token via the
+// connect broker (docs/connected-services.md). DNSimple only offers CONFIDENTIAL
+// OAuth apps, so the exchange needs the client_secret — which lives ONLY on the
+// broker (like the APNs .p8 on the push relay), never on this sidecar. We
+// authenticate to the broker with a per-instance bearer token and get back only
+// the user's access token, which the caller seals to the member and drops.
+export async function exchangeViaBroker({ code, state, brokerUrl, brokerToken }) {
+  if (!brokerUrl || !brokerToken)
+    throw new Error("connect broker not configured on this sidecar (set LCHAT_CONNECT_BROKER_URL/_TOKEN)");
+  const r = await fetch(`${brokerUrl.replace(/\/$/, "")}/api/exchange`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${brokerToken}` },
+    body: JSON.stringify({ code, state }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) throw new Error(d && d.message ? d.message : `broker exchange ${r.status}`);
+  return d.access_token;
+}
+
 // whoami resolves the single account the token acts for. An account-scoped token
 // returns `{ data: { account: { id } } }`; a user token that spans several
 // accounts returns a user instead — we refuse it, since registrar calls are
