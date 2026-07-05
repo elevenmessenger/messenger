@@ -27,11 +27,17 @@ const normalizeDomains = (list) =>
     .map((d) => (typeof d === "string" ? { name: d } : d))
     .filter((d) => d && typeof d.name === "string");
 
-// Module-level UI flags (not folded state — they're transient to one render):
-// `busy` drives the "Refreshing…" affordance, `autoLoading` guards the one-shot
-// fetch we kick off when the app opens with an empty list.
+// The domain's page on dnsimple.com, or "" if we don't have the account id (an
+// older event before we captured it). encodeURIComponent the name for safety.
+const domainUrl = (d) =>
+  d && d.account_id && d.name ? `https://dnsimple.com/a/${encodeURIComponent(d.account_id)}/domains/${encodeURIComponent(d.name)}` : "";
+
+// Module-level UI state (not folded — transient to the surface): `busy` drives the
+// "Refreshing…" affordance, `autoLoading` guards the one-shot open fetch, and
+// `filterText` is the live filter box value (kept across re-renders).
 let busy = false;
 let autoLoading = false;
+let filterText = "";
 
 export const app = defineApp({
   name: "dnsimple",
@@ -89,12 +95,16 @@ export const app = defineApp({
 .dns-sub { margin-left: auto; font-size: 12px; color: var(--muted); }
 .dns-refresh { flex: 0 0 auto; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); font: inherit; cursor: var(--ui-cursor, pointer); }
 .dns-refresh:disabled { opacity: .6; cursor: default; }
+.dns-filter { width: 100%; box-sizing: border-box; padding: 8px 12px; margin: 0 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); font: inherit; }
+.dns-filter:focus { outline: none; border-color: var(--accent); }
 .dns-scroll { overflow-x: auto; margin: 0 -4px; }
 .dns-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .dns-table th { text-align: left; font-weight: 600; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .dns-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
 .dns-table tbody tr:hover { background: var(--bubble-them); }
 .dns-name { font-weight: 500; overflow-wrap: anywhere; }
+.dns-name a { color: var(--accent); text-decoration: none; }
+.dns-name a:hover { text-decoration: underline; }
 .dns-exp { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dns-c { text-align: right; white-space: nowrap; }
 .dns-on { color: #1a8f4c; }
@@ -126,6 +136,20 @@ export const app = defineApp({
     head.append(title, sub, refresh);
     el.appendChild(head);
 
+    // Filter box — value kept in module state so it survives re-renders. Hidden
+    // until there are domains to filter (drawList decides).
+    const filter = document.createElement("input");
+    filter.className = "dns-filter";
+    filter.type = "search";
+    filter.placeholder = "Filter domains…";
+    filter.value = filterText;
+    filter.hidden = true;
+    filter.addEventListener("input", () => {
+      filterText = filter.value;
+      drawList();
+    });
+    el.appendChild(filter);
+
     const listOrEmpty = document.createElement("div");
     el.appendChild(listOrEmpty);
 
@@ -145,10 +169,20 @@ export const app = defineApp({
     }
 
     const drawList = () => {
+      filter.hidden = !domains.length; // only offer the filter once there's something to filter
       listOrEmpty.textContent = "";
       if (!domains.length) {
         listOrEmpty.className = "dns-empty";
         listOrEmpty.textContent = state.fetchedAt ? "No domains in this account yet." : "No domains loaded yet — hit Refresh.";
+        return;
+      }
+      const q = filterText.trim().toLowerCase();
+      const rows = domains
+        .filter((d) => !q || d.name.toLowerCase().includes(q))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      if (!rows.length) {
+        listOrEmpty.className = "dns-empty";
+        listOrEmpty.textContent = `No domains match “${filterText.trim()}”.`;
         return;
       }
       listOrEmpty.className = "";
@@ -169,11 +203,23 @@ export const app = defineApp({
       table.appendChild(thead);
 
       const tbody = document.createElement("tbody");
-      for (const d of [...domains].sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const d of rows) {
         const tr = document.createElement("tr");
         const nameCell = document.createElement("td");
         nameCell.className = "dns-name";
-        nameCell.textContent = d.name; // textContent — never innerHTML for account data
+        // Link straight to the domain's page on dnsimple.com when we have the
+        // account id; otherwise plain text. Never innerHTML — build the node.
+        const url = domainUrl(d);
+        if (url) {
+          const a = document.createElement("a");
+          a.href = url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = d.name;
+          nameCell.appendChild(a);
+        } else {
+          nameCell.textContent = d.name;
+        }
         const expCell = document.createElement("td");
         expCell.className = "dns-exp";
         expCell.textContent = d.expires_on || "—";

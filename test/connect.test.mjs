@@ -100,6 +100,7 @@ async function testClient() {
   assert(domains.length === 2 && domains.some((d) => d.name === "one.example"), "listDomains returns structured domain rows");
   const one = domains.find((d) => d.name === "one.example");
   assert(one.expires_on === "2027-01-01" && one.auto_renew === true, "rows carry expiry + auto-renew for the table");
+  assert(one.account_id === 4242, "rows carry the account id so the app can deep-link to dnsimple.com");
 
   const free = await checkAvailability("free.example", token);
   assert(free.available === true, "an unregistered domain reports available");

@@ -65,6 +65,8 @@ export async function listDomains(token) {
       state: r.state || "",
       auto_renew: !!r.auto_renew,
       expires_on: r.expires_on || (r.expires_at ? String(r.expires_at).slice(0, 10) : ""),
+      // account id → the app can deep-link to the domain's page on dnsimple.com.
+      account_id: r.account_id || account,
     }));
 }
 
