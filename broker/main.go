@@ -5,17 +5,17 @@
 // It does two jobs, both for a CONFIDENTIAL OAuth client (DNSimple offers no
 // public/PKCE client):
 //
-//   1. Redirect relay (GET /oauth/dnsimple/callback) — the single registered
-//      redirect_uri for the whole fleet. DNSimple redirects here with a one-time
-//      ?code; the broker bounces it back to the originating instance (read from an
-//      allowlisted `state`). It sees only a single-use code — no secret, no token —
-//      so a relay compromise leaks nothing usable.
+//  1. Redirect relay (GET /oauth/dnsimple/callback) — the single registered
+//     redirect_uri for the whole fleet. DNSimple redirects here with a one-time
+//     ?code; the broker bounces it back to the originating instance (read from an
+//     allowlisted `state`). It sees only a single-use code — no secret, no token —
+//     so a relay compromise leaks nothing usable.
 //
-//   2. Token exchange (POST /api/exchange) — a bot sidecar authenticates with a
-//      per-instance bearer token and sends {code, state}; the broker swaps it for
-//      an access token using the client_secret it holds, and returns the token.
-//      It stores nothing; the sidecar seals the token to the member. This is the
-//      one place that holds the secret and transiently sees a user token.
+//  2. Token exchange (POST /api/exchange) — a bot sidecar authenticates with a
+//     per-instance bearer token and sends {code, state}; the broker swaps it for
+//     an access token using the client_secret it holds, and returns the token.
+//     It stores nothing; the sidecar seals the token to the member. This is the
+//     one place that holds the secret and transiently sees a user token.
 package main
 
 import (
