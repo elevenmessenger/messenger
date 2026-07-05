@@ -79,6 +79,19 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     return s;
   }
 
+  // The system prompt as a cache-friendly content block. Eleven ships an
+  // exhaustive app/architecture reference, so the same large system prompt rides
+  // EVERY DM and @mention; marking it cacheable lets Anthropic serve it from the
+  // prompt cache instead of re-reading it each call — a big cost + latency win.
+  // The whole prompt is stable between calls (the reference and persona don't
+  // change; only an occasional roster change to the "other helpers" line busts
+  // it), and `docs` sits last, so one trailing breakpoint caches everything.
+  // Small prompts (no docs) fall below the cache floor and simply aren't cached —
+  // harmless, so the marker is unconditional.
+  function systemBlocks() {
+    return [{ type: "text", text: systemPrompt(), cache_control: { type: "ephemeral" } }];
+  }
+
   const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
   const cursors = new Map(); // threadId -> last message id we've processed
   let agentNames = new Set(); // roster labels of ALL agents — never reply to one
@@ -240,7 +253,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         // Thinking, text and any tool call all share this budget — a tight cap
         // truncates the tool_use off the end and the chip silently vanishes.
         max_tokens: 4096,
-        system: systemPrompt(),
+        system: systemBlocks(),
         thinking: { type: "adaptive" },
         ...(tools ? { tools } : {}),
         messages: context.length ? context : [{ role: "user", content: "Say hello." }],
@@ -263,7 +276,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         const r2 = await api().messages.create({
           model,
           max_tokens: 4096,
-          system: systemPrompt(),
+          system: systemBlocks(),
           thinking: { type: "disabled" },
           tools,
           tool_choice: { type: "any" },
