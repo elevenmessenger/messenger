@@ -686,19 +686,58 @@ export function commandNames() {
   return [...commandOwner.keys()];
 }
 
-// buildLocalNotice renders a command's private "only visible to you" reply as a
-// CLIENT-ONLY feed row — never sent to the server or other members, gone on
-// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
-// stacks in the feed like a chat bubble and multiple replies pile up in order.
-// Attributed to the answering bot/app, with optional trusted action chips
-// ({ label, run }): they reuse the message action-chip look but bypass the
-// untrusted-payload whitelist, since we mint them locally. The chat app appends
-// the returned node into its feed (chat.js interleaves it as a keyed row).
-export function buildLocalNotice({ sender, text, actions } = {}) {
-  const row = document.createElement("div");
-  row.className = "local-notice";
-  row.setAttribute("role", "status"); // announced to screen readers on insert
-  row.setAttribute("aria-live", "polite");
+// A CONFIRMATION reply is loud for a while, then calms down: after this long, the
+// full card collapses to a one-line record. Exported + with pure sibling helpers
+// so the decision is testable without a DOM.
+export const NOTICE_COMPACT_AFTER_MS = 30000;
+
+// Only a confirmation calms down — a genuine content reply (like /help) is a real
+// chat message and stays put. The signal is already in the reply: a confirmation
+// gives a terse `short` (what it shrinks to, e.g. `added "milk"`); /help gives
+// none. So "has a short" == "is a transient confirmation that counts down."
+export function noticeCalmsDown(spec = {}) {
+  return !!(spec && spec.short && String(spec.short).trim());
+}
+
+// The two pieces the calmed-down one-liner shows: who answered, and a terse "what
+// happened" — the reply's own `short` if it gave one (e.g. `added "milk"`), else
+// its full text. Pure so it's unit-tested directly.
+export function noticeParts({ sender, text, short } = {}) {
+  return { from: (sender && sender.name) || "", what: (short || text || "").trim() };
+}
+
+// Whether a notice created at `at` (epoch ms) should already render compact by
+// `now` — true once it's aged past the threshold. A reply reopened long after it
+// landed (its node rebuilt on thread reopen) thus starts compact, no timer.
+export function noticeIsCompact(at, now) {
+  return !!at && now - at >= NOTICE_COMPACT_AFTER_MS;
+}
+
+function runNoticeAction(a) {
+  try {
+    a && a.run && a.run();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// Whether animations are allowed (honours the OS "reduce motion" setting).
+function motionOK() {
+  try {
+    return !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    return true;
+  }
+}
+
+// The loud card, styled like a chat reply: the sender (+ AI/BOT badge) and the
+// "Only visible to you" tag sit OUTSIDE the bubble (above it, like a message's
+// name row), the reply text is a chat-style bubble, and any trusted action chips
+// ({ label, run } — minted locally, so they bypass the untrusted-payload
+// whitelist) sit below. `remaining` (ms until it calms down) drives a thin
+// progress line draining along the bubble's bottom edge.
+function fillFullNotice(row, spec = {}, remaining = 0) {
+  const { sender, text, actions } = spec;
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -724,10 +763,27 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
   tag.textContent = "Only visible to you";
   head.appendChild(tag);
   row.appendChild(head);
+
+  const bubble = document.createElement("div");
+  bubble.className = "local-notice-bubble";
   const body = document.createElement("div");
   body.className = "local-notice-body";
   body.textContent = text || "";
-  row.appendChild(body);
+  bubble.appendChild(body);
+  // A thin line along the bubble's bottom edge that drains over the time left
+  // before the reply calms down — a visual countdown. Skipped under reduced-motion
+  // (the collapse still happens on the timer, just without the animation).
+  if (remaining > 0 && motionOK() && typeof requestAnimationFrame !== "undefined") {
+    const bar = document.createElement("div");
+    bar.className = "local-notice-progress";
+    bubble.appendChild(bar);
+    requestAnimationFrame(() => {
+      bar.style.transition = `transform ${remaining}ms linear`;
+      bar.style.transform = "scaleX(0)";
+    });
+  }
+  row.appendChild(bubble);
+
   if (Array.isArray(actions) && actions.length) {
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
@@ -737,16 +793,91 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
       b.type = "button";
       b.className = "action-chip";
       b.textContent = a.label;
-      b.onclick = () => {
-        try {
-          a.run && a.run();
-        } catch (e) {
-          console.error(e);
-        }
-      };
+      b.onclick = () => runNoticeAction(a);
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);
+  }
+}
+
+// The calmed-down one-liner: glyph · sender · what happened · action link(s).
+function fillCompactNotice(row, spec = {}) {
+  row.classList.add("local-notice--compact");
+  const { sender, actions } = spec;
+  const { from, what } = noticeParts(spec);
+  if (sender && sender.glyph) {
+    const g = document.createElement("span");
+    g.className = "local-notice-glyph";
+    g.textContent = sender.glyph;
+    row.appendChild(g);
+  }
+  if (from) {
+    const nm = document.createElement("span");
+    nm.className = "lc-from";
+    nm.textContent = from;
+    row.appendChild(nm);
+  }
+  if (what) {
+    const summary = document.createElement("span");
+    summary.className = "lc-summary";
+    summary.textContent = what;
+    row.appendChild(summary);
+  }
+  if (Array.isArray(actions)) {
+    for (const a of actions) {
+      if (!a || !a.label) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lc-action";
+      b.textContent = a.label;
+      b.onclick = () => runNoticeAction(a);
+      row.appendChild(b);
+    }
+  }
+}
+
+// Cross-fade the loud card down to the compact line: fade out, swap the contents,
+// fade the one-liner back in. Reduced-motion makes the fade instant (CSS). Skips
+// a node that's been detached in the meantime (navigated away — the rebuilt node
+// will already start compact).
+function collapseNotice(row, spec) {
+  if (!row.isConnected) return;
+  row.setAttribute("aria-live", "off"); // don't re-announce the collapsed copy
+  row.classList.add("local-notice--collapsing");
+  setTimeout(() => {
+    row.replaceChildren();
+    row.classList.remove("local-notice--collapsing");
+    fillCompactNotice(row, spec);
+  }, 200);
+}
+
+// buildLocalNotice renders a command's private "only visible to you" reply as a
+// CLIENT-ONLY feed row — never sent to the server or other members, gone on
+// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
+// stacks in the feed like a chat bubble and multiple replies pile up in order.
+// It's loud at first, then calms: a fresh reply shows the full card and, after
+// NOTICE_COMPACT_AFTER_MS, cross-fades to a compact one-line record; a reply
+// already older than that (rebuilt when you reopen the thread) starts compact.
+// The chat app appends the returned node into its feed (chat.js keys it as a row).
+export function buildLocalNotice(spec = {}) {
+  const row = document.createElement("div");
+  row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  const at = spec.at || 0;
+  const now = Date.now();
+  // Only confirmations calm down; a content reply (/help) renders full and stays.
+  const calms = noticeCalmsDown(spec);
+  if (calms && noticeIsCompact(at, now)) {
+    fillCompactNotice(row, spec);
+  } else {
+    // remaining>0 only for a confirmation still inside its loud window; the
+    // progress line and the collapse timer both run for that long, staying in sync.
+    const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
+    fillFullNotice(row, spec, remaining);
+    if (remaining > 0 && typeof setTimeout !== "undefined") {
+      setTimeout(() => collapseNotice(row, spec), remaining);
+    }
   }
   return row;
 }
