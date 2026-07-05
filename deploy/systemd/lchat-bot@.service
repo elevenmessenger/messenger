@@ -15,5 +15,39 @@ ExecStart=/usr/bin/node /opt/lchat/agent/agent.mjs
 Restart=always
 RestartSec=2
 
+# --- hardening (see docs/instance-router.md § Hardening) ---
+# Pure outbound WebSocket client: no listening socket, no capabilities.
+User=lchat
+Group=lchat
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Writes only its persisted agent sessions under /data/%i-bot/. HOME lands in the
+# private /tmp so nothing reaches for a real home dir.
+ReadWritePaths=/data
+Environment=HOME=/tmp
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# NOTE: no MemoryDenyWriteExecute — V8's JIT maps writable+executable memory, so
+# enabling it (as the Go units do) would crash Node on boot.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+MemoryMax=512M
+TasksMax=512
+
 [Install]
 WantedBy=multi-user.target
