@@ -95,6 +95,12 @@ func runAddBot(args []string) {
 	if err := writeEnvFile(botEnvPath, botEnv); err != nil {
 		die("add-bot: write bot env: %v", err)
 	}
+	// add-bot runs as root, so MkdirAll/writeEnvFile leave these root-owned. But the
+	// bot unit runs as serviceUser (hardened units) and must WRITE its session files
+	// into sessionDir — otherwise the sidecar can't persist, and the first boot
+	// crash-loops after burning its one-time invites. Hand both to the service user.
+	chownToService(sessionDir)
+	chownToService(botEnvPath)
 
 	unit := *botUnit + host
 	if err := systemctl("enable", "--now", unit); err != nil {
