@@ -11,6 +11,7 @@ import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed } from "../web
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
+import { trimContext } from "./context.mjs";
 import { listDomains } from "./dnsimple.mjs";
 
 const log = (m) => {
@@ -209,9 +210,10 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         content += `\n[note to self: this reply attached ${p.actions.length} button(s) via tool calls]`;
       out.push({ role: mine ? "assistant" : "user", content });
     }
-    // The API requires the first turn to be `user`.
-    while (out.length && out[0].role === "assistant") out.shift();
-    return out;
+    // Drop assistant turns from both ends (see trimContext): a leading one breaks
+    // the API's "first turn must be user" rule, and a trailing one is a hard 400
+    // under thinking mode.
+    return trimContext(out);
   }
 
   async function reply(threadId, entry) {
@@ -414,7 +416,16 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
   async function processMsg(threadId, id, blob) {
     const entry = keys.get(threadId);
     if (!entry) return;
-    cursors.set(threadId, Math.max(cursors.get(threadId) || 0, id || 0));
+    // Idempotency gate. Message ids are monotonic and we only ever act on ones
+    // strictly newer than the highest we've seen on this thread, so a message
+    // delivered more than once — a reconnect's catch-up overlapping a live frame,
+    // or a socket that briefly double-delivered — is dropped here instead of
+    // answered twice (the cause of the occasional double bot reply). The read +
+    // advance are synchronous (no await between) so two concurrent deliveries of
+    // the same id can't both slip past.
+    const seen = cursors.get(threadId) || 0;
+    if (id && id <= seen) return;
+    cursors.set(threadId, id || seen);
     let p;
     try {
       p = await decrypt(entry.key, blob);
