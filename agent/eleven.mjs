@@ -83,13 +83,16 @@ export async function loadElevenSession() {
 // actually run — so the welcome never promises what this instance can't do.
 const welcomeText = (name, aiEnabled) =>
   `Hi ${name || "there"}, welcome! 👋 I'm ${ELEVEN_NAME}, your guide to this app.\n\n` +
-  `A few things worth knowing:\n` +
-  `• Everything here is end-to-end encrypted — only the people in a chat can read it.\n` +
-  `• Tap ➕ to start a chat or a group. Helpers (like me) have their own section there.\n` +
-  `• Double-tap a message to react, swipe right to reply.\n\n` +
+  `Everything here is end-to-end encrypted — only the people in a chat can read it, never the server.\n\n` +
+  `Tap “Take the tour” below for a quick guided walkthrough (or type /tutorial anytime). ` +
   (aiEnabled
-    ? `Ask me anything about how the app works — I'm happy to help!`
-    : `Try /help to see what I can do.`);
+    ? `You can also just ask me anything about how the app works.`
+    : `And /help lists what I can do.`);
+
+// The welcome offers a one-tap chip that starts the client-side guided tour
+// (tutorial.js). It's a harmless client action, so it rides even on an
+// admin-customised welcome — the tour is useful either way.
+const WELCOME_ACTIONS = [{ type: "open_tutorial" }];
 
 // Member display names are encrypted under the instance key (the server is
 // blind to them). Fetch + unwrap our copy; null if a holder hasn't granted it to
@@ -182,7 +185,7 @@ export async function welcomeTick() {
       }
       const name = await memberName(person, instanceKey);
       const text = welcomeTmpl ? welcomeTmpl.replaceAll("{name}", name || "there") : welcomeText(name, AI_ENABLED);
-      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now() });
+      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now(), actions: WELCOME_ACTIONS });
       const pr = await fetch(`${BASE}/api/messages?token=${encodeURIComponent(session.token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },

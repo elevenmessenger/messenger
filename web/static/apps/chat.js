@@ -69,7 +69,25 @@ const refreshTyping = new Map(); // threadId → fn redrawing the typing row
 // it. render() folds these into its keyedList (see the notice branch in renderItem).
 const localNotices = new Map(); // threadId → [{ id, seq, sender, text, actions }]
 const refreshFeed = new Map(); // threadId → fn re-rendering this chat pane
+const mountedCtx = new Map(); // threadId → live app ctx (for shell-injected notices)
+const pendingNotices = new Map(); // threadId → [spec] queued until that thread mounts
 let noticeSeq = 0; // monotonic: unique ids + a stable tie-break within a thread
+
+// appendNotice injects a private "only visible to you" notice into a thread's feed
+// from OUTSIDE a command (the shell uses it when an action chip answers in place —
+// the welcome's "Take the tour", and the tour continuing after it navigates you to
+// the Eleven DM). If the target thread isn't mounted yet (we just navigated to it
+// and its feed is still loading), the notice is queued and flushed when it mounts.
+export function appendNotice(threadId, spec) {
+  const ctx = mountedCtx.get(threadId);
+  if (ctx) {
+    addLocalNotice(ctx, spec);
+    return;
+  }
+  const q = pendingNotices.get(threadId) || [];
+  q.push(spec);
+  pendingNotices.set(threadId, q);
+}
 
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
@@ -373,8 +391,19 @@ export const app = defineApp({
     // (like the hotkeys/native re-points above), self-removed on teardown.
     const doRefresh = () => renderApp(ctx.threadId, "chat", el);
     refreshFeed.set(ctx.threadId, doRefresh);
+    // Keep the live mount ctx so the shell can inject a private notice into this
+    // thread (e.g. the welcome DM's "Take the tour" chip starting Eleven's tour).
+    mountedCtx.set(ctx.threadId, ctx);
+    // Flush any notices that were queued for this thread before it mounted (the
+    // tour navigating to the Eleven DM appends its next step while the feed loads).
+    const queued = pendingNotices.get(ctx.threadId);
+    if (queued) {
+      pendingNotices.delete(ctx.threadId);
+      for (const spec of queued) addLocalNotice(ctx, spec);
+    }
     ctx.onCleanup(() => {
       if (refreshFeed.get(ctx.threadId) === doRefresh) refreshFeed.delete(ctx.threadId);
+      if (mountedCtx.get(ctx.threadId) === ctx) mountedCtx.delete(ctx.threadId);
     });
 
     const feed = root.querySelector(".chatapp-feed");

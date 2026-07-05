@@ -209,9 +209,10 @@ await test("sanitizeActions: whitelists types and validates params", () => {
     { type: "set_appearance", appearance: "dark", label: "  Go dark  " },
     { type: "delete_everything" }, // unknown type
     { type: "open_profile" },
+    { type: "open_tutorial" }, // the welcome DM's "Take the tour" chip
     "junk",
   ]);
-  assert.deepEqual(chips.map((c) => c.type), ["set_theme", "set_appearance", "open_profile"]);
+  assert.deepEqual(chips.map((c) => c.type), ["set_theme", "set_appearance", "open_profile", "open_tutorial"]);
   assert.equal(chips[0].theme, "plum");
   assert.equal(chips[1].label, "Go dark");
 });

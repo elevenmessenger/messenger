@@ -172,6 +172,7 @@ export const CHIP_TYPES = {
   set_appearance: { param: "appearance", valid: (v) => APPEARANCES.includes(v) },
   open_theme_picker: {},
   open_profile: {},
+  open_tutorial: {}, // starts Eleven's guided tour (e.g. the welcome DM's "Take the tour")
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable

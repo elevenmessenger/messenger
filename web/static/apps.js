@@ -22,6 +22,7 @@
 // reducer shape here is deliberately snapshot-ready.
 
 import { BOT_COMMANDS } from "./bot-commands.js";
+import { richTokens } from "./format.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -526,6 +527,46 @@ let hostBridge = null;
 export function setHostBridge(b) {
   hostBridge = b;
 }
+// Space info for Eleven's guided tour: a promise of { name, adminName, adminEmail }
+// — the group name plus the optional administrator identity (a member-gated read).
+// shell.js injects the fetch; absent or failing → the tour degrades to just a name.
+let spaceInfoFn = null;
+export function setSpaceInfo(fn) {
+  spaceInfoFn = fn;
+}
+export function spaceInfo() {
+  if (!spaceInfoFn) return Promise.resolve({});
+  return Promise.resolve()
+    .then(() => spaceInfoFn())
+    .catch(() => ({}));
+}
+// The default bot (Eleven), for modules that speak in Eleven's voice or need to
+// know whether conversational AI is on here (kind === "ai"). Null when no bot.
+export function defaultBot() {
+  return defaultBotFn ? defaultBotFn() : null;
+}
+// Open a personal app's own thread (created on first use) — for a chip that invites
+// someone to try To-do / Reminders. Leaving the current context is always their tap.
+export async function openAppThread(name) {
+  if (!resolveAppThread || !openThreadFn) return;
+  const id = await resolveAppThread(name);
+  if (id) openThreadFn(id);
+}
+// The guided tour lives in your DM with Eleven. When "Show me around" is tapped
+// from anywhere else, this navigates there (finding or creating the DM) and
+// returns a notice sink bound to it, so the rest of the tour renders in the DM.
+// Returns null when there's no Eleven to DM (the tour then just stays in place).
+// shell.js injects the implementation (roster + DM create + open live there).
+let elevenTourFn = null;
+export function setElevenTour(fn) {
+  elevenTourFn = fn;
+}
+export function elevenTour() {
+  if (!elevenTourFn) return Promise.resolve(null);
+  return Promise.resolve()
+    .then(() => elevenTourFn())
+    .catch(() => null);
+}
 
 function makeCtx(threadId, app) {
   return {
@@ -588,6 +629,16 @@ function makeCtx(threadId, app) {
 // commandCatalog flags them non-bot so the typeahead shows them everywhere.
 const CLIENT_ANSWERED = new Set(["/help"]);
 
+// Floor commands the CLIENT answers in place, owned by no app and never sent to a
+// bot (like /help, but contributed by a feature module — e.g. /tutorial). Each is
+// run(args, threadId, reply), rendering private notices via reply. Kept apart from
+// BOT_COMMANDS so the sidecar never sees a command it has no handler for, and
+// listed in the "/" typeahead everywhere (bot:false), like the client-answered set.
+const floorCommands = new Map(); // name -> { desc, args, run(args, threadId, reply) }
+export function registerFloorCommand(name, spec) {
+  floorCommands.set(name, { desc: (spec && spec.desc) || "", args: (spec && spec.args) || "", run: spec && spec.run });
+}
+
 // helpNotice lists the commands you can use, as the private "/help" reply. Mirrors
 // the typeahead: the bot's commands (/theme, …) show only where a bot can answer
 // them, so /help never advertises a command that would do nothing here.
@@ -634,6 +685,12 @@ export function runCommand(text, activeThreadId, respond) {
     }
   };
   if (!cmd.app) {
+    // A registered floor command (e.g. /tutorial) answers itself, in place.
+    const floor = floorCommands.get(cmd.name);
+    if (floor && floor.run) {
+      floor.run(cmd.args, activeThreadId, reply);
+      return true;
+    }
     // /help (and any other CLIENT_ANSWERED floor command) is answered right here
     // with a private notice — no bot needed, so it works in every thread.
     if (cmd.name === "/help") {
@@ -675,6 +732,8 @@ export function commandCatalog() {
     args: (app.commands[name] && app.commands[name].args) || "",
     bot: false,
   }));
+  // Floor commands (e.g. /tutorial) are client-answered → shown in every thread.
+  for (const [name, c] of floorCommands) out.push({ name, desc: c.desc, args: c.args, bot: false });
   // bot:false for the ones the client answers itself (/help) → the typeahead lists
   // them in every thread, not only where a bot is present.
   for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: !CLIENT_ANSWERED.has(name) });
@@ -735,6 +794,32 @@ function motionOK() {
 // name row), the reply text is a chat-style bubble, and any trusted action chips
 // ({ label, run } — minted locally, so they bypass the untrusted-payload
 // whitelist) sit below.
+//
+// Notice bodies render the same safe inline formatting as chat messages, so a
+// command example in `backticks` shows as monospace code (and **bold**, links,
+// etc. work too). Built from richTokens as text nodes + a single wrapper element
+// each — never innerHTML, so untrusted text (a to-do name in a confirmation)
+// stays inert.
+const NOTICE_MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+function renderNoticeBody(text, el) {
+  for (const tok of richTokens(text)) {
+    if (tok.href) {
+      const a = document.createElement("a");
+      a.href = tok.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = tok.text;
+      el.appendChild(a);
+    } else if (tok.mark) {
+      const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
+      w.textContent = tok.text;
+      el.appendChild(w);
+    } else {
+      el.appendChild(document.createTextNode(tok.text));
+    }
+  }
+}
+
 function fillFullNotice(row, spec = {}) {
   const { sender, text, actions } = spec;
   const head = document.createElement("div");
@@ -767,7 +852,7 @@ function fillFullNotice(row, spec = {}) {
   bubble.className = "local-notice-bubble";
   const body = document.createElement("div");
   body.className = "local-notice-body";
-  body.textContent = text || "";
+  renderNoticeBody(text || "", body);
   bubble.appendChild(body);
   row.appendChild(bubble);
 
