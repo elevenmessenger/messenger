@@ -322,29 +322,36 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     } catch {
       return; // not sealed to us
     }
+    // Reply ONLY with a non-rendering `connect.result` (matched by rid) — the
+    // DNSimple app renders the data itself. We never postReply here, so a
+    // connected-service op is NEVER visible as a bot message in the chat (the
+    // domain list belongs to the DNSimple app, not the bot's DM). Ops only ever
+    // come from the app, which always sets rid; a rid-less op gets no reply.
+    const reply = async (result) => {
+      if (!p.rid) return;
+      send({
+        type: "msg",
+        thread_id: threadId,
+        blob: await encrypt(entry.key, { type: "connect.result", service: "dnsimple", op: p.op, rid: p.rid, ...result, ts: Date.now() }),
+      });
+    };
     if (!grant || (grant.exp && grant.exp < Date.now())) {
-      await postReply(threadId, entry, "That authorization has expired — run the command again to re-issue it.");
+      await reply({ error: "That authorization expired — try again." });
       return;
     }
     if (grant.service !== "dnsimple") {
-      await postReply(threadId, entry, `I can't act on "${grant.service}" yet.`);
+      await reply({ error: `Can't act on "${grant.service}" yet.` });
       return;
     }
     try {
       if (p.op !== "list") {
-        await postReply(threadId, entry, `I don't know the "${p.op}" action.`);
+        await reply({ error: `Unknown action "${p.op}".` });
         return;
       }
       const domains = await listDomains(grant.token);
-      await postReply(
-        threadId,
-        entry,
-        domains.length
-          ? `Your DNSimple domains (${domains.length}):\n${domains.map((d) => `• ${d}`).join("\n")}`
-          : "That DNSimple account has no domains yet.",
-      );
+      await reply({ domains });
     } catch (e) {
-      await postReply(threadId, entry, `DNSimple error: ${e.message}`);
+      await reply({ error: e.message });
     } finally {
       grant.token = null; // drop the token
     }

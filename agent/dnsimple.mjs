@@ -51,12 +51,48 @@ export async function whoami(token) {
   return id;
 }
 
-// listDomains returns the domain names on the token's account — the read-only
-// call `/list` makes. GET /v2/{account}/domains -> { data: [ { name, ... } ] }.
+// Run an async fn over items with a bounded number in flight — the domains list
+// doesn't include pricing, so we fetch it per-domain and don't want N sockets at
+// once (nor to trip DNSimple's rate limit).
+async function mapLimit(items, limit, fn) {
+  const queue = items.map((item, i) => [item, i]);
+  const worker = async () => {
+    for (;;) {
+      const next = queue.shift();
+      if (!next) return;
+      await fn(next[0], next[1]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+// listDomains returns structured rows for the DNSimple app's table. GET
+// /v2/{account}/domains gives name/state/expiry/auto_renew; the renewal price
+// isn't in that payload, so we look it up per-domain (best-effort, bounded
+// concurrency) — a failure just leaves that row's price undefined ("—").
 export async function listDomains(token) {
   const account = await whoami(token);
   const d = await api(token, "GET", `/v2/${account}/domains?per_page=100`);
-  return ((d && d.data) || []).map((r) => r && r.name).filter(Boolean);
+  const rows = ((d && d.data) || [])
+    .filter((r) => r && r.name)
+    .map((r) => ({
+      name: r.name,
+      state: r.state || "",
+      auto_renew: !!r.auto_renew,
+      expires_on: r.expires_on || (r.expires_at ? String(r.expires_at).slice(0, 10) : ""),
+      // account id → the app can deep-link to the domain's page on dnsimple.com.
+      account_id: r.account_id || account,
+    }));
+  await mapLimit(rows, 8, async (row) => {
+    try {
+      const p = await api(token, "GET", `/v2/${account}/registrar/domains/${encodeURIComponent(row.name)}/prices`);
+      const price = p && p.data && (p.data.renewal_price ?? p.data.registration_price);
+      if (price != null) row.price = Number(price);
+    } catch {
+      /* pricing is best-effort — leave undefined */
+    }
+  });
+  return rows;
 }
 
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](-?[a-z0-9])*\.)+[a-z]{2,}$/i;

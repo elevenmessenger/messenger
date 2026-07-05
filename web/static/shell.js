@@ -84,6 +84,7 @@ import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
+import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
@@ -1858,6 +1859,24 @@ async function awaitConnectToken(threadId, key, service, tries = 24) {
   return null;
 }
 
+// Poll a thread for the bot's connect.result reply to one op, matched by the
+// request id we minted (rid) so a stale/older result for the same service can't
+// be mistaken for this one. Returns the whole payload ({ domains } or { error }).
+async function awaitConnectResult(threadId, key, rid, tries = 24) {
+  for (let i = 0; i < tries; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const r = await fetch(`/api/messages?thread=${encodeURIComponent(threadId)}&token=${encodeURIComponent(session.token)}&limit=20`);
+    const { messages = [] } = r.ok ? await r.json() : {};
+    for (const m of messages) {
+      try {
+        const p = await decrypt(key, m.blob);
+        if (p.type === "connect.result" && p.rid === rid) return p;
+      } catch {}
+    }
+  }
+  return null;
+}
+
 let oauthPending = null; // { service, state }
 const oauthCfgCache = {}; // service -> { client_id, authorize_url, redirect_uri }
 let oauthCompleting = false; // true while a returned code is being exchanged (drives the "Connecting…" state)
@@ -2025,6 +2044,38 @@ setHostBridge({
         if (myUserId) payload.uid = myUserId;
         ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
         return { ok: true, bot: target.bot.label || "the bot" };
+      })();
+    },
+    // Like request(), but a request/response round-trip: the bot answers with a
+    // structured, non-rendering `connect.result` (matched by rid) that we return
+    // to the caller — so an app (e.g. the DNSimple companion) can render the data
+    // itself instead of it just landing as a chat message. Same grant model: the
+    // token is sealed to the bot for one op, opened only in its trust domain.
+    requestData(service, op, arg, ttlMs = 120000) {
+      return (async () => {
+        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+        const target = findBotThread();
+        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
+        const key = threadKeys[target.thread.id];
+        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
+        let opened;
+        try {
+          opened = await openSealed(got.blob, session.userPriv);
+        } catch {
+          return { ok: false, error: "couldn't reopen your stored credential" };
+        }
+        const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const payload = { type: "connect.op", service, op, domain: arg, grant, rid, name: session.name, ts: Date.now() };
+        if (myUserId) payload.uid = myUserId;
+        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
+        const res = await awaitConnectResult(target.thread.id, key, rid);
+        if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
+        if (res.error) return { ok: false, error: res.error };
+        return { ok: true, ...res };
       })();
     },
   },
@@ -4354,8 +4405,25 @@ function showNewChat() {
   // though: tapping one opens (or reopens) its personal app-thread via
   // resolveAppThread, never createThread. matchingApps filters the registry's
   // scope:"personal" set by the same query as the people search.
+  //
+  // An app may gate on a connected service (`requiresService`): DNSimple's app
+  // only "installs" once you've linked DNSimple. We learn the linked set from
+  // /api/connected; until it arrives (or if the fetch fails) gated apps stay
+  // hidden — no flash of a not-yet-usable app — then we re-render.
+  let connectedServices = null; // null = unknown yet; a Set once loaded
+  fetch(`/api/connected?token=${encodeURIComponent(session.token)}`)
+    .then((r) => (r.ok ? r.json() : { services: [] }))
+    .then((j) => {
+      connectedServices = new Set(j.services || []);
+      render(currentMode);
+    })
+    .catch(() => (connectedServices = new Set()));
   const matchingApps = (q) =>
-    personalApps().filter((a) => (a.title || a.name).toLowerCase().includes(q));
+    personalApps().filter(
+      (a) =>
+        (a.title || a.name).toLowerCase().includes(q) &&
+        (!a.requiresService || (connectedServices && connectedServices.has(a.requiresService))),
+    );
   const addAppRow = (listEl, app) => {
     const b = document.createElement("button");
     b.className = "list-row";
@@ -4374,7 +4442,9 @@ function showNewChat() {
   };
 
   // "people": tap a name → DM. "group": multi-select + name → group.
+  let currentMode = "people"; // tracked so the async connected-fetch can re-render in place
   const render = (mode) => {
+    currentMode = mode;
     card.innerHTML = "";
     const head = document.createElement("div");
     head.className = "sheet-head";

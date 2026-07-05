@@ -120,6 +120,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `scope`        | ✓ | `"personal"` or `"shared"` — see below. |
+| `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. |

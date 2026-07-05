@@ -67,11 +67,16 @@ function startMock() {
     }
     if (!/^Bearer scoped_/.test(req.headers.authorization || "")) return send({ message: "Authentication failed" }, 401);
     if (req.url === "/v2/whoami") return send({ data: { account: { id: 4242 } } });
-    if (req.url.startsWith("/v2/4242/domains")) return send({ data: [{ name: "one.example" }, { name: "two.example" }] });
+    if (req.url.startsWith("/v2/4242/domains")) return send({ data: [{ name: "one.example", expires_on: "2027-01-01", auto_renew: true, state: "registered" }, { name: "two.example" }] });
     const m = req.url.match(/^\/v2\/4242\/registrar\/domains\/([^/]+)\/check$/);
     if (m) {
       const d = decodeURIComponent(m[1]);
       return send({ data: { domain: d, available: d === "free.example", premium: false } });
+    }
+    const pm = req.url.match(/^\/v2\/4242\/registrar\/domains\/([^/]+)\/prices$/);
+    if (pm) {
+      const d = decodeURIComponent(pm[1]);
+      return send({ data: { domain: d, premium: false, registration_price: 14.0, renewal_price: 14.0, transfer_price: 14.0 } });
     }
     send({ message: "not found" }, 404);
   });
@@ -97,7 +102,11 @@ async function testClient() {
 
   // /list — the wired, read-only command, using the exchanged token.
   const domains = await listDomains(token);
-  assert(domains.length === 2 && domains.includes("one.example"), "listDomains returns the account's domain names");
+  assert(domains.length === 2 && domains.some((d) => d.name === "one.example"), "listDomains returns structured domain rows");
+  const one = domains.find((d) => d.name === "one.example");
+  assert(one.expires_on === "2027-01-01" && one.auto_renew === true, "rows carry expiry + auto-renew for the table");
+  assert(one.account_id === 4242, "rows carry the account id so the app can deep-link to dnsimple.com");
+  assert(one.price === 14, "rows carry the renewal price (best-effort per-domain lookup) for the cost column");
 
   const free = await checkAvailability("free.example", token);
   assert(free.available === true, "an unregistered domain reports available");

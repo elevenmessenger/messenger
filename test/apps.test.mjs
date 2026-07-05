@@ -13,6 +13,7 @@ import {
   setScheduleTransport,
   setEphemeralTransport,
   setAppThreadResolver,
+  setHostBridge,
   setCurrentUser,
   setToast,
   messageActionsFor,
@@ -40,6 +41,7 @@ import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
+import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // registers the DNSimple companion app
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -1048,6 +1050,51 @@ await test("Save link routes into the bookmarks app-thread with attribution", as
   assert.equal(sent[0].event.type, "bookmark.add");
   assert.equal(sent[0].event.url, "https://x.com/post");
   assert.equal(sent[0].event.from, "Bob", "records who posted the link");
+});
+
+// ---- DNSimple companion app ---------------------------------------------
+
+const dnsimpleReduce = dnsimpleApp.reduce;
+
+await test("dnsimple: a fetched list replaces state; normalises + drops malformed rows", () => {
+  const s0 = dnsimpleApp.initialState();
+  assert.deepEqual(s0.domains, []);
+  // Structured rows (name + table fields) are stored as-is.
+  const rows = [
+    { name: "a.com", expires_on: "2027-01-01", auto_renew: true },
+    { name: "b.net", expires_on: "", auto_renew: false },
+  ];
+  const s1 = dnsimpleReduce(s0, { type: "dnsimple.domains", domains: rows, ts: 100 });
+  assert.deepEqual(s1.domains.map((d) => d.name), ["a.com", "b.net"]);
+  assert.equal(s1.domains[0].auto_renew, true, "table fields survive the fold");
+  assert.equal(s1.fetchedAt, 100);
+  // The latest refresh WINS (replace, not append) — dropped domains disappear.
+  const s2 = dnsimpleReduce(s1, { type: "dnsimple.domains", domains: [{ name: "a.com" }], ts: 200 });
+  assert.deepEqual(s2.domains.map((d) => d.name), ["a.com"]);
+  assert.equal(s2.fetchedAt, 200);
+  // Old string form is normalised to objects (back-compat with pre-table events).
+  const s3 = dnsimpleReduce(s2, { type: "dnsimple.domains", domains: ["x.com", "y.io"], ts: 300 });
+  assert.deepEqual(s3.domains.map((d) => d.name), ["x.com", "y.io"]);
+  // Hostile / malformed inputs fold to a no-op or drop bad entries (never crash).
+  assert.equal(dnsimpleReduce(s3, { type: "dnsimple.domains" }), s3, "missing domains → unchanged");
+  assert.equal(dnsimpleReduce(s3, { type: "dnsimple.domains", domains: "nope", ts: 400 }), s3, "non-array → unchanged");
+  const s4 = dnsimpleReduce(s3, { type: "dnsimple.domains", domains: [{ name: "ok.com" }, 42, null, {}], ts: 500 });
+  assert.deepEqual(s4.domains.map((d) => d.name), ["ok.com"], "entries without a string name are dropped");
+});
+
+await test("dnsimple: takeover app — the table is the whole thread, no chat echo", () => {
+  // No chatMessage → takeover (Interface only), so a fetched list never echoes as
+  // a chat bubble. The domain list lives in the table, nowhere else.
+  assert.equal(dnsimpleApp.chatMessage, undefined, "no chatMessage hook (takeover, not companion)");
+  assert.equal(appWantsChatView("dnsimple"), false, "no chatMessage → not a companion (takeover)");
+  assert.equal(dnsimpleApp.requiresService, "dnsimple", "gated on the connected service");
+});
+
+await test("dnsimple: registers no slash command (the Interface IS the list)", () => {
+  // No `/list` (or any) command — the domains live in the app's own view, so a
+  // verb would be redundant and only risks routing through (and waking) the bot.
+  assert.deepEqual(Object.keys(dnsimpleApp.commands || {}), []);
+  assert.equal(parseCommand("/list").app, null, "nothing owns /list");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
