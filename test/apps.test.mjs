@@ -127,21 +127,30 @@ await test("an empty /todo emits nothing", async () => {
   assert.equal(sent.length, 0);
 });
 
-await test("bot commands pass through (sent to the bot); only unknown /words are caught", () => {
-  // /help, /theme are Eleven's (agent/commands.mjs) — the client SENDS them so the
-  // bot answers: runCommand returns false (composer posts it), no private reply.
+await test("/help is answered privately (client-side); other bot commands pass through", () => {
   const replies = [];
   const respond = (r) => replies.push(r);
-  assert.equal(runCommand("/help", "chatX", respond), false);
+  // /help is caught + answered right here with a private notice — no bot needed.
+  assert.equal(runCommand("/help", "chatX", respond), true);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /Commands you can use/);
+  assert.match(replies[0].text, /\/help/);
+  assert.match(replies[0].text, /\/todo/); // an app command, listed everywhere
+  // No bot injected → /help omits the bot's commands, exactly like the typeahead.
+  assert.doesNotMatch(replies[0].text, /\/theme/);
+  // /theme is still Eleven's — the client SENDS it (returns false so the composer
+  // posts it, and the bot answers), never caught locally.
   assert.equal(runCommand("/theme lagoon", "chatX", respond), false);
-  assert.equal(replies.length, 0, "bot commands aren't caught/answered locally");
+  assert.equal(replies.length, 1, "a bot command isn't answered locally");
   // A truly unknown "/word" is handled (not broadcast) and answered privately.
   assert.equal(runCommand("/blahblah", "chatX", respond), true);
-  assert.equal(replies.length, 1);
-  assert.match(replies[0].text, /isn't a command/);
-  // The typeahead catalog carries the bot commands, flagged for gating.
+  assert.equal(replies.length, 2);
+  assert.match(replies[1].text, /isn't a command/);
+  // The catalog flags /help non-bot (typeahead lists it everywhere); /theme stays
+  // bot-gated; app commands are non-bot.
   const cat = commandCatalog();
-  assert.ok(cat.some((c) => c.name === "/help" && c.bot === true));
+  assert.ok(cat.some((c) => c.name === "/help" && c.bot === false));
+  assert.ok(cat.some((c) => c.name === "/theme" && c.bot === true));
   assert.ok(cat.some((c) => c.name === "/todo" && c.bot === false));
 });
 

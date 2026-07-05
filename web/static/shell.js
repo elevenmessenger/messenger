@@ -45,6 +45,7 @@ import {
   setAppThreadResolver,
   setToast,
   setDefaultBot,
+  setThreadHasBot,
   setThreadOpener,
   runCommand,
   commandCatalog,
@@ -2052,6 +2053,9 @@ setDefaultBot(() => {
     roster.find((x) => x.is_agent);
   return e ? { name: e.label, kind: e.kind || "bot" } : null;
 });
+// Lets /help list the bot's commands only where a bot can answer them (same gate
+// as the "/" typeahead).
+setThreadHasBot((id) => threadHasBot(id));
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
