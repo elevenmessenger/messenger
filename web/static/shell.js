@@ -1896,16 +1896,18 @@ async function completeOAuthReturn() {
   if (!pend.code || oauthCompleting) return; // no code yet (still at consent), or already completing
   oauthCompleting = true;
   window.dispatchEvent(new CustomEvent("lchat:connected-changed")); // repaint into "Connecting…"
+  let text;
   try {
     await completeOAuth(pend, pend.code);
-    window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: `${pend.service} connected — the server never saw your token.` } }));
+    text = `${pend.service} connected — the server never saw your token.`;
   } catch (err) {
-    window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: `Couldn't connect ${pend.service}: ${err.message}` } }));
-  } finally {
-    // Clear only after completion so the surface shows "Connecting…" throughout (no flash).
-    oauthCompleting = false;
-    sessionStorage.removeItem("lchat_oauth");
+    text = `Couldn't connect ${pend.service}: ${err.message}`;
   }
+  // Clear pending state BEFORE the repaint (dispatchEvent is synchronous — clearing
+  // in a finally after the dispatch would leave the surface stuck on "Connecting…").
+  oauthCompleting = false;
+  sessionStorage.removeItem("lchat_oauth");
+  window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text } }));
 }
 
 // After the popup relays the one-time code (the verifier stayed here in memory),
