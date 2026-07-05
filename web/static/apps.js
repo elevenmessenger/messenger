@@ -504,6 +504,13 @@ let defaultBotFn = null;
 export function setDefaultBot(fn) {
   defaultBotFn = fn;
 }
+// Whether a thread has a bot member — so /help lists the bot's commands (/theme,
+// …) only where a bot can actually answer them, exactly like the "/" typeahead.
+// shell.js injects its threadHasBot. Absent (or no injection) → assume none.
+let threadHasBotFn = null;
+export function setThreadHasBot(fn) {
+  threadHasBotFn = fn;
+}
 // Open a thread — used ONLY by an action chip a command offers, never by the
 // command itself (a command answers in place; leaving the context is the user's
 // tap — see CLAUDE.md). shell.js injects openThread.
@@ -563,6 +570,25 @@ function makeCtx(threadId, app) {
 
 // ---- commands -----------------------------------------------------------
 
+// Bot-floor commands the CLIENT now answers directly (not the bot), with a private
+// "only visible to you" notice — so they work in EVERY thread, bot present or not.
+// They still live in BOT_COMMANDS (the sidecar keeps its own handler + the "/"
+// typeahead lists them), but runCommand catches them before sending, and
+// commandCatalog flags them non-bot so the typeahead shows them everywhere.
+const CLIENT_ANSWERED = new Set(["/help"]);
+
+// helpNotice lists the commands you can use, as the private "/help" reply. Mirrors
+// the typeahead: the bot's commands (/theme, …) show only where a bot can answer
+// them, so /help never advertises a command that would do nothing here.
+function helpNotice(threadId) {
+  const hasBot = threadHasBotFn ? !!threadHasBotFn(threadId) : false;
+  const lines = commandCatalog()
+    .filter((c) => !c.bot || hasBot)
+    .map((c) => `${c.name}${c.args ? " " + c.args : ""} — ${c.desc}`);
+  const text = lines.length ? "Commands you can use:\n" + lines.join("\n") : "No commands are available here yet.";
+  return { sender: defaultBotFn ? defaultBotFn() : null, text };
+}
+
 // parseCommand pulls the command out of "/todo buy milk" → {name:"/todo",
 // args:"buy milk", app}. `app` is the owning app, or null when the text is
 // "/word" but no app owns it (a FAILED command — the caller answers with an
@@ -597,9 +623,14 @@ export function runCommand(text, activeThreadId, respond) {
     }
   };
   if (!cmd.app) {
-    // A bot command (e.g. /help, /theme — owned by Eleven, not a client app) is
-    // SENT so the bot answers it: return false to let the composer post it. Only a
-    // truly unknown "/word" is caught and answered privately.
+    // /help (and any other CLIENT_ANSWERED floor command) is answered right here
+    // with a private notice — no bot needed, so it works in every thread.
+    if (cmd.name === "/help") {
+      reply(helpNotice(activeThreadId));
+      return true;
+    }
+    // Any other bot command (/theme, …) is SENT so the bot answers it: return false
+    // to let the composer post it. Only a truly unknown "/word" is caught + answered.
     if (BOT_COMMANDS[cmd.name]) return false;
     reply({ sender: defaultBotFn ? defaultBotFn() : null, text: `${cmd.name} isn't a command. Type / to see what's available.` });
     return true; // swallow — a failed command is answered, not broadcast
@@ -633,7 +664,9 @@ export function commandCatalog() {
     args: (app.commands[name] && app.commands[name].args) || "",
     bot: false,
   }));
-  for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: true });
+  // bot:false for the ones the client answers itself (/help) → the typeahead lists
+  // them in every thread, not only where a bot is present.
+  for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: !CLIENT_ANSWERED.has(name) });
   return out;
 }
 
@@ -644,25 +677,17 @@ export function commandNames() {
 
 // buildLocalNotice renders a command's private "only visible to you" reply as a
 // CLIENT-ONLY feed row — never sent to the server or other members, gone on
-// reload (like Slack's ephemeral replies). Attributed to the answering bot/app,
-// with optional trusted action chips ({ label, run }): they reuse the message
-// action-chip look but bypass the untrusted-payload whitelist, since we mint
-// them locally. Both feeds (shell.js's #feed, the chat app's .chatapp-feed)
-// append the returned node into their own feed and scroll to it.
+// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
+// stacks in the feed like a chat bubble and multiple replies pile up in order.
+// Attributed to the answering bot/app, with optional trusted action chips
+// ({ label, run }): they reuse the message action-chip look but bypass the
+// untrusted-payload whitelist, since we mint them locally. The chat app appends
+// the returned node into its feed (chat.js interleaves it as a keyed row).
 export function buildLocalNotice({ sender, text, actions } = {}) {
   const row = document.createElement("div");
   row.className = "local-notice";
   row.setAttribute("role", "status"); // announced to screen readers on insert
   row.setAttribute("aria-live", "polite");
-  // How long it stays before auto-dismissing: enough to read (a little longer for
-  // longer text), and paused while hovered/focused so it never vanishes mid-read.
-  // The ring around the ✕ shows this visually; screen readers hear it first, from
-  // the sr-only line below — that timing is never shown on screen.
-  const ttl = Math.min(20000, Math.max(8000, (text || "").length * 90));
-  const srNote = document.createElement("span");
-  srNote.className = "sr-only";
-  srNote.textContent = `Dismisses automatically in about ${Math.round(ttl / 1000)} seconds.`;
-  row.appendChild(srNote);
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -687,24 +712,6 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
   tag.className = "local-notice-tag";
   tag.textContent = "Only visible to you";
   head.appendChild(tag);
-  // Dismiss ✕ with a radial countdown ring around it (SVG; static in-code markup,
-  // so innerHTML is safe). The ring depletes over `ttl` (duration set below).
-  const dismissBtn = document.createElement("button");
-  dismissBtn.type = "button";
-  dismissBtn.className = "local-notice-dismiss";
-  dismissBtn.setAttribute("aria-label", "Dismiss");
-  // The ✕ is drawn as SVG lines (not a text glyph) so it's geometrically centred
-  // on the ring's 12,12 — a text ✕ never centres reliably. The whole SVG rotates
-  // -90° (so the ring depletes from the top); an ✕ is symmetric under that, so it
-  // stays a centred ✕.
-  dismissBtn.innerHTML =
-    '<svg class="local-notice-ring" viewBox="0 0 24 24" aria-hidden="true">' +
-    '<circle class="ln-track" cx="12" cy="12" r="10"></circle>' +
-    '<circle class="ln-prog" cx="12" cy="12" r="10"></circle>' +
-    '<line class="ln-x" x1="8.7" y1="8.7" x2="15.3" y2="15.3"></line>' +
-    '<line class="ln-x" x1="15.3" y1="8.7" x2="8.7" y2="15.3"></line>' +
-    "</svg>";
-  head.appendChild(dismissBtn);
   row.appendChild(head);
   const body = document.createElement("div");
   body.className = "local-notice-body";
@@ -730,32 +737,6 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
     }
     row.appendChild(chipRow);
   }
-  // Auto-dismiss on a pausable timer; the ring's CSS animation pauses in step on
-  // hover/focus (see .local-notice:hover .ln-prog), so what you see matches when
-  // it actually goes. A tap on ✕ dismisses immediately.
-  const prog = dismissBtn.querySelector(".ln-prog");
-  if (prog) prog.style.animationDuration = ttl + "ms";
-  let remaining = ttl;
-  let startedAt = Date.now();
-  let timer;
-  const dismiss = () => {
-    clearTimeout(timer);
-    row.remove();
-  };
-  const pause = () => {
-    clearTimeout(timer);
-    remaining -= Date.now() - startedAt;
-  };
-  const resume = () => {
-    startedAt = Date.now();
-    timer = setTimeout(dismiss, Math.max(0, remaining));
-  };
-  timer = setTimeout(dismiss, remaining);
-  dismissBtn.onclick = dismiss;
-  row.addEventListener("pointerenter", pause);
-  row.addEventListener("pointerleave", resume);
-  row.addEventListener("focusin", pause);
-  row.addEventListener("focusout", resume);
   return row;
 }
 

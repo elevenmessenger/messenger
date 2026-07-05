@@ -1,0 +1,504 @@
+# The instance router — a single-machine bootstrap
+
+Status: **proposal for discussion** (no code yet). This is the design note; when
+it ships the code becomes the source of truth.
+
+## The problem
+
+The messenger is a single static, no-cgo binary with SQLite compiled in, and it
+runs as **one fully-isolated instance per chat** — each with its own disk, admin
+token, and subdomain. The obvious way to run several of those on one machine is
+to reach for an orchestrator (Kamal, a PaaS, Kubernetes): it gives you TLS,
+subdomain routing, a per-app disk, env injection, and process supervision.
+
+But that's a lot of machinery around a single file you could `scp`. This doc
+describes a lighter alternative for the common case — many instances on one
+machine — that keeps the two properties process-per-instance gives you and that
+are worth keeping:
+
+- **Per-instance versioning / canary.** Deploy one instance on a new build while
+  the others stay on the old one. A single shared process can't do that.
+- **Isolation.** A crash or a resource hog in one instance must not touch the
+  others.
+
+…and adds **zero-downtime deploys**. Those reinforce each other: zero-downtime
+*means* "run the new version alongside the old and hand over," so per-instance
+versioning falls out of doing it right.
+
+No container platform required — just the binary, a small router, and systemd.
+
+## One binary, many ways to deploy
+
+The messenger makes no assumptions about how it's run. Put it behind nginx or
+Caddy, on a PaaS, in Kubernetes, under Kamal, or one-container-per-instance on
+any platform — all of those work, and nothing here precludes them. The instance
+binary stands alone.
+
+**What this doc describes is a batteries-included path for the common case:**
+bootstrapping a single machine from zero to a running, auto-TLS'd, multi-instance
+box with zero-downtime deploys and no external orchestrator. It's the *simplest*
+way, not the *only* way — the router below is optional convenience.
+
+## The shape
+
+```
+              :443 / :80
+  internet ──▶ lchat router ──(reverse proxy over unix sockets)──▶ lchat instance (chat-a)  ── chat-a.db
+               (autocert HTTP-01,                                  lchat instance (chat-b)  ── chat-b.db
+                HostPolicy = route table,                          lchat instance (chat-c)  ── chat-c.db
+                atomic upstream map)                               …
+                    │                                              home server (home/)      ── home.db   ┐ service
+                    │                                              push relay  (push/)       ── push.db   ┘ routes
+                    └── control API on a localhost-only socket (add / deploy / list)
+
+  systemd supervises everything: router + lchat@<host> (instance) + lchat-bot@<host> (sidecar) + home/push units
+```
+
+One binary, three roles (subcommands):
+
+- `lchat router` — the front door (TLS + routing + control plane).
+- `lchat instance` — one messenger instance (today's `main()` minus the TCP
+  listener and minus the process-global env reads).
+- control subcommands — `add-instance`, `deploy`, `instances`, `admin-link`.
+
+## The router
+
+- **`:443`** — TLS via `golang.org/x/crypto/acme/autocert` (stdlib-adjacent, no
+  DNS-API credentials). `HostPolicy` returns nil only for hosts in the route
+  table, so the route list *is* the cert allowlist. `Cache: autocert.DirCache` on
+  the persistent disk. HTTP-01 (well-known) is the challenge; a brand-new host is
+  issued on first hit — no wildcard, no DNS-provider step.
+- **`:80`** — `m.HTTPHandler(nil)`: serves `/.well-known/acme-challenge/…`,
+  301-redirects everything else to https.
+- **Routing** — the route table maps **host → backend** (a unix socket at a
+  version); `httputil.ReverseProxy` dials it. The upstream map is an
+  `atomic.Pointer` so reloads and deploys swap it without dropping a connection.
+  WebSocket upgrades pass through (Go ≥1.12). A backend is usually one instance —
+  see *Backends*, below.
+- **Control API** — bound to a **localhost-only** unix socket, superadmin-gated;
+  never exposed on a served hostname. This is the god surface (it can create
+  instances and read admin links), so it stays off the public interface.
+
+Threat model is unchanged: TLS terminates at the router, but message bodies are
+already E2E ciphertext — the router sees exactly what the app sees, never
+plaintext.
+
+### Optional: wildcard TLS (DNS-01)
+
+HTTP-01 issues one cert per host on first hit — simple, needs no DNS credentials,
+but needs inbound `:80` and can't cover a host before it's requested. When that's
+not enough the cert source is **pluggable**: point the router at a DNS provider and
+it obtains a **wildcard** (`*.example.com`) over DNS-01 instead, covering every
+subdomain instantly with no port-80 dependency. The two can coexist — a wildcard
+for the base domain, HTTP-01 on demand for custom domains outside it. `HostPolicy`
+still gates which hosts are actually served; the wildcard only changes how the
+cert is obtained. Off by default (no DNS creds required); enable it by configuring
+a provider + credentials.
+
+## The instance process
+
+`lchat instance --db /data/<host>.db --socket /run/lchat/<host>.sock --config <file>`
+
+It's today's server with two changes: it listens on a **unix socket** instead of
+a TCP port, and it takes per-instance config from flags/a file the router writes
+rather than from process-global env (see below). Everything else is unchanged —
+its own SQLite (WAL), its own admin token (`ensureAdminToken`, in the DB), its own
+VAPID (`ensureVAPID`, in the DB). `handler()` is untouched, so `newTestServer`
+and the existing handler tests keep working as-is.
+
+## Backends: one per instance (default), one per version (option)
+
+The router maps **host → backend** (a socket at a version) and doesn't care how
+many hosts a backend serves. That leaves two ways to slice processes:
+
+**One backend per instance (the default).** Each instance is its own process,
+socket, and DB — full crash and resource isolation, and per-version deploys come
+*for free*: each unit execs a per-instance `live` symlink into a version store, so
+moving one instance to a new build is one `lchat deploy <host> --version <ver>`
+while the rest stay put (a `trunk` instance next to `stable` ones), no coordination.
+Canary is just "which binary does this unit run." See *Versioned, side-by-side
+deploys* below.
+
+**One backend per version (an option, later).** Alternatively a single process
+serves *many* hosts at one version (an in-process host map, one DB per host), and
+the router sends each host to the process running its assigned version:
+
+```
+  stable-host  ─┐
+  other-host   ─┼─▶ backend @ stable  (one process, many DBs)
+  another-host ─┘
+  trunk-host    ──▶ backend @ trunk   (one process)
+```
+
+This trades isolation for fewer processes — fewer Go runtimes (less RAM), fewer
+deploy targets — and the costs are real: a crash or OOM takes down *every* host on
+that version, there's no per-host resource cap, and deploying a version restarts
+all its hosts together (one big reconnect, not a staggered roll). Moving a host
+between versions also needs a clean SQLite hand-off (two processes must never write
+one DB file), so it suits hosts that live permanently on a channel (a dedicated
+trunk instance) more than ad-hoc per-instance canaries.
+
+**Recommendation:** default to one-backend-per-instance — isolation is cheap to
+keep, per-version is already free, and a dozen processes cost a few hundred MB
+(RAM isn't the binding resource; disk is). Keep the route table as host → backend
+so consolidating onto per-version backends stays a config change, not a rewrite,
+and reach for it only if process count ever actually bites. It needs the
+in-process host map, so it's the *second* thing to build, not the first.
+
+## Beyond messenger instances: sibling services
+
+A deployment usually runs sibling services next to the messenger that want the
+same TLS + host routing — for example the other two binaries in this repo:
+
+- **the home server (`home/`)** — the passkey-backup store, its own binary + DB.
+  Its host *is* the WebAuthn RP origin, so it must keep the same hostname across
+  any move (only the DNS record changes) or it orphans every passkey.
+- **the push relay (`push/`)** — a shared APNs relay that lets instances (yours
+  *and* third parties') send iOS push without holding Apple's signing key (see
+  `push-relay.md`).
+
+To the router these are just another **host → upstream** mapping: a `service`-kind
+route to a local unix socket, TLS via autocert, no lifecycle management (they
+deploy on their own cadence). That's the only difference from a messenger
+instance, which the router *also* create/deploy/version-manages.
+
+Because a route is nothing but host → upstream, **anyone running their own home
+server or push relay is first-class** — point a host at their backend the same
+way. This is deliberately the simple version (a flat mapping + a health check); it
+can be hardened — readiness gating, retries, per-service resource isolation —
+later, if it earns it.
+
+## Bots (sidecars)
+
+An instance can have a **sidecar** hosting the default agents (see `agent/`). It's
+a **Node** process, not part of the Go binary, and it connects to its instance as
+a **WebSocket client** over the instance's public host — authenticating with a
+one-time agent invite and persisting its session to disk. It serves no inbound
+traffic, so it never needs a socket or a cert, and the router never routes *to* it.
+
+**Why a separate process, and why Node?** Two different reasons. It's a *separate
+process* because it's a full E2E client — it holds its own keypair, and that
+private key must never live in the server process (the core rule), so a bot is a
+member that runs on a server, not a server feature (a separate *Go* process would
+satisfy this too). It's *Node* specifically because it imports `web/static/
+crypto.js` directly — the same crypto the browser runs, on Node's WebCrypto — so
+its ciphertext can't drift from what clients expect. A Go rewrite would keep the
+separate-process property but give up that shared implementation: you'd
+re-implement crypto.js's exact wire format and keep it byte-compatible forever
+(correctness-critical, silent on failure). Cheaper ways to drop the Node install:
+bundle the sidecar into one executable (Node SEA), or run it off-box.
+
+That makes it the simplest thing to supervise: **one `lchat-bot@<host>.service`
+per instance**, restarted on deploy. Because the sidecar backfills on reconnect, a
+bot deploy is a plain restart — no socket-swap, no drain. Two notes:
+
+- The sidecar is Node, so its host needs a **Node runtime** (the Go server is a
+  static binary; the bot is not); its `agent/` deps install with `npm`.
+- It reaches its instance at the public URL through the router — a normal client
+  connection that happens to originate on the same box. One wrinkle: the box must
+  resolve that public hostname **to itself**. Pin every hostname the box hosts to
+  loopback in `/etc/hosts` (`127.0.0.1 chat.example.com …`) so on-box clients —
+  sidecars, and an instance's own calls to a sibling service like the push relay —
+  reach the local router directly (still over TLS+SNI, so the right cert is served)
+  instead of hair-pinning out to the public IP. This also sidesteps a migration
+  trap: after you move onto this box and flip DNS, an external resolver may still
+  cache the *old* box's IP for these hosts, so an on-box client that resolves them
+  externally can silently talk to the old box — or fail once it's gone. (On cloud
+  images that regenerate `/etc/hosts` on boot, disable that so the pins persist.)
+
+Its secrets (an API key, the persisted agent sessions) live in its own env + disk,
+the same way the messenger's admin token lives in the instance DB.
+
+## The registry (a small control DB)
+
+The router owns one SQLite table. Status lives here (not a flat file) so an
+add-in-flight survives a router restart, and it's where per-instance config that
+used to be env now lives:
+
+```sql
+CREATE TABLE routes (
+  host             TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL,   -- 'instance' (messenger, lifecycle-managed) | 'service' (home, push, …)
+  socket           TEXT NOT NULL,   -- unix socket the router proxies to
+  status           TEXT NOT NULL,   -- pending|creating|starting|issuing|ready|failed
+  last_error       TEXT,
+  -- instance-only fields (null for registered services):
+  db_path          TEXT,
+  version          TEXT,            -- running binary version (per-instance skew is normal)
+  app_store_url    TEXT,            -- was LCHAT_APP_STORE_URL
+  home_origin      TEXT,            -- was LCHAT_HOME_ORIGIN
+  push_relay_url   TEXT,            -- was LCHAT_PUSH_RELAY_URL
+  push_relay_token TEXT,            -- was LCHAT_PUSH_RELAY_TOKEN (per-instance bearer)
+  created_at       INTEGER
+);
+```
+
+### Per-instance config: a per-instance EnvironmentFile
+
+Config stays env-shaped — the instance reads the same `LCHAT_*` vars it always
+has — but instead of process-global env it comes from a per-instance systemd
+**EnvironmentFile**, `/data/<host>.env` (mode `0600`), written by `add-instance`.
+No instance code changes: `EnvironmentFile=-/data/%i.env` in the unit, and the
+existing `os.Getenv` calls just work.
+
+| Var | Source |
+|---|---|
+| `LCHAT_ADMIN_TOKEN` | `/data/<host>.env` — the DB stores only its *hash*, so this file is the one recoverable copy (`admin-link` reads it) |
+| VAPID keypair | the instance DB (`ensureVAPID`) — self-generated, no config needed |
+| `LCHAT_APP_STORE_URL`, `LCHAT_HOME_ORIGIN`, `LCHAT_PUSH_RELAY_URL`/`_TOKEN` | `/data/<host>.env` (from `add-instance` flags) |
+| `LCHAT_DB` / socket path | derived from `<host>` by the unit |
+| APNs `.p8` | **not on instances at all** — the push relay holds it (see `push-relay.md`) |
+
+The `routes` table tracks routing + status; the EnvironmentFile is the source of
+per-instance config and the admin token. The push-relay work already did the
+hardest part — the one secret that can't sit safely in a per-host file (the Apple
+signer) is out of instances entirely, so each carries only a revocable bearer.
+
+## Provisioning the box
+
+Because the server is a static, no-cgo binary, a fresh box needs **no build
+toolchain and no language runtime** for the messenger, the router, or the
+home/push services — provisioning is just "copy binaries + unit files + make
+directories":
+
+1. `scp` the `lchat` binary (plus `home`/`push` and `litestream`) to the box.
+2. `lchat bootstrap` — writes the systemd units (router + `@` templates), creates
+   `/data`, `/run/lchat`, and the autocert cache dir, sets `LimitNOFILE`, then
+   enables and starts the router.
+3. Open inbound `:80` / `:443`.
+
+That's the whole dependency story for the Go side — nothing to `apt install`, no
+version to keep patched, no runtime to manage. A bare box with *no* Go on it is
+not a concern; it's the point.
+
+**The one runtime dependency is Node**, and only on a box that runs bot sidecars —
+the sidecar (`agent/`) is Node, not a static binary. Install a pinned Node and
+`npm ci` in `agent/`. If you'd rather keep the box to static binaries only, the
+sidecar can be bundled into a single executable (Node SEA / `pkg`) or run
+**off-box** entirely — it's just a WebSocket client to the public URL, so it need
+not live on the router box at all. For the common case, installing Node is the
+pragmatic choice.
+
+## add-instance
+
+`lchat add-instance <host>` runs the steps an operator would otherwise do by hand:
+
+```
+mint token → write /data/<host>.env (0600, the unit's EnvironmentFile)
+           → register route (status: creating)
+           → systemctl enable --now lchat@<host>  → wait for the socket
+           → status: ready → systemctl reload lchat-router → print the admin link
+```
+
+The route's `status` (`creating`/`ready`/`failed` + `last_error`) is recorded in
+the registry and shown by `lchat instances`. The cert issues lazily on the host's
+first HTTPS hit (proven fine in practice); pre-warming it
+(`m.GetCertificate(&tls.ClientHelloInfo{ServerName: host})`) and a fully async,
+retrying state machine are refinements the schema already allows.
+`lchat admin-link <host>` recovers the admin link from the EnvironmentFile (the DB
+holds only the token's hash).
+
+## Versioned, side-by-side deploys
+
+Per-version deploys are the point of this box, so they're first-class rather than
+"point a unit at a different file by hand." Two pieces make one instance's version
+independent of every other's:
+
+- **A content store**: built binaries live at `/opt/lchat/versions/<ver>/lchat`,
+  keyed by build id (the git short sha, stamped in at build via
+  `-ldflags "-X main.buildVersion=<sha>"` — see `deploy/build-linux.sh`).
+- **A per-instance pointer**: each instance's unit execs `/opt/lchat/live/<host>`,
+  a symlink into the store. The registry records each host's current + previous
+  version (`lchat instances` shows it).
+
+```
+  /opt/lchat/live/test.luan.chat   ─▶ versions/<canary>/lchat   (one instance moved)
+  /opt/lchat/live/family.luan.chat ─▶ versions/<stable>/lchat
+  /opt/lchat/live/paulca…          ─▶ versions/<stable>/lchat
+```
+
+**Flow (canary → promote):**
+
+```
+./deploy/build-linux.sh                       # build linux/amd64, stamped with the git sha
+scp lchat-linux-amd64 root@box:/opt/lchat/incoming
+ssh box lchat stage --file /opt/lchat/incoming      # register it → prints <ver>
+ssh box lchat deploy test.luan.chat --version <ver> # canary ONE instance
+# …verify test…
+ssh box lchat deploy --all --version <ver>          # promote the rest
+ssh box lchat rollback test.luan.chat               # or step back to its previous version
+```
+
+`stage` copies a binary into the store (reading its own build id via `lchat
+version`). `deploy --version <ver>` atomically repoints `live/<host>`, restarts,
+and health-checks — see below. `deploy <host>` with **no** `--version` just
+restarts on the current version (the binary's already in place). `rollback`
+repoints to the recorded previous version and restarts. `init-versions` is the
+one-time adoption step (stage the running binary, create a `live/<host>` link for
+every existing instance) when moving a box onto this scheme.
+
+**The restart is a graceful drain + a retrying router** (rather than dual-socket
+blue/green — simpler, and enough since clients auto-reconnect):
+
+1. `systemctl restart lchat@<host>`. On **SIGTERM** the instance drains in-flight
+   HTTP (`http.Server.Shutdown`) and closes WebSockets (so browsers reconnect),
+   then exits; systemd starts the new process, which rebinds the socket.
+2. Across the brief gap (old exited, new not yet bound → dials fail
+   `ENOENT`/`ECONNREFUSED`) the **router retries** the dial for a short window, so
+   requests queue a beat instead of failing.
+3. For a `--version` deploy, `deploy` polls `/api/version` until the instance
+   reports the **expected `build`** (not merely "answers 200") — so a stale socket
+   or a restart that didn't take fails loudly. On failure it **auto-rolls-back**:
+   repoint the symlink to the previous version, restart, and error out. `--all`
+   stops on the first failure (already-promoted hosts stay on the new version).
+
+Blast radius is **one instance**: its WebSocket clients reconnect once; HTTP
+requests see at most a little added latency. Canary = deploy one instance alone.
+Verified in practice: 120 requests against an instance during a live deploy all
+returned 200.
+
+The router itself changes rarely; when it does, its own front listener gets
+zero-downtime via `SO_REUSEPORT` / systemd socket activation.
+
+## Supervision (systemd)
+
+- `lchat-router.service` — `Restart=always`, socket-activated (its own
+  zero-downtime).
+- `lchat@.service` — a template unit, one per instance. `MemoryMax=` + `CPUWeight=`
+  give resource isolation; `Restart=always` gives crash isolation. Bump
+  `LimitNOFILE` (instances × WS connections × SQLite files).
+- `lchat-bot@.service` — the optional per-instance sidecar (Node; see *Bots*).
+  `Restart=always`; a deploy is just a restart (it backfills on reconnect).
+
+## Hardening
+
+Everything on one box means the box is the blast radius, so treat it as the
+security boundary. The shipped units and `bootstrap` already apply the service-level
+items below; the OS-level ones are a few one-time commands.
+
+**Run unprivileged.** `bootstrap` creates a locked system user (`lchat`) and owns
+`/data` + `/run/lchat` to it; every unit runs as that user. Only the router touches
+privileged ports, so it alone keeps `CAP_NET_BIND_SERVICE` (`AmbientCapabilities` +
+a matching `CapabilityBoundingSet`) to bind `:80`/`:443` as non-root; everything
+else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
+
+**Sandbox each unit.** The units set the usual systemd confinement:
+`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/data /run/lchat`
+(the whole FS is read-only otherwise), `ProtectHome`, `PrivateTmp`,
+`PrivateDevices`, `ProtectKernel*`, `ProtectControlGroups`, `ProtectProc=invisible`,
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `RestrictNamespaces`,
+`SystemCallFilter=@system-service`, and `MemoryMax`. `systemd-analyze security
+<unit>` should score each in the low single digits.
+
+> **Go vs Node caveat.** The Go units add `MemoryDenyWriteExecute=yes` (the static
+> binary never maps W+X memory). The Node **sidecar must not** set it — V8's JIT
+> maps writable+executable pages, so it would crash on boot. That's the one
+> directive that differs between the two.
+
+**OS level** (one-time):
+
+- **Firewall** — allow only `22`, `80`, `443` inbound, default-deny the rest
+  (`ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw enable`; add
+  the `allow`s *before* enabling so you don't lock out SSH). Instances and services
+  talk over unix sockets, so nothing else needs a public port.
+- **SSH** — key-only: `PasswordAuthentication no`, `PermitRootLogin
+  prohibit-password` (or a sudo user + `PermitRootLogin no`).
+- **Automatic security updates** — enable `unattended-upgrades`.
+- If the box hosts its own services, pin their hostnames to loopback in
+  `/etc/hosts` (see *Bots*).
+
+## Backups
+
+Collapsing onto one box means every instance's data is on one disk — a single
+failure loses everything, and there's no platform to restore from.
+
+- **Litestream per instance DB** → object storage, point-in-time restore.
+- **Back up the autocert cache dir** too — it holds issued certs *and their
+  private keys*. Treat as key material (`0600`); losing it forces re-issue.
+- Encrypted attachments are stored as blobs **inside** SQLite (the `blobs` table),
+  so the DB backup covers them — but they're also what drives disk growth (see
+  sizing).
+
+## Sizing
+
+Server-side memory is light **by design**: crypto and image downscaling happen in
+the browser; the server only moves ciphertext. A modest box goes a long way.
+
+- **RAM:** each instance is ~20–40 MB idle (Go runtime + modernc SQLite + embedded
+  assets); the router ~20 MB. A dozen instances is a few hundred MB. Set
+  `MemoryMax` per instance so one can't OOM the box.
+- **CPU:** no server-side crypto or image work — just HTTP, SQLite, WebSocket
+  fan-out, and TLS termination. Two vCPUs handle a small fleet comfortably.
+- **Disk is the binding resource, not RAM.** Attachments are blobs in SQLite, so
+  DBs grow with media. Watch disk, and let Litestream offload history. If you
+  outgrow anything first, it'll be disk.
+
+## Migrating an existing deployment onto the box
+
+Moving an instance from wherever it runs now onto this setup is data movement plus
+a DNS flip:
+
+1. **Snapshot the DB cleanly.** `VACUUM INTO` a fresh copy (folds the WAL into one
+   consistent file); briefly freeze writes for a clean cut.
+2. **Copy it over** to the box as `/data/<host>.db`.
+3. **Register it** (`add-instance <host>` against the copied DB), which warms the
+   cert.
+4. **Flip DNS** for the host to the box's IP; verify; retire the old deployment.
+
+Two things make this safe:
+
+- **Keep the hostname the same and there's no key work.** Browser keys (and
+  passkeys, for the home server) are per-origin, so an unchanged origin leaves
+  members' keys and history untouched — only the DNS record moves.
+- **A host on a domain not covered by a wildcard cert** simply exercises the
+  on-demand HTTP-01 path — no special handling.
+
+**Rehearse the whole flow with a throwaway instance first** — under a temp host,
+run the router, `add-instance`, cert issuance, a socket-swap deploy, a
+crash-restart, and a Litestream restore, all at zero real-user risk before
+touching anything real.
+
+## What you're trading away (honest costs)
+
+1. **The router is a new SPOF** for all instances. But it's tiny, holds no
+   per-request state, is `Restart=always` (sub-second recovery), and is smaller
+   and more stable than a single-process design's whole-app SPOF. Its own deploys
+   are socket-activated.
+2. **You own backups + supervision now.** Litestream + systemd cover what a
+   platform did, but it's your operational surface — it has to actually be set up
+   and monitored.
+3. **One box.** Multi-node failover is exactly where an orchestrator earns its
+   keep; this is deliberately single-box. Revisit if that changes.
+4. **Migration is a real one-time project** — snapshot DBs, flip DNS, retire the
+   old deployment, per instance.
+
+## Testing
+
+- Router: host→socket routing, unknown-host → 404, `HostPolicy` allowlist, atomic
+  upstream swap under concurrent load, WebSocket pass-through.
+- `add-instance` state machine: creating / issuing / failed+retry transitions.
+- Instance: unchanged — `handler()` tests via `newTestServer` still exercise the
+  real router.
+- Deploy: a socket swap drains without dropping an in-flight request (integration).
+
+## Deploy tooling (replaces deploy-instance.sh)
+
+- `lchat bootstrap` — one-time box setup: write systemd units, make dirs, start
+  the router (no toolchain needed — just the copied binary).
+- `lchat add-instance <host>` — create + start + warm cert (async; `instances`
+  shows status). Stages the running binary + points the host's `live` link first.
+- `lchat stage --file <binary>` — register a built binary in the version store.
+- `lchat deploy <host> [--version <ver>]` — zero-downtime restart; with `--version`,
+  repoint the host at that staged version and health-check the `build` (auto-rollback
+  on mismatch).
+- `lchat deploy --all [--version <ver>]` — roll the fleet, one instance at a time.
+- `lchat rollback <host> [--all]` — step back to the recorded previous version.
+- `lchat init-versions` — one-time adoption: seed the store + create `live` links
+  for existing instances.
+- `lchat version` — print the binary's build id (also at `/api/version`).
+- `lchat admin-link <host>` — recover the admin link from the instance DB (no
+  platform env lookup needed).
+- `lchat instances` — the status table (now with a VERSION column).
+
+Operator specifics — box addresses, DNS/record ids, the concrete migration
+runbook — live in `CLAUDE.local.md`, not here.

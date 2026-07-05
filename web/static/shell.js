@@ -45,6 +45,7 @@ import {
   setAppThreadResolver,
   setToast,
   setDefaultBot,
+  setThreadHasBot,
   setThreadOpener,
   runCommand,
   commandCatalog,
@@ -959,9 +960,39 @@ function startHeartbeat() {
     if (document.visibilityState === "visible") {
       checkForUpdate();
       resyncActive();
+      focusChatComposer();
     }
   });
+  // ...and when the window itself regains focus (clicking back into the app from
+  // another window/app, where the tab stayed "visible" so the handler above
+  // doesn't fire). Both routes drop the caret into the composer so you're ready
+  // to type — the Mac app does the same on didBecomeActive.
+  window.addEventListener("focus", focusChatComposer);
 }
+
+// Drop the caret into the live chat composer (the id-less chat.js <textarea>
+// inside .chatapp-root) when the app regains focus. Desktop/Mac only: on touch,
+// refocusing would pop the on-screen keyboard up on every foreground. Scoped by
+// selector rather than a stashed reference so it always targets the currently
+// connected root (survives the instant-restore path, which re-attaches a parked
+// root without rebuilding). Exposed as a global so the Mac shell can call it too
+// — it runs the full web UI, not the embed-only window.lchatNative bridge.
+function focusChatComposer() {
+  if (isCoarse) return;
+  const ta = document.querySelector(".chatapp-root .composer textarea");
+  if (!ta || ta === document.activeElement) return;
+  // Don't yank the caret out of another field the user left mid-edit (search,
+  // an inline rename, …) — only auto-focus when nothing editable holds focus.
+  const active = document.activeElement;
+  if (
+    active &&
+    active !== document.body &&
+    (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)
+  )
+    return;
+  ta.focus();
+}
+window.lchatFocusComposer = focusChatComposer;
 
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
@@ -2086,6 +2117,9 @@ setDefaultBot(() => {
     roster.find((x) => x.is_agent);
   return e ? { name: e.label, kind: e.kind || "bot" } : null;
 });
+// Lets /help list the bot's commands only where a bot can answer them (same gate
+// as the "/" typeahead).
+setThreadHasBot((id) => threadHasBot(id));
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees

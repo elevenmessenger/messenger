@@ -17,9 +17,12 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -82,9 +85,37 @@ func main() {
 		global:      newRateLimiter(4000, 2000),
 	}
 	log.Printf("push relay listening on %s (db: %s, topic: %s)", *addr, *dbPath, client.Topic())
-	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// serve listens on addr and serves h. A path-like addr (starts with "/") is a
+// unix socket — how the instance router fronts this service, reverse-proxying to
+// a socket rather than a TCP port; anything else is a TCP address (the default,
+// e.g. on a container platform that health-checks over HTTP). On the socket path
+// it clobbers only a stale socket (nothing listening) and locks it to 0600,
+// mirroring the main binary's listen().
+func serve(addr string, h http.Handler) error {
+	if !strings.HasPrefix(addr, "/") {
+		return http.ListenAndServe(addr, h)
+	}
+	if c, err := net.DialTimeout("unix", addr, 200*time.Millisecond); err == nil {
+		c.Close()
+		return fmt.Errorf("socket %s is already in use by another process", addr)
+	}
+	if err := os.Remove(addr); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove stale socket %s: %w", addr, err)
+	}
+	ln, err := net.Listen("unix", addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if err := os.Chmod(addr, 0o600); err != nil {
+		return fmt.Errorf("chmod socket %s: %w", addr, err)
+	}
+	return http.Serve(ln, h)
 }
 
 // handler wires the routes. A method so tests exercise the real router via

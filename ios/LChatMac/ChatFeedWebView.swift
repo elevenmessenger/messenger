@@ -169,22 +169,24 @@ struct ChatFeedWebView: NSViewRepresentable {
         deinit { NotificationCenter.default.removeObserver(self) }
 
         // When Eleven regains focus, drop the caret into the selected instance's
-        // message box (chat.js's #text) so you can start typing immediately. Only the
-        // active instance reacts, and only when a composer is present.
+        // message box so you can start typing immediately. Only the active instance
+        // reacts, and only when a composer is present.
         @objc private func appDidBecomeActive() {
             guard app.selection == chat.id else { return }
             focusComposer()
         }
 
-        // Put the caret in this instance's message box (chat.js's #text) so you can
-        // type right away — used on app re-focus and after adding a file. No-op when
+        // Put the caret in this instance's message box so you can type right away —
+        // used on app re-focus and after adding a file. Routes through shell.js's
+        // window.lchatFocusComposer, which targets the live (id-less) chat.js
+        // composer and no-ops on touch / when another field is focused. No-op when
         // no composer is present.
         func focusComposer() {
             guard let web = app.activeWebView ?? webView else { return }
             DispatchQueue.main.async {
                 web.window?.makeFirstResponder(web)
                 web.evaluateJavaScript(
-                    "(function(){var t=document.getElementById('text'); if (t) t.focus();})()",
+                    "window.lchatFocusComposer && window.lchatFocusComposer()",
                     completionHandler: nil)
             }
         }
@@ -320,33 +322,6 @@ struct ChatFeedWebView: NSViewRepresentable {
                     webView.load(URLRequest(url: joinURL))
                 }
             }
-        }
-
-        // chat.js reports failures (e.g. "couldn't add that file") with alert();
-        // macOS WKWebView drops those silently unless the host shows the panel, so
-        // real errors looked like nothing happening.
-        func webView(_ webView: WKWebView,
-                     runJavaScriptAlertPanelWithMessage message: String,
-                     initiatedByFrame frame: WKFrameInfo,
-                     completionHandler: @escaping () -> Void) {
-            let alert = NSAlert()
-            alert.messageText = message
-            alert.runModal()
-            completionHandler()
-        }
-
-        // confirm() ("Delete this message for everyone?" …) needs a real answer:
-        // without this hook WKWebView resolves it to false silently, so the tap
-        // looks dead — the same failure alert() had above.
-        func webView(_ webView: WKWebView,
-                     runJavaScriptConfirmPanelWithMessage message: String,
-                     initiatedByFrame frame: WKFrameInfo,
-                     completionHandler: @escaping (Bool) -> Void) {
-            let alert = NSAlert()
-            alert.messageText = message
-            alert.addButton(withTitle: "OK")
-            alert.addButton(withTitle: "Cancel")
-            completionHandler(alert.runModal() == .alertFirstButtonReturn)
         }
 
         // macOS WKWebView needs this hook or the composer's "+" file picker does
