@@ -511,6 +511,14 @@ let openThreadFn = null;
 export function setThreadOpener(fn) {
   openThreadFn = fn;
 }
+// Privileged host capabilities an app can't perform itself because they need the
+// session keypair, roster public keys, or fetch — all of which live in shell.js.
+// Deliberately narrow. Currently just connected third-party services
+// (docs/connected-services.md); shell.js injects the implementation.
+let hostBridge = null;
+export function setHostBridge(b) {
+  hostBridge = b;
+}
 
 function makeCtx(threadId, app) {
   return {
@@ -558,6 +566,9 @@ function makeCtx(threadId, app) {
     // Navigate to this app's thread — for an action chip a command offers, so
     // moving out of the current context is always the user's tap.
     open: () => (openThreadFn ? openThreadFn(threadId) : undefined),
+    // Privileged host capabilities (session keypair / roster / fetch), injected
+    // by shell.js — narrow by design (see setHostBridge). null in the native embed.
+    host: hostBridge,
   };
 }
 

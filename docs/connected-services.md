@@ -1,0 +1,161 @@
+# Connecting third-party services (`/register`, and friends)
+
+Status: **design note — nothing shipped.** This captures the trust model we
+settled on so it's decided before any code. DNSimple is the worked example; the
+shape is meant to generalise to any bearer-token / OAuth API.
+
+## The goal
+
+A **seamless, out-of-the-box** "Connect a service" experience on a *fresh*
+instance — a member clicks Connect (or pastes a token), and afterwards a command
+like `/register domain.com` just works — **without** weakening the load-bearing
+rule (`CLAUDE.md`): if the messenger server is compromised, the attacker gets
+nothing usable.
+
+"Anyone can already `scp` a `DNSIMPLE_TOKEN` onto a bot" is exactly what we're
+*not* building. That path is manual, per-operator, and puts a live secret on the
+box forever. We want connect-through-the-app as a first-class flow.
+
+## The one split that unlocks it: storage vs. execution
+
+- **Storage** — where the credential rests, and in what form.
+- **Execution** — which process actually calls DNSimple, and whether it needs the
+  credential *in the clear* at call time.
+
+The core rule only binds the **messenger instance server**: it may hold, at most,
+an opaque encrypted-at-rest blob it cannot open. It says nothing about a
+*different* trust domain (the user's browser, the bot sidecar) holding the
+credential. So the whole design is: **keep the usable credential off the instance
+server; decide which other domain holds it, and for how long.**
+
+### The one hard truth
+
+To call DNSimple, *something* must hold the token in the clear at that instant.
+So any scheme can bound **when the token is acquired** — it can never bound how
+long a dishonest/compromised holder **retains** what it already saw. **You cannot
+un-see plaintext.** Every guarantee below is "bounded blast radius," never
+"zero-knowledge."
+
+## Who sees what
+
+| Party | Sees |
+|---|---|
+| Messenger instance server | only an opaque ciphertext blob (the wrapped token) + wrapped grants — never the token, never a usable key |
+| The user's browser | the token in the clear, only while the user is present (unwraps with their key / passkey) |
+| The bot sidecar | the token in the clear **only during an open, time-boxed grant** — nothing between windows |
+| Redirect bouncer (OAuth path only) | a single-use authorization `code` in transit — **useless without the PKCE `code_verifier`, which never leaves the browser** |
+| Nobody | a client_secret (there is none — see OAuth below), or a standing plaintext token on the instance server |
+
+## Token custody — temporal, client-encrypted
+
+The token never rests in usable form on any server. It's stored client-encrypted
+and only ever decrypted with user presence; the bot receives short-lived,
+re-wrapped **grants**, never the long-lived secret at rest.
+
+1. Browser generates a random `DEK`; `C = AES-GCM(DEK, token)` → stored
+   server-side as an opaque blob (rule-safe).
+2. `DEK` is wrapped to the **user's** key (or a passkey-derived KEK via the home
+   server) and stored — only a client with user presence can unwrap it.
+3. On "sign in," the browser unwraps `DEK` and **re-wraps it to the bot's public
+   key with an expiry**: `G = ECIES(bot_pub, DEK ‖ exp)`, stored server-side
+   (opaque). This reuses the exact ECDH-P256 + ECIES wrapping already in
+   `crypto.js` — the bot is already a member with a keypair.
+4. The bot unwraps `DEK`, decrypts `C`, acts; it drops `DEK`/token at `exp` and
+   refuses to act without a fresh `G`.
+5. Every N hours the user re-authenticates → fresh `G`, new `exp`.
+
+`exp` is enforced by the bot honouring it: a compromise *during* a window gets the
+token; a compromise *between* windows finds only ciphertext. The gain over a
+static env token is real — exposure is bounded to *currently-open windows* — but
+it is not the E2E "compromise = nothing" guarantee. Say so honestly wherever this
+surfaces to users.
+
+### The home server is the natural store + re-auth clock
+
+"Sign in every N hours" **is a passkey ceremony**, and the home server already has
+all of it: passkey PRF → HKDF → KEK (requires user presence, never leaves the
+client), ceremony proofs, per-passkey DEK wrapping. Its README already reserves
+the blob for "later, credentials." So home holds the encrypted token; the passkey
+ceremony *is* the periodic re-auth; the browser re-issues the bot's grant. Home
+stays a **vault, never the actor** — that keeps its anonymity and content-blind
+invariants intact.
+
+## Interactive vs. autonomous — often the whole problem dissolves
+
+- **Interactive commands** (`/register domain.com` — a human typed it, so a
+  browser with the key is present): issue a **one-shot, single-operation grant**
+  (or call via a dumb proxy) just for that command. No standing window, minimal
+  exposure. This covers the headline UX.
+- **Autonomous tasks** (renew a domain at midnight, watch DNS while you sleep):
+  these genuinely need standing access → the temporal window above, tuned to the
+  feature's tolerance.
+
+## The OAuth question: no shared secret store needed
+
+DNSimple's OAuth supports **public clients with PKCE** — `client_secret` is
+*"Required for confidential clients. Ignored for public clients."* Register Eleven
+Messenger as a **public client** and:
+
+- **`client_secret`: does not exist.** Nothing to centralise, nothing to protect.
+  The browser generates a per-login `code_verifier`, sends `code_challenge`, and
+  proves it at token exchange.
+- **`client_id`: not a secret.** It rides in the authorization URL in the clear —
+  plain config (bake it in, or serve from a trivial endpoint).
+
+The *only* thing OAuth pushes toward a shared component is the **`redirect_uri`**:
+DNSimple requires it pre-registered (exact URI or subdirectory; OAuth apps are
+registered by hand, no mint-per-instance API), and you can't pre-register every
+subdomain. The seamless answer is **one once-registered redirect origin + a
+stateless redirect bouncer**: the instance starts the flow with a `state`
+identifying itself; DNSimple redirects to the shared callback; the bouncer bounces
+the `code` back to the originating instance, where the **browser** does the PKCE
+exchange.
+
+That bouncer **holds no secret and never sees a token.** It sees a single-use
+`code` in transit — useless without the `code_verifier` that never leaves the
+browser. It's a dumb relay (closer to a DNS record than a vault); it can live
+anywhere and must **not** be the home server (which is deliberately
+instance-decoupled and anonymous). Native apps (iOS/Mac) can use a loopback /
+custom-scheme redirect and skip the bouncer entirely, like DNSimple's own CLI.
+
+## Two paths, both without a secret or token vault
+
+1. **Paste a scoped PAT (recommended v1).** DNSimple account/user tokens are
+   **scopable** to specific domains/zones + resource types (registrar, zones, …) —
+   least-privilege by construction. Captured in the browser, dropped straight into
+   the temporal scheme. **Zero shared infrastructure.**
+2. **OAuth PKCE public client (v2, UX upgrade).** User clicks Authorize instead of
+   pasting. Needs only the public `client_id` + the stateless bouncer (web only;
+   native skips it). Resulting token enters the same temporal scheme.
+
+## Honest costs / open decisions
+
+- **Window length is a trade-off.** Short = less exposure but autonomous features
+  stop if the user doesn't re-auth (a domain could lapse — bad); long = keeps
+  working unattended but widens the window. **Warn before a window closes.**
+- **Expiry ≠ revocation.** Closing a window doesn't undo a leak that already
+  happened inside it — "Disconnect" must **rotate/revoke the token provider-side**,
+  not just delete the blob.
+- **Least privilege.** Prefer the narrowest token the provider offers (DNSimple
+  scoped tokens); a broad registrar token is domain-takeover if it leaks mid-window.
+- **Authz for shared credentials.** A group-shared account means "who may run
+  `/register`" is a policy the bot must enforce — the admin token authorises roster
+  management, not spending money on domains. New surface to design.
+- **Confirmation.** `/register` spends money and mutates the world; per CLAUDE.md a
+  command answers in place — irreversible actions confirm via an **action chip**,
+  never silent execution.
+
+## Phasing
+
+Ship **v1 on scoped PATs** — no shared infra, least-privilege, and it forces the
+temporal-storage + bot-grant mechanics to be right. Layer **OAuth PKCE** on later
+purely as UX: one public OAuth app + the stateless bouncer for web. At no point is
+there a server holding a `client_secret` or a pile of user tokens.
+
+---
+
+Sources (DNSimple specifics, verified 2026-07):
+[OAuth API](https://developer.dnsimple.com/v2/oauth/) ·
+[CLI browser login (PKCE + loopback)](https://blog.dnsimple.com/2026/06/dnsimple-cli-browser-login/) ·
+[Scoped access tokens](https://blog.dnsimple.com/2023/11/scoped-access-tokens/) ·
+[API access token](https://support.dnsimple.com/articles/api-access-token/)
