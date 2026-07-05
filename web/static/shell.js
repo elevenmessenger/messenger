@@ -51,6 +51,7 @@ import {
   setThreadOpener,
   setHostBridge,
   setSpaceInfo,
+  setElevenTour,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -2226,6 +2227,23 @@ setSpaceInfo(async () => {
   } catch {
     return {};
   }
+});
+// The tour lives in your DM with Eleven: when "Show me around" is tapped elsewhere,
+// find-or-create that DM, open it, and hand the tour a sink bound to it so the rest
+// renders there. createThread dedupes DMs server-side, so this never spawns a
+// second one. Null if there's no Eleven to DM → the tour just stays put.
+setElevenTour(async () => {
+  const eleven = roster.find((x) => x.is_agent && x.public_key && /eleven/i.test(x.label || ""));
+  if (!eleven) return null;
+  const dm = existingDM(eleven.user_id);
+  const id = dm ? dm.id : await createThread([eleven.user_id], { group: false });
+  if (!id) return null;
+  if (!dm) {
+    await loadThreads();
+    renderThreadList();
+  }
+  await openThread(id);
+  return (spec) => appendNotice(id, spec);
 });
 
 // createAppThread makes a personal app's single-member thread: a `self` thread

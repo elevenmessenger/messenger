@@ -13,7 +13,7 @@
 // ephemeral (see buildLocalNotice). The tour reads the group name + optional
 // administrator identity via spaceInfo(), and shows the AI section only when a
 // conversational helper is present.
-import { registerFloorCommand, defaultBot, openAppThread, spaceInfo } from "../apps.js";
+import { registerFloorCommand, defaultBot, openAppThread, spaceInfo, elevenTour } from "../apps.js";
 
 // The tour is entered two ways — typing /tutorial, and the welcome DM's "Take the
 // tour" chip — so registration lives here and startTour is exported for the chip.
@@ -72,9 +72,22 @@ function stepWelcome(env) {
     "Hi — I'm Eleven, your guide to this app (yes, I'm named after it 🙂).\n\n" +
       "Eleven is a private group chat: every message is end-to-end encrypted, so only the people in a chat can read it — never the server, and never whoever runs it. " +
       "A few things you can do anytime: type /help to see the commands, /theme to change the colours, or just ask me a question.\n\n" +
-      "Fancy a quick tour?",
-    [advance(go, "Show me around →", () => stepSpace(env))],
+      "Fancy a quick tour? I'll run it here in our chat.",
+    [advance(go, "Show me around →", () => toElevenDm(env, () => stepSpace(env)))],
   );
+}
+
+// The tour belongs in your DM with Eleven. "Show me around" moves it there (from
+// wherever it was started) and continues; from then on every step renders in that
+// chat, so you can wander off to try something and come back to it. If there's no
+// Eleven to DM, we just carry on in place.
+function toElevenDm(env, next) {
+  elevenTour()
+    .then((sink) => {
+      if (sink) env.respond = sink;
+    })
+    .catch(() => {})
+    .finally(next);
 }
 
 function stepSpace(env) {
@@ -97,7 +110,8 @@ function stepTodo(env) {
   say(
     env,
     "Let me show you two handy built-ins.\n\n" +
-      "First — To-do, your own private checklist. Type /todo buy milk in any chat and it files into your To-do list: encrypted, and synced across your devices. Give it a go, or open it here.",
+      "First — To-do, your own private checklist. Go ahead and try it now: type /todo buy milk in any chat (or tap “Open To-do” below). It files into your own list — encrypted, and synced across your devices.\n\n" +
+      "Don't worry about losing your place: our tour stays right here in this chat with me. When you're ready to come back, just come back to this conversation — or tap “Next” to carry on.",
     [side("Open To-do", () => openAppThread("todo")), advance(go, "Next →", () => stepRemind(env))],
   );
 }
@@ -106,8 +120,9 @@ function stepRemind(env) {
   const go = onceStep();
   say(
     env,
-    "And Reminders — for nudging yourself later. Try /remind call mum in 10 minutes (or /remind standup at 9:00). " +
-      "It'll message you at the right moment, on every device — and even the reminder's text and time stay private to you.",
+    "And Reminders — for nudging yourself later. Try typing /remind call mum in 10 minutes (or /remind standup at 9:00). " +
+      "It'll message you at the right moment, on every device — and even the reminder's text and time stay private to you.\n\n" +
+      "Same as before: give it a go, then pop back to this chat with me whenever you're ready, or tap “Next”.",
     [side("Open Reminders", () => openAppThread("remind")), advance(go, "Next →", () => stepPrivacy(env))],
   );
 }

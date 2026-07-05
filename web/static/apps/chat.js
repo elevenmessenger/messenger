@@ -70,15 +70,23 @@ const refreshTyping = new Map(); // threadId → fn redrawing the typing row
 const localNotices = new Map(); // threadId → [{ id, seq, sender, text, actions }]
 const refreshFeed = new Map(); // threadId → fn re-rendering this chat pane
 const mountedCtx = new Map(); // threadId → live app ctx (for shell-injected notices)
+const pendingNotices = new Map(); // threadId → [spec] queued until that thread mounts
 let noticeSeq = 0; // monotonic: unique ids + a stable tie-break within a thread
 
 // appendNotice injects a private "only visible to you" notice into a thread's feed
-// from OUTSIDE a command (used by the shell when an action chip — the welcome's
-// "Take the tour" — needs to answer in place). No-op unless that thread is the
-// live mount, which it is whenever a chip in it is tapped.
+// from OUTSIDE a command (the shell uses it when an action chip answers in place —
+// the welcome's "Take the tour", and the tour continuing after it navigates you to
+// the Eleven DM). If the target thread isn't mounted yet (we just navigated to it
+// and its feed is still loading), the notice is queued and flushed when it mounts.
 export function appendNotice(threadId, spec) {
   const ctx = mountedCtx.get(threadId);
-  if (ctx) addLocalNotice(ctx, spec);
+  if (ctx) {
+    addLocalNotice(ctx, spec);
+    return;
+  }
+  const q = pendingNotices.get(threadId) || [];
+  q.push(spec);
+  pendingNotices.set(threadId, q);
 }
 
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
@@ -378,6 +386,13 @@ export const app = defineApp({
     // Keep the live mount ctx so the shell can inject a private notice into this
     // thread (e.g. the welcome DM's "Take the tour" chip starting Eleven's tour).
     mountedCtx.set(ctx.threadId, ctx);
+    // Flush any notices that were queued for this thread before it mounted (the
+    // tour navigating to the Eleven DM appends its next step while the feed loads).
+    const queued = pendingNotices.get(ctx.threadId);
+    if (queued) {
+      pendingNotices.delete(ctx.threadId);
+      for (const spec of queued) addLocalNotice(ctx, spec);
+    }
     ctx.onCleanup(() => {
       if (refreshFeed.get(ctx.threadId) === doRefresh) refreshFeed.delete(ctx.threadId);
       if (mountedCtx.get(ctx.threadId) === ctx) mountedCtx.delete(ctx.threadId);

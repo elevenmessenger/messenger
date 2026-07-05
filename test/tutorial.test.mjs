@@ -19,7 +19,8 @@ const lastChip = (spec) => spec.actions[spec.actions.length - 1]; // the advanci
 const textOf = (steps) => steps.map((s) => s.text).join("\n");
 
 // Walk the tour, tapping one chip per step (chooser picks which). Stops at the
-// first step with no chips (the ending). Returns the ordered notices.
+// first step with no chips (the ending). Awaits a tick after each tap since an
+// advance can be async (e.g. "Show me around" navigates to the Eleven DM first).
 async function walk(chooser = lastChip) {
   const steps = [];
   startTour((spec) => steps.push(spec));
@@ -29,6 +30,7 @@ async function walk(chooser = lastChip) {
     if (!cur.actions || !cur.actions.length) break; // the ending
     const before = steps.length;
     chooser(cur).run();
+    await tick();
     if (steps.length === before) break; // tapped a non-advancing chip; stop
   }
   return steps;
@@ -69,11 +71,18 @@ await test("tapping an advancing chip twice can't double-advance", async () => {
   const steps = [];
   startTour((spec) => steps.push(spec));
   await tick();
-  const chip = lastChip(steps[0]);
+  const chip = lastChip(steps[0]); // "Show me around" — fires once even if tapped twice
   chip.run();
-  const afterOne = steps.length;
   chip.run(); // stale tap
-  assert.equal(steps.length, afterOne, "second tap on the same chip appended another step");
+  await tick();
+  assert.equal(steps.length, 2, "a second tap on the same chip appended another step");
+});
+
+await test("the Todo/Reminder steps invite trying the command and reassure you can come back", async () => {
+  setDefaultBot(() => null);
+  const all = textOf(await walk());
+  assert.match(all, /\/todo /); // shows how to try it yourself
+  assert.match(all, /come back to this conversation/i); // reassurance that you won't lose your place
 });
 
 await test("/tutorial is a client-answered command, listed everywhere in the typeahead", async () => {

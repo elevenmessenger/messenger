@@ -551,6 +551,21 @@ export async function openAppThread(name) {
   const id = await resolveAppThread(name);
   if (id) openThreadFn(id);
 }
+// The guided tour lives in your DM with Eleven. When "Show me around" is tapped
+// from anywhere else, this navigates there (finding or creating the DM) and
+// returns a notice sink bound to it, so the rest of the tour renders in the DM.
+// Returns null when there's no Eleven to DM (the tour then just stays in place).
+// shell.js injects the implementation (roster + DM create + open live there).
+let elevenTourFn = null;
+export function setElevenTour(fn) {
+  elevenTourFn = fn;
+}
+export function elevenTour() {
+  if (!elevenTourFn) return Promise.resolve(null);
+  return Promise.resolve()
+    .then(() => elevenTourFn())
+    .catch(() => null);
+}
 
 function makeCtx(threadId, app) {
   return {
