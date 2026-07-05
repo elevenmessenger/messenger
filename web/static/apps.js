@@ -163,6 +163,30 @@ export function removeItem(list, id) {
   return list.filter((i) => i.id !== id);
 }
 
+// How long a just-completed item lingers in place (struck-through, with a
+// countdown ring, still undoable) before it tucks into the "completed" section.
+export const DONE_GRACE_MS = 6000;
+
+// partitionByGrace splits items into { active, grace, archived } by a completion
+// timestamp (`doneAtOf(item)` — falsy = not done). A done item is in `grace`
+// while it's younger than graceMs (shown in place, undoable), then `archived`
+// (tucked away). This is the whole "linger then drop off" rule, kept PURE and in
+// the RENDER — the reducer only records doneAt, so the fold stays deterministic
+// (a timer never mutates state); the UI derives the buckets from the clock and
+// re-derives on a tick. Order within each bucket is the input order (callers sort).
+export function partitionByGrace(items, doneAtOf, now, graceMs = DONE_GRACE_MS) {
+  const active = [];
+  const grace = [];
+  const archived = [];
+  for (const it of items || []) {
+    const d = doneAtOf(it) || 0;
+    if (!d) active.push(it);
+    else if (now - d < graceMs) grace.push(it);
+    else archived.push(it);
+  }
+  return { active, grace, archived };
+}
+
 // ---- keyedList: incremental DOM reconciliation for list surfaces ---------
 // Renders `items` into `el`, reusing existing DOM nodes by key: unchanged items
 // keep their exact nodes (scroll position, focus, loaded images survive), new
