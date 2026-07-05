@@ -40,10 +40,26 @@ If the source hides the DB behind an opaque store (many identically-named DB fil
 identify the right one by **content** — e.g. grep the files for the instance's
 `admin_token_hash` (`hex(sha256(admin token))`), which is unique per instance.
 
+`VACUUM INTO` snapshots the **DB only**. Attachment/photo/video bytes live in a
+**sibling directory** `<db>-blobs/` (e.g. `/data/<host>-blobs/`), not in the DB —
+so it must be copied separately (step 3), or migrated messages lose their images
+and videos. The files are immutable and content-addressed by a random id, so a
+live copy is safe. (An older instance that predates disk-backed blobs has no such
+directory — its blobs are still inside the DB and need nothing extra.)
+
 ### 3. Copy the snapshot to the destination
 
 Copy `/tmp/snapshot.db` to the destination as `/data/<host>.db` and verify it
 landed intact (`integrity_check` + a couple of row counts against the source).
+**Also copy the blob directory** if the source has one:
+
+```sh
+rsync -a /data/<host>-blobs/ <dest>:/data/<host>-blobs/
+```
+
+These are the disk-backed attachment bytes the DB references by id; copy them at
+or after the DB snapshot (blobs uploaded to the source afterward are subject to
+the same gap check as messages — see step 5).
 
 ### 4. Import on the destination (preserve token + config)
 
@@ -106,4 +122,5 @@ token). Plan the bot move as its own step.
 - **Reversible**: the source is copied, never moved; DNS flip is reversible; the
   cert issues automatically post-flip.
 - **No key churn**: same origin ⇒ per-origin browser keys/passkeys untouched.
-- **Consistent snapshot**: `VACUUM INTO` captures a clean point-in-time DB.
+- **Consistent snapshot**: `VACUUM INTO` captures a clean point-in-time DB; the
+  sibling `<db>-blobs/` dir (immutable, content-addressed files) copies alongside.
