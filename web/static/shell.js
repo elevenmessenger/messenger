@@ -18,6 +18,8 @@ import {
   unwrapThreadKey,
   sealForPub,
   openSealed,
+  pkcePair,
+  bytesToB64url,
   randomSecret,
   deriveInvite,
 } from "/static/crypto.js";
@@ -1786,13 +1788,75 @@ setEmitTransport((threadId, event) => {
 //    bot's public key. The bot never gets your long-lived token — only a copy
 //    that self-expires, sealed so only it can open it.
 // Web-only: the native embed never holds userPriv, so both no-op there.
+// Find a chat that has a bot in it (prefer a DM) — the bot is the actor that does
+// connected-service work (docs/connected-services.md).
+function findBotThread() {
+  let thread = null;
+  let bot = null;
+  for (const t of threads) {
+    const agent = (t.members || [])
+      .filter((id) => id !== myUserId)
+      .map((id) => roster.find((e) => e.user_id === id))
+      .find((e) => e && e.is_agent && e.public_key);
+    if (!agent) continue;
+    if (!thread || (t.kind === "dm" && thread.kind !== "dm")) {
+      thread = t;
+      bot = agent;
+    }
+    if (t.kind === "dm") break;
+  }
+  return thread && bot ? { thread, bot } : null;
+}
+
+// Poll a thread for the bot's sealed connect.token reply (the OAuth result).
+async function awaitConnectToken(threadId, key, service, tries = 24) {
+  for (let i = 0; i < tries; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const r = await fetch(`/api/messages?thread=${encodeURIComponent(threadId)}&token=${encodeURIComponent(session.token)}&limit=20`);
+    const { messages = [] } = r.ok ? await r.json() : {};
+    for (const m of messages) {
+      try {
+        const p = await decrypt(key, m.blob);
+        if (p.type === "connect.token" && p.service === service) return p.sealed;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+let oauthPending = null; // { service, verifier, state, redirectUri, clientId }
+
+// After the popup relays the one-time code (the verifier stayed here in memory),
+// hand code+verifier to the bot; it exchanges (no client secret) and returns the
+// token sealed to us; we store it client-encrypted. The browser never does the
+// exchange (CORS) and never holds a secret.
+async function completeOAuth(pend, code) {
+  const target = findBotThread();
+  if (!target) throw new Error("start a chat with a bot first — it does the work");
+  const key = threadKeys[target.thread.id];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) throw new Error("not connected right now");
+  const msg = { type: "connect.oauth", service: pend.service, code, verifier: pend.verifier, client_id: pend.clientId, redirect_uri: pend.redirectUri, name: session.name, ts: Date.now() };
+  if (myUserId) msg.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, msg) }));
+  const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
+  if (!sealed) throw new Error("the bot didn't hand back a token — is it running?");
+  const opened = await openSealed(sealed, session.userPriv);
+  const me = roster.find((e) => e.user_id === myUserId);
+  const r = await fetch(`/api/connected/${encodeURIComponent(pend.service)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, blob: await sealForPub(me.public_key, { secret: opened.secret }) }),
+  });
+  if (!r.ok) throw new Error(`couldn't save the connection (${r.status})`);
+}
+
 setHostBridge({
   connected: {
     async store(service, secret) {
       if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
       const me = roster.find((e) => e.user_id === myUserId);
       if (!me || !me.public_key) return { ok: false, error: "your encryption key isn't ready yet" };
-      const blob = await sealForPub(me.public_key, { secret }); // sealed to you; only you can reopen
+      const blob = await sealForPub(me.public_key, { secret });
       const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1800,43 +1864,85 @@ setHostBridge({
       });
       return r.ok ? { ok: true } : { ok: false, error: `couldn't save (${r.status})` };
     },
-    async request(service, op, arg, ttlMs = 120000) {
-      if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-      // Find a chat that has a bot in it (prefer a DM) — that's who does the work.
-      let target = null;
-      let bot = null;
-      for (const t of threads) {
-        const agent = (t.members || [])
-          .filter((id) => id !== myUserId)
-          .map((id) => roster.find((e) => e.user_id === id))
-          .find((e) => e && e.is_agent && e.public_key);
-        if (!agent) continue;
-        if (!target || (t.kind === "dm" && target.kind !== "dm")) {
-          target = t;
-          bot = agent;
+    // The connected service names, so the surface can show what's linked.
+    async list() {
+      const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
+      return r.ok ? (await r.json()).services || [] : [];
+    },
+    async disconnect(service) {
+      const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`, { method: "DELETE" });
+      window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: r.ok ? `Disconnected ${service}.` : "" } }));
+      return { ok: r.ok };
+    },
+    // Start an OAuth connect with no pasted key: open the provider's authorize page
+    // (PKCE public client). The popup is opened synchronously to keep the click's
+    // user-gesture, then pointed at the URL once config + PKCE are ready.
+    startOAuth(service) {
+      if (!session.userPriv) return Promise.resolve({ ok: false, error: "connecting services isn't supported in the native app yet" });
+      const popup = window.open("", "lchat-oauth", "width=520,height=680");
+      return (async () => {
+        try {
+          const cr = await fetch(`/api/oauth/config?service=${encodeURIComponent(service)}&token=${encodeURIComponent(session.token)}`);
+          const cfg = cr.ok ? await cr.json() : {};
+          if (!cfg.client_id || !cfg.authorize_url) {
+            if (popup) popup.close();
+            return { ok: false, error: `${service} isn't set up for OAuth on this server yet` };
+          }
+          const { verifier, challenge } = await pkcePair();
+          const state = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+          const redirectUri = `${location.origin}/oauth/${encodeURIComponent(service)}/callback`;
+          oauthPending = { service, verifier, state, redirectUri, clientId: cfg.client_id };
+          const url =
+            `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
+            `&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}` +
+            `&code_challenge_method=S256&state=${encodeURIComponent(state)}`;
+          if (popup) popup.location = url;
+          else location.href = url;
+          return { ok: true };
+        } catch (err) {
+          if (popup) popup.close();
+          return { ok: false, error: err.message };
         }
-        if (t.kind === "dm") break;
-      }
-      if (!target || !bot) return { ok: false, error: "start a chat with a bot first — it does the work" };
-      const key = threadKeys[target.id];
-      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-      const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-      const got = r.ok ? await r.json() : {};
-      if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet — try /connect ${service} <token>` };
-      let opened;
-      try {
-        opened = await openSealed(got.blob, session.userPriv);
-      } catch {
-        return { ok: false, error: "couldn't reopen your stored credential" };
-      }
-      const grant = await sealForPub(bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
-      const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
-      if (myUserId) payload.uid = myUserId;
-      const blob = await encrypt(key, payload);
-      ws.send(JSON.stringify({ type: "msg", thread_id: target.id, blob }));
-      return { ok: true, bot: bot.label || "the bot" };
+      })();
+    },
+    request(service, op, arg, ttlMs = 120000) {
+      return (async () => {
+        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+        const target = findBotThread();
+        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
+        const key = threadKeys[target.thread.id];
+        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
+        let opened;
+        try {
+          opened = await openSealed(got.blob, session.userPriv);
+        } catch {
+          return { ok: false, error: "couldn't reopen your stored credential" };
+        }
+        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
+        if (myUserId) payload.uid = myUserId;
+        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
+        return { ok: true, bot: target.bot.label || "the bot" };
+      })();
     },
   },
+});
+
+// The OAuth popup lands on /oauth/<service>/callback, which postMessages the
+// one-time code back here; we hold the matching verifier. Complete on receipt.
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.source !== "lchat-oauth") return;
+  const pend = oauthPending;
+  if (!pend || e.data.state !== pend.state) return;
+  oauthPending = null;
+  const done = (text) => window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text } }));
+  if (e.data.error || !e.data.code) return done(`${pend.service} connection cancelled.`);
+  completeOAuth(pend, e.data.code)
+    .then(() => done(`${pend.service} connected — the server never saw your token.`))
+    .catch((err) => done(`Couldn't connect ${pend.service}: ${err.message}`));
 });
 
 // Scheduling transport (ctx.schedule / ctx.unschedule): encrypt the event NOW —

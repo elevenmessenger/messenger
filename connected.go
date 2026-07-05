@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"regexp"
+	"strings"
 )
 
 // Connected third-party services (docs/connected-services.md).
@@ -109,4 +111,37 @@ func (s *Server) deleteConnected(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// GET /api/oauth/config?service=dnsimple  ->  {"client_id","authorize_url"}
+//
+// The browser needs the *public* OAuth client_id + authorize URL to start a PKCE
+// flow. There is NO client_secret (public client), so nothing secret is served
+// here — client_id rides in the authorize URL in the clear anyway. Sourced from
+// env so local dev can point at a fake and prod at the real provider.
+func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	if r.URL.Query().Get("service") != "dnsimple" {
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client_id":     strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_CLIENT_ID")),
+		"authorize_url": strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_AUTHORIZE_URL")),
+	})
+}
+
+// GET /oauth/{service}/callback — the registered OAuth redirect target. It runs a
+// tiny page that hands the one-time `code` back to the app window that started
+// the flow (which alone holds the PKCE verifier) via postMessage, then closes.
+// It stores nothing and sees only a single-use code — safe if compromised.
+func (s *Server) oauthCallbackPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>Connecting…</title>` +
+		`<body style="font:16px system-ui;margin:2rem;color:#333">Connecting… you can close this window.` +
+		`<script src="/static/oauth-callback.js"></script>`))
 }

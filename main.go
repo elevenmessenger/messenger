@@ -311,6 +311,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/connected/{service}", s.getConnected)
 	mux.HandleFunc("PUT /api/connected/{service}", s.putConnected)
 	mux.HandleFunc("DELETE /api/connected/{service}", s.deleteConnected)
+	// OAuth connect (docs/connected-services.md): public config for the browser to
+	// start a PKCE flow, and the redirect landing that relays the code back.
+	mux.HandleFunc("GET /api/oauth/config", s.oauthConfig)
+	mux.HandleFunc("GET /oauth/{service}/callback", s.oauthCallbackPage)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
