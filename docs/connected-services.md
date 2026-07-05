@@ -91,11 +91,12 @@ leaks nothing"). On **native** there's no CORS wall, so the app could later call
 the API directly.
 
 Known follow-ups from this POC:
-- **Command namespacing (partly done).** `/list` is owned by the DNSimple app and
-  is **context-local**: it only lists domains when typed *inside* the DNSimple
-  thread (`ctx.invokedHere`), and elsewhere offers an "open DNSimple" chip rather
-  than acting at a distance. The generic resolver (every app can claim a plain
-  verb, resolved by the thread you're in) is still the fuller follow-up.
+- **No slash command.** The Interface view *is* the domain list (auto-loaded, with
+  a filter + Refresh + per-domain links to dnsimple.com), so the app registers no
+  `/list` — a verb would be redundant, and routing it through the bot only risks
+  the bot speaking. If context-local commands are wanted later, the generic
+  resolver (every app claims a plain verb, resolved by the thread you're in) is the
+  follow-up.
 - **Per-bot "handles connect" capability flag** to replace `findBotThread`'s
   name-ranking of Eleven/Claude.
 - **Sidebar gating is one-directional.** `requiresService` hides the app from

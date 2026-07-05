@@ -65,29 +65,11 @@ export const app = defineApp({
   },
 
   chatIntro:
-    "This is DNSimple, connected to your account. Open the Interface view to see your domains, or use the ↻ Refresh there to pull the latest. (Chatting with it — asking it to register or manage domains — comes with AI.)",
+    "This is DNSimple, connected to your account. Open the Interface view to see your domains — filter them and open any on dnsimple.com, and hit ↻ Refresh to pull the latest. (Chatting with it — asking it to register or manage domains — comes with AI.)",
 
-  commands: {
-    // Context-local: `/list` only lists domains when you're TALKING TO DNSimple
-    // (inside its own thread). Typed anywhere else it doesn't act at a distance —
-    // it offers a chip to open DNSimple, so leaving your current chat is your tap.
-    "/list": {
-      desc: "List your DNSimple domains (inside DNSimple)",
-      args: "",
-      run: async (_args, ctx) => {
-        const host = ctx.host && ctx.host.connected;
-        if (!host || !host.requestData) return ctx.reply({ text: "DNSimple isn't available here yet — open it in a web browser." });
-        if (!ctx.invokedHere)
-          return ctx.reply({ text: "Open DNSimple and type /list there to see your domains.", actions: [{ label: "Open DNSimple", run: ctx.open }] });
-        const res = await host.requestData("dnsimple", "list");
-        // In-thread, a successful fetch shows itself (folded into the list + a Chat
-        // bubble); only an error needs a spoken reply, and ctx.reply is suppressed
-        // in-thread, so emit a domains event on success and surface errors via emit-less path.
-        if (res && res.ok) ctx.emit({ type: "dnsimple.domains", domains: res.domains || [] });
-        else ctx.reply({ text: `Couldn't reach DNSimple: ${(res && res.error) || "unknown error"}` });
-      },
-    },
-  },
+  // No commands: the Interface view IS the domain list (auto-loaded, with a
+  // Refresh), so a `/list` verb would be redundant — and routing it through the
+  // bot only risks the bot speaking. Fetching is the app's own job.
 
   styles: `
 .dns-head { display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; }
