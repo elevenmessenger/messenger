@@ -6,6 +6,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Connected third-party services (docs/connected-services.md).
@@ -113,12 +115,51 @@ func (s *Server) deleteConnected(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// GET /api/oauth/config?service=dnsimple  ->  {"client_id","authorize_url"}
+// brokerURL is the connect broker (docs/connected-services.md) that instances
+// fetch OAuth config from and sidecars exchange codes through. It defaults to the
+// shared Eleven broker, so a stock instance needs NO connect config at all; a
+// self-hoster running their own points LCHAT_CONNECT_BROKER_URL at it. No DNSimple
+// config ever lives on the instance — it all comes from the broker.
+func brokerURL() string {
+	if v := strings.TrimSpace(os.Getenv("LCHAT_CONNECT_BROKER_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "https://connect.elevenmessenger.com"
+}
+
+// The broker's public OAuth config (client_id, authorize_url, redirect_uri — all
+// non-secret), cached briefly so opening the connect surface doesn't refetch each
+// time. On a fetch failure we serve the last-known value (or nil → the client
+// shows "not configured").
+var (
+	oauthCfgMu   sync.Mutex
+	oauthCfgVal  map[string]any
+	oauthCfgTime time.Time
+)
+
+func brokerOAuthConfig() map[string]any {
+	oauthCfgMu.Lock()
+	defer oauthCfgMu.Unlock()
+	if oauthCfgVal != nil && time.Since(oauthCfgTime) < 10*time.Minute {
+		return oauthCfgVal
+	}
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Get(brokerURL() + "/config")
+	if err != nil {
+		return oauthCfgVal
+	}
+	defer resp.Body.Close()
+	var cfg map[string]any
+	if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&cfg) == nil {
+		oauthCfgVal, oauthCfgTime = cfg, time.Now()
+	}
+	return oauthCfgVal
+}
+
+// GET /api/oauth/config?service=dnsimple  ->  {"client_id","authorize_url","redirect_uri"}
 //
-// The browser needs the *public* OAuth client_id + authorize URL to start a PKCE
-// flow. There is NO client_secret (public client), so nothing secret is served
-// here — client_id rides in the authorize URL in the clear anyway. Sourced from
-// env so local dev can point at a fake and prod at the real provider.
+// The browser needs the *public* OAuth params to start a flow. The instance holds
+// none of this itself — it fetches it from the default connect broker (override
+// with LCHAT_CONNECT_BROKER_URL). No secret is ever involved.
 func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
 		httpError(w, http.StatusForbidden, "invalid invite")
@@ -128,13 +169,11 @@ func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"client_id":     strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_CLIENT_ID")),
-		"authorize_url": strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_AUTHORIZE_URL")),
-		// The broker's registered redirect target (docs/connected-services.md) — the
-		// browser sends the user here via DNSimple; the broker relays the code back.
-		"redirect_uri": strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_REDIRECT_URI")),
-	})
+	cfg := brokerOAuthConfig()
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 // GET /oauth/{service}/callback — the registered OAuth redirect target. It runs a

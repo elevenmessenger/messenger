@@ -349,7 +349,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       token = await exchangeViaBroker({
         code: p.code,
         state: p.state,
-        brokerUrl: process.env.LCHAT_CONNECT_BROKER_URL,
+        brokerUrl: process.env.LCHAT_CONNECT_BROKER_URL || "https://connect.elevenmessenger.com",
         brokerToken: process.env.LCHAT_CONNECT_BROKER_TOKEN,
       });
     } catch (e) {

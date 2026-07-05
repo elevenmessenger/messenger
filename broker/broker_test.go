@@ -23,6 +23,7 @@ func newTestBroker(t *testing.T, tokenURL string) *httptest.Server {
 		clientID:     "cid",
 		clientSecret: "sec",
 		redirectURI:  "https://broker.example/oauth/dnsimple/callback",
+		authorizeURL: "https://dnsimple.com/oauth/authorize",
 		tokenURL:     tokenURL,
 		http:         &http.Client{Timeout: 5 * time.Second},
 		perInstance:  newRateLimiter(60, 10),
@@ -89,6 +90,25 @@ func TestExchange(t *testing.T) {
 		t.Fatalf("no-token exchange: got %d want 401", resp2.StatusCode)
 	}
 	resp2.Body.Close()
+}
+
+// The public /config serves the non-secret OAuth params (no secret leaks) so
+// instances need no DNSimple config of their own.
+func TestConfig(t *testing.T) {
+	ts := newTestBroker(t, "http://unused")
+	resp, err := http.Get(ts.URL + "/config")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
+	defer resp.Body.Close()
+	var c map[string]string
+	json.NewDecoder(resp.Body).Decode(&c)
+	if c["client_id"] != "cid" || c["authorize_url"] == "" || c["redirect_uri"] == "" {
+		t.Fatalf("config = %v", c)
+	}
+	if _, leaked := c["client_secret"]; leaked {
+		t.Fatalf("/config leaked the client_secret")
+	}
 }
 
 // The redirect relay bounces a code back only to a registered instance origin,

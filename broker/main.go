@@ -44,6 +44,7 @@ type Server struct {
 	clientID     string
 	clientSecret string
 	redirectURI  string // the broker's own registered callback; sent verbatim at exchange
+	authorizeURL string // where the browser sends the user to consent (public)
 	tokenURL     string // DNSimple token endpoint (overridable for tests)
 	http         *http.Client
 
@@ -75,6 +76,7 @@ func main() {
 		clientID:     clientID,
 		clientSecret: clientSecret,
 		redirectURI:  redirectURI,
+		authorizeURL: envOr("LCHAT_DNSIMPLE_AUTHORIZE_URL", "https://dnsimple.com/oauth/authorize"),
 		tokenURL:     envOr("LCHAT_DNSIMPLE_TOKEN_URL", "https://api.dnsimple.com/v2/oauth/access_token"),
 		http:         &http.Client{Timeout: 15 * time.Second},
 		perInstance:  newRateLimiter(60, 10),
@@ -115,6 +117,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /", s.root)
 
+	// Public config: the non-secret OAuth params an instance needs to start a flow
+	// (client_id, authorize URL, the broker's redirect_uri). No secret here — so
+	// instances need NO DNSimple config of their own; they just ask the broker.
+	mux.HandleFunc("GET /config", s.configHandler)
+
 	// Redirect relay: DNSimple's single registered redirect target for the fleet.
 	mux.HandleFunc("GET /oauth/dnsimple/callback", s.callback)
 	// Token exchange: a sidecar swaps a code for a token. Bearer instance token.
@@ -135,6 +142,16 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte("Eleven connect broker. Holds the OAuth app secret; relays codes; exchanges tokens. See docs/connected-services.md.\n"))
+}
+
+// configHandler serves the public OAuth params (no secret) so an instance can
+// start a flow without holding any DNSimple config of its own.
+func (s *Server) configHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"client_id":     s.clientID,
+		"authorize_url": s.authorizeURL,
+		"redirect_uri":  s.redirectURI,
+	})
 }
 
 // ---- redirect relay --------------------------------------------------------
