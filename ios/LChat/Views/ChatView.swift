@@ -477,7 +477,9 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         // the check always fails, stranding the newest message under the bars.
         let js = """
         (function(){
-          var f = document.getElementById('feed');
+          // The live chat.js feed is .chatapp-feed (id-less); the original #feed
+          // still sits empty in the skeleton, so target the live one first.
+          var f = document.querySelector('.chatapp-feed') || document.getElementById('feed');
           var atBottom = f && (f.scrollHeight - f.scrollTop - f.clientHeight < 200);
           var r = document.documentElement.style;
           r.setProperty('--native-top-inset','\(Int(topInset))px');
@@ -498,8 +500,8 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // With the keyboard up, dragging the feed down until the finger meets the
     // keyboard should carry it away with the drag, not leave it stranded open.
     // That's UIScrollView's `.interactive` mode — but the feed scrolls inside a
-    // nested overflow scroll view WebKit builds for `#feed` (the page body is
-    // pinned at 100%, so the webview's own scrollView never scrolls). WebKit
+    // nested overflow scroll view WebKit builds for the scrolling feed (the page
+    // body is pinned at 100%, so the webview's own scrollView never scrolls). WebKit
     // creates that inner scroller lazily and can rebuild it, so re-apply the mode
     // whenever the page loads, the feed re-attaches, and — the moment that counts —
     // the keyboard is about to show.
