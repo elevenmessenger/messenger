@@ -2524,7 +2524,7 @@ function videoMeta(file, maxPosterDim = 640) {
       resolve({ w, h, dur, posterBytes });
     };
     // Give up (still returning any dims we captured) if decoding stalls.
-    const guard = setTimeout(() => finish(null), 8000);
+    const guard = setTimeout(() => { console.log("[vid] meta: guard timeout (no poster)"); finish(null); }, 8000);
 
     const grab = async () => {
       if (done || !w || !h) return;
@@ -2538,24 +2538,30 @@ function videoMeta(file, maxPosterDim = 640) {
         canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
         const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
         if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
-      } catch { /* undecodable frame (e.g. HEVC in Safari) → no poster, dims kept */ }
+        console.log("[vid] meta: grab → poster bytes", posterBytes && posterBytes.length);
+      } catch (e) { console.log("[vid] meta: grab draw failed:", e && e.message); }
       finish(posterBytes);
     };
 
-    v.onerror = () => finish(null);
+    v.onerror = () => { console.log("[vid] meta: <video> error, code", v.error && v.error.code); finish(null); };
     v.onloadedmetadata = () => {
       w = v.videoWidth || 0;
       h = v.videoHeight || 0;
       dur = v.duration || 0;
+      console.log("[vid] meta: loadedmetadata", w, h, dur, "readyState", v.readyState);
     };
     // Playing muted forces Safari to actually decode a frame (a paused/seeked
     // video often won't); grab once it's advancing, then stop. Seek as a fallback
     // if play is blocked.
     v.oncanplay = () => {
-      v.play().catch(() => { try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* ignore */ } });
+      console.log("[vid] meta: canplay → play()");
+      v.play().then(() => console.log("[vid] meta: play() ok")).catch((e) => {
+        console.log("[vid] meta: play() rejected:", e && e.name, "→ seek fallback");
+        try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch (err) { console.log("[vid] meta: seek threw", err && err.message); }
+      });
     };
-    v.onplaying = () => { setTimeout(grab, 150); };
-    v.onseeked = grab;
+    v.onplaying = () => { console.log("[vid] meta: playing → grab in 150ms"); setTimeout(grab, 150); };
+    v.onseeked = () => { console.log("[vid] meta: seeked → grab"); grab(); };
     v.src = url;
   });
 }

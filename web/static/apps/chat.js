@@ -1483,6 +1483,7 @@ function buildVideoCard(a, ctx) {
     host.loadBlob(ctx.threadId, a).then((url) => {
       card.dataset.loading = "";
       card.classList.remove("loading");
+      console.log("[vid] play: got url?", !!url, "type:", a.type, "canPlayType:", playable);
       if (!url) return;
       if (!playable) {
         triggerDownload(url, a.name || "video");
@@ -1497,11 +1498,14 @@ function buildVideoCard(a, ctx) {
       // canPlayType can be wrong; if the decode actually fails, don't leave a
       // broken <video> — revert to a poster card whose tap downloads the clip.
       vid.onerror = () => {
+        console.warn("[vid] play: <video> error, code", vid.error && vid.error.code, vid.error && vid.error.message);
         renderPoster(true);
         card.onclick = () => triggerDownload(url, a.name || "video");
       };
+      vid.oncanplay = () => console.log("[vid] play: canplay");
+      vid.onloadeddata = () => console.log("[vid] play: loadeddata");
       card.replaceChildren(vid);
-      vid.play().catch(() => {});
+      vid.play().then(() => console.log("[vid] play: playing")).catch((e) => console.log("[vid] play() rejected:", e && e.name));
     });
   };
   return card;
