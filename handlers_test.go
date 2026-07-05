@@ -570,6 +570,72 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 	}
 }
 
+func TestAdminIdentity(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// Set the space name + the optional administrator identity.
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_name":"Paul Campbell","admin_email":"paul@example.com"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set: %d", resp.StatusCode)
+	}
+
+	// The admin console reads it back via the admin-authed settings endpoint.
+	var s struct {
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
+	}
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&s)
+	if s.AdminName != "Paul Campbell" || s.AdminEmail != "paul@example.com" {
+		t.Fatalf("settings identity = %q / %q", s.AdminName, s.AdminEmail)
+	}
+
+	// Public /api/group (onboarding, no token) must NOT leak the admin identity.
+	var pub map[string]any
+	json.NewDecoder(mustGet(t, ts.URL+"/api/group").Body).Decode(&pub)
+	if _, ok := pub["admin_name"]; ok {
+		t.Fatal("public /api/group leaked admin_name")
+	}
+
+	// A valid member token gets it (used by Eleven's tour).
+	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Paul","id":"inv-1","wrapped":"w1","claim_hash":"`+testClaimHash+`"}`)
+	r, _ := http.Post(ts.URL+"/api/key-invite/inv-1/claim", "application/json", strings.NewReader(`{"claim_secret":"test-claim-secret-vector"}`))
+	var claim struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(r.Body).Decode(&claim)
+	var member struct {
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
+	}
+	json.NewDecoder(mustGet(t, ts.URL+"/api/group?token="+claim.Token).Body).Decode(&member)
+	if member.AdminName != "Paul Campbell" || member.AdminEmail != "paul@example.com" {
+		t.Fatalf("member identity = %q / %q", member.AdminName, member.AdminEmail)
+	}
+
+	// Both are optional: empty clears them.
+	adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam"}`)
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&s)
+	if s.AdminName != "" || s.AdminEmail != "" {
+		t.Fatalf("expected cleared identity, got %q / %q", s.AdminName, s.AdminEmail)
+	}
+
+	// A malformed email is rejected (so does an over-long name).
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_email":"not an email"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad email: want 400, got %d", resp.StatusCode)
+	}
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_name":"`+strings.Repeat("x", 61)+`"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("long name: want 400, got %d", resp.StatusCode)
+	}
+}
+
+func mustGet(t *testing.T, url string) *http.Response {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("get %s: %v", url, err)
+	}
+	return resp
+}
+
 // adminReq issues a request with a raw body and the admin bearer token.
 func adminReq(t *testing.T, method, url, contentType string, body []byte) *http.Response {
 	t.Helper()
