@@ -7,7 +7,12 @@ Wants=network-online.target
 # add-instance writes /data/<host>.env (0600) with LCHAT_ADMIN_TOKEN + per-instance
 # config. The leading '-' makes it optional so a self-provisioning instance still boots.
 EnvironmentFile=-/data/%i.env
-ExecStart=/opt/lchat/lchat --socket /run/lchat/%i.sock --db /data/%i.db
+# Execs a per-instance symlink (/opt/lchat/live/<host> → /opt/lchat/versions/<ver>/
+# lchat) rather than one shared binary, so each instance runs its own version and a
+# build can be canaried on one instance before it's promoted. add-instance /
+# init-versions create the link; `lchat deploy --version` repoints it. See
+# docs/instance-router.md § Versioned deploys.
+ExecStart=/opt/lchat/live/%i --socket /run/lchat/%i.sock --db /data/%i.db
 Restart=always
 RestartSec=1
 

@@ -110,6 +110,21 @@ func main() {
 		case "admin-link":
 			runAdminLink(os.Args[2:])
 			return
+		case "version":
+			// The build id compiled in via -ldflags "-X main.buildVersion=<id>".
+			// `stage` reads it from a built binary; the running instance reports it
+			// at /api/version so a deploy can confirm the swap actually took.
+			fmt.Println(buildVersion)
+			return
+		case "stage":
+			runStage(os.Args[2:])
+			return
+		case "rollback":
+			runRollback(os.Args[2:])
+			return
+		case "init-versions":
+			runInitVersions(os.Args[2:])
+			return
 		}
 	}
 
@@ -466,9 +481,12 @@ func frontendVersion() string {
 	return fmt.Sprintf("%x", h.Sum(nil))[:12]
 }
 
-// getVersion returns the current frontend build hash.
+// getVersion returns the current frontend build hash (clients poll it to
+// auto-reload) plus the binary build id. `version` drives the frontend reload;
+// `build` is the compiled-in id `lchat deploy --version` health-checks against, so
+// a deploy can confirm the intended binary is actually the one now serving.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"version": s.version})
+	writeJSON(w, http.StatusOK, map[string]any{"version": s.version, "build": buildVersion})
 }
 
 // ChangelogEntry is one embedded release note (see the changelogFS comment).

@@ -113,9 +113,11 @@ many hosts a backend serves. That leaves two ways to slice processes:
 
 **One backend per instance (the default).** Each instance is its own process,
 socket, and DB — full crash and resource isolation, and per-version deploys come
-*for free*: point one instance's unit at a new build and leave the rest on the old
-one (a `trunk` instance next to `stable` ones) with no coordination. Canary is
-just "which binary does this unit run."
+*for free*: each unit execs a per-instance `live` symlink into a version store, so
+moving one instance to a new build is one `lchat deploy <host> --version <ver>`
+while the rest stay put (a `trunk` instance next to `stable` ones), no coordination.
+Canary is just "which binary does this unit run." See *Versioned, side-by-side
+deploys* below.
 
 **One backend per version (an option, later).** Alternatively a single process
 serves *many* hosts at one version (an in-process host map, one DB per host), and
@@ -296,33 +298,64 @@ retrying state machine are refinements the schema already allows.
 `lchat admin-link <host>` recovers the admin link from the EnvironmentFile (the DB
 holds only the token's hash).
 
-## Zero-downtime deploy (per instance)
+## Versioned, side-by-side deploys
 
-`lchat deploy <host>` (or `--all`) rolls an instance onto the new on-disk binary
-with no dropped requests — via **graceful drain + a retrying router**, rather than
-a dual-socket blue/green. (Simpler, and enough: clients already auto-reconnect, so
-the marginal gain of true zero-latency didn't justify alternating dual units and
-two processes sharing one SQLite DB.)
+Per-version deploys are the point of this box, so they're first-class rather than
+"point a unit at a different file by hand." Two pieces make one instance's version
+independent of every other's:
 
-1. Ship the new binary (`scp` + atomic `mv` over `/opt/lchat/lchat`).
-2. `systemctl restart lchat@<host>`. On **SIGTERM** the instance drains in-flight
+- **A content store**: built binaries live at `/opt/lchat/versions/<ver>/lchat`,
+  keyed by build id (the git short sha, stamped in at build via
+  `-ldflags "-X main.buildVersion=<sha>"` — see `deploy/build-linux.sh`).
+- **A per-instance pointer**: each instance's unit execs `/opt/lchat/live/<host>`,
+  a symlink into the store. The registry records each host's current + previous
+  version (`lchat instances` shows it).
+
+```
+  /opt/lchat/live/test.luan.chat   ─▶ versions/<canary>/lchat   (one instance moved)
+  /opt/lchat/live/family.luan.chat ─▶ versions/<stable>/lchat
+  /opt/lchat/live/paulca…          ─▶ versions/<stable>/lchat
+```
+
+**Flow (canary → promote):**
+
+```
+./deploy/build-linux.sh                       # build linux/amd64, stamped with the git sha
+scp lchat-linux-amd64 root@box:/opt/lchat/incoming
+ssh box lchat stage --file /opt/lchat/incoming      # register it → prints <ver>
+ssh box lchat deploy test.luan.chat --version <ver> # canary ONE instance
+# …verify test…
+ssh box lchat deploy --all --version <ver>          # promote the rest
+ssh box lchat rollback test.luan.chat               # or step back to its previous version
+```
+
+`stage` copies a binary into the store (reading its own build id via `lchat
+version`). `deploy --version <ver>` atomically repoints `live/<host>`, restarts,
+and health-checks — see below. `deploy <host>` with **no** `--version` just
+restarts on the current version (the binary's already in place). `rollback`
+repoints to the recorded previous version and restarts. `init-versions` is the
+one-time adoption step (stage the running binary, create a `live/<host>` link for
+every existing instance) when moving a box onto this scheme.
+
+**The restart is a graceful drain + a retrying router** (rather than dual-socket
+blue/green — simpler, and enough since clients auto-reconnect):
+
+1. `systemctl restart lchat@<host>`. On **SIGTERM** the instance drains in-flight
    HTTP (`http.Server.Shutdown`) and closes WebSockets (so browsers reconnect),
    then exits; systemd starts the new process, which rebinds the socket.
-3. Across the brief gap (old exited, new not yet bound → dials fail
+2. Across the brief gap (old exited, new not yet bound → dials fail
    `ENOENT`/`ECONNREFUSED`) the **router retries** the dial for a short window, so
    requests queue a beat instead of failing.
-4. `deploy` waits for the new process to answer an HTTP health check (retrying —
-   catches a stale socket or a broken binary) before reporting success; `--all`
-   stops on the first failure.
+3. For a `--version` deploy, `deploy` polls `/api/version` until the instance
+   reports the **expected `build`** (not merely "answers 200") — so a stale socket
+   or a restart that didn't take fails loudly. On failure it **auto-rolls-back**:
+   repoint the symlink to the previous version, restart, and error out. `--all`
+   stops on the first failure (already-promoted hosts stay on the new version).
 
 Blast radius is **one instance**: its WebSocket clients reconnect once; HTTP
 requests see at most a little added latency. Canary = deploy one instance alone.
 Verified in practice: 120 requests against an instance during a live deploy all
 returned 200.
-
-The router itself changes rarely; when it does, its own front listener would get
-zero-downtime via `SO_REUSEPORT` / systemd socket activation (not yet wired — a
-router deploy is currently a ~1s blip for all hosts).
 
 The router itself changes rarely; when it does, its own front listener gets
 zero-downtime via `SO_REUSEPORT` / systemd socket activation.
@@ -453,12 +486,19 @@ touching anything real.
 - `lchat bootstrap` — one-time box setup: write systemd units, make dirs, start
   the router (no toolchain needed — just the copied binary).
 - `lchat add-instance <host>` — create + start + warm cert (async; `instances`
-  shows status).
-- `lchat deploy <host> [--version …]` — zero-downtime socket swap.
-- `lchat deploy --all` — roll the fleet, one instance at a time.
+  shows status). Stages the running binary + points the host's `live` link first.
+- `lchat stage --file <binary>` — register a built binary in the version store.
+- `lchat deploy <host> [--version <ver>]` — zero-downtime restart; with `--version`,
+  repoint the host at that staged version and health-check the `build` (auto-rollback
+  on mismatch).
+- `lchat deploy --all [--version <ver>]` — roll the fleet, one instance at a time.
+- `lchat rollback <host> [--all]` — step back to the recorded previous version.
+- `lchat init-versions` — one-time adoption: seed the store + create `live` links
+  for existing instances.
+- `lchat version` — print the binary's build id (also at `/api/version`).
 - `lchat admin-link <host>` — recover the admin link from the instance DB (no
   platform env lookup needed).
-- `lchat instances` — the status table.
+- `lchat instances` — the status table (now with a VERSION column).
 
 Operator specifics — box addresses, DNS/record ids, the concrete migration
 runbook — live in `CLAUDE.local.md`, not here.
