@@ -1,7 +1,9 @@
 // Connected-services core (docs/connected-services.md): the capability-grant
-// crypto (sealForPub/openSealed) and the DNSimple client's read-only checks.
+// crypto (sealForPub/openSealed), the OAuth PKCE helper, and the DNSimple client
+// (token exchange + read-only checks).
 import http from "node:http";
-import { generateUserKeypair, sealForPub, openSealed } from "../web/static/crypto.js";
+import crypto from "node:crypto";
+import { generateUserKeypair, sealForPub, openSealed, pkcePair } from "../web/static/crypto.js";
 
 function assert(cond, msg) {
   if (!cond) {
@@ -35,12 +37,34 @@ async function testGrant() {
 
 // A fake DNSimple so the bot's read-only availability check is exercised without
 // a real account (LCHAT_DNSIMPLE_BASE is read at import time, so import late).
+// A PKCE verifier's challenge is exactly base64url(S256(verifier)), a fresh pair
+// each call — the basis of authorizing with no client secret.
+async function testPkce() {
+  const { verifier, challenge } = await pkcePair();
+  const expected = crypto.createHash("sha256").update(verifier).digest("base64url");
+  assert(challenge === expected, "pkce challenge is base64url(S256(verifier))");
+  assert(verifier.length >= 43 && !/[+/=]/.test(verifier), "verifier is url-safe and long enough (RFC 7636)");
+  assert((await pkcePair()).verifier !== verifier, "each pkcePair is fresh");
+}
+
 function startMock() {
   const server = http.createServer((req, res) => {
     const send = (obj, code = 200) => {
       res.writeHead(code, { "content-type": "application/json" });
       res.end(JSON.stringify(obj));
     };
+    // OAuth token endpoint: public client (no secret), form-encoded, needs a verifier.
+    if (req.method === "POST" && req.url === "/v2/oauth/access_token") {
+      let body = "";
+      req.on("data", (ch) => (body += ch));
+      req.on("end", () => {
+        const p = new URLSearchParams(body);
+        if (p.get("grant_type") === "authorization_code" && p.get("code_verifier") && p.get("client_id"))
+          return send({ access_token: "scoped_from_exchange", token_type: "Bearer" });
+        send({ message: "bad token request" }, 400);
+      });
+      return;
+    }
     if (!/^Bearer scoped_/.test(req.headers.authorization || "")) return send({ message: "Authentication failed" }, 401);
     if (req.url === "/v2/whoami") return send({ data: { account: { id: 4242 } } });
     if (req.url.startsWith("/v2/4242/domains")) return send({ data: [{ name: "one.example" }, { name: "two.example" }] });
@@ -54,18 +78,22 @@ function startMock() {
   return new Promise((resolve) => server.listen(0, () => resolve(server)));
 }
 
-async function testDnsimple() {
+async function testClient() {
   const server = await startMock();
   process.env.LCHAT_DNSIMPLE_BASE = `http://127.0.0.1:${server.address().port}`;
-  const { checkAvailability, listDomains } = await import("../agent/dnsimple.mjs");
+  const { exchangeCode, checkAvailability, listDomains } = await import("../agent/dnsimple.mjs");
 
-  // /list — the wired, read-only command.
-  const domains = await listDomains("scoped_tok");
+  // The bot's server-side PKCE exchange (no client secret) yields a usable token.
+  const token = await exchangeCode({ code: "abc", verifier: "verf", clientId: "cid", redirectUri: "http://x/cb" });
+  assert(token === "scoped_from_exchange", "exchangeCode returns the access token (public client, form-encoded)");
+
+  // /list — the wired, read-only command, using the exchanged token.
+  const domains = await listDomains(token);
   assert(domains.length === 2 && domains.includes("one.example"), "listDomains returns the account's domain names");
 
-  const free = await checkAvailability("free.example", "scoped_tok");
+  const free = await checkAvailability("free.example", token);
   assert(free.available === true, "an unregistered domain reports available");
-  const taken = await checkAvailability("taken.example", "scoped_tok");
+  const taken = await checkAvailability("taken.example", token);
   assert(taken.available === false, "a registered domain reports taken");
 
   let authThrew = false;
@@ -78,7 +106,7 @@ async function testDnsimple() {
 
   let badDomain = false;
   try {
-    await checkAvailability("not a domain", "scoped_tok");
+    await checkAvailability("not a domain", token);
   } catch {
     badDomain = true;
   }
@@ -88,5 +116,6 @@ async function testDnsimple() {
 }
 
 await testGrant();
-await testDnsimple();
+await testPkce();
+await testClient();
 console.log("connect.test.mjs OK");

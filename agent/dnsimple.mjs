@@ -21,6 +21,29 @@ async function api(token, method, path) {
   return data;
 }
 
+// exchangeCode swaps an authorization code + PKCE verifier for an access token as
+// a PUBLIC client — no client_secret (DNSimple ignores it once a code_verifier is
+// present). This is the single server-side step that sees the token; the caller
+// (the bot) seals it to the member and drops it (docs/connected-services.md).
+// Standard OAuth token request: application/x-www-form-urlencoded.
+export async function exchangeCode({ code, verifier, clientId, redirectUri }) {
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: clientId,
+    code,
+    redirect_uri: redirectUri,
+    code_verifier: verifier,
+  });
+  const r = await fetch(`${BASE}/v2/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.access_token) throw new Error(d && d.message ? d.message : `token exchange ${r.status}`);
+  return d.access_token;
+}
+
 // whoami resolves the single account the token acts for. An account-scoped token
 // returns `{ data: { account: { id } } }`; a user token that spans several
 // accounts returns a user instead — we refuse it, since registrar calls are

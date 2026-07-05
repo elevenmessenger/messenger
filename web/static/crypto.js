@@ -213,3 +213,15 @@ export async function openSealed(sealedB64, privKeyB64) {
   const pt = await decryptBytes(aes, buf.slice(65));
   return JSON.parse(new TextDecoder().decode(pt));
 }
+
+// ---- OAuth PKCE (see docs/connected-services.md) ------------------------
+// pkcePair mints a one-time PKCE verifier + its S256 challenge for an OAuth
+// authorization-code flow with a *public* client (no client secret). The
+// verifier stays in the browser and is presented only at the token exchange;
+// the challenge rides in the authorize URL. This is what lets a connected
+// service be authorized with no pasted key and no stored secret.
+export async function pkcePair() {
+  const verifier = bytesToB64url(crypto.getRandomValues(new Uint8Array(32))); // 43-char base64url
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  return { verifier, challenge: bytesToB64url(digest) };
+}
