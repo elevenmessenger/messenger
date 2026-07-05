@@ -5,7 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strings"
 )
 
 // The systemd units ship inside the binary (source of truth: deploy/systemd), so
@@ -30,9 +33,37 @@ var unitPush string
 //go:embed deploy/systemd/lchat-home.service
 var unitHome string
 
+// serviceUser is the unprivileged account every unit runs as (see the hardened
+// units in deploy/systemd). bootstrap creates it and hands it the data + runtime
+// dirs; the router keeps CAP_NET_BIND_SERVICE to still bind :80/:443.
+const serviceUser = "lchat"
+
 // tmpfilesConf keeps /run/lchat across reboots (/run is tmpfs); bootstrap also
-// creates it now.
-const tmpfilesConf = "d /run/lchat 0710 root root -\n"
+// creates it now. Owned by the service user so the non-root units can bind their
+// sockets there.
+const tmpfilesConf = "d /run/lchat 0750 " + serviceUser + " " + serviceUser + " -\n"
+
+// ensureServiceUser creates the locked, home-less system user the units run as,
+// idempotently.
+func ensureServiceUser() {
+	if _, err := user.Lookup(serviceUser); err == nil {
+		return
+	}
+	out, err := exec.Command("useradd", "--system", "--user-group",
+		"--no-create-home", "--shell", "/usr/sbin/nologin", serviceUser).CombinedOutput()
+	if err != nil {
+		die("bootstrap: create user %s: %v: %s", serviceUser, err, strings.TrimSpace(string(out)))
+	}
+}
+
+// chownToService recursively gives a path to the service user (best-effort exec of
+// chown -R, so it also fixes ownership of any data already present).
+func chownToService(path string) {
+	out, err := exec.Command("chown", "-R", serviceUser+":"+serviceUser, path).CombinedOutput()
+	if err != nil {
+		die("bootstrap: chown %s: %v: %s", path, err, strings.TrimSpace(string(out)))
+	}
+}
 
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
 // provisioning a fresh box is one command after the binary is copied to
@@ -44,14 +75,18 @@ func runBootstrap(args []string) {
 	noStart := fs.Bool("no-start", false, "install units but don't enable/start the router")
 	_ = fs.Parse(args)
 
+	ensureServiceUser()
 	for _, d := range []string{*dataDir, filepath.Join(*dataDir, "acme"), "/run/lchat"} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			die("bootstrap: mkdir %s: %v", d, err)
 		}
 	}
-	if err := os.Chmod("/run/lchat", 0o710); err != nil {
+	if err := os.Chmod("/run/lchat", 0o750); err != nil {
 		die("bootstrap: chmod /run/lchat: %v", err)
 	}
+	// The units run as serviceUser, so it must own where they read/write.
+	chownToService(*dataDir)
+	chownToService("/run/lchat")
 
 	write := func(path, content string) {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

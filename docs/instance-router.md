@@ -337,6 +337,43 @@ zero-downtime via `SO_REUSEPORT` / systemd socket activation.
 - `lchat-bot@.service` — the optional per-instance sidecar (Node; see *Bots*).
   `Restart=always`; a deploy is just a restart (it backfills on reconnect).
 
+## Hardening
+
+Everything on one box means the box is the blast radius, so treat it as the
+security boundary. The shipped units and `bootstrap` already apply the service-level
+items below; the OS-level ones are a few one-time commands.
+
+**Run unprivileged.** `bootstrap` creates a locked system user (`lchat`) and owns
+`/data` + `/run/lchat` to it; every unit runs as that user. Only the router touches
+privileged ports, so it alone keeps `CAP_NET_BIND_SERVICE` (`AmbientCapabilities` +
+a matching `CapabilityBoundingSet`) to bind `:80`/`:443` as non-root; everything
+else binds a unix socket and needs no capabilities (`CapabilityBoundingSet=`).
+
+**Sandbox each unit.** The units set the usual systemd confinement:
+`NoNewPrivileges`, `ProtectSystem=strict` with `ReadWritePaths=/data /run/lchat`
+(the whole FS is read-only otherwise), `ProtectHome`, `PrivateTmp`,
+`PrivateDevices`, `ProtectKernel*`, `ProtectControlGroups`, `ProtectProc=invisible`,
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `RestrictNamespaces`,
+`SystemCallFilter=@system-service`, and `MemoryMax`. `systemd-analyze security
+<unit>` should score each in the low single digits.
+
+> **Go vs Node caveat.** The Go units add `MemoryDenyWriteExecute=yes` (the static
+> binary never maps W+X memory). The Node **sidecar must not** set it — V8's JIT
+> maps writable+executable pages, so it would crash on boot. That's the one
+> directive that differs between the two.
+
+**OS level** (one-time):
+
+- **Firewall** — allow only `22`, `80`, `443` inbound, default-deny the rest
+  (`ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw enable`; add
+  the `allow`s *before* enabling so you don't lock out SSH). Instances and services
+  talk over unix sockets, so nothing else needs a public port.
+- **SSH** — key-only: `PasswordAuthentication no`, `PermitRootLogin
+  prohibit-password` (or a sudo user + `PermitRootLogin no`).
+- **Automatic security updates** — enable `unattended-upgrades`.
+- If the box hosts its own services, pin their hostnames to loopback in
+  `/etc/hosts` (see *Bots*).
+
 ## Backups
 
 Collapsing onto one box means every instance's data is on one disk — a single

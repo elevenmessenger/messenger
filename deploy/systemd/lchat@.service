@@ -11,5 +11,35 @@ ExecStart=/opt/lchat/lchat --socket /run/lchat/%i.sock --db /data/%i.db
 Restart=always
 RestartSec=1
 
+# --- hardening (see docs/instance-router.md § Hardening) ---
+User=lchat
+Group=lchat
+# Binds a unix socket only — no capabilities needed.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/data /run/lchat
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+MemoryMax=512M
+TasksMax=256
+
 [Install]
 WantedBy=multi-user.target
