@@ -2479,39 +2479,52 @@ function videoMeta(file, maxPosterDim = 640) {
     const v = document.createElement("video");
     v.muted = true;
     v.playsInline = true;
-    v.preload = "metadata";
+    v.preload = "auto";
+    // Safari won't decode/paint frames from a *detached* <video>, so a canvas draw
+    // would come out blank — keep it in the DOM but off-screen while we grab the
+    // frame, then remove it.
+    v.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    document.body.appendChild(v);
+
     let done = false;
-    const finish = (meta) => {
+    let w = 0, h = 0, dur = 0; // captured at loadedmetadata, so we keep dims even if the frame grab fails
+    const finish = (posterBytes) => {
       if (done) return;
       done = true;
-      URL.revokeObjectURL(url);
-      resolve(meta);
-    };
-    v.onerror = () => finish(null);
-    // Bail out with whatever metadata we have if the browser stalls decoding.
-    const guard = setTimeout(
-      () => finish({ w: v.videoWidth || 0, h: v.videoHeight || 0, dur: v.duration || 0, posterBytes: null }),
-      6000,
-    );
-    v.onloadeddata = () => {
-      // Seek a hair in so we don't grab a black leading frame.
-      try { v.currentTime = Math.min(0.1, (v.duration || 0) / 2); } catch { /* pre-metadata seek can throw */ }
-    };
-    v.onseeked = async () => {
       clearTimeout(guard);
-      const w = v.videoWidth, h = v.videoHeight;
-      let posterBytes = null;
-      try {
-        const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
-        const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = cw;
-        canvas.height = ch;
-        canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
-        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
-        if (blob) posterBytes = new Uint8Array(await blob.arrayBuffer());
-      } catch { /* tainted canvas / draw failure → no poster */ }
-      finish({ w, h, dur: v.duration || 0, posterBytes });
+      URL.revokeObjectURL(url);
+      v.remove();
+      resolve({ w, h, dur, posterBytes });
+    };
+    // Give up (still returning any dims we captured) if decoding stalls.
+    const guard = setTimeout(() => finish(null), 8000);
+
+    v.onerror = () => finish(null);
+    v.onloadedmetadata = () => {
+      w = v.videoWidth || 0;
+      h = v.videoHeight || 0;
+      dur = v.duration || 0;
+      // Seek a hair in so we don't grab a black leading frame; the grab runs on seeked.
+      try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* seek may throw */ }
+    };
+    v.onseeked = () => {
+      if (done || !w || !h) return;
+      // A rAF gives Safari a paint tick so the seeked frame is actually on the
+      // element before we read it into the canvas.
+      requestAnimationFrame(async () => {
+        let posterBytes = null;
+        try {
+          const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
+          const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
+          const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+          if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
+        } catch { /* draw/encode failed → no poster (dims still returned) */ }
+        finish(posterBytes);
+      });
     };
     v.src = url;
   });

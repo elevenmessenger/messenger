@@ -1432,36 +1432,41 @@ function triggerDownload(url, name) {
 function buildVideoCard(a, ctx) {
   const card = document.createElement("div");
   card.className = "msg-video";
-  if (a.w && a.h) {
-    // Reserve the box before the poster decrypts so the feed doesn't jump.
-    card.style.aspectRatio = `${a.w} / ${a.h}`;
-    const scale = Math.min(260 / a.w, 320 / a.h, 1);
-    card.style.width = Math.round(a.w * scale) + "px";
-  }
-  const poster = document.createElement("img");
-  poster.className = "msg-video-poster";
-  poster.alt = a.name || "video";
-  if (host && a.poster) {
-    host.loadBlob(ctx.threadId, { id: a.poster, type: "image/jpeg" }).then((url) => url && (poster.src = url));
-  }
-  card.appendChild(poster);
+  // Reserve the box before the poster loads so the feed doesn't jump; fall back to
+  // 16/9 when we couldn't read the clip's dimensions (so it's never a collapsed or
+  // oddly-shaped box).
+  const vw = a.w || 16, vh = a.h || 9;
+  card.style.aspectRatio = `${vw} / ${vh}`;
+  const scale = Math.min(260 / vw, 320 / vh, 1);
+  card.style.width = Math.round(vw * scale) + "px";
 
-  // Can this browser decode the format? If not, the badge and the tap become a
-  // download rather than a dead play button.
+  // canPlayType is only a hint. "" means definitely-can't-play → the card is a
+  // download from the start.
   const probe = document.createElement("video");
   const playable = !!(a.type && probe.canPlayType && probe.canPlayType(a.type) !== "");
 
-  const badge = document.createElement("span");
-  badge.className = "msg-video-play";
-  badge.innerHTML = playable ? icon("play") : ICON_DOWNLOAD;
-  card.appendChild(badge);
-  if (a.dur) {
-    const dur = document.createElement("span");
-    dur.className = "msg-video-dur";
-    dur.textContent = formatDuration(a.dur);
-    card.appendChild(dur);
-  }
-  if (!playable) card.classList.add("unplayable");
+  // The resting (poster) contents, reused if we have to revert after a failed play.
+  const renderPoster = (downloadOnly) => {
+    const poster = document.createElement("img");
+    poster.className = "msg-video-poster";
+    poster.alt = a.name || "video";
+    if (host && a.poster) {
+      host.loadBlob(ctx.threadId, { id: a.poster, type: "image/jpeg" }).then((url) => url && (poster.src = url));
+    }
+    const badge = document.createElement("span");
+    badge.className = "msg-video-play";
+    badge.innerHTML = downloadOnly ? ICON_DOWNLOAD : icon("play");
+    const kids = [poster, badge];
+    if (a.dur) {
+      const dur = document.createElement("span");
+      dur.className = "msg-video-dur";
+      dur.textContent = formatDuration(a.dur);
+      kids.push(dur);
+    }
+    card.replaceChildren(...kids);
+    card.classList.toggle("unplayable", !!downloadOnly);
+  };
+  renderPoster(!playable);
 
   card.onclick = () => {
     if (!host || card.dataset.loading === "1" || card.querySelector("video")) return;
@@ -1481,6 +1486,12 @@ function buildVideoCard(a, ctx) {
       vid.controls = true;
       vid.autoplay = true;
       vid.playsInline = true;
+      // canPlayType can be wrong; if the decode actually fails, don't leave a
+      // broken <video> — revert to a poster card whose tap downloads the clip.
+      vid.onerror = () => {
+        renderPoster(true);
+        card.onclick = () => triggerDownload(url, a.name || "video");
+      };
       card.replaceChildren(vid);
       vid.play().catch(() => {});
     });
