@@ -22,6 +22,7 @@
 // reducer shape here is deliberately snapshot-ready.
 
 import { BOT_COMMANDS } from "./bot-commands.js";
+import { richTokens } from "./format.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -794,6 +795,31 @@ function motionOK() {
 // ({ label, run } — minted locally, so they bypass the untrusted-payload
 // whitelist) sit below. `remaining` (ms until it calms down) drives a thin
 // progress line draining along the bubble's bottom edge.
+// Notice bodies render the same safe inline formatting as chat messages, so a
+// command example in `backticks` shows as monospace code (and **bold**, links,
+// etc. work too). Built from richTokens as text nodes + a single wrapper element
+// each — never innerHTML, so untrusted text (a to-do name in a confirmation)
+// stays inert.
+const NOTICE_MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+function renderNoticeBody(text, el) {
+  for (const tok of richTokens(text)) {
+    if (tok.href) {
+      const a = document.createElement("a");
+      a.href = tok.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = tok.text;
+      el.appendChild(a);
+    } else if (tok.mark) {
+      const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
+      w.textContent = tok.text;
+      el.appendChild(w);
+    } else {
+      el.appendChild(document.createTextNode(tok.text));
+    }
+  }
+}
+
 function fillFullNotice(row, spec = {}, remaining = 0) {
   const { sender, text, actions } = spec;
   const head = document.createElement("div");
@@ -826,7 +852,7 @@ function fillFullNotice(row, spec = {}, remaining = 0) {
   bubble.className = "local-notice-bubble";
   const body = document.createElement("div");
   body.className = "local-notice-body";
-  body.textContent = text || "";
+  renderNoticeBody(text || "", body);
   bubble.appendChild(body);
   // A thin line along the bubble's bottom edge that drains over the time left
   // before the reply calms down — a visual countdown. Skipped under reduced-motion

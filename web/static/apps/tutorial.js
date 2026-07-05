@@ -71,7 +71,7 @@ function stepWelcome(env) {
     env,
     "Hi — I'm Eleven, your guide to this app (yes, I'm named after it 🙂).\n\n" +
       "Eleven is a private group chat: every message is end-to-end encrypted, so only the people in a chat can read it — never the server, and never whoever runs it. " +
-      "A few things you can do anytime: type /help to see the commands, /theme to change the colours, or just ask me a question.\n\n" +
+      "A few things you can do anytime: type `/help` to see the commands, `/theme` to change the colours, or just ask me a question.\n\n" +
       "Fancy a quick tour? I'll run it here in our chat.",
     [advance(go, "Show me around →", () => toElevenDm(env, () => stepSpace(env)))],
   );
@@ -83,8 +83,11 @@ function stepWelcome(env) {
 // Eleven to DM, we just carry on in place.
 function toElevenDm(env, next) {
   elevenTour()
-    .then((sink) => {
-      if (sink) env.respond = sink;
+    .then((tour) => {
+      if (tour) {
+        env.respond = tour.notice; // render the rest of the tour into the Eleven DM
+        env.ask = tour.ask; // and let the AI step ask Eleven a real question there
+      }
     })
     .catch(() => {})
     .finally(next);
@@ -110,7 +113,7 @@ function stepTodo(env) {
   say(
     env,
     "Let me show you two handy built-ins.\n\n" +
-      "First — To-do, your own private checklist. Go ahead and try it now: type /todo buy milk in any chat (or tap “Open To-do” below). It files into your own list — encrypted, and synced across your devices.\n\n" +
+      "First — To-do, your own private checklist. Go ahead and try it now: type `/todo buy milk` in any chat (or tap “Open To-do” below). It files into your own list — encrypted, and synced across your devices.\n\n" +
       "Don't worry about losing your place: our tour stays right here in this chat with me. When you're ready to come back, just come back to this conversation — or tap “Next” to carry on.",
     [side("Open To-do", () => openAppThread("todo")), advance(go, "Next →", () => stepRemind(env))],
   );
@@ -120,7 +123,7 @@ function stepRemind(env) {
   const go = onceStep();
   say(
     env,
-    "And Reminders — for nudging yourself later. Try typing /remind call mum in 10 minutes (or /remind standup at 9:00). " +
+    "And Reminders — for nudging yourself later. Try typing `/remind call mum in 10 minutes` (or `/remind standup at 9:00`). " +
       "It'll message you at the right moment, on every device — and even the reminder's text and time stay private to you.\n\n" +
       "Same as before: give it a go, then pop back to this chat with me whenever you're ready, or tap “Next”.",
     [side("Open Reminders", () => openAppThread("remind")), advance(go, "Next →", () => stepPrivacy(env))],
@@ -163,12 +166,17 @@ function afterPrivacy(env) {
 
 function stepAI(env) {
   const go = onceStep();
+  const chips = [];
+  // Where we can post as the member (the tour's in the Eleven DM), offer a chip
+  // that actually asks Eleven — a real question, so the AI genuinely replies.
+  if (env.ask) chips.push(side("Tell me about Eleven", () => env.ask("Tell me about Eleven — what makes this app different?")));
+  chips.push(advance(go, "End tutorial", () => stepEnd(env)));
   say(
     env,
     "One more thing — this space has AI helpers switched on. 🤖\n\n" +
-      "Beyond the quick commands, you can actually talk with helpers like Claude: ask questions, think something through, get a hand. " +
+      "Beyond the quick commands, you can actually chat with a helper like me: ask questions, think something through, get a hand. Try asking me anything about the app!\n\n" +
       "Soon you'll be able to give helpers skills, and even coordinate a few of them together — that part's just getting started. 👀",
-    [advance(go, "Finish →", () => stepEnd(env))],
+    chips,
   );
 }
 
@@ -177,7 +185,7 @@ function stepEnd(env) {
   say(
     env,
     `That's the tour! 🎉\n\n` +
-      `You're all set. Type /help whenever you'd like a reminder of what I can do — or just say hi. Enjoy ${name}!`,
+      `You're all set. Type \`/help\` whenever you'd like a reminder of what I can do — or just say hi. Enjoy ${name}!`,
     // A gentle ending — no more chips to tap.
   );
 }

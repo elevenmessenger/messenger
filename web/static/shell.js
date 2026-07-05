@@ -2243,8 +2243,26 @@ setElevenTour(async () => {
     renderThreadList();
   }
   await openThread(id);
-  return (spec) => appendNotice(id, spec);
+  // notice: append a private tour step here. ask: send a real chat message as the
+  // user, so Eleven's AI actually replies (the tour's "Tell me about Eleven" chip).
+  return {
+    notice: (spec) => appendNotice(id, spec),
+    ask: (text) => sendChatText(id, text),
+  };
 });
+
+// Send a normal chat message (name + text) into a thread, as if typed. Same
+// envelope + encryption as the composer and the app-event transport; used by the
+// tour to ask Eleven a question on the member's behalf.
+async function sendChatText(threadId, text) {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const payload = { name: session.name, text, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  const blob = await encrypt(key, payload);
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees

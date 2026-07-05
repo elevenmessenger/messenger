@@ -62,8 +62,17 @@ await test("the AI section appears only where a conversational helper is present
   assert.doesNotMatch(textOf(await walk()), /AI helpers switched on/);
 
   setDefaultBot(() => ({ name: "Eleven", kind: "ai" }));
-  assert.match(textOf(await walk()), /AI helpers switched on/);
+  const withAi = textOf(await walk());
+  assert.match(withAi, /AI helpers switched on/);
+  assert.match(withAi, /asking me anything/i); // invites a free-form question
   setDefaultBot(() => null);
+});
+
+await test("command examples are wrapped in backticks so they render as code", async () => {
+  setDefaultBot(() => null);
+  const all = textOf(await walk());
+  assert.match(all, /`\/todo buy milk`/);
+  assert.match(all, /`\/help`/);
 });
 
 await test("tapping an advancing chip twice can't double-advance", async () => {
