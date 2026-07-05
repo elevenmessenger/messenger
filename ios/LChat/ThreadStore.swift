@@ -238,9 +238,27 @@ final class ThreadStore: ObservableObject {
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
     }
 
+    // Built-in mini-app display titles, for app-threads created before the title was
+    // stored in name_blob (newer ones carry their own). Keep in sync with each app's
+    // `title` in web/static/apps/*.js.
+    private static let appTitles: [String: String] = [
+        "todo": "To-do", "remind": "Reminders", "poll": "Poll",
+        "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
+    ]
+
     private func threadTitle(_ t: ServerThread, key: GroupKey?) -> String {
         switch t.kind {
         case "self":
+            // A self-thread is either the user's own "Notes" or a mini-app thread.
+            // The app id (and, from newer clients, its title) rides encrypted in
+            // name_blob — the server can't tell them apart — so decrypt to find out.
+            // Prefer the blob's title (future apps need no native change), then the
+            // known-app map, then a prettified id; a bare self-thread is "Notes".
+            if let nb = t.name_blob, !nb.isEmpty, let key,
+               let p = try? key.decryptJSON(AppThreadPayload.self, blob: nb),
+               let app = p.app, !app.isEmpty {
+                return p.title ?? Self.appTitles[app] ?? app.capitalized
+            }
             return "Notes"
         case "dm":
             let other = (t.members ?? []).first { $0 != myUserId } ?? ""
