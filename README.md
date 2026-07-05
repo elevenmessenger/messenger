@@ -72,9 +72,9 @@ go build -o lchat .          # native
 GOOS=linux GOARCH=amd64 go build -o lchat .   # cross-compile for a Linux box
 ```
 
-Copy `lchat` to your server and run it behind a TLS-terminating reverse proxy
-(Caddy/nginx). **HTTPS is required in production** — the invite token travels to
-the server, and the fragment-key model assumes the transport is encrypted.
+See **[Deploy](#deploy)** for how to run it in production — a self-hosted router
+(the default), a single instance behind your own reverse proxy, Miren, or another
+platform.
 
 ## Native iOS & macOS app
 
@@ -123,11 +123,71 @@ instead: `-sdk iphonesimulator` in place of the `-destination` flag. See
 [`ios/README.md`](ios/README.md) for signing, running on a device, and how the
 client maps to the server.
 
-## Deploy to Miren
+## Deploy
 
-[Miren](https://miren.dev) builds the container, runs it, and handles routing +
-TLS, so you don't need a separate reverse proxy. This repo ships a `Dockerfile`
-and `.miren/app.toml` ready to go.
+lchat is a single static binary that keeps all its state in one SQLite file and
+speaks WebSockets on `/ws`. Deploying it anywhere is the same three things: run
+the binary, give it a **persistent path for the database** (`LCHAT_DB`), and put
+it behind **HTTPS** — required in production, since the invite token travels to
+the server and the fragment-key model assumes an encrypted transport. SQLite has
+a single writer, so run **one instance per database** (scale by adding instances,
+not replicas of one).
+
+### Self-hosted router (recommended)
+
+How we run it, and the default for hosting **one or many** chats: a single box
+runs lchat's own built-in TLS router, and each chat is a fully-isolated instance
+on its own subdomain, database, and admin token — automatic Let's Encrypt certs,
+no external reverse proxy, no container platform. Because the server is one
+static binary, the whole dependency story is "copy the binary."
+
+```sh
+# on a fresh box (Ubuntu; inbound 80 + 443 open), as root:
+scp lchat root@box:/opt/lchat/lchat
+ssh root@box /opt/lchat/lchat bootstrap        # installs the systemd units + starts the router
+
+# add a chat — point its DNS A record at the box first; the TLS cert then
+# issues automatically on the first HTTPS request:
+ssh root@box /opt/lchat/lchat add-instance chat.example.com
+ssh root@box /opt/lchat/lchat admin-link chat.example.com   # prints its admin URL
+```
+
+Add as many chats as you like; each is isolated. Updates are **versioned and
+zero-downtime** — build a binary, stage it, then roll it out to one instance
+(canary) or the whole fleet, with a graceful drain and an automatic rollback if
+the new build fails its health check:
+
+```sh
+./deploy/build-linux.sh                                       # builds + stamps a version id
+scp lchat-linux-amd64 root@box:/opt/lchat/incoming
+ssh root@box /opt/lchat/lchat stage  --file /opt/lchat/incoming
+ssh root@box /opt/lchat/lchat deploy chat.example.com --version <ver>   # one instance
+ssh root@box /opt/lchat/lchat deploy --all --version <ver>             # the whole fleet
+ssh root@box /opt/lchat/lchat rollback chat.example.com                # step back
+```
+
+The full design — routing, supervision (systemd), backups, and hardening — is in
+**[docs/instance-router.md](docs/instance-router.md)**.
+
+### A single instance behind your own reverse proxy
+
+The minimal path for one chat, if you'd rather run your own proxy: build, copy up,
+and terminate TLS with Caddy or nginx.
+
+```sh
+GOOS=linux GOARCH=amd64 go build -o lchat .
+scp lchat you@server:/srv/lchat/
+LCHAT_DB=/srv/lchat/lchat.db ADDR=:1747 ./lchat     # via a systemd unit in practice
+```
+
+Then proxy `https://chat.example.com` → `127.0.0.1:1747` (Caddy gets you TLS in
+two lines).
+
+### Miren
+
+[Miren](https://miren.dev) is a managed container platform: it builds the
+container, runs it, and handles routing + TLS, so you don't run a reverse proxy
+yourself. This repo ships a `Dockerfile` and `.miren/app.toml` ready to go.
 
 Runtime config is via env vars, so it doesn't matter how Miren launches the
 binary:
@@ -183,6 +243,23 @@ https://group.luan.chat/admin#token=<ADMIN_TOKEN>
 > WebSockets: the live feed uses a standard HTTP upgrade on `/ws`. Miren's
 > router proxies this fine; if the feed ever shows "Reconnecting…" forever,
 > that's the first thing to check.
+
+### Other platforms (Fly.io, Render, Railway, Heroku, …)
+
+Any host that runs a binary (or the shipped `Dockerfile`) with a persistent volume
+works the same way — the constraints are just the three from the top of this
+section:
+
+- Attach a **persistent volume** and set `LCHAT_DB` to a path on it (e.g.
+  `/data/lchat.db`); the database must survive restarts and redeploys.
+- Bind the port the platform gives you: `ADDR=:$PORT` (or the default `:1747`).
+- Let the platform terminate **TLS** — and make sure it proxies the `/ws`
+  WebSocket upgrade (all of these do).
+- Set a URL-safe `LCHAT_ADMIN_TOKEN`, and keep the service at **one instance**
+  (SQLite is single-writer — don't scale to multiple replicas).
+
+Tested, per-platform write-ups (a `fly.toml`, a Render blueprint, an `app.json`)
+aren't here yet — contributions welcome.
 
 ## Flow
 
