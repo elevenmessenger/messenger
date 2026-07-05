@@ -159,6 +159,18 @@ func runAddInstance(args []string) {
 		die("add-instance: register: %v", err)
 	}
 
+	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
+	// binary and point that symlink at it, so ExecStart resolves on first start.
+	// A fresh instance therefore runs whatever build the operator's `lchat` is.
+	ver, err := ensureSelfStaged()
+	if err != nil {
+		die("add-instance: stage binary: %v", err)
+	}
+	if err := pointLive(host, ver); err != nil {
+		die("add-instance: point live symlink: %v", err)
+	}
+	route.Version = ver
+
 	unit := *unitTmpl + host
 	if err := systemctl("enable", "--now", unit); err != nil {
 		markInstanceFailed(reg, host, unit, "start: "+err.Error())
@@ -290,9 +302,13 @@ func runInstances(args []string) {
 		fmt.Println("(no routes)")
 		return
 	}
-	fmt.Printf("%-34s %-9s %-9s %s\n", "HOST", "KIND", "STATUS", "SOCKET")
+	fmt.Printf("%-34s %-9s %-9s %-12s %s\n", "HOST", "KIND", "STATUS", "VERSION", "SOCKET")
 	for _, r := range routes {
-		fmt.Printf("%-34s %-9s %-9s %s\n", r.Host, r.Kind, r.Status, r.Socket)
+		ver := r.Version
+		if ver == "" {
+			ver = "-"
+		}
+		fmt.Printf("%-34s %-9s %-9s %-12s %s\n", r.Host, r.Kind, r.Status, ver, r.Socket)
 		if r.LastError != "" {
 			fmt.Printf("  last error: %s\n", r.LastError)
 		}
@@ -320,43 +336,43 @@ func runAdminLink(args []string) {
 	fmt.Printf("https://%s/admin#token=%s\n", host, tok)
 }
 
-// runDeploy: `lchat deploy <host>` (or --all) — restart the instance on the new
-// on-disk binary. SIGTERM drains it gracefully and the router retries dials across
-// the brief gap, so the swap drops no requests. Ship the new binary first (scp +
-// atomic mv over /opt/lchat/lchat); deploy then rolls it in. See
-// docs/instance-router.md.
+// runDeploy: `lchat deploy <host>` (or --all) — restart the instance(s) so they
+// pick up a new binary. SIGTERM drains gracefully and the router retries dials
+// across the brief gap, so the swap drops no requests.
+//
+// With --version <ver> it first repoints the instance's /opt/lchat/live/<host>
+// symlink at that staged version (see `lchat stage`), then health-checks that the
+// instance actually reports that build — auto-rolling-back to the prior version if
+// it doesn't. That's the side-by-side path: `deploy test --version <ver>` moves one
+// instance while the rest stay put; `deploy --all --version <ver>` promotes.
+//
+// Without --version it just restarts on the instance's current version — the
+// classic "I've already swapped the binary" path. See docs/instance-router.md.
 func runDeploy(args []string) {
 	fs := flag.NewFlagSet("deploy", flag.ExitOnError)
 	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	all := fs.Bool("all", false, "deploy every instance, one at a time")
+	verFlag := fs.String("version", "", "point the instance(s) at this staged version before restarting (see `lchat stage`)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	ver := strings.TrimSpace(*verFlag)
+	if ver != "" {
+		if !validVersion(ver) {
+			die("deploy: invalid version %q", ver)
+		}
+		if _, err := os.Stat(versionBinPath(ver)); err != nil {
+			die("deploy: version %q is not staged — run `lchat stage --file <binary>` first", ver)
+		}
+	}
 
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
 		die("deploy: open registry: %v", err)
 	}
-
-	var hosts []string
-	if *all {
-		routes, err := reg.list()
-		if err != nil {
-			die("deploy: %v", err)
-		}
-		for _, r := range routes {
-			if r.Kind == "instance" {
-				hosts = append(hosts, r.Host)
-			}
-		}
-	} else {
-		h := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-		if !validHost(h) {
-			die("deploy: invalid host %q (or pass --all)", h)
-		}
-		hosts = []string{h}
-	}
-	if len(hosts) == 0 {
-		die("deploy: no instances to deploy")
+	hosts, err := deployTargets(reg, *all, fs.Arg(0), "deploy")
+	if err != nil {
+		die("%v", err)
 	}
 
 	for _, host := range hosts {
@@ -370,16 +386,59 @@ func runDeploy(args []string) {
 		if rt.Kind != "instance" {
 			die("deploy %s: not an instance (kind %q) — only messenger instances are deployed", host, rt.Kind)
 		}
-		if err := systemctl("restart", *unitTmpl+host); err != nil {
-			die("deploy %s: restart: %v", host, err)
+		unit := *unitTmpl + host
+
+		if ver == "" {
+			// Restart on the current version (binary already in place).
+			if err := systemctl("restart", unit); err != nil {
+				die("deploy %s: restart: %v", host, err)
+			}
+			if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
+				die("deploy %s: %v", host, err)
+			}
+			fmt.Printf("deployed %s\n", host)
+			continue
 		}
-		// rt.Socket is what the router actually dials (stored at add-instance time),
-		// so health-check exactly that rather than recomputing a path.
-		if err := waitHealthy(rt.Socket, 20*time.Second); err != nil {
+
+		// --version: repoint, restart, verify the build took, roll back if not.
+		prev, _ := liveVersion(host) // "" if this instance isn't versioned yet
+		if prev == ver {
+			fmt.Printf("deployed %s (already on %s)\n", host, ver)
+			continue
+		}
+		if err := pointLive(host, ver); err != nil {
 			die("deploy %s: %v", host, err)
 		}
-		fmt.Printf("deployed %s\n", host)
+		if err := systemctl("restart", unit); err != nil {
+			rollbackLive(host, prev, unit, rt.Socket)
+			die("deploy %s: restart: %v (rolled back)", host, err)
+		}
+		if err := waitHealthyVersion(rt.Socket, ver, 20*time.Second); err != nil {
+			fmt.Printf("deploy %s: %v — rolling back to %q\n", host, err, prev)
+			rollbackLive(host, prev, unit, rt.Socket)
+			die("deploy %s: failed health check, rolled back to %q", host, prev)
+		}
+		rt.PrevVersion, rt.Version = prev, ver
+		if err := reg.upsert(*rt); err != nil {
+			die("deploy %s: record version: %v", host, err)
+		}
+		fmt.Printf("deployed %s @ %s\n", host, ver)
 	}
+}
+
+// rollbackLive best-effort restores an instance to prev after a failed
+// --version deploy: repoint the symlink and restart. If there is no prev (the
+// instance had no version yet) it leaves the failed link in place — the operator
+// must intervene either way, and the die() that follows says so.
+func rollbackLive(host, prev, unit, socket string) {
+	if prev == "" {
+		return
+	}
+	if err := pointLive(host, prev); err != nil {
+		return
+	}
+	_ = systemctl("restart", unit)
+	_ = waitHealthy(socket, 20*time.Second)
 }
 
 // waitHealthy blocks until the instance answers an HTTP request on its socket, or

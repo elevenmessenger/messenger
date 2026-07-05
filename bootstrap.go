@@ -81,6 +81,14 @@ func runBootstrap(args []string) {
 			die("bootstrap: mkdir %s: %v", d, err)
 		}
 	}
+	// The version store + per-instance live symlinks (see versions.go). World-
+	// readable/executable so the sandboxed instance units can exec their binary;
+	// only root (the operator running deploy/stage) writes here.
+	for _, d := range []string{versionsDir(), liveDir()} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			die("bootstrap: mkdir %s: %v", d, err)
+		}
+	}
 	if err := os.Chmod("/run/lchat", 0o750); err != nil {
 		die("bootstrap: chmod /run/lchat: %v", err)
 	}

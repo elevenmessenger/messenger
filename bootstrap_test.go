@@ -14,8 +14,9 @@ func TestEmbeddedUnits(t *testing.T) {
 	if !strings.Contains(unitInstance, "EnvironmentFile=-/data/%i.env") {
 		t.Error("instance unit missing EnvironmentFile directive")
 	}
-	if !strings.Contains(unitInstance, "ExecStart=/opt/lchat/lchat --socket /run/lchat/%i.sock --db /data/%i.db") {
-		t.Error("instance unit missing its ExecStart line")
+	// Execs the per-instance live symlink (versioned deploys), not one shared binary.
+	if !strings.Contains(unitInstance, "ExecStart=/opt/lchat/live/%i --socket /run/lchat/%i.sock --db /data/%i.db") {
+		t.Error("instance unit missing its versioned ExecStart line")
 	}
 	if !strings.Contains(unitBot, "ExecStart=/usr/bin/node /opt/lchat/agent/agent.mjs") {
 		t.Error("bot unit missing its node ExecStart line")
