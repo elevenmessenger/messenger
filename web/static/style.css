@@ -1182,7 +1182,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   min-height: 40px;
   border-radius: 20px;
   font-family: inherit;
-  overflow: hidden;
+  /* Autogrow caps at max-height (see the JS); past that the field must scroll its
+     own overflow rather than swallow the earlier lines — so overflow-y is auto,
+     not hidden. overflow-x stays hidden since the text wraps. */
+  overflow-x: hidden;
+  overflow-y: auto;
   /* Light: lift the field a touch above the panel. Dark: no fill — mixing the
      dark panel toward white read as a bright grey slab, so blend into the band. */
   background: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);

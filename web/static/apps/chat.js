@@ -2610,6 +2610,12 @@ function buildSkeleton(el, ctx) {
   input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 140) + "px";
+    // The composer just grew, shrinking the flex feed. Re-pin to the newest
+    // message *here*, synchronously in the same layout — the ResizeObserver below
+    // also re-pins, but only on a later frame, which leaves one painted frame
+    // stranded a line short of the bottom (the visible "jump" on WebKit / the Mac
+    // app). Guard on feedAtBottom so typing never yanks a reader who scrolled up.
+    if (feedAtBottom) feed.scrollTop = feed.scrollHeight;
     refreshSend();
     updateTypeahead();
     // A "/command" in progress is private — never announce typing for it (and
