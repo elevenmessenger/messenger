@@ -81,7 +81,10 @@ function addLocalNotice(ctx, spec) {
   noticeSeq += 1;
   // maxSid + a tiny monotonic fraction: strictly between this sid and the next, so
   // ordering vs. integer message sids is unambiguous and creation order is kept.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", actions: spec.actions || null });
+  // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
+  // fresh reply shows the full card then calms down; one rebuilt long after it
+  // landed (thread reopened) starts compact. `short` is the terse one-liner text.
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, at: Date.now() });
   localNotices.set(ctx.threadId, list);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();

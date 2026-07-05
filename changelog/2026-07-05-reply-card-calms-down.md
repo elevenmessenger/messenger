@@ -1,0 +1,1 @@
+Those "only visible to you" replies to a slash command are now loud only for a moment: after about half a minute a reply quietly shrinks to a compact one-line record — like “⏰ Reminders added ‘milk’ · View reminders” — so it stops taking up space in the conversation while its action stays one tap away.

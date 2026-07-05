@@ -686,19 +686,37 @@ export function commandNames() {
   return [...commandOwner.keys()];
 }
 
-// buildLocalNotice renders a command's private "only visible to you" reply as a
-// CLIENT-ONLY feed row — never sent to the server or other members, gone on
-// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
-// stacks in the feed like a chat bubble and multiple replies pile up in order.
-// Attributed to the answering bot/app, with optional trusted action chips
-// ({ label, run }): they reuse the message action-chip look but bypass the
-// untrusted-payload whitelist, since we mint them locally. The chat app appends
-// the returned node into its feed (chat.js interleaves it as a keyed row).
-export function buildLocalNotice({ sender, text, actions } = {}) {
-  const row = document.createElement("div");
-  row.className = "local-notice";
-  row.setAttribute("role", "status"); // announced to screen readers on insert
-  row.setAttribute("aria-live", "polite");
+// A command reply is loud for a while, then calms down: after this long, the full
+// "only visible to you" card collapses to a one-line record. Exported + with pure
+// sibling helpers so the decision is testable without a DOM.
+export const NOTICE_COMPACT_AFTER_MS = 30000;
+
+// The two pieces the calmed-down one-liner shows: who answered, and a terse "what
+// happened" — the reply's own `short` if it gave one (e.g. `added "milk"`), else
+// its full text. Pure so it's unit-tested directly.
+export function noticeParts({ sender, text, short } = {}) {
+  return { from: (sender && sender.name) || "", what: (short || text || "").trim() };
+}
+
+// Whether a notice created at `at` (epoch ms) should already render compact by
+// `now` — true once it's aged past the threshold. A reply reopened long after it
+// landed (its node rebuilt on thread reopen) thus starts compact, no timer.
+export function noticeIsCompact(at, now) {
+  return !!at && now - at >= NOTICE_COMPACT_AFTER_MS;
+}
+
+function runNoticeAction(a) {
+  try {
+    a && a.run && a.run();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// The loud card: sender head + "Only visible to you" tag, the reply text, and any
+// trusted action chips ({ label, run } — minted locally, so they bypass the
+// untrusted-payload whitelist).
+function fillFullNotice(row, { sender, text, actions } = {}) {
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -737,16 +755,85 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
       b.type = "button";
       b.className = "action-chip";
       b.textContent = a.label;
-      b.onclick = () => {
-        try {
-          a.run && a.run();
-        } catch (e) {
-          console.error(e);
-        }
-      };
+      b.onclick = () => runNoticeAction(a);
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);
+  }
+}
+
+// The calmed-down one-liner: glyph · sender · what happened · action link(s).
+function fillCompactNotice(row, spec = {}) {
+  row.classList.add("local-notice--compact");
+  const { sender, actions } = spec;
+  const { from, what } = noticeParts(spec);
+  if (sender && sender.glyph) {
+    const g = document.createElement("span");
+    g.className = "local-notice-glyph";
+    g.textContent = sender.glyph;
+    row.appendChild(g);
+  }
+  if (from) {
+    const nm = document.createElement("span");
+    nm.className = "lc-from";
+    nm.textContent = from;
+    row.appendChild(nm);
+  }
+  if (what) {
+    const summary = document.createElement("span");
+    summary.className = "lc-summary";
+    summary.textContent = what;
+    row.appendChild(summary);
+  }
+  if (Array.isArray(actions)) {
+    for (const a of actions) {
+      if (!a || !a.label) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lc-action";
+      b.textContent = a.label;
+      b.onclick = () => runNoticeAction(a);
+      row.appendChild(b);
+    }
+  }
+}
+
+// Cross-fade the loud card down to the compact line: fade out, swap the contents,
+// fade the one-liner back in. Reduced-motion makes the fade instant (CSS). Skips
+// a node that's been detached in the meantime (navigated away — the rebuilt node
+// will already start compact).
+function collapseNotice(row, spec) {
+  if (!row.isConnected) return;
+  row.setAttribute("aria-live", "off"); // don't re-announce the collapsed copy
+  row.classList.add("local-notice--collapsing");
+  setTimeout(() => {
+    row.replaceChildren();
+    row.classList.remove("local-notice--collapsing");
+    fillCompactNotice(row, spec);
+  }, 200);
+}
+
+// buildLocalNotice renders a command's private "only visible to you" reply as a
+// CLIENT-ONLY feed row — never sent to the server or other members, gone on
+// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
+// stacks in the feed like a chat bubble and multiple replies pile up in order.
+// It's loud at first, then calms: a fresh reply shows the full card and, after
+// NOTICE_COMPACT_AFTER_MS, cross-fades to a compact one-line record; a reply
+// already older than that (rebuilt when you reopen the thread) starts compact.
+// The chat app appends the returned node into its feed (chat.js keys it as a row).
+export function buildLocalNotice(spec = {}) {
+  const row = document.createElement("div");
+  row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  const at = spec.at || 0;
+  if (noticeIsCompact(at, Date.now())) {
+    fillCompactNotice(row, spec);
+  } else {
+    fillFullNotice(row, spec);
+    if (at && typeof setTimeout !== "undefined") {
+      setTimeout(() => collapseNotice(row, spec), NOTICE_COMPACT_AFTER_MS - (Date.now() - at));
+    }
   }
   return row;
 }

@@ -28,6 +28,9 @@ import {
   removeItem,
   keyedList,
   appWantsChatView,
+  noticeParts,
+  noticeIsCompact,
+  NOTICE_COMPACT_AFTER_MS,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -628,6 +631,27 @@ await test("notifyLive: app events never floating-toast; a hidden page gets a sy
     globalThis.document = priorDoc;
     globalThis.Notification = priorNote;
   }
+});
+
+await test("command reply: compact one-liner parts + the loud→calm age threshold", () => {
+  // The calmed-down one-liner prefers the reply's own terse `short`, else its text.
+  assert.deepEqual(
+    noticeParts({ sender: { name: "Reminders" }, text: "I'll remind you: “fart”.", short: "added “fart”" }),
+    { from: "Reminders", what: "added “fart”" },
+  );
+  assert.deepEqual(
+    noticeParts({ sender: { name: "Eleven" }, text: "Commands you can use…" }),
+    { from: "Eleven", what: "Commands you can use…" },
+  );
+  assert.deepEqual(noticeParts({}), { from: "", what: "" });
+
+  // A fresh reply is loud; once aged past the threshold it renders compact. A reply
+  // with no timestamp never auto-collapses (stays as first built).
+  const now = 1_000_000;
+  assert.equal(noticeIsCompact(now, now), false);
+  assert.equal(noticeIsCompact(now - NOTICE_COMPACT_AFTER_MS + 1, now), false);
+  assert.equal(noticeIsCompact(now - NOTICE_COMPACT_AFTER_MS, now), true);
+  assert.equal(noticeIsCompact(0, now), false);
 });
 
 await test("remind: chatMessage — fire is a bot message, setting is an action line", () => {
