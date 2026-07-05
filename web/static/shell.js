@@ -841,7 +841,12 @@ async function grantInstanceKeyTo(have) {
   const haveSet = new Set(have);
   const grants = [];
   for (const e of roster) {
-    if (!haveSet.has(e.user_id)) {
+    // Skip keyless members — a pending invitee who hasn't joined yet has no
+    // public key to wrap to (connections() returns them for pending-DM names).
+    // Without this guard wrapThreadKey's importKey throws DataError and aborts
+    // boot for *everyone*; they pick up the key from a holder's backfill once
+    // they join and publish one.
+    if (e.public_key && !haveSet.has(e.user_id)) {
       grants.push({ user_id: e.user_id, wrapped: await wrapThreadKey(instanceKeyB64, e.public_key) });
     }
   }
