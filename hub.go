@@ -96,6 +96,11 @@ type wsIn struct {
 	Blob      string `json:"blob"`
 	MessageID int64  `json:"message_id"`
 	Emoji     string `json:"emoji"`
+	// BlobIDs are the attachment blob ids a deleted message referenced. The server
+	// can't read them from the (encrypted) message body, so the client — which can
+	// — reports them on delete, and the server GCs those blobs scoped to the thread
+	// (a client can only drop its own thread's blobs). See the "delete" case.
+	BlobIDs []string `json:"blob_ids,omitempty"`
 	// Ephemeral asks for relay-only delivery: fan the blob out to the thread's
 	// members without storing or pushing it (presence-style traffic — typing,
 	// live cursors). The flag lives on the envelope, not the ciphertext, so the
@@ -306,6 +311,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			if !ok {
 				continue // not the author, or unknown id — silently ignore
+			}
+			// Reclaim the message's attachment blobs (scoped to this thread, so a
+			// client can't drop another thread's blobs). Best-effort — a failure
+			// here shouldn't block the delete fan-out.
+			if len(in.BlobIDs) > 0 {
+				if err := s.db.deleteBlobs(in.ThreadID, in.BlobIDs); err != nil {
+					log.Println("gc attachment blobs:", err)
+				}
 			}
 			out, _ := json.Marshal(wsOut{Type: "delete", ThreadID: in.ThreadID, ID: in.MessageID})
 			s.broadcastToThread(in.ThreadID, out)

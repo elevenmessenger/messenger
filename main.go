@@ -24,10 +24,17 @@ import (
 	"lchat/internal/apns"
 )
 
-// maxUploadBytes caps an encrypted attachment upload: ~25 MB of plaintext (the
-// client's MAX_UPLOAD ceiling) plus AES-GCM overhead. The blob is opaque
-// ciphertext — the server can't tell an image from a document.
-const maxUploadBytes = 26 << 20
+// defaultMaxUploadBytes caps an encrypted attachment upload when
+// LCHAT_MAX_UPLOAD_BYTES is unset: ~50 MB, enough for a short Signal-style video
+// clip plus AES-GCM overhead. The blob is opaque ciphertext — the server can't
+// tell a video from a document.
+const defaultMaxUploadBytes = 50 << 20
+
+// defaultBlobQuotaBytes caps total stored blob bytes per instance when
+// LCHAT_BLOB_QUOTA_BYTES is unset — the disk backstop. Uploads past it are
+// refused (507). Blobs are GC'd on message/thread delete, so this bounds
+// worst-case media growth rather than being a hard forever-ceiling.
+const defaultBlobQuotaBytes = 2 << 30
 
 // maxServerAvatarBytes caps the admin-set instance branding photo. It's tiny by
 // design (the admin console downscales it to ~400px first), so a small cap is
@@ -62,6 +69,8 @@ type Server struct {
 	vapidPub   string
 	vapidPriv  string
 	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
+	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
+	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -119,7 +128,9 @@ func main() {
 		homeOrigin = defaultHomeOrigin
 	}
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
-		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin}
+		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
+		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
+		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes)}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -1133,27 +1144,78 @@ func (s *Server) postThreadRemove(w http.ResponseWriter, r *http.Request) {
 
 // ---- attachments --------------------------------------------------------
 
+// validBlobID guards path building for a disk-backed blob: ids are randToken
+// (base64url), so anything with a path separator, dot, or other character is
+// bogus and rejected before it can reach the filesystem.
+func validBlobID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		httpError(w, http.StatusRequestEntityTooLarge, "file too large (max 25 MB)")
+	// Quota (disk backstop): refuse up front when the instance is already at its
+	// storage ceiling, so a full disk can't be nudged further.
+	if total, err := s.db.blobBytesTotal(); err == nil && total >= s.blobQuota {
+		httpError(w, http.StatusInsufficientStorage, "storage full")
 		return
 	}
-	if len(data) == 0 {
-		httpError(w, http.StatusBadRequest, "empty upload")
-		return
-	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.maxUpload)
 	id, err := randToken()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "id error")
 		return
 	}
-	if err := s.db.putBlob(id, data); err != nil {
+	// Stream to a temp file (never buffer a whole video in RAM); rename into place
+	// only once it's fully written, so a partial/aborted upload is never served.
+	// The "." in the temp name makes it an invalid blob id (validBlobID), so an
+	// in-flight temp can never be fetched via /api/blob. Same dir as the final
+	// file so the rename is atomic (same filesystem).
+	tmp, err := os.CreateTemp(s.db.blobDir, "up.*.part")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "storage error")
+		return
+	}
+	tmpName := tmp.Name()
+	size, err := io.Copy(tmp, r.Body)
+	tmp.Close()
+	if err != nil {
+		os.Remove(tmpName)
+		// MaxBytesReader trips here when the body exceeds the cap.
+		httpError(w, http.StatusRequestEntityTooLarge, "file too large")
+		return
+	}
+	if size == 0 {
+		os.Remove(tmpName)
+		httpError(w, http.StatusBadRequest, "empty upload")
+		return
+	}
+	// Re-check the quota against the real size now we have it.
+	if total, err := s.db.blobBytesTotal(); err == nil && total+size > s.blobQuota {
+		os.Remove(tmpName)
+		httpError(w, http.StatusInsufficientStorage, "storage full")
+		return
+	}
+	if err := os.Rename(tmpName, s.db.blobPath(id)); err != nil {
+		os.Remove(tmpName)
+		httpError(w, http.StatusInternalServerError, "storage error")
+		return
+	}
+	// Tag with the (server-known, non-secret) thread id so the blob can be GC'd
+	// with its thread / when the referencing message is deleted. Optional: avatar
+	// uploads carry no thread.
+	if err := s.db.recordBlob(id, r.URL.Query().Get("thread"), size); err != nil {
+		os.Remove(s.db.blobPath(id))
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -1165,7 +1227,28 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}
-	data, err := s.db.getBlob(r.PathValue("id"))
+	id := r.PathValue("id")
+	if !validBlobID(id) {
+		http.NotFound(w, r)
+		return
+	}
+	// Blob ids are unique and content is immutable, so it's safe to cache hard.
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	// nosniff (set globally) stops a mistyped blob being sniffed as HTML; we serve
+	// everything as opaque bytes.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	// Disk-backed (all new blobs): stream from the file. ServeContent gives Range
+	// support + conditional requests for free (matters for large video), and never
+	// loads the whole file into RAM.
+	if f, err := os.Open(s.db.blobPath(id)); err == nil {
+		defer f.Close()
+		if fi, err := f.Stat(); err == nil {
+			http.ServeContent(w, r, "", fi.ModTime(), f)
+			return
+		}
+	}
+	// Legacy: bytes still in the DB column (photos uploaded before disk-backing).
+	data, err := s.db.legacyBlob(id)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
@@ -1174,9 +1257,6 @@ func (s *Server) getBlobHandler(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	// Blob ids are unique and content is immutable, so it's safe to cache hard.
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Write(data)
 }
 
@@ -2034,6 +2114,17 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// envBytes reads a byte-count env var (a plain integer number of bytes), falling
+// back to def when unset, unparseable, or non-positive.
+func envBytes(key string, def int64) int64 {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }
 
 func printAdminLink(addr, token string) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,7 +27,8 @@ func newTestServer(t *testing.T) (*httptest.Server, *Server) {
 	}
 	hub := newHub()
 	go hub.run()
-	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv, homeOrigin: defaultHomeOrigin}
+	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), vapidPub: pub, vapidPriv: priv, homeOrigin: defaultHomeOrigin,
+		maxUpload: defaultMaxUploadBytes, blobQuota: defaultBlobQuotaBytes}
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
 	return ts, s
@@ -429,6 +431,86 @@ func TestBlobUploadDownload(t *testing.T) {
 	resp, _ = http.Get(ts.URL + "/api/blob/nope?token=" + tok)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing blob: want 404, got %d", resp.StatusCode)
+	}
+
+	// The bytes live on disk (not bloating the SQLite file), and a malformed id
+	// (path traversal / dots) is rejected before it can reach the filesystem.
+	if _, err := os.Stat(srv.db.blobPath(up.ID)); err != nil {
+		t.Fatalf("blob not written to disk: %v", err)
+	}
+	resp, _ = http.Get(ts.URL + "/api/blob/has.dot?token=" + tok)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("malformed id: want 404, got %d", resp.StatusCode)
+	}
+}
+
+// A pre-disk blob (bytes in the DB column, no file) still downloads via the
+// legacy fallback — existing image/avatar blobs must keep working after the
+// switch to disk-backed storage.
+func TestBlobLegacyColumnFallback(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok := mintDeviceToken(t, srv.db, "x")
+
+	if _, err := srv.db.sql.Exec(
+		"INSERT INTO blobs(id, data, size, created_at) VALUES(?, ?, ?, ?)",
+		"legacyone", []byte("old-column-bytes"), 16, time.Now().Unix(),
+	); err != nil {
+		t.Fatalf("seed legacy blob: %v", err)
+	}
+	resp, _ := http.Get(ts.URL + "/api/blob/legacyone?token=" + tok)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("legacy download: %d", resp.StatusCode)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != "old-column-bytes" {
+		t.Fatalf("legacy blob mismatch: got %q", got)
+	}
+}
+
+// A blob tagged with its thread is reclaimable by thread-scoped GC, and a client
+// can only drop blobs from its own thread (the scope guard).
+func TestBlobThreadScopedGC(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok := mintDeviceToken(t, srv.db, "x")
+
+	resp, err := http.Post(ts.URL+"/api/upload?token="+tok+"&thread=T1", "application/octet-stream", strings.NewReader("clip-bytes"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("upload: err=%v status=%d", err, resp.StatusCode)
+	}
+	var up struct {
+		ID string `json:"id"`
+	}
+	json.NewDecoder(resp.Body).Decode(&up)
+
+	// Wrong thread: the scope guard means nothing is deleted.
+	if err := srv.db.deleteBlobs("OTHER", []string{up.ID}); err != nil {
+		t.Fatalf("deleteBlobs(other): %v", err)
+	}
+	if resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=" + tok); resp.StatusCode != http.StatusOK {
+		t.Fatalf("blob wrongly deleted by cross-thread GC: %d", resp.StatusCode)
+	}
+
+	// Correct thread: row + file both go.
+	if err := srv.db.deleteBlobs("T1", []string{up.ID}); err != nil {
+		t.Fatalf("deleteBlobs(T1): %v", err)
+	}
+	if resp, _ = http.Get(ts.URL + "/api/blob/" + up.ID + "?token=" + tok); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("blob not GC'd: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(srv.db.blobPath(up.ID)); !os.IsNotExist(err) {
+		t.Fatalf("blob file not unlinked: %v", err)
+	}
+}
+
+// Uploads past the per-instance storage quota are refused with 507.
+func TestBlobQuota(t *testing.T) {
+	ts, srv := newTestServer(t)
+	srv.blobQuota = 8 // bytes — tiny, for the test
+	tok := mintDeviceToken(t, srv.db, "x")
+
+	resp, _ := http.Post(ts.URL+"/api/upload?token="+tok, "application/octet-stream", strings.NewReader("way-too-many-bytes"))
+	if resp.StatusCode != http.StatusInsufficientStorage {
+		t.Fatalf("over-quota upload: want 507, got %d", resp.StatusCode)
 	}
 }
 

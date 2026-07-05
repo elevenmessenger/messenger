@@ -539,6 +539,8 @@ function renderItem(m, ctx) {
         });
       }
       content.appendChild(img);
+    } else if (a.type && a.type.startsWith("video/")) {
+      content.appendChild(buildVideoCard(a, ctx));
     } else {
       content.appendChild(buildFileCard(a, ctx));
     }
@@ -806,7 +808,7 @@ function openMessagePicker(m, ctx, anchor) {
   }
   if (mine) {
     action(icon("trash"), "Delete", () => {
-      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
     });
   }
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
@@ -907,7 +909,7 @@ function sheetActions(m, ctx) {
       icon: icon("trash"),
       danger: true,
       run: () => {
-        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
       },
     });
   }
@@ -1351,6 +1353,105 @@ function buildFileCard(a, ctx) {
     });
   }
   return card;
+}
+
+// A download glyph (static, in-code SVG — safe for innerHTML) for the unplayable
+// video fallback. host.icons has no download icon, so it lives here.
+const ICON_DOWNLOAD =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>';
+
+// Whole seconds as m:ss (or h:mm:ss) for the video duration badge.
+function formatDuration(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  const mm = h ? String(m).padStart(2, "0") : String(m);
+  return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+}
+
+// Download an object-URL'd blob under a filename — the video fallback when the
+// browser can't play the format inline.
+function triggerDownload(url, name) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+// A lazy, send-and-play video card: poster + play badge + duration, with NO bytes
+// fetched until it's tapped (a thread full of clips must not auto-download). On
+// tap we decrypt the clip and swap in a <video>; if the browser can't decode the
+// format (e.g. an iPhone HEVC clip viewed on Android) we fall back to downloading
+// the file — the bytes are always retrievable even when inline playback isn't.
+function buildVideoCard(a, ctx) {
+  const card = document.createElement("div");
+  card.className = "msg-video";
+  if (a.w && a.h) {
+    // Reserve the box before the poster decrypts so the feed doesn't jump.
+    card.style.aspectRatio = `${a.w} / ${a.h}`;
+    const scale = Math.min(260 / a.w, 320 / a.h, 1);
+    card.style.width = Math.round(a.w * scale) + "px";
+  }
+  const poster = document.createElement("img");
+  poster.className = "msg-video-poster";
+  poster.alt = a.name || "video";
+  if (host && a.poster) {
+    host.loadBlob(ctx.threadId, { id: a.poster, type: "image/jpeg" }).then((url) => url && (poster.src = url));
+  }
+  card.appendChild(poster);
+
+  // Can this browser decode the format? If not, the badge and the tap become a
+  // download rather than a dead play button.
+  const probe = document.createElement("video");
+  const playable = !!(a.type && probe.canPlayType && probe.canPlayType(a.type) !== "");
+
+  const badge = document.createElement("span");
+  badge.className = "msg-video-play";
+  badge.innerHTML = playable ? icon("play") : ICON_DOWNLOAD;
+  card.appendChild(badge);
+  if (a.dur) {
+    const dur = document.createElement("span");
+    dur.className = "msg-video-dur";
+    dur.textContent = formatDuration(a.dur);
+    card.appendChild(dur);
+  }
+  if (!playable) card.classList.add("unplayable");
+
+  card.onclick = () => {
+    if (!host || card.dataset.loading === "1" || card.querySelector("video")) return;
+    card.dataset.loading = "1";
+    card.classList.add("loading");
+    host.loadBlob(ctx.threadId, a).then((url) => {
+      card.dataset.loading = "";
+      card.classList.remove("loading");
+      if (!url) return;
+      if (!playable) {
+        triggerDownload(url, a.name || "video");
+        return;
+      }
+      const vid = document.createElement("video");
+      vid.className = "msg-video-el";
+      vid.src = url;
+      vid.controls = true;
+      vid.autoplay = true;
+      vid.playsInline = true;
+      card.replaceChildren(vid);
+      vid.play().catch(() => {});
+    });
+  };
+  return card;
+}
+
+// The attachment blob ids a message references (clip + poster + images/files),
+// reported to the host on delete so the server can GC them.
+function attachmentBlobIds(m) {
+  const ids = [];
+  for (const a of (m && m.attachments) || []) {
+    if (a && a.id) ids.push(a.id);
+    if (a && a.poster) ids.push(a.poster);
+  }
+  return ids;
 }
 
 function openLightbox(url, source) {
@@ -1910,7 +2011,7 @@ function buildSkeleton(el, ctx) {
   const fileInput = document.createElement("input");
   fileInput.type = "file";
   fileInput.multiple = true;
-  fileInput.accept = "image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
+  fileInput.accept = "image/*,video/mp4,video/quicktime,video/webm,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
   fileInput.hidden = true;
   const field = document.createElement("div");
   field.className = "composer-field";
@@ -2035,13 +2136,26 @@ function buildSkeleton(el, ctx) {
         spin.setAttribute("aria-hidden", "true");
         const label = document.createElement("span");
         label.className = "preview-name";
-        label.textContent = p.isImage ? "Adding photo…" : "Adding file…";
+        label.textContent = p.isImage ? "Adding photo…" : p.isVideo ? "Adding video…" : "Adding file…";
         chip.append(spin, label);
       } else if (p.isImage) {
         const img = document.createElement("img");
         img.alt = p.att.name || "photo";
         if (host) host.loadBlob(ctx.threadId, p.att).then((url) => url && (img.src = url));
         chip.appendChild(img);
+      } else if (p.isVideo) {
+        // Show the poster thumbnail with a small play glyph, so a staged clip
+        // reads as a video rather than a generic file.
+        chip.classList.add("preview-video");
+        const img = document.createElement("img");
+        img.alt = p.att.name || "video";
+        if (host && p.att.poster) {
+          host.loadBlob(ctx.threadId, { id: p.att.poster, type: "image/jpeg" }).then((url) => url && (img.src = url));
+        }
+        const play = document.createElement("span");
+        play.className = "preview-play";
+        play.innerHTML = icon("play");
+        chip.append(img, play);
       } else {
         const ic = document.createElement("span");
         ic.className = "preview-file";
@@ -2098,7 +2212,8 @@ function buildSkeleton(el, ctx) {
   // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
   // only to word the "too big" message; the host bridge does the real limiting.
   const MAX_UPLOAD = 25 * 1024 * 1024;
-  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, PDFs, text, CSV, JSON, and Office documents.";
+  const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024; // clips get a larger cap (see shell.js)
+  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, video, PDFs, text, CSV, JSON, and Office documents.";
   // alert() would freeze an embedded webview (modal blocks the native message
   // channel) — route the error to the shell instead.
   const stageError = (msg) => {
@@ -2110,13 +2225,14 @@ function buildSkeleton(el, ctx) {
     if (!host || !host.upload) return;
     for (const file of files) {
       const isImage = !!(file.type && file.type.startsWith("image/"));
+      const isVideo = !!(file.type && file.type.startsWith("video/"));
       // Reject unsupported types before staging so no loading chip flashes for a
       // file we were never going to accept (the same allow-list the bridge uses).
-      if (!isImage && !fileAllowed(file.name)) {
+      if (!isImage && !isVideo && !fileAllowed(file.name)) {
         stageError(UNSUPPORTED_TYPE);
         continue;
       }
-      const entry = { att: null, isImage };
+      const entry = { att: null, isImage, isVideo };
       pending.push(entry);
       refreshStaged();
       refreshSend();
@@ -2129,6 +2245,7 @@ function buildSkeleton(el, ctx) {
         // gets the original composer's distinct wording.
         const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
           : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
+          : att === "video" ? `Couldn't add that video (max ${formatBytes(MAX_VIDEO_UPLOAD)}).`
           : att === "type" ? UNSUPPORTED_TYPE
           : "Couldn't add that file.";
         stageError(msg);

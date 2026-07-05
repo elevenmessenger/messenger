@@ -94,7 +94,11 @@ import {
 const SESSION_KEY = "lchat_session";
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
-const MAX_UPLOAD = 25 * 1024 * 1024; // matches maxUploadBytes (main.go)
+const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
+// Video clips get a larger ceiling (Signal-style send-and-play). Matches the
+// server's default LCHAT_MAX_UPLOAD_BYTES; a lower per-instance cap just means
+// the server rejects the upload and the composer shows a "couldn't add" message.
+const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024;
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
 
 // ---- themes -------------------------------------------------------------
@@ -1792,9 +1796,13 @@ setChatAppHost({
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
     return true;
   },
-  del: (threadId, messageId) => {
+  del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
+    const frame = { type: "delete", thread_id: threadId, message_id: messageId };
+    // The server can't see which blobs a message referenced (they're inside the
+    // ciphertext), so the app — which can — reports them for GC on delete.
+    if (blobIds && blobIds.length) frame.blob_ids = blobIds;
+    ws.send(JSON.stringify(frame));
   },
   // Status pill for app-side actions (e.g. Copy) — reuses the classic feed's
   // toast so confirmations look identical to the original chat.
@@ -1892,11 +1900,18 @@ async function chatAppUpload(threadId, file) {
   const key = threadKeys[threadId];
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
-  if (!isImage && !fileAllowed(file.name)) return "type";
+  const isVideo = !!(file.type && file.type.startsWith("video/"));
+  if (!isImage && !isVideo && !fileAllowed(file.name)) return "type";
   try {
+    // Every blob is tagged with its thread so the server can GC it with the
+    // thread / when the referencing message is deleted — it never sees the blob
+    // id (it's inside the encrypted payload). The thread id isn't secret to it.
     const post = async (bytes) => {
       const enc = await encryptBytes(key, bytes);
-      const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
+      const res = await fetch(
+        `/api/upload?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}`,
+        { method: "POST", body: enc },
+      );
       if (!res.ok) throw new Error("upload");
       return (await res.json()).id;
     };
@@ -1905,6 +1920,25 @@ async function chatAppUpload(threadId, file) {
       if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
       return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+    }
+    if (isVideo) {
+      // Send-and-play: encrypt the clip whole + upload it, plus a client-extracted
+      // poster frame (the server can't make one — it only holds ciphertext). Dims
+      // and duration ride inside the encrypted payload as attachment metadata.
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length > MAX_VIDEO_UPLOAD) return "video";
+      const meta = await videoMeta(file);
+      const id = await post(bytes);
+      const att = { id, name: file.name || "video", type: file.type || "video/mp4", size: bytes.length };
+      if (meta) {
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        if (meta.dur) att.dur = Math.round(meta.dur);
+        if (meta.posterBytes) {
+          try { att.poster = await post(meta.posterBytes); } catch { /* poster is optional */ }
+        }
+      }
+      return att;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes.length > MAX_UPLOAD) return "size";
@@ -2398,6 +2432,56 @@ function deleteMessage(msgId) {
 }
 
 // ---- attachments (images + files) ---------------------------------------
+
+// Pull a poster frame (JPEG), native dimensions, and duration out of a video
+// File entirely client-side — the server only ever holds ciphertext, so it can't
+// make a thumbnail. We draw the first decodable frame to a canvas and re-encode
+// it small (which also strips any metadata). Resolves with a null posterBytes on
+// failure (a codec the browser can't decode, a draw that throws) — the clip still
+// uploads and plays wherever the format is supported. Never rejects.
+function videoMeta(file, maxPosterDim = 640) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "metadata";
+    let done = false;
+    const finish = (meta) => {
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(url);
+      resolve(meta);
+    };
+    v.onerror = () => finish(null);
+    // Bail out with whatever metadata we have if the browser stalls decoding.
+    const guard = setTimeout(
+      () => finish({ w: v.videoWidth || 0, h: v.videoHeight || 0, dur: v.duration || 0, posterBytes: null }),
+      6000,
+    );
+    v.onloadeddata = () => {
+      // Seek a hair in so we don't grab a black leading frame.
+      try { v.currentTime = Math.min(0.1, (v.duration || 0) / 2); } catch { /* pre-metadata seek can throw */ }
+    };
+    v.onseeked = async () => {
+      clearTimeout(guard);
+      const w = v.videoWidth, h = v.videoHeight;
+      let posterBytes = null;
+      try {
+        const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
+        const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+        if (blob) posterBytes = new Uint8Array(await blob.arrayBuffer());
+      } catch { /* tainted canvas / draw failure → no poster */ }
+      finish({ w, h, dur: v.duration || 0, posterBytes });
+    };
+    v.src = url;
+  });
+}
 
 // Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
 async function processImage(file, maxDim = MAX_IMAGE_DIM) {
