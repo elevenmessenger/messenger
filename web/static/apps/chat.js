@@ -1993,15 +1993,21 @@ function buildSkeleton(el, ctx) {
   );
   new ResizeObserver(() => {
     if (!feedAtBottom) return;
-    feed.scrollTop = feed.scrollHeight;
-    // WebKit restores the pre-resize scrollTop *after* observers run, undoing
-    // the line above (Chrome doesn't); re-assert next frame, once that
-    // restoration has happened — unconditionally, since the was-at-bottom call
-    // was made above and the restoration's own scroll event may have already
-    // flipped feedAtBottom false.
-    requestAnimationFrame(() => {
+    // WebKit restores the pre-resize scrollTop at *layout* time — which lands
+    // after this callback AND after a single rAF — so one re-assert loses the
+    // race and strands the feed the growth-delta (~one composer line) above the
+    // bottom (Chrome doesn't do this). Re-pin across a few frames so a
+    // correction always lands after the restoration, whenever it happens. The
+    // scroll listener keeps feedAtBottom true through the restoration (its gap
+    // stays under the 60px threshold), so this bails only if the reader
+    // genuinely scrolls up mid-window.
+    let frame = 0;
+    const pin = () => {
+      if (!feedAtBottom) return; // reader scrolled away — stop fighting them
       feed.scrollTop = feed.scrollHeight;
-    });
+      if (++frame < 4) requestAnimationFrame(pin);
+    };
+    pin();
   }).observe(feed);
 
   // ---- composer state (per mount; a fresh open rebuilds it clean) ----

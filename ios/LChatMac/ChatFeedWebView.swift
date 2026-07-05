@@ -169,22 +169,24 @@ struct ChatFeedWebView: NSViewRepresentable {
         deinit { NotificationCenter.default.removeObserver(self) }
 
         // When Eleven regains focus, drop the caret into the selected instance's
-        // message box (chat.js's #text) so you can start typing immediately. Only the
-        // active instance reacts, and only when a composer is present.
+        // message box so you can start typing immediately. Only the active instance
+        // reacts, and only when a composer is present.
         @objc private func appDidBecomeActive() {
             guard app.selection == chat.id else { return }
             focusComposer()
         }
 
-        // Put the caret in this instance's message box (chat.js's #text) so you can
-        // type right away — used on app re-focus and after adding a file. No-op when
+        // Put the caret in this instance's message box so you can type right away —
+        // used on app re-focus and after adding a file. Routes through shell.js's
+        // window.lchatFocusComposer, which targets the live (id-less) chat.js
+        // composer and no-ops on touch / when another field is focused. No-op when
         // no composer is present.
         func focusComposer() {
             guard let web = app.activeWebView ?? webView else { return }
             DispatchQueue.main.async {
                 web.window?.makeFirstResponder(web)
                 web.evaluateJavaScript(
-                    "(function(){var t=document.getElementById('text'); if (t) t.focus();})()",
+                    "window.lchatFocusComposer && window.lchatFocusComposer()",
                     completionHandler: nil)
             }
         }
