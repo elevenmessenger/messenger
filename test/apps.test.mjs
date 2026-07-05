@@ -40,6 +40,7 @@ import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
 import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
+import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // registers the DNSimple companion app
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -1048,6 +1049,38 @@ await test("Save link routes into the bookmarks app-thread with attribution", as
   assert.equal(sent[0].event.type, "bookmark.add");
   assert.equal(sent[0].event.url, "https://x.com/post");
   assert.equal(sent[0].event.from, "Bob", "records who posted the link");
+});
+
+// ---- DNSimple companion app ---------------------------------------------
+
+const dnsimpleReduce = dnsimpleApp.reduce;
+
+await test("dnsimple: a fetched list replaces state; malformed events are no-ops", () => {
+  const s0 = dnsimpleApp.initialState();
+  assert.deepEqual(s0.domains, []);
+  const s1 = dnsimpleReduce(s0, { type: "dnsimple.domains", domains: ["a.com", "b.net"], ts: 100 });
+  assert.deepEqual(s1.domains, ["a.com", "b.net"]);
+  assert.equal(s1.fetchedAt, 100);
+  // The latest refresh WINS (replace, not append) — dropped domains disappear.
+  const s2 = dnsimpleReduce(s1, { type: "dnsimple.domains", domains: ["a.com"], ts: 200 });
+  assert.deepEqual(s2.domains, ["a.com"]);
+  assert.equal(s2.fetchedAt, 200);
+  // Hostile / malformed inputs fold to a no-op (never crash, never lie).
+  assert.equal(dnsimpleReduce(s2, { type: "dnsimple.domains" }), s2, "missing domains → unchanged");
+  assert.equal(dnsimpleReduce(s2, { type: "dnsimple.domains", domains: "nope", ts: 300 }), s2, "non-array → unchanged");
+  const s3 = dnsimpleReduce(s2, { type: "dnsimple.domains", domains: ["ok.com", 42, null], ts: 400 });
+  assert.deepEqual(s3.domains, ["ok.com"], "non-string entries are filtered out");
+});
+
+await test("dnsimple: it's a companion app and projects fetches into chat", () => {
+  assert.equal(appWantsChatView("dnsimple"), true, "chatMessage present → companion");
+  assert.equal(dnsimpleApp.requiresService, "dnsimple", "gated on the connected service");
+  const bubble = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: ["a.com", "b.com"] });
+  assert.match(bubble.text, /2\)/); // "Your domains (2):"
+  assert.match(bubble.text, /a\.com/);
+  const empty = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [] });
+  assert.match(empty.text, /no domains/i);
+  assert.equal(dnsimpleApp.chatMessage({ type: "other.thing" }), null, "ignores events it doesn't own");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

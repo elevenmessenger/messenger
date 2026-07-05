@@ -68,24 +68,40 @@ origin and issues a token. No human in the loop, and safe: **you can only regist
 an origin you control**, so no open-redirect and no code hijacking. (A self-hoster
 running their *own* broker needs nothing from us.)
 
-### Next: connected services as companion apps (POC direction)
+### Connected services as companion apps (prototyped)
 
-Once connected, a service should *install as a companion app*: DNSimple appears in
-your app list, opens as its own thread with a **Chat** view (a bot-style
-conversation) and an **Interface** view (your domains), takes `/`-commands, and —
-with AI enabled — answers in natural language. It's a **client-side mini-app**, a
-"dynamic bot" — **no per-service sidecar**.
+Once connected, a service *installs as a companion app*. The DNSimple app
+(`web/static/apps/dnsimple.js`) is the working proof-of-concept: it appears in
+New chat **only after** you've linked DNSimple (a new `requiresService` gate on
+the app spec), opens as its own thread with an **Interface** view (your domains)
+and a **Chat** view (a bot-style read-back of each fetch), and takes a
+`/dnsimple` command. Answering in natural language — "register this domain" —
+comes with AI (the next step).
 
-The catch: DNSimple's API has no browser CORS (confirmed — same as the token
-endpoint), so the app can't call it directly. It **delegates each operation to the
-existing per-instance sidecar via a time-boxed grant** — exactly how `/list` works
-today; the sidecar makes the call and the result folds into the app's Interface +
-Chat. *Not* the broker: proxying per-call there would make the shared broker see
-every user's token on every call (breaking "shared infra leaks nothing"). On
-**native** there's no CORS wall, so the app could call the API directly.
+It's a **client-side mini-app**, a "dynamic bot" — **no per-service sidecar**.
+DNSimple's API has no browser CORS (confirmed — same as the token endpoint), so
+the app can't call it directly. It **delegates each operation to the existing
+per-instance sidecar via a time-boxed grant**: `ctx.host.connected.requestData`
+seals the token to the bot for one op, the sidecar makes the call and answers
+with a non-rendering `connect.result` (correlated by a request id), and the app
+folds the result into state — so the Interface and Chat both update and the list
+syncs across your devices. *Not* the broker: proxying per-call there would make
+the shared broker see every user's token on every call (breaking "shared infra
+leaks nothing"). On **native** there's no CORS wall, so the app could later call
+the API directly.
+
+Known follow-ups from this POC:
+- **Command namespacing.** `/list` is owned globally by the `connect` app; the
+  DNSimple app uses `/dnsimple` for now. Context-local resolution (`/list` inside
+  the DNSimple thread lists *its* domains) is still the follow-up below.
+- **Per-bot "handles connect" capability flag** to replace `findBotThread`'s
+  name-ranking of Eleven/Claude.
+- **Sidebar gating is one-directional.** `requiresService` hides the app from
+  New chat until connected, but a thread already created stays in the sidebar if
+  you later disconnect (the app then shows a "not available" state).
 
 Longer term these companion apps should be **installable and maintained outside
-this repo** rather than baked in; the in-repo `connect` app is the proof-of-concept.
+this repo** rather than baked in.
 
 ## The one split that unlocks it: storage vs. execution
 

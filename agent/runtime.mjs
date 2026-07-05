@@ -330,21 +330,36 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       await postReply(threadId, entry, `I can't act on "${grant.service}" yet.`);
       return;
     }
+    // When the caller mints a request id, it wants structured data back (the
+    // DNSimple companion app renders it), so we answer with a non-rendering
+    // `connect.result` matched by rid. Without an rid it's the legacy /list
+    // command, which wants a human-readable reply in the chat. Either way the
+    // token lives for exactly this one op and is never persisted.
+    const reply = async (result, text) => {
+      if (p.rid) {
+        send({
+          type: "msg",
+          thread_id: threadId,
+          blob: await encrypt(entry.key, { type: "connect.result", service: "dnsimple", op: p.op, rid: p.rid, ...result, ts: Date.now() }),
+        });
+      } else {
+        await postReply(threadId, entry, text);
+      }
+    };
     try {
       if (p.op !== "list") {
-        await postReply(threadId, entry, `I don't know the "${p.op}" action.`);
+        await reply({ error: `I don't know the "${p.op}" action.` }, `I don't know the "${p.op}" action.`);
         return;
       }
       const domains = await listDomains(grant.token);
-      await postReply(
-        threadId,
-        entry,
+      await reply(
+        { domains },
         domains.length
           ? `Your DNSimple domains (${domains.length}):\n${domains.map((d) => `• ${d}`).join("\n")}`
           : "That DNSimple account has no domains yet.",
       );
     } catch (e) {
-      await postReply(threadId, entry, `DNSimple error: ${e.message}`);
+      await reply({ error: e.message }, `DNSimple error: ${e.message}`);
     } finally {
       grant.token = null; // drop the token
     }
