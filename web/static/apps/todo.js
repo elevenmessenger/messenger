@@ -9,10 +9,11 @@
 import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
 
 // How long a checked-off to-do lingers (struck through, with its countdown ring)
-// before it tucks into Completed — a bit shorter than the framework default, since
-// ticking a to-do is usually deliberate. The ring depletes with an ease-in curve
-// (slow at first, then quickening) so the last moment feels snappy.
-const TODO_GRACE_MS = 2500;
+// before it tucks into Completed — short, since ticking a to-do is usually
+// deliberate. The ring depletes on a curve that moves immediately (so it visibly
+// starts the instant you tick) and then accelerates into the tuck.
+const TODO_GRACE_MS = 1500;
+const RING_EASE = "cubic-bezier(0.3, 0.1, 0.7, 0.6)"; // immediate start, then speeds up
 
 // A to-do is { id, text, done, doneAt, by }. The events map below IS the model:
 // its keys are the event types this app owns, its values fold each event into new
@@ -85,11 +86,11 @@ export const app = defineApp({
   cursor: var(--ui-cursor, pointer); padding: 0;
 }
 .todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-/* During the grace period the circle carries a depleting ring; drop the solid fill
-   and border so the ring reads clearly. The ✓ then can't be accent-ink (white) —
-   there's no accent fill behind it — so colour it accent so it stays visible. */
+/* During the grace period the circle carries a depleting ring around a ✓; both are
+   drawn INSIDE one SVG (geometry, not a text glyph) so the tick is dead-centre and
+   accent-coloured — no white-on-grey, no font-metric drift. Drop the fill/border so
+   only the ring + tick show. */
 .todo-item.grace .todo-check { background: transparent; border-color: transparent; }
-.todo-item.grace .todo-tick { color: var(--accent); }
 .todo-ring { position: absolute; inset: -1.5px; width: 23px; height: 23px; }
 .todo-ring-track { fill: none; stroke: var(--border); stroke-width: 2; }
 .todo-ring-fill {
@@ -97,14 +98,8 @@ export const app = defineApp({
   stroke-dasharray: 62.83; stroke-dashoffset: 0;
   transform: rotate(-90deg); transform-origin: 50% 50%;
 }
+.todo-ring-check { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
 @keyframes todo-ring-deplete { to { stroke-dashoffset: 62.83; } }
-/* Fill the circle and flex-centre, so the ✓ sits dead-centre inside the ring
-   regardless of the glyph's own metrics. */
-.todo-check .todo-tick {
-  position: absolute; inset: 0; z-index: 1;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 12px; line-height: 1;
-}
 .todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
 .todo-remove {
@@ -263,11 +258,7 @@ function buildRow(item, now, ctx) {
   // No own handler: the click bubbles to the row's toggle. Keeping it a real
   // <button> means it stays keyboard-focusable and labelled (Space/Enter works).
   if (grace) {
-    check.appendChild(graceRing(now - item.doneAt));
-    const tick = document.createElement("span");
-    tick.className = "todo-tick";
-    tick.textContent = "✓";
-    check.appendChild(tick);
+    check.appendChild(graceRing(now - item.doneAt)); // ring + centred ✓, one SVG
   } else {
     check.textContent = item.done ? "✓" : "";
   }
@@ -290,10 +281,11 @@ function buildRow(item, now, ctx) {
   return li;
 }
 
-// An SVG ring that depletes over the grace window with an ease-in curve (slow at
-// first, then quickening). animation-delay is the negative elapsed time so it picks
-// up mid-countdown on a repaint (or reopen) — duration is TODO_GRACE_MS so the
-// visual and partitionByGrace stay in lockstep.
+// An SVG holding the depleting ring AND a centred ✓ check mark (drawn geometry, so
+// the tick is exactly centred — no font-metric drift). The ring drains over the
+// grace window on RING_EASE (moves immediately, then speeds up); animation-delay is
+// the negative elapsed time so it picks up mid-countdown on a repaint (or reopen),
+// and the duration is TODO_GRACE_MS so the visual and partitionByGrace stay locked.
 function graceRing(elapsed) {
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
@@ -310,9 +302,12 @@ function graceRing(elapsed) {
   fill.setAttribute("cx", "12");
   fill.setAttribute("cy", "12");
   fill.setAttribute("r", "10");
-  fill.style.animation = `todo-ring-deplete ${TODO_GRACE_MS}ms ease-in forwards`;
+  fill.style.animation = `todo-ring-deplete ${TODO_GRACE_MS}ms ${RING_EASE} forwards`;
   fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
-  svg.append(track, fill);
+  const check = document.createElementNS(NS, "path");
+  check.setAttribute("class", "todo-ring-check");
+  check.setAttribute("d", "M7.5 12.5 L10.5 15.5 L16.5 8.5"); // ✓ centred on (12,12)
+  svg.append(track, fill, check);
   return svg;
 }
 
