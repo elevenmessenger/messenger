@@ -56,6 +56,9 @@ struct ChatFeedWebView: NSViewRepresentable {
         web.onDropFiles = { [weak coordinator = context.coordinator] urls in
             coordinator?.handleDroppedFiles(urls)
         }
+        web.onDragActive = { [weak coordinator = context.coordinator] active in
+            coordinator?.setDragOverlay(active)
+        }
         context.coordinator.webView = web
         web.uiDelegate = context.coordinator
         web.navigationDelegate = context.coordinator
@@ -209,6 +212,16 @@ struct ChatFeedWebView: NSViewRepresentable {
                   let arg = String(data: json, encoding: .utf8) else { return }
             web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
             focusComposer() // after a drop, focus the message box so you can add a caption
+        }
+
+        // Show/hide the page's .drop-overlay hover state during a Finder drag. The
+        // native layer intercepts the drag (a WKWebView won't surface it to the
+        // page), so the page's own dragenter/leave never fire — drive it from here.
+        // Routed to the selected instance's webview, like handleDroppedFiles, so the
+        // hover state shows on the chat you're viewing.
+        func setDragOverlay(_ active: Bool) {
+            guard let web = app.activeWebView ?? webView else { return }
+            web.evaluateJavaScript("window.__lchatDropOverlay && window.__lchatDropOverlay(\(active))", completionHandler: nil)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -400,12 +413,26 @@ struct ChatFeedWebView: NSViewRepresentable {
 // webview's own behaviour is unaffected for those.
 final class DropWebView: WKWebView {
     var onDropFiles: (([URL]) -> Void)?
+    // Toggled as a file drag enters/leaves so the page can show its .drop-overlay
+    // hover state — WebKit swallows the drag natively, so the web dragenter/leave
+    // never fire in the app (see chat.js window.__lchatDropOverlay).
+    var onDragActive: ((Bool) -> Void)?
     private let fileOpts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = fileDrag(sender)
+        if op == .copy { onDragActive?(true) }   // show the drop overlay while a file hovers
+        return op
+    }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
 
+    // Hide the overlay whenever the drag leaves or ends without a successful drop
+    // (dragged back out, or cancelled) — performDragOperation covers the drop case.
+    override func draggingExited(_ sender: NSDraggingInfo?) { onDragActive?(false) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { onDragActive?(false) }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDragActive?(false)   // drop landed — clear the hover overlay
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: fileOpts) as? [URL],
               !urls.isEmpty else { return false }
         onDropFiles?(urls)
