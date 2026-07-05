@@ -1,0 +1,1 @@
+When a reminder fires, the Reminders chat now floats to the top of your list — the way an incoming message does — instead of just gaining an unread dot where it sat. So a reminder that lands while you're elsewhere is easy to spot.

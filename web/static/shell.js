@@ -3472,6 +3472,11 @@ function connectWS() {
       if (pv) threadPreview[tid] = pv;
       if (tid !== activeId && appUnread(payload) && !ownMessage(payload, myUserId, session.name)) {
         unread[tid] = true;
+        // A notable app event (a fired reminder) floats its thread to the top of
+        // the chat list, exactly as an incoming chat message does — so Reminders
+        // surfaces when it messages you, not just gets a dot in place. Gated on
+        // appUnread, so silent adds/dones don't reshuffle the list.
+        bumpThread(tid);
       }
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
