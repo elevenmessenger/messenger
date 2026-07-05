@@ -6,7 +6,13 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, partitionByGrace, DONE_GRACE_MS } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
+
+// How long a checked-off to-do lingers (struck through, with its countdown ring)
+// before it tucks into Completed — a bit shorter than the framework default, since
+// ticking a to-do is usually deliberate. The ring depletes with an ease-in curve
+// (slow at first, then quickening) so the last moment feels snappy.
+const TODO_GRACE_MS = 2500;
 
 // A to-do is { id, text, done, doneAt, by }. The events map below IS the model:
 // its keys are the event types this app owns, its values fold each event into new
@@ -66,8 +72,11 @@ export const app = defineApp({
 }
 .todo-add-btn { flex: 0 0 auto; }
 .todo-count { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; margin-top: 8px; }
-.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.todo-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin: 0 -8px; border-radius: 8px; cursor: var(--ui-cursor, pointer); }
+.todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+/* Row spacing lives in the item's own margin (not a list gap) so a tucking row can
+   animate its height, padding AND margin to zero and fully collapse — no residual
+   gap for the rows below to jump over. */
+.todo-item { display: flex; align-items: center; gap: 10px; padding: 6px 8px; margin: 0 -8px 4px; border-radius: 8px; cursor: var(--ui-cursor, pointer); }
 .todo-item:hover { background: var(--bubble-them); }
 .todo-check {
   position: relative; flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%;
@@ -154,7 +163,7 @@ export const app = defineApp({
     let archivedKey = null;
     const paint = () => {
       const now = Date.now();
-      const { active, archived } = partitionByGrace(items, doneAt, now);
+      const { active, archived } = partitionByGrace(items, doneAt, now, TODO_GRACE_MS);
 
       count.textContent = items.length ? (active.length ? `${active.length} left` : "all done 🎉") : "No to-dos yet — add one above";
 
@@ -192,12 +201,33 @@ export const app = defineApp({
 
     paint();
 
-    // Repaint only when the archived set changes (a grace window expired) — so the
-    // form is never wiped and the CSS ring animations don't restart each second.
+    // When a grace window expires, fold the row(s) up first — height, padding and
+    // margin ease to zero, sliding the rows below smoothly upward — and only THEN
+    // repaint, so the item tucks into Completed without the list jumping. `folding`
+    // guards re-entry; the form is never touched and the rings don't restart each
+    // second (we only act on an actual archived-set change). Reduced motion skips
+    // straight to the repaint.
+    let folding = false;
     ctx.interval(() => {
+      if (folding) return;
       const now = Date.now();
-      const key = partitionByGrace(items, doneAt, now).archived.map((i) => i.id).sort().join(",");
-      if (key !== archivedKey) paint();
+      const archived = partitionByGrace(items, doneAt, now, TODO_GRACE_MS).archived;
+      const key = archived.map((i) => i.id).sort().join(",");
+      if (key === archivedKey) return;
+      const nowArchived = new Set(archived.map((i) => i.id));
+      const rows = [...list.querySelectorAll(".todo-item")].filter((li) => nowArchived.has(li.dataset.id));
+      if (!rows.length || reducedMotion()) {
+        paint();
+        return;
+      }
+      folding = true;
+      let remaining = rows.length;
+      const finish = () => {
+        if (--remaining > 0) return;
+        folding = false;
+        paint();
+      };
+      rows.forEach((li) => foldUpRow(li, finish));
     }, 1000);
   },
 });
@@ -211,9 +241,10 @@ const completedOpen = {};
 // its grace window shows a depleting ring around the ✓ — a visible countdown until
 // it tucks into Completed.
 function buildRow(item, now, ctx) {
-  const grace = !!(item.done && item.doneAt && now - item.doneAt < DONE_GRACE_MS);
+  const grace = !!(item.done && item.doneAt && now - item.doneAt < TODO_GRACE_MS);
   const li = document.createElement("li");
   li.className = "todo-item" + (item.done ? " done" : "") + (grace ? " grace" : "");
+  li.dataset.id = item.id; // so the ticker can find the row to fold up on expiry
   if (grace) li.title = "Tap to undo";
   li.onclick = () => ctx.emit({ type: item.done ? "todo.reopen" : "todo.done", id: item.id });
 
@@ -251,9 +282,10 @@ function buildRow(item, now, ctx) {
   return li;
 }
 
-// An SVG ring that depletes over the grace window. animation-delay is set to the
-// negative elapsed time so it picks up mid-countdown on a repaint (or reopen) —
-// the duration is DONE_GRACE_MS so JS and the visual stay in lockstep.
+// An SVG ring that depletes over the grace window with an ease-in curve (slow at
+// first, then quickening). animation-delay is the negative elapsed time so it picks
+// up mid-countdown on a repaint (or reopen) — duration is TODO_GRACE_MS so the
+// visual and partitionByGrace stay in lockstep.
 function graceRing(elapsed) {
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
@@ -270,8 +302,43 @@ function graceRing(elapsed) {
   fill.setAttribute("cx", "12");
   fill.setAttribute("cy", "12");
   fill.setAttribute("r", "10");
-  fill.style.animation = `todo-ring-deplete ${DONE_GRACE_MS}ms linear forwards`;
+  fill.style.animation = `todo-ring-deplete ${TODO_GRACE_MS}ms ease-in forwards`;
   fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
   svg.append(track, fill);
   return svg;
+}
+
+// Whether the OS asks us to minimise motion — the fold-up is skipped if so.
+function reducedMotion() {
+  try {
+    return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
+// foldUpRow collapses a row to nothing with an ease-in curve — height, padding and
+// margin all animate to 0 (overflow hidden), so the row folds away and the rows
+// below slide smoothly up. Calls done() when the height transition finishes (with a
+// timeout backstop). The row is discarded by the repaint that follows.
+function foldUpRow(li, done) {
+  const h = li.offsetHeight;
+  li.style.overflow = "hidden";
+  li.style.height = h + "px";
+  void li.offsetHeight; // reflow so the start height sticks before we transition
+  li.style.transition = "height 0.26s ease-in, opacity 0.2s ease-in, margin 0.26s ease-in, padding 0.26s ease-in";
+  li.style.height = "0px";
+  li.style.opacity = "0";
+  li.style.marginTop = "0";
+  li.style.marginBottom = "0";
+  li.style.paddingTop = "0";
+  li.style.paddingBottom = "0";
+  let called = false;
+  const fin = () => {
+    if (called) return;
+    called = true;
+    done();
+  };
+  li.addEventListener("transitionend", (e) => { if (e.propertyName === "height") fin(); }, { once: true });
+  setTimeout(fin, 320);
 }
