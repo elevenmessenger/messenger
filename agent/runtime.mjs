@@ -425,9 +425,17 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
 
   async function sendTyping(threadId, key, expiry = 15) {
     try {
-      // Same shape chat.js emits (see hub.go's "typing" relay). expiry 0 is the
-      // explicit "stopped typing" signal.
-      send({ type: "typing", thread_id: threadId, blob: await encrypt(key, { type: "typing", name, expiry }) });
+      // Match the live chat engine's typing wire shape: a relay-only ephemeral
+      // `chat.typing` event (apps/chat.js's `ephemeral` hook), NOT the legacy
+      // dedicated `type:"typing"` frame — that only feeds the retired #feed
+      // renderer in shell.js, so the bot's typing indicator never showed in the
+      // app. The transport injects our name; expiry 0 = the "stopped" signal.
+      send({
+        type: "msg",
+        thread_id: threadId,
+        ephemeral: true,
+        blob: await encrypt(key, { type: "chat.typing", name, expiry }),
+      });
     } catch {}
   }
 
