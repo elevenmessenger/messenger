@@ -110,6 +110,10 @@ final class MacAppState: ObservableObject {
     @Published var showPalette = false
     // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
     @Published var names: [String: String] = [:]
+    // Fetched per-instance server photos (chat id -> image). Public branding served
+    // in the clear at /api/server-avatar; the rail shows it instead of the initial
+    // when set. Only populated for instances whose /api/group reports one.
+    @Published var avatars: [String: NSImage] = [:]
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
     @Published var recent: [String] = []

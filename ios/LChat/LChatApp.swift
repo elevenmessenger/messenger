@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct LChatApp: App {
@@ -17,8 +18,33 @@ struct LChatApp: App {
 // keypair; the list lives in the Keychain (InstancesStore).
 final class AppState: ObservableObject {
     @Published var instances: [SavedInstance]
+    // Per-instance server photos (id -> image) shown in the server switcher. Public
+    // branding served in the clear at /api/server-avatar (not an E2E blob), so it's
+    // fetched directly here rather than through AvatarLoader.
+    @Published var serverAvatars: [String: UIImage] = [:]
 
     init() { instances = InstancesStore.load() }
+
+    /// Fetch each server's photo for the switcher. /api/group is public and reports
+    /// whether a photo is set, so this works with no key and only fetches the bytes
+    /// when one exists (and only when we don't already have it). Cheap + idempotent —
+    /// safe to call whenever the drawer appears or the instance set changes.
+    @MainActor
+    func loadServerAvatars() async {
+        for inst in instances {
+            guard let base = inst.baseURL else { continue }
+            let api = LChatAPI(baseURL: base, token: inst.deviceToken)
+            let info = await api.serverInfo()
+            if info.hasAvatar {
+                if serverAvatars[inst.id] == nil, let data = await api.serverAvatar(),
+                   let image = UIImage(data: data) {
+                    serverAvatars[inst.id] = image
+                }
+            } else if serverAvatars[inst.id] != nil {
+                serverAvatars[inst.id] = nil // photo removed on the server — drop back to initials
+            }
+        }
+    }
 
     /// Add a new instance, or replace one with the same id (re-join).
     func add(_ inst: SavedInstance) {
@@ -126,6 +152,9 @@ struct RootView: View {
             }
         }
         .overlay { drawer }
+        // Load server photos once at launch (and when the server set changes) so both
+        // the toolbar server button and the drawer show them without opening anything.
+        .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
         .simultaneousGesture(drawerDragGesture)
         // Flips edgeTouch the moment a finger lands in the drawer's opening zone,
         // so the list is already scroll-locked before it can move. A UIKit probe

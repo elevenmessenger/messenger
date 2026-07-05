@@ -1,9 +1,11 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 
 // The native sidebar as a Discord/Slack-style server rail: one circular icon per
-// saved instance (an initial for now; server images come later), selected icon
-// morphs to a squircle with a leading pill indicator, and a trailing "+" adds one.
+// saved instance — its server photo when set, else a coloured initial — the
+// selected icon morphs to a squircle with a leading pill indicator, and a trailing
+// "+" adds one.
 // Threads *within* an instance are still handled by the web UI — this rail is the
 // native "which instance" switch. Hovering an icon publishes its name + position
 // via RailTooltipKey, which RootView draws as an instant flyout to the right.
@@ -18,6 +20,7 @@ struct Sidebar: View {
                 ForEach(app.chats) { chat in
                     ServerIcon(
                         initial: inits[chat.id] ?? "?",
+                        image: app.avatars[chat.id],
                         hue: app.hue(for: chat.id),
                         selected: app.selection == chat.id,
                         tooltip: app.serverName(chat)
@@ -66,15 +69,26 @@ struct Sidebar: View {
         .railTooltip("Add a chat")
     }
 
-    // Group-name lookup for the icon initial + tooltip. /api/group is public (no
-    // token) — the instance name is server-known metadata, not E2EE content — so
-    // this works for new-format chats too (where `session` is nil), and gives the
-    // friendly name instead of the host. Falls back to the host until it loads.
+    // Per-instance branding for the rail: the friendly name (icon initial + tooltip)
+    // and the server photo. /api/group is public (no token) — name + whether a photo
+    // is set are server-known metadata, not E2EE content — so this works for
+    // new-format chats too (where `session` is nil). Falls back to the host until it
+    // loads. Only fetches the photo bytes when /api/group says one exists, and skips
+    // instances whose photo we already have.
     private func loadNames() async {
         for chat in app.chats {
             guard let base = chat.origin else { continue }
-            let name = await LChatAPI(baseURL: base, token: chat.session?.token ?? "").groupName()
-            if !name.isEmpty { app.names[chat.id] = name }
+            let api = LChatAPI(baseURL: base, token: chat.session?.token ?? "")
+            let info = await api.serverInfo()
+            if !info.name.isEmpty { app.names[chat.id] = info.name }
+            if info.hasAvatar {
+                if app.avatars[chat.id] == nil, let data = await api.serverAvatar(),
+                   let image = NSImage(data: data) {
+                    app.avatars[chat.id] = image
+                }
+            } else {
+                app.avatars[chat.id] = nil // photo removed on the server — drop back to the initial
+            }
         }
     }
 }
@@ -83,26 +97,41 @@ struct Sidebar: View {
 // squircle and grows a leading pill indicator, the way Slack/Discord rails do.
 private struct ServerIcon: View {
     let initial: String
+    var image: NSImage? = nil
     let hue: Double
     let selected: Bool
     let tooltip: String
     let action: () -> Void
     @State private var hovered = false
 
+    // Circle at rest, morphing toward a squircle on hover/selection — the icon and
+    // (when present) the server photo share this shape so the photo clips to it.
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: selected || hovered ? 15 : 23, style: .continuous)
+    }
+
     var body: some View {
         // A plain tappable view — NOT a Button — so the rail's `.onDrag` actually
         // starts a drag. On macOS a Button's press gesture swallows the drag, which
         // is why drag-to-reorder didn't work while this was a Button.
-        Text(initial)
-            .font(.title3.weight(.semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            .foregroundStyle(.white)
-            .frame(width: 46, height: 46)
-            .background(
-                RoundedRectangle(cornerRadius: selected || hovered ? 15 : 23, style: .continuous)
-                    .fill(Color(hue: hue, saturation: 0.55, brightness: 0.78))
-            )
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: 46, height: 46)
+                    .clipShape(shape)
+            } else {
+                Text(initial)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(shape.fill(Color(hue: hue, saturation: 0.55, brightness: 0.78)))
+            }
+        }
             .frame(maxWidth: .infinity)
             .overlay(alignment: .leading) {
                 // Discord-style selection pill: flush against the rail's left edge,

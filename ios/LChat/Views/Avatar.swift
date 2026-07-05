@@ -9,13 +9,17 @@ struct Avatar: View {
     let name: String
     var size: CGFloat = 40
     var source: AvatarSource? = nil
+    // A ready, already-decoded image to show directly — e.g. an instance's plaintext
+    // server photo (/api/server-avatar), which isn't an E2E blob so it doesn't go
+    // through AvatarSource/AvatarLoader. Wins over the fetched `source`/initials.
+    var photo: UIImage? = nil
 
     @State private var image: UIImage?
 
     var body: some View {
         ZStack {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let shown = photo ?? image {
+                Image(uiImage: shown).resizable().scaledToFill()
             } else {
                 Circle().fill(color)
                 Text(initial)
