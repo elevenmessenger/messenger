@@ -713,10 +713,23 @@ function runNoticeAction(a) {
   }
 }
 
-// The loud card: sender head + "Only visible to you" tag, the reply text, and any
-// trusted action chips ({ label, run } — minted locally, so they bypass the
-// untrusted-payload whitelist).
-function fillFullNotice(row, { sender, text, actions } = {}) {
+// Whether animations are allowed (honours the OS "reduce motion" setting).
+function motionOK() {
+  try {
+    return !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    return true;
+  }
+}
+
+// The loud card, styled like a chat reply: the sender (+ AI/BOT badge) and the
+// "Only visible to you" tag sit OUTSIDE the bubble (above it, like a message's
+// name row), the reply text is a chat-style bubble, and any trusted action chips
+// ({ label, run } — minted locally, so they bypass the untrusted-payload
+// whitelist) sit below. `remaining` (ms until it calms down) drives a thin
+// progress line draining along the bubble's bottom edge.
+function fillFullNotice(row, spec = {}, remaining = 0) {
+  const { sender, text, actions } = spec;
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -742,10 +755,27 @@ function fillFullNotice(row, { sender, text, actions } = {}) {
   tag.textContent = "Only visible to you";
   head.appendChild(tag);
   row.appendChild(head);
+
+  const bubble = document.createElement("div");
+  bubble.className = "local-notice-bubble";
   const body = document.createElement("div");
   body.className = "local-notice-body";
   body.textContent = text || "";
-  row.appendChild(body);
+  bubble.appendChild(body);
+  // A thin line along the bubble's bottom edge that drains over the time left
+  // before the reply calms down — a visual countdown. Skipped under reduced-motion
+  // (the collapse still happens on the timer, just without the animation).
+  if (remaining > 0 && motionOK() && typeof requestAnimationFrame !== "undefined") {
+    const bar = document.createElement("div");
+    bar.className = "local-notice-progress";
+    bubble.appendChild(bar);
+    requestAnimationFrame(() => {
+      bar.style.transition = `transform ${remaining}ms linear`;
+      bar.style.transform = "scaleX(0)";
+    });
+  }
+  row.appendChild(bubble);
+
   if (Array.isArray(actions) && actions.length) {
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
@@ -827,12 +857,16 @@ export function buildLocalNotice(spec = {}) {
   row.setAttribute("role", "status"); // announced to screen readers on insert
   row.setAttribute("aria-live", "polite");
   const at = spec.at || 0;
-  if (noticeIsCompact(at, Date.now())) {
+  const now = Date.now();
+  if (noticeIsCompact(at, now)) {
     fillCompactNotice(row, spec);
   } else {
-    fillFullNotice(row, spec);
-    if (at && typeof setTimeout !== "undefined") {
-      setTimeout(() => collapseNotice(row, spec), NOTICE_COMPACT_AFTER_MS - (Date.now() - at));
+    // remaining>0 only for a timestamped reply still inside its loud window; the
+    // progress line and the collapse timer both run for that long, staying in sync.
+    const remaining = at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
+    fillFullNotice(row, spec, remaining);
+    if (remaining > 0 && typeof setTimeout !== "undefined") {
+      setTimeout(() => collapseNotice(row, spec), remaining);
     }
   }
   return row;

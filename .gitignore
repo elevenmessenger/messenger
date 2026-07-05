@@ -1,5 +1,7 @@
 # Compiled binary
 /lchat
+# Linux deploy build artifact (deploy/build-linux.sh output)
+/lchat-linux-amd64
 
 # SQLite database (contains user data — never commit)
 *.db
