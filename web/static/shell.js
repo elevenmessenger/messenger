@@ -16,6 +16,8 @@ import {
   generateUserKeypair,
   wrapThreadKey,
   unwrapThreadKey,
+  sealForPub,
+  openSealed,
   randomSecret,
   deriveInvite,
 } from "/static/crypto.js";
@@ -47,6 +49,7 @@ import {
   setDefaultBot,
   setThreadHasBot,
   setThreadOpener,
+  setHostBridge,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -76,6 +79,7 @@ import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
+import "/static/apps/connect.js";
 import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -1775,6 +1779,68 @@ setEmitTransport((threadId, event) => {
     ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
     return true;
   });
+});
+
+// Connected third-party services (docs/connected-services.md). The privileged
+// half of the connect app — the parts an app can't do itself because they need
+// the session keypair, roster public keys, and the socket. Two moves:
+//  • store: seal a credential to your OWN key and PUT the opaque blob (the server
+//    stores ciphertext it can't read);
+//  • request: reopen it locally and hand a bot a SHORT-LIVED grant sealed to that
+//    bot's public key. The bot never gets your long-lived token — only a copy
+//    that self-expires, sealed so only it can open it.
+// Web-only: the native embed never holds userPriv, so both no-op there.
+setHostBridge({
+  connected: {
+    async store(service, secret) {
+      if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+      const me = roster.find((e) => e.user_id === myUserId);
+      if (!me || !me.public_key) return { ok: false, error: "your encryption key isn't ready yet" };
+      const blob = await sealForPub(me.public_key, { secret }); // sealed to you; only you can reopen
+      const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, blob }),
+      });
+      return r.ok ? { ok: true } : { ok: false, error: `couldn't save (${r.status})` };
+    },
+    async request(service, op, arg, ttlMs = 120000) {
+      if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+      // Find a chat that has a bot in it (prefer a DM) — that's who does the work.
+      let target = null;
+      let bot = null;
+      for (const t of threads) {
+        const agent = (t.members || [])
+          .filter((id) => id !== myUserId)
+          .map((id) => roster.find((e) => e.user_id === id))
+          .find((e) => e && e.is_agent && e.public_key);
+        if (!agent) continue;
+        if (!target || (t.kind === "dm" && target.kind !== "dm")) {
+          target = t;
+          bot = agent;
+        }
+        if (t.kind === "dm") break;
+      }
+      if (!target || !bot) return { ok: false, error: "start a chat with a bot first — it does the work" };
+      const key = threadKeys[target.id];
+      if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
+      const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+      const got = r.ok ? await r.json() : {};
+      if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet — try /connect ${service} <token>` };
+      let opened;
+      try {
+        opened = await openSealed(got.blob, session.userPriv);
+      } catch {
+        return { ok: false, error: "couldn't reopen your stored credential" };
+      }
+      const grant = await sealForPub(bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+      const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
+      if (myUserId) payload.uid = myUserId;
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: target.id, blob }));
+      return { ok: true, bot: bot.label || "the bot" };
+    },
+  },
 });
 
 // Scheduling transport (ctx.schedule / ctx.unschedule): encrypt the event NOW —

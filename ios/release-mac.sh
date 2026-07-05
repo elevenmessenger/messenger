@@ -21,6 +21,14 @@
 #     before running this script (never committed, never passed on argv).
 # Optional env:
 #   LCHAT_RELEASES_REPO   Default elevenmessenger/releases.
+#
+# Host tools: xcodebuild + notarytool/stapler (Xcode), and dmgbuild
+#   (`pip install dmgbuild`), which lays out the install window from
+#   ios/dmg/dmg-settings.py over ios/dmg/background.tiff. After editing the
+#   window design, regenerate that background:
+#     pip install pillow && python3 ios/dmg/genbg.py && \
+#     tiffutil -cathidpicheck ios/dmg/background.png ios/dmg/background@2x.png \
+#       -out ios/dmg/background.tiff
 set -euo pipefail
 
 VERSION="${1:?usage: release-mac.sh <marketing-version> <build-number>}"
@@ -35,6 +43,10 @@ APP_NAME="Eleven"
 # Keep in sync with the `packages.Sparkle.exactVersion` pin in ios/project.yml
 # — generate_appcast's flags are matched against this exact release's --help.
 SPARKLE_VERSION="2.9.4"
+command -v dmgbuild >/dev/null || {
+  echo "error: dmgbuild not found — install it with: pip install dmgbuild" >&2
+  exit 1
+}
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 IOS="$REPO/ios"
@@ -42,6 +54,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 ASC_AUTH=(-authenticationKeyPath "$LCHAT_ASC_KEY_PATH" -authenticationKeyID "$LCHAT_ASC_KEY_ID" -authenticationKeyIssuerID "$LCHAT_ASC_ISSUER_ID")
+# notarytool takes different flag names than xcodebuild's -authenticationKey* set.
+NOTARY_AUTH=(--key "$LCHAT_ASC_KEY_PATH" --key-id "$LCHAT_ASC_KEY_ID" --issuer "$LCHAT_ASC_ISSUER_ID")
 
 echo "Building $APP_NAME $VERSION ($BUILD) — Developer ID / notarized"
 
@@ -80,24 +94,22 @@ APP="$TMP/export/$APP_NAME.app"
 
 ditto -c -k --keepParent "$APP" "$TMP/$APP_NAME.zip"
 echo "Notarizing $APP_NAME.app…"
-xcrun notarytool submit "$TMP/$APP_NAME.zip" "${ASC_AUTH[@]}" --wait
+xcrun notarytool submit "$TMP/$APP_NAME.zip" "${NOTARY_AUTH[@]}" --wait
 xcrun stapler staple "$APP"
 
-# Stage the DMG contents: the stapled .app + an /Applications symlink is all
-# that's needed for Finder's native drag-to-install.
-STAGE="$TMP/dmg-stage"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
+# Build the install window with dmgbuild: the app icon, an Applications drop
+# link, and a "1 … 10 →" count on a branded background (ios/dmg/). dmgbuild
+# writes the .DS_Store layout directly, so no flaky Finder scripting is involved.
 DMG="$TMP/$APP_NAME-$VERSION.dmg"
-hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+APP_PATH="$APP" BG_TIFF="$IOS/dmg/background.tiff" \
+  dmgbuild -s "$IOS/dmg/dmg-settings.py" "$APP_NAME" "$DMG"
 
 # Notarize + staple the DMG too, not just the .app inside it: once a member
 # drags the app to /Applications and ejects the DMG, that copy carries no
 # staple of its own unless the DMG's staple already covered it — without
 # this, first launch falls back to an online Gatekeeper check.
 echo "Notarizing $APP_NAME-$VERSION.dmg…"
-xcrun notarytool submit "$DMG" "${ASC_AUTH[@]}" --wait
+xcrun notarytool submit "$DMG" "${NOTARY_AUTH[@]}" --wait
 xcrun stapler staple "$DMG"
 
 # generate_appcast only needs the previous appcast.xml (it preserves entries

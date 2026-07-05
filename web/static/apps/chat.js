@@ -2419,27 +2419,39 @@ function buildSkeleton(el, ctx) {
       }
     }
   });
-  // Drag-drop with the original overlay affordance (.drop-overlay — the same
-  // class the original pane uses, so it looks identical). The native macOS
-  // wrapper (Eleven) intercepts Finder file-drops itself — a WKWebView doesn't
-  // hand the page the dropped files on macOS, and merely *registering* a web
-  // drop handler makes WebKit claim the drop, bypassing the native path, so
-  // nothing uploads. Skip the web drop listeners in the native app (html.native).
+  // Drag-drop overlay affordance (.drop-overlay — the same class the original
+  // pane uses, so it looks identical). The overlay element exists in *both* modes;
+  // only the web drop *listeners* are web-only (see below).
+  const dropOverlay = document.createElement("div");
+  dropOverlay.className = "drop-overlay hidden";
+  dropOverlay.textContent = "Drop a photo or file to send";
+  root.appendChild(dropOverlay);
+  // The native macOS shell (Eleven) drives the overlay during a Finder drag:
+  // WebKit swallows the drag events natively (see the listener note below), so the
+  // page's own dragenter/leave never fire in the app. Selector-based so it always
+  // targets the connected root's overlay — survives thread switches / the
+  // instant-restore path. (DropWebView in ChatFeedWebView.swift calls this.)
+  window.__lchatDropOverlay = (show) => {
+    const o = document.querySelector(".chatapp-root .drop-overlay");
+    if (o) o.classList.toggle("hidden", !show);
+  };
+  // The native wrapper intercepts Finder file-drops itself — a WKWebView doesn't
+  // hand the page the dropped files on macOS, and merely *registering* a web drop
+  // handler makes WebKit claim the drop, bypassing the native path, so nothing
+  // uploads. So skip the web drop listeners in the native app (html.native); there
+  // the shell delivers files via __lchatAddFiles and shows the overlay via
+  // __lchatDropOverlay above.
   if (!document.documentElement.classList.contains("native")) {
-    const overlay = document.createElement("div");
-    overlay.className = "drop-overlay hidden";
-    overlay.textContent = "Drop a photo or file to send";
-    root.appendChild(overlay);
     let dragDepth = 0;
     root.addEventListener("dragenter", (e) => {
       if (!e.dataTransfer || ![...e.dataTransfer.types].includes("Files")) return;
       dragDepth++;
-      overlay.classList.remove("hidden");
+      dropOverlay.classList.remove("hidden");
     });
     root.addEventListener("dragleave", () => {
       if (--dragDepth <= 0) {
         dragDepth = 0;
-        overlay.classList.add("hidden");
+        dropOverlay.classList.add("hidden");
       }
     });
     root.addEventListener("dragover", (e) => {
@@ -2447,7 +2459,7 @@ function buildSkeleton(el, ctx) {
     });
     root.addEventListener("drop", (e) => {
       dragDepth = 0;
-      overlay.classList.add("hidden");
+      dropOverlay.classList.add("hidden");
       const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
       if (files.length) {
         e.preventDefault();

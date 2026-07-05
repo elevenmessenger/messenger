@@ -315,6 +315,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/threads/{id}/state", s.getThreadStateHandler)
 	mux.HandleFunc("PUT /api/threads/{id}/state", s.putThreadStateHandler)
 
+	// Connected third-party services (docs/connected-services.md): opaque,
+	// client-encrypted credential blobs keyed per member. Token-gated; the server
+	// never reads inside.
+	mux.HandleFunc("GET /api/connected", s.listConnected)
+	mux.HandleFunc("GET /api/connected/{service}", s.getConnected)
+	mux.HandleFunc("PUT /api/connected/{service}", s.putConnected)
+	mux.HandleFunc("DELETE /api/connected/{service}", s.deleteConnected)
+
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
 	mux.HandleFunc("POST /api/upload", s.uploadBlob)

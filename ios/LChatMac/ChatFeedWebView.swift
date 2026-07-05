@@ -56,6 +56,9 @@ struct ChatFeedWebView: NSViewRepresentable {
         web.onDropFiles = { [weak coordinator = context.coordinator] urls in
             coordinator?.handleDroppedFiles(urls)
         }
+        web.onDragActive = { [weak coordinator = context.coordinator] active in
+            coordinator?.setDragOverlay(active)
+        }
         context.coordinator.webView = web
         web.uiDelegate = context.coordinator
         web.navigationDelegate = context.coordinator
@@ -151,11 +154,14 @@ struct ChatFeedWebView: NSViewRepresentable {
     })();
     """
 
-    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         private let chat: SavedChat
         private let app: MacAppState
         private var didAttemptJoin = false
         weak var webView: WKWebView?
+        // Where each in-flight download is being written, so we can reveal it in
+        // Finder on finish (WKDownload doesn't hand the final URL back to didFinish).
+        private var downloadDestinations: [WKDownload: URL] = [:]
 
         init(chat: SavedChat, app: MacAppState) {
             self.chat = chat
@@ -209,6 +215,16 @@ struct ChatFeedWebView: NSViewRepresentable {
                   let arg = String(data: json, encoding: .utf8) else { return }
             web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
             focusComposer() // after a drop, focus the message box so you can add a caption
+        }
+
+        // Show/hide the page's .drop-overlay hover state during a Finder drag. The
+        // native layer intercepts the drag (a WKWebView won't surface it to the
+        // page), so the page's own dragenter/leave never fire — drive it from here.
+        // Routed to the selected instance's webview, like handleDroppedFiles, so the
+        // hover state shows on the chat you're viewing.
+        func setDragOverlay(_ active: Bool) {
+            guard let web = app.activeWebView ?? webView else { return }
+            web.evaluateJavaScript("window.__lchatDropOverlay && window.__lchatDropOverlay(\(active))", completionHandler: nil)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -392,6 +408,78 @@ struct ChatFeedWebView: NSViewRepresentable {
             }
             return nil
         }
+
+        // A file chip (chat.js) and the lightbox's "Save Image" both render as
+        // download-attributed anchors pointing at an in-page blob: URL. WKWebView
+        // routes those here with shouldPerformDownload set; without turning them into
+        // a real WKDownload the click silently does nothing (there's no download UI at
+        // all on macOS). Everything else — the join redirect, in-app navigation — is a
+        // normal load and passes through.
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        // Save straight to ~/Downloads (Safari-like), matching what a click does in the
+        // web app — no per-file save panel. WebKit fails the download if the URL already
+        // exists, so a colliding name gets " 2", " 3", … appended (as Finder would).
+        func download(_ download: WKDownload,
+                      decideDestinationUsing response: URLResponse,
+                      suggestedFilename: String,
+                      completionHandler: @escaping (URL?) -> Void) {
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            let dest = Self.uniqueDestination(in: dir, filename: suggestedFilename)
+            downloadDestinations[download] = dest
+            completionHandler(dest)
+        }
+
+        // No download shelf in the app, so reveal the saved file in Finder — otherwise a
+        // silent write leaves no sign the download worked.
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let url = downloadDestinations.removeValue(forKey: download) else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            downloadDestinations.removeValue(forKey: download)
+            let alert = NSAlert()
+            alert.messageText = "Download failed"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            if let window = webView?.window {
+                alert.beginSheetModal(for: window, completionHandler: nil)
+            } else {
+                alert.runModal()
+            }
+        }
+
+        // A destination that doesn't yet exist (WebKit refuses to overwrite): "name.ext",
+        // then "name 2.ext", "name 3.ext", … — the Finder convention.
+        private static func uniqueDestination(in dir: URL, filename: String) -> URL {
+            let fm = FileManager.default
+            let name = filename.isEmpty ? "download" : filename
+            var candidate = dir.appendingPathComponent(name)
+            guard fm.fileExists(atPath: candidate.path) else { return candidate }
+            let ext = (name as NSString).pathExtension
+            let base = (name as NSString).deletingPathExtension
+            var n = 2
+            repeat {
+                let next = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+                candidate = dir.appendingPathComponent(next)
+                n += 1
+            } while fm.fileExists(atPath: candidate.path)
+            return candidate
+        }
     }
 }
 
@@ -400,12 +488,26 @@ struct ChatFeedWebView: NSViewRepresentable {
 // webview's own behaviour is unaffected for those.
 final class DropWebView: WKWebView {
     var onDropFiles: (([URL]) -> Void)?
+    // Toggled as a file drag enters/leaves so the page can show its .drop-overlay
+    // hover state — WebKit swallows the drag natively, so the web dragenter/leave
+    // never fire in the app (see chat.js window.__lchatDropOverlay).
+    var onDragActive: ((Bool) -> Void)?
     private let fileOpts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let op = fileDrag(sender)
+        if op == .copy { onDragActive?(true) }   // show the drop overlay while a file hovers
+        return op
+    }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { fileDrag(sender) }
 
+    // Hide the overlay whenever the drag leaves or ends without a successful drop
+    // (dragged back out, or cancelled) — performDragOperation covers the drop case.
+    override func draggingExited(_ sender: NSDraggingInfo?) { onDragActive?(false) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { onDragActive?(false) }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDragActive?(false)   // drop landed — clear the hover overlay
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: fileOpts) as? [URL],
               !urls.isEmpty else { return false }
         onDropFiles?(urls)

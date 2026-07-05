@@ -7,10 +7,11 @@
 import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
-import { importKey, encrypt, decrypt, unwrapThreadKey } from "../web/static/crypto.js";
+import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed } from "../web/static/crypto.js";
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
+import { listDomains } from "./dnsimple.mjs";
 
 const log = (m) => {
   try {
@@ -294,6 +295,46 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     send({ type: "msg", thread_id: threadId, blob: await encrypt(entry.key, payload) });
   }
 
+  // A connected-service capability op (docs/connected-services.md). The member
+  // sealed a time-boxed grant to THIS bot's public key and asked us to act with
+  // it. We open it with our own private key; a grant sealed to a different bot
+  // won't open, so we stay silent (it isn't ours). The third-party token lives
+  // only for this one call — we never persist it, and the window is one op wide.
+  async function handleConnect(threadId, entry, p) {
+    let grant;
+    try {
+      grant = await openSealed(p.grant || "", session.userPriv);
+    } catch {
+      return; // not sealed to us
+    }
+    if (!grant || (grant.exp && grant.exp < Date.now())) {
+      await postReply(threadId, entry, "That authorization has expired — run the command again to re-issue it.");
+      return;
+    }
+    if (grant.service !== "dnsimple") {
+      await postReply(threadId, entry, `I can't act on "${grant.service}" yet.`);
+      return;
+    }
+    try {
+      if (p.op !== "list") {
+        await postReply(threadId, entry, `I don't know the "${p.op}" action.`);
+        return;
+      }
+      const domains = await listDomains(grant.token);
+      await postReply(
+        threadId,
+        entry,
+        domains.length
+          ? `Your DNSimple domains (${domains.length}):\n${domains.map((d) => `• ${d}`).join("\n")}`
+          : "That DNSimple account has no domains yet.",
+      );
+    } catch (e) {
+      await postReply(threadId, entry, `DNSimple error: ${e.message}`);
+    } finally {
+      grant.token = null; // drop the token
+    }
+  }
+
   // Strip a leading "@Name" so a group command ("@Eleven /help") parses; a bare
   // command in a DM passes through unchanged.
   function stripMention(text) {
@@ -382,6 +423,12 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     }
     if (p.name === name) return; // our own message, echoed back
     if (agentNames.has(p.name)) return; // bots never talk to bots (see loadAgents)
+    // A direct capability invocation (a sealed connected-service grant), not a
+    // chat trigger — handle it whether or not we have a model brain.
+    if (p.type === "connect.op") {
+      await handleConnect(threadId, entry, p);
+      return;
+    }
     const trigger = replyTrigger(entry.kind, p.text);
     if (!trigger) return;
     // The bare-name gate needs the model; with no AI there's nothing to classify.
