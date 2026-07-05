@@ -424,6 +424,20 @@ func loadPages() (map[string][]byte, error) {
 	return pages, nil
 }
 
+// requestBase reconstructs the external scheme+host (e.g. "https://chat.paulca.com")
+// as the browser reached us. The router terminates TLS and proxies over a unix
+// socket, so the real scheme rides in X-Forwarded-Proto (SetXForwarded, router.go);
+// prod is always TLS, so default to https when unproxied.
+func requestBase(r *http.Request) string {
+	scheme := "https"
+	if xfp := r.Header.Get("X-Forwarded-Proto"); xfp != "" {
+		scheme = xfp
+	} else if r.TLS == nil {
+		scheme = "http"
+	}
+	return scheme + "://" + r.Host
+}
+
 func (s *Server) servePage(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// "GET /" matches everything; only the exact root serves the chat page.
@@ -461,6 +475,19 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
 		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
+		// Link-preview (OpenGraph) fields for the join page. Absolute URLs, since
+		// crawlers fetch with no base. The image is the server branding avatar when
+		// set, else the app logo — both plaintext branding, never user content, so
+		// this leaks nothing beyond what the group name already does.
+		if name == "join.html" {
+			base := requestBase(r)
+			ogImage := base + "/static/icon-512.png"
+			if _, _, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar {
+				ogImage = base + "/api/server-avatar"
+			}
+			page = strings.ReplaceAll(page, "__OG_URL__", html.EscapeString(base+r.URL.EscapedPath()))
+			page = strings.ReplaceAll(page, "__OG_IMAGE__", html.EscapeString(ogImage))
+		}
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
