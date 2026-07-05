@@ -12,8 +12,9 @@ import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "..
 // before it tucks into Completed — short, since ticking a to-do is usually
 // deliberate. The ring depletes on a curve that moves immediately (so it visibly
 // starts the instant you tick) and then accelerates into the tuck.
-const TODO_GRACE_MS = 1500;
+const TODO_GRACE_MS = 750;
 const RING_EASE = "cubic-bezier(0.3, 0.1, 0.7, 0.6)"; // immediate start, then speeds up
+const TUCK_AFTER_MS = 25; // beat between the ring finishing and the fold-up starting
 
 // A to-do is { id, text, done, doneAt, by }. The events map below IS the model:
 // its keys are the event types this app owns, its values fold each event into new
@@ -204,23 +205,35 @@ export const app = defineApp({
 
     paint();
 
-    // When a grace window expires, fold the row(s) up first — height, padding and
-    // margin ease to zero, sliding the rows below smoothly upward — and only THEN
-    // repaint, so the item tucks into Completed without the list jumping. `folding`
-    // guards re-entry; the form is never touched and the rings don't restart each
-    // second (we only act on an actual archived-set change). Reduced motion skips
-    // straight to the repaint.
+    // When a grace window expires the row folds up — height/padding/margin ease to
+    // zero, sliding the rows below smoothly up — and only THEN do we repaint, so the
+    // item tucks into Completed without the list jumping. We fire on a PRECISE timer
+    // (the next grace item's expiry + a tiny beat), not a poll, so the fold follows
+    // the ring immediately instead of lagging up to a second behind it.
     let folding = false;
-    ctx.interval(() => {
-      if (folding) return;
+    let tuckTimer = null;
+    const scheduleTuck = () => {
+      if (tuckTimer) clearTimeout(tuckTimer);
+      tuckTimer = null;
+      const grace = partitionByGrace(items, doneAt, Date.now(), TODO_GRACE_MS).grace;
+      if (!grace.length) return; // nothing lingering — nothing to tuck
+      const nextExpiry = Math.min(...grace.map((i) => (i.doneAt || 0) + TODO_GRACE_MS));
+      tuckTimer = setTimeout(tuckExpired, Math.max(0, nextExpiry - Date.now()) + TUCK_AFTER_MS);
+    };
+    const tuckExpired = () => {
+      tuckTimer = null;
+      if (folding) return; // a fold in flight will re-schedule when it finishes
       const now = Date.now();
       const archived = partitionByGrace(items, doneAt, now, TODO_GRACE_MS).archived;
-      const key = archived.map((i) => i.id).sort().join(",");
-      if (key === archivedKey) return;
+      if (archived.map((i) => i.id).sort().join(",") === archivedKey) {
+        scheduleTuck();
+        return;
+      }
       const nowArchived = new Set(archived.map((i) => i.id));
       const rows = [...list.querySelectorAll(".todo-item")].filter((li) => nowArchived.has(li.dataset.id));
       if (!rows.length || reducedMotion()) {
         paint();
+        scheduleTuck();
         return;
       }
       folding = true;
@@ -229,9 +242,14 @@ export const app = defineApp({
         if (--remaining > 0) return;
         folding = false;
         paint();
+        scheduleTuck(); // line up the next grace item's tuck
       };
       rows.forEach((li) => foldUpRow(li, finish));
-    }, 1000);
+    };
+    scheduleTuck();
+    ctx.onCleanup(() => {
+      if (tuckTimer) clearTimeout(tuckTimer);
+    });
   },
 });
 
