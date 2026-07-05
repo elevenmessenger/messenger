@@ -2079,7 +2079,15 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
 	_, _, _, hasAvatar := s.db.getInstanceAvatar()
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar})
+	out := map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar}
+	// The administrator identity is member-only, not public branding: this
+	// endpoint is also the unauthenticated onboarding read, so only add the
+	// admin's name + contact email when a valid member token is presented.
+	if s.tokenOK(r.URL.Query().Get("token")) {
+		out["admin_name"] = s.db.getAdminName()
+		out["admin_email"] = s.db.getAdminEmail()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---- server avatar (instance branding photo) ----------------------------
@@ -2159,7 +2167,9 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	name := strings.TrimSpace(body.Name)
@@ -2167,11 +2177,43 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
+	// The administrator name + contact email are optional (empty clears them).
+	adminName := strings.TrimSpace(body.AdminName)
+	adminEmail := strings.TrimSpace(body.AdminEmail)
+	if len(adminName) > 60 {
+		httpError(w, http.StatusBadRequest, "administrator name must be at most 60 characters")
+		return
+	}
+	// A light sanity check, not full RFC validation: a contact email should look
+	// like one (an @ with something either side) and stay short.
+	if adminEmail != "" && (len(adminEmail) > 120 || !isRoughEmail(adminEmail)) {
+		httpError(w, http.StatusBadRequest, "contact email doesn't look valid")
+		return
+	}
 	if err := s.db.setGroupName(name); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+	if err := s.db.setAdminName(adminName); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if err := s.db.setAdminEmail(adminEmail); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
+}
+
+// isRoughEmail is a deliberately loose check — just enough to reject obvious
+// typos in the admin's optional contact address without pretending to validate
+// deliverability. "a@b.c" passes; "not an email" doesn't.
+func isRoughEmail(s string) bool {
+	at := strings.IndexByte(s, '@')
+	if at <= 0 || at == len(s)-1 {
+		return false
+	}
+	return strings.Contains(s[at+1:], ".") && !strings.ContainsAny(s, " \t\n")
 }
 
 // ---- instance settings (admin) ------------------------------------------
@@ -2181,7 +2223,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_invites": s.db.usersCanInvite()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_invites": s.db.usersCanInvite(),
+		"admin_name":   s.db.getAdminName(),
+		"admin_email":  s.db.getAdminEmail(),
+	})
 }
 
 // setSettings toggles instance settings. Fields are pointers so an omitted field

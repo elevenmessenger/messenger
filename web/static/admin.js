@@ -62,20 +62,31 @@ async function wireUserInvites() {
   };
 }
 
-// ---- group name ---------------------------------------------------------
+// ---- this space (name + optional administrator identity) ----------------
 
 async function wireGroupName() {
   const input = document.getElementById("groupName");
+  const adminName = document.getElementById("adminName");
+  const adminEmail = document.getElementById("adminEmail");
   try {
     const { name } = await (await fetch("/api/group")).json();
     if (name) input.value = name;
+    // The admin identity is member-gated on /api/group, so read it back via the
+    // admin-authed settings endpoint instead.
+    const settings = await (await api("GET", "/api/admin/settings")).json();
+    if (settings.admin_name) adminName.value = settings.admin_name;
+    if (settings.admin_email) adminEmail.value = settings.admin_email;
   } catch {}
   document.getElementById("nameForm").onsubmit = async (e) => {
     e.preventDefault();
     const name = input.value.trim();
     if (!name) return;
-    const res = await api("POST", "/api/admin/group", { name });
-    toast(res.ok ? "Group name saved" : "Couldn't save name");
+    const res = await api("POST", "/api/admin/group", {
+      name,
+      admin_name: adminName.value.trim(),
+      admin_email: adminEmail.value.trim(),
+    });
+    toast(res.ok ? "Saved" : "Couldn't save");
   };
 }
 
