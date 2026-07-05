@@ -136,8 +136,7 @@ function stepPrivacy(env) {
       "Want the slightly more technical version?",
     [
       side("Tell me about security", () => go(() => stepSecurity(env))),
-      side("Yes, tell me more", () => go(() => stepSecurity(env))),
-      side("No thanks →", () => go(() => afterPrivacy(env))),
+      side("Sounds secure enough to me!", () => go(() => afterPrivacy(env))),
     ],
   );
 }
