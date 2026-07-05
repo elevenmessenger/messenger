@@ -734,9 +734,8 @@ function motionOK() {
 // "Only visible to you" tag sit OUTSIDE the bubble (above it, like a message's
 // name row), the reply text is a chat-style bubble, and any trusted action chips
 // ({ label, run } — minted locally, so they bypass the untrusted-payload
-// whitelist) sit below. `remaining` (ms until it calms down) drives a thin
-// progress line draining along the bubble's bottom edge.
-function fillFullNotice(row, spec = {}, remaining = 0) {
+// whitelist) sit below.
+function fillFullNotice(row, spec = {}) {
   const { sender, text, actions } = spec;
   const head = document.createElement("div");
   head.className = "local-notice-head";
@@ -770,18 +769,6 @@ function fillFullNotice(row, spec = {}, remaining = 0) {
   body.className = "local-notice-body";
   body.textContent = text || "";
   bubble.appendChild(body);
-  // A thin line along the bubble's bottom edge that drains over the time left
-  // before the reply calms down — a visual countdown. Skipped under reduced-motion
-  // (the collapse still happens on the timer, just without the animation).
-  if (remaining > 0 && motionOK() && typeof requestAnimationFrame !== "undefined") {
-    const bar = document.createElement("div");
-    bar.className = "local-notice-progress";
-    bubble.appendChild(bar);
-    requestAnimationFrame(() => {
-      bar.style.transition = `transform ${remaining}ms linear`;
-      bar.style.transform = "scaleX(0)";
-    });
-  }
   row.appendChild(bubble);
 
   if (Array.isArray(actions) && actions.length) {
@@ -836,19 +823,40 @@ function fillCompactNotice(row, spec = {}) {
   }
 }
 
-// Cross-fade the loud card down to the compact line: fade out, swap the contents,
-// fade the one-liner back in. Reduced-motion makes the fade instant (CSS). Skips
-// a node that's been detached in the meantime (navigated away — the rebuilt node
-// will already start compact).
+// Collapse the loud card down to the compact one-liner with a "blind up": swap in
+// the compact content, then animate the row's HEIGHT from its full height down to
+// the compact height so the feed below slides up smoothly instead of jerking.
+// Reduced-motion (or a detached node — navigated away, the rebuilt node starts
+// compact) just swaps instantly.
 function collapseNotice(row, spec) {
   if (!row.isConnected) return;
   row.setAttribute("aria-live", "off"); // don't re-announce the collapsed copy
-  row.classList.add("local-notice--collapsing");
-  setTimeout(() => {
+  const swap = () => {
     row.replaceChildren();
-    row.classList.remove("local-notice--collapsing");
     fillCompactNotice(row, spec);
-  }, 200);
+  };
+  if (!motionOK()) {
+    swap();
+    return;
+  }
+  const startH = row.offsetHeight; // full height, before the swap
+  swap();
+  const endH = row.offsetHeight; // compact height, after the swap
+  if (endH >= startH) return; // nothing to roll up
+  row.style.overflow = "hidden";
+  row.style.height = startH + "px";
+  void row.offsetHeight; // force a reflow so the start height sticks
+  row.style.transition = "height 0.28s ease";
+  row.style.height = endH + "px";
+  const cleanup = () => {
+    row.style.removeProperty("height");
+    row.style.removeProperty("overflow");
+    row.style.removeProperty("transition");
+  };
+  // transitionend normally clears the inline styles; a timeout is the backstop
+  // if it doesn't fire (e.g. the tab was hidden for the whole animation).
+  row.addEventListener("transitionend", cleanup, { once: true });
+  setTimeout(cleanup, 400);
 }
 
 // buildLocalNotice renders a command's private "only visible to you" reply as a
@@ -856,7 +864,7 @@ function collapseNotice(row, spec) {
 // reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
 // stacks in the feed like a chat bubble and multiple replies pile up in order.
 // It's loud at first, then calms: a fresh reply shows the full card and, after
-// NOTICE_COMPACT_AFTER_MS, cross-fades to a compact one-line record; a reply
+// NOTICE_COMPACT_AFTER_MS, blind-collapses to a compact one-line record; a reply
 // already older than that (rebuilt when you reopen the thread) starts compact.
 // The chat app appends the returned node into its feed (chat.js keys it as a row).
 export function buildLocalNotice(spec = {}) {
@@ -871,10 +879,10 @@ export function buildLocalNotice(spec = {}) {
   if (calms && noticeIsCompact(at, now)) {
     fillCompactNotice(row, spec);
   } else {
-    // remaining>0 only for a confirmation still inside its loud window; the
-    // progress line and the collapse timer both run for that long, staying in sync.
+    fillFullNotice(row, spec);
+    // A confirmation still inside its loud window schedules its collapse for the
+    // time remaining before it's due to calm down.
     const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
-    fillFullNotice(row, spec, remaining);
     if (remaining > 0 && typeof setTimeout !== "undefined") {
       setTimeout(() => collapseNotice(row, spec), remaining);
     }
