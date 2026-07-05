@@ -20,6 +20,7 @@ import { importKey, encrypt, decrypt, generateKey, wrapThreadKey, unwrapThreadKe
 import { BASE, requireBase, AI_ENABLED } from "./config.mjs";
 import { provision } from "./provision.mjs";
 import { commandSummary } from "./commands.mjs";
+import { APP_KNOWLEDGE } from "./knowledge.mjs";
 
 const log = (m) => {
   try {
@@ -48,21 +49,16 @@ export const ELEVEN_PERSONA =
   "natural, mention the quick command alongside the button so people learn the shortcut. " +
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
+// Eleven's reference: the exhaustive, open app/architecture knowledge base
+// (knowledge.mjs — updated with every deploy and marked cacheable in the runtime),
+// followed by the LIVE list of slash commands so the two never drift from the
+// shared BOT_COMMANDS. Console config can still override `docs` per instance.
 export const ELEVEN_DOCS = [
-  "Eleven (the app) basics: every chat is end-to-end encrypted — the server (and its operator) can never read messages.",
-  "Start a chat: tap ➕, pick a person for a DM, or 'New group' to pick several people and name the group.",
-  "Helpers: bots live under the Helpers section of the ➕ picker; each says what it does. @mention a bot (@Claude) to get its attention in a group; in a DM it always replies.",
-  "Invite someone new: if the admin enabled member invites, ➕ → 'Invite someone' creates a private link — share it only with that person, since the link can read the chat it opens.",
-  "Groups: tap the group name for members; add people via the menu; swipe right on a message (or use the message menu) to reply; double-tap (touch) or press-and-hold (desktop) to react.",
-  "Photos & files: the paperclip attaches them; images are shrunk and stripped of location data before upload, and everything is encrypted.",
-  "Profile: tap your avatar to set a photo; it's encrypted so only members see it.",
-  "Themes: the ⋮ menu has a Theme picker with light/dark and colour options — or people can just ask you to switch it (you offer a one-tap button).",
-  "Notifications: enable them from the ⋮ menu; you won't be notified for chats you have open.",
-  "The Announcer helper posts a note in groups it's added to whenever the app gets new features.",
-  "You answer these slash commands as well as free-form questions — they run instantly and work even " +
-    "when AI is off, so point people at the one that fits:\n" +
+  APP_KNOWLEDGE,
+  "Slash commands you can run yourself — they work instantly, even when conversational AI is off, so " +
+    "point people at the one that fits:\n" +
     commandSummary(),
-].join("\n");
+].join("\n\n");
 
 const readJSON = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);
 
