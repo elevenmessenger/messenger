@@ -1147,5 +1147,19 @@ export function renderApp(threadId, appName, el) {
   if (!app || !app.render || !el) return;
   runCleanups(threadId, app.name);
   if (!app.incremental) el.textContent = "";
-  app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
+  // A mini-app's render must NEVER take down the host. This surface can be the
+  // whole thread, and it's reached on boot (reopening your last thread) — an
+  // unguarded throw here white-screens the entire client ("Something went
+  // wrong"). Contain it: log, and show a localized, non-fatal message in the
+  // app's own pane so the rest of the app still loads.
+  try {
+    app.render(appStateFor(threadId, app.name), el, makeCtx(threadId, app));
+  } catch (e) {
+    console.error(`app "${app.name}" render failed:`, e);
+    el.textContent = "";
+    const p = document.createElement("p");
+    p.style.cssText = "padding:16px;color:var(--muted);font-size:13px;line-height:1.5";
+    p.textContent = `This view hit an error and couldn't load (${(e && e.message) || e}). Try reopening it.`;
+    el.appendChild(p);
+  }
 }
