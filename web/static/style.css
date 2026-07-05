@@ -598,7 +598,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .msg-video:hover .msg-video-play svg { background: rgba(0, 0, 0, 0.75); transform: scale(1.06); }
-.msg-video.loading .msg-video-play svg { opacity: 0.5; }
+.msg-video.downloading .msg-video-play svg { opacity: 0.5; }
 .msg-video-dur {
   position: absolute;
   right: 6px;
@@ -611,11 +611,32 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
-.msg-video-el {
-  display: block;
-  width: 100%;
-  max-height: 320px;
-  border-radius: var(--radius);
+/* radial download-progress ring around the play button (see showVideoRing) */
+.msg-video-ring {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.msg-video-ring svg { width: 60px; height: 60px; transform: rotate(-90deg); }
+.msg-video-ring .ring-track { fill: none; stroke: rgba(255, 255, 255, 0.3); stroke-width: 3; }
+.msg-video-ring .ring-fill {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.12s linear;
+}
+
+/* full-screen video player in the lightbox */
+.video-lightbox { animation: fade-in 0.2s ease; }
+.lightbox-video {
+  position: relative;
+  z-index: 1; /* above the backdrop */
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
   background: #000;
 }
 /* staged video preview: poster tile with a small play glyph over it */

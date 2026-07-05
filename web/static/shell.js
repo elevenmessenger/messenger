@@ -1850,7 +1850,7 @@ setChatAppHost({
   },
   // Fetch + decrypt an attachment blob (cached object URL — same path the
   // original feed uses for thumbnails and downloads).
-  loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type),
+  loadBlob: (threadId, att, onProgress) => loadBlob(att.id, threadId, att.type, onProgress),
   upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
   unfurl: async (url) => {
     try {
@@ -2524,7 +2524,7 @@ function videoMeta(file, maxPosterDim = 640) {
       resolve({ w, h, dur, posterBytes });
     };
     // Give up (still returning any dims we captured) if decoding stalls.
-    const guard = setTimeout(() => { console.log("[vid] meta: guard timeout (no poster)"); finish(null); }, 8000);
+    const guard = setTimeout(() => finish(null), 8000);
 
     const grab = async () => {
       if (done || !w || !h) return;
@@ -2538,30 +2538,24 @@ function videoMeta(file, maxPosterDim = 640) {
         canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
         const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
         if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
-        console.log("[vid] meta: grab → poster bytes", posterBytes && posterBytes.length);
-      } catch (e) { console.log("[vid] meta: grab draw failed:", e && e.message); }
+      } catch { /* undecodable frame → no poster (dims kept) */ }
       finish(posterBytes);
     };
 
-    v.onerror = () => { console.log("[vid] meta: <video> error, code", v.error && v.error.code); finish(null); };
+    v.onerror = () => finish(null);
     v.onloadedmetadata = () => {
       w = v.videoWidth || 0;
       h = v.videoHeight || 0;
       dur = v.duration || 0;
-      console.log("[vid] meta: loadedmetadata", w, h, dur, "readyState", v.readyState);
     };
-    // Playing muted forces Safari to actually decode a frame (a paused/seeked
-    // video often won't); grab once it's advancing, then stop. Seek as a fallback
-    // if play is blocked.
+    // Playing muted forces Safari to actually decode a frame (a paused video
+    // often won't); grab once it's advancing, then stop. Seek fallback if play
+    // is blocked.
     v.oncanplay = () => {
-      console.log("[vid] meta: canplay → play()");
-      v.play().then(() => console.log("[vid] meta: play() ok")).catch((e) => {
-        console.log("[vid] meta: play() rejected:", e && e.name, "→ seek fallback");
-        try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch (err) { console.log("[vid] meta: seek threw", err && err.message); }
-      });
+      v.play().catch(() => { try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* ignore */ } });
     };
-    v.onplaying = () => { console.log("[vid] meta: playing → grab in 150ms"); setTimeout(grab, 150); };
-    v.onseeked = () => { console.log("[vid] meta: seeked → grab"); grab(); };
+    v.onplaying = () => { setTimeout(grab, 150); };
+    v.onseeked = grab;
     v.src = url;
   });
 }
@@ -2715,14 +2709,34 @@ function updateSendVisibility() {
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
 // `type` (optional) sets the Blob's MIME so non-image files open/download right.
-async function loadBlob(id, threadId = activeId, type) {
+async function loadBlob(id, threadId = activeId, type, onProgress) {
   if (blobURLs[id]) return blobURLs[id];
   const key = threadKeys[threadId];
   if (!key) return null;
   try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
+    const resp = await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`);
+    if (!resp.ok) return null;
+    let buf;
+    const total = Number(resp.headers.get("Content-Length")) || 0;
+    // Stream the body so download progress can drive the video card's radial ring
+    // (fetch CAN observe download progress, unlike upload); plain read otherwise.
+    if (onProgress && total && resp.body && resp.body.getReader) {
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.length;
+        onProgress(Math.min(1, received / total));
+      }
+      buf = new Uint8Array(received);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.length; }
+    } else {
+      buf = new Uint8Array(await resp.arrayBuffer());
+    }
     const plain = await decryptBytes(key, buf);
     const url = URL.createObjectURL(new Blob([plain], type ? { type } : undefined));
     blobURLs[id] = url;

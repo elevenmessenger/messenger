@@ -1426,9 +1426,9 @@ function triggerDownload(url, name) {
 
 // A lazy, send-and-play video card: poster + play badge + duration, with NO bytes
 // fetched until it's tapped (a thread full of clips must not auto-download). On
-// tap we decrypt the clip and swap in a <video>; if the browser can't decode the
-// format (e.g. an iPhone HEVC clip viewed on Android) we fall back to downloading
-// the file — the bytes are always retrievable even when inline playback isn't.
+// tap we download+decrypt the clip (a radial ring shows progress) then play it
+// full-screen in the lightbox. If the browser can't decode the format (e.g. an
+// iPhone HEVC clip) we download it instead — the bytes are always retrievable.
 function buildVideoCard(a, ctx) {
   const card = document.createElement("div");
   card.className = "msg-video";
@@ -1477,38 +1477,69 @@ function buildVideoCard(a, ctx) {
   renderPoster(!playable);
 
   card.onclick = () => {
-    if (!host || card.dataset.loading === "1" || card.querySelector("video")) return;
+    if (!host || card.dataset.loading === "1") return;
     card.dataset.loading = "1";
-    card.classList.add("loading");
-    host.loadBlob(ctx.threadId, a).then((url) => {
+    // Show the radial progress ring only if the download takes a beat — a cached
+    // or fast load skips it, so there's no flash of an empty ring.
+    let ring = null;
+    const ringTimer = setTimeout(() => { ring = showVideoRing(card); }, 150);
+    host.loadBlob(ctx.threadId, a, (p) => ring && ring.set(p)).then((url) => {
+      clearTimeout(ringTimer);
       card.dataset.loading = "";
-      card.classList.remove("loading");
-      console.log("[vid] play: got url?", !!url, "type:", a.type, "canPlayType:", playable);
+      if (ring) ring.remove();
       if (!url) return;
-      if (!playable) {
-        triggerDownload(url, a.name || "video");
-        return;
-      }
-      const vid = document.createElement("video");
-      vid.className = "msg-video-el";
-      vid.src = url;
-      vid.controls = true;
-      vid.autoplay = true;
-      vid.playsInline = true;
-      // canPlayType can be wrong; if the decode actually fails, don't leave a
-      // broken <video> — revert to a poster card whose tap downloads the clip.
-      vid.onerror = () => {
-        console.warn("[vid] play: <video> error, code", vid.error && vid.error.code, vid.error && vid.error.message);
-        renderPoster(true);
-        card.onclick = () => triggerDownload(url, a.name || "video");
-      };
-      vid.oncanplay = () => console.log("[vid] play: canplay");
-      vid.onloadeddata = () => console.log("[vid] play: loadeddata");
-      card.replaceChildren(vid);
-      vid.play().then(() => console.log("[vid] play: playing")).catch((e) => console.log("[vid] play() rejected:", e && e.name));
+      if (!playable) { triggerDownload(url, a.name || "video"); return; }
+      openVideoLightbox(url, () => triggerDownload(url, a.name || "video"));
     });
   };
   return card;
+}
+
+// A circular download-progress ring around the play button, shown while a clip
+// downloads on tap. Returns { set(0..1), remove() }.
+function showVideoRing(card) {
+  const R = 20, C = 2 * Math.PI * R;
+  const wrap = document.createElement("div");
+  wrap.className = "msg-video-ring";
+  wrap.innerHTML =
+    '<svg viewBox="0 0 48 48"><circle class="ring-track" cx="24" cy="24" r="' + R + '"></circle>' +
+    '<circle class="ring-fill" cx="24" cy="24" r="' + R + '"></circle></svg>';
+  const fill = wrap.querySelector(".ring-fill");
+  fill.style.strokeDasharray = String(C);
+  fill.style.strokeDashoffset = String(C);
+  card.appendChild(wrap);
+  card.classList.add("downloading");
+  return {
+    set: (p) => { fill.style.strokeDashoffset = String(C * (1 - Math.max(0, Math.min(1, p)))); },
+    remove: () => { wrap.remove(); card.classList.remove("downloading"); },
+  };
+}
+
+// Play a decrypted clip full-screen in the lightbox (a small inline player isn't
+// worth much). Backdrop tap / Escape closes; a decode error falls back to download.
+function openVideoLightbox(url, onDownloadFallback) {
+  const back = document.createElement("div");
+  back.className = "lightbox video-lightbox";
+  const backdrop = document.createElement("div");
+  backdrop.className = "lightbox-backdrop";
+  const vid = document.createElement("video");
+  vid.className = "lightbox-video";
+  vid.src = url;
+  vid.controls = true;
+  vid.autoplay = true;
+  vid.playsInline = true;
+  back.append(backdrop, vid);
+  const close = () => {
+    vid.pause();
+    back.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  back.addEventListener("click", (e) => { if (e.target !== vid) close(); });
+  vid.onerror = () => { close(); if (onDownloadFallback) onDownloadFallback(); };
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(back);
+  vid.play().catch(() => {});
 }
 
 // The attachment blob ids a message references (clip + poster + images/files),
