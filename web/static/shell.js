@@ -1255,11 +1255,16 @@ function renderThreadList() {
     return;
   }
   // A search reveals everything that matches (so a closed chat can be found and
-  // reopened); the default list hides closed chats and floats pinned ones to the
-  // top (bumpThread keeps recency order within each of the two bands).
-  const shown = chatFilter
+  // reopened); the default list hides closed chats. Both bands (pinned, then the
+  // rest) are ordered most-recent-first: last_at is the last message's time, with
+  // created_at as the fallback so a brand-new empty chat sorts by when it was made
+  // (mirrors the server's ORDER BY). This is what floats a chat to the top the
+  // moment it has new activity — the active chat and your own sends included.
+  const recencyOf = (t) => t.last_at || t.created_at || 0;
+  const base = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
-    : pinnedFirst(threads.filter((t) => !hidden[t.id]), (t) => pinned[t.id]);
+    : threads.filter((t) => !hidden[t.id]);
+  const shown = pinnedFirst(base, (t) => pinned[t.id], recencyOf);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
@@ -3488,9 +3493,10 @@ function connectWS() {
     }
     if (tid !== activeId) {
       unread[tid] = !ownMessage(payload, myUserId, session.name);
-      bumpThread(tid);
     }
-    // Refresh the chat-list preview + last-activity time for this thread.
+    // Refresh the chat-list preview + last-activity time for this thread. last_at
+    // is what floats this thread to the top on the next renderThreadList (the list
+    // sorts by recency), so it's updated whether or not the thread is active.
     const t = threads.find((x) => x.id === tid);
     if (t) {
       t.last_at = msg.created_at || Math.floor(Date.now() / 1000);
@@ -3524,14 +3530,6 @@ function connectWS() {
       ws.close();
     } catch {}
   };
-}
-
-function bumpThread(id) {
-  const i = threads.findIndex((t) => t.id === id);
-  if (i > 0) {
-    const [t] = threads.splice(i, 1);
-    threads.unshift(t);
-  }
 }
 
 // ---- typing indicators (thread-scoped, ephemeral) -----------------------
