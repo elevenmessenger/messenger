@@ -686,10 +686,18 @@ export function commandNames() {
   return [...commandOwner.keys()];
 }
 
-// A command reply is loud for a while, then calms down: after this long, the full
-// "only visible to you" card collapses to a one-line record. Exported + with pure
-// sibling helpers so the decision is testable without a DOM.
+// A CONFIRMATION reply is loud for a while, then calms down: after this long, the
+// full card collapses to a one-line record. Exported + with pure sibling helpers
+// so the decision is testable without a DOM.
 export const NOTICE_COMPACT_AFTER_MS = 30000;
+
+// Only a confirmation calms down — a genuine content reply (like /help) is a real
+// chat message and stays put. The signal is already in the reply: a confirmation
+// gives a terse `short` (what it shrinks to, e.g. `added "milk"`); /help gives
+// none. So "has a short" == "is a transient confirmation that counts down."
+export function noticeCalmsDown(spec = {}) {
+  return !!(spec && spec.short && String(spec.short).trim());
+}
 
 // The two pieces the calmed-down one-liner shows: who answered, and a terse "what
 // happened" — the reply's own `short` if it gave one (e.g. `added "milk"`), else
@@ -858,12 +866,14 @@ export function buildLocalNotice(spec = {}) {
   row.setAttribute("aria-live", "polite");
   const at = spec.at || 0;
   const now = Date.now();
-  if (noticeIsCompact(at, now)) {
+  // Only confirmations calm down; a content reply (/help) renders full and stays.
+  const calms = noticeCalmsDown(spec);
+  if (calms && noticeIsCompact(at, now)) {
     fillCompactNotice(row, spec);
   } else {
-    // remaining>0 only for a timestamped reply still inside its loud window; the
+    // remaining>0 only for a confirmation still inside its loud window; the
     // progress line and the collapse timer both run for that long, staying in sync.
-    const remaining = at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
+    const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
     fillFullNotice(row, spec, remaining);
     if (remaining > 0 && typeof setTimeout !== "undefined") {
       setTimeout(() => collapseNotice(row, spec), remaining);

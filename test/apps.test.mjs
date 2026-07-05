@@ -30,6 +30,7 @@ import {
   appWantsChatView,
   noticeParts,
   noticeIsCompact,
+  noticeCalmsDown,
   NOTICE_COMPACT_AFTER_MS,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
@@ -631,6 +632,16 @@ await test("notifyLive: app events never floating-toast; a hidden page gets a sy
     globalThis.document = priorDoc;
     globalThis.Notification = priorNote;
   }
+});
+
+await test("command reply: only confirmations (those with a `short`) calm down", () => {
+  // A confirmation supplies a terse `short` → it counts down and shrinks.
+  assert.equal(noticeCalmsDown({ text: "Added “milk” to your to-do list.", short: "added “milk”" }), true);
+  // A genuine content reply like /help gives no `short` → it stays a real message.
+  assert.equal(noticeCalmsDown({ sender: { name: "Eleven" }, text: "Commands you can use…" }), false);
+  assert.equal(noticeCalmsDown({ short: "   " }), false); // whitespace-only doesn't count
+  assert.equal(noticeCalmsDown({}), false);
+  assert.equal(noticeCalmsDown(), false);
 });
 
 await test("command reply: compact one-liner parts + the loud→calm age threshold", () => {
