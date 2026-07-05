@@ -56,7 +56,7 @@ struct ThreadListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { showServers = true } label: {
-                    Avatar(name: serverTitle, size: 30)
+                    Avatar(name: serverTitle, size: 30, photo: app.serverAvatars[store.instance.id])
                 }
                 .accessibilityLabel("Servers")
             }

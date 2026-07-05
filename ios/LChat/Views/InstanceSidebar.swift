@@ -49,7 +49,7 @@ struct ServerDrawer: View {
     private func row(_ inst: SavedInstance) -> some View {
         Button { onSelect(inst) } label: {
             HStack(spacing: 12) {
-                Avatar(name: inst.displayName, size: 36)
+                Avatar(name: inst.displayName, size: 36, photo: app.serverAvatars[inst.id])
                 VStack(alignment: .leading, spacing: 2) {
                     Text(inst.displayName).font(.headline).lineLimit(1)
                     // The host, unless the title already IS the host (no group
