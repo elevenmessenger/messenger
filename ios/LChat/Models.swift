@@ -89,6 +89,12 @@ struct Attachment: Codable, Hashable {
 // A group's encrypted name payload (threads.name_blob decrypts to this).
 struct GroupNamePayload: Codable { var name: String? }
 
+// A self-thread's encrypted name payload. A bare "Notes" self-thread has none (or
+// no `app`); a mini-app thread (To-do, Reminders, …) carries the app id, and —
+// for threads created by newer web clients — its display title, so a new app needs
+// no native change to be labelled correctly. (web: createAppThread in shell.js.)
+struct AppThreadPayload: Codable { var app: String?; var title: String? }
+
 // ---- sidebar view model -------------------------------------------------
 
 // Where a native avatar circle fetches its photo: the encrypted blob id plus the

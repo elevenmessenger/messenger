@@ -2218,7 +2218,9 @@ async function createAppThread(appName) {
   if (!me || !me.public_key) return null;
   const { key, b64 } = await generateKey();
   const wrapped = await wrapThreadKey(b64, me.public_key);
-  const name_blob = await encrypt(key, { app: appName });
+  // Store the display title alongside the app id so native clients (which don't
+  // have the app registry) can label the thread without knowing every app.
+  const name_blob = await encrypt(key, { app: appName, title: (appByName(appName) || {}).title || appName });
   const r = await (
     await fetch("/api/threads", {
       method: "POST",
