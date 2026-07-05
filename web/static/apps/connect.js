@@ -81,11 +81,21 @@ export const app = defineApp({
     el.appendChild(wrap);
 
     const host = ctx.host && ctx.host.connected;
+    if (host && host.prepare) host.prepare("dnsimple"); // warm OAuth config so Connect opens directly
     let busy = false;
     async function paint() {
       if (!host) {
         status.textContent = "unavailable here";
         btn.hidden = true;
+        return;
+      }
+      // Mid-exchange (just came back from consent): show a loading state, not a
+      // flash of "Not connected".
+      if (host.pending && host.pending()) {
+        status.textContent = "Connecting…";
+        status.classList.remove("on");
+        btn.textContent = "Connecting…";
+        btn.disabled = true;
         return;
       }
       const services = await host.list();

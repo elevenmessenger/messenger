@@ -1790,22 +1790,34 @@ setEmitTransport((threadId, event) => {
 // Web-only: the native embed never holds userPriv, so both no-op there.
 // Find a chat that has a bot in it (prefer a DM) — the bot is the actor that does
 // connected-service work (docs/connected-services.md).
+// Find the best thread to hand a connected-service op to. Only the default agents
+// (Eleven/Claude) run the connect handler, so rank agents: the always-present
+// assistant Eleven first, then Claude, then any AI bot; never the write-only
+// Announcer, and prefer a lower-ranked custom bot only if nothing better exists.
+// (A proper per-bot "handles connect" capability flag is the real fix — see
+// docs/connected-services.md — this heuristic covers the default fleet.)
+function agentRank(e) {
+  if (!e || !e.is_agent || !e.public_key) return -1;
+  if (/announcer/i.test(e.label || "")) return -1;
+  if (/eleven/i.test(e.label || "")) return 3;
+  if (/claude/i.test(e.label || "")) return 2;
+  if (e.kind === "ai") return 1;
+  return 0;
+}
+
 function findBotThread() {
-  let thread = null;
-  let bot = null;
+  let best = null;
   for (const t of threads) {
-    const agent = (t.members || [])
-      .filter((id) => id !== myUserId)
-      .map((id) => roster.find((e) => e.user_id === id))
-      .find((e) => e && e.is_agent && e.public_key);
-    if (!agent) continue;
-    if (!thread || (t.kind === "dm" && thread.kind !== "dm")) {
-      thread = t;
-      bot = agent;
+    for (const id of t.members || []) {
+      if (id === myUserId) continue;
+      const e = roster.find((x) => x.user_id === id);
+      const r = agentRank(e);
+      if (r < 0) continue;
+      const score = r * 2 + (t.kind === "dm" ? 1 : 0); // prefer higher-ranked bot, then a DM
+      if (!best || score > best.score) best = { thread: t, bot: e, score };
     }
-    if (t.kind === "dm") break;
   }
-  return thread && bot ? { thread, bot } : null;
+  return best ? { thread: best.thread, bot: best.bot } : null;
 }
 
 // Poll a thread for the bot's sealed connect.token reply (the OAuth result).
@@ -1824,7 +1836,77 @@ async function awaitConnectToken(threadId, key, service, tries = 24) {
   return null;
 }
 
-let oauthPending = null; // { service, verifier, state, redirectUri, clientId }
+let oauthPending = null; // { service, state }
+const oauthCfgCache = {}; // service -> { client_id, authorize_url, redirect_uri }
+let oauthCompleting = false; // true while a returned code is being exchanged (drives the "Connecting…" state)
+
+// Fetch + cache the broker's public OAuth config. The connect surface warms this
+// on render so the Connect click can open the popup DIRECTLY at the authorize URL:
+// a blank popup navigated afterwards (window.open("") then .location=) is rejected
+// by DNSimple (the blob/access-control 400), a direct top-level nav is not.
+async function loadOAuthCfg(service) {
+  if (oauthCfgCache[service]) return oauthCfgCache[service];
+  try {
+    const r = await fetch(`/api/oauth/config?service=${encodeURIComponent(service)}&token=${encodeURIComponent(session.token)}`);
+    const cfg = r.ok ? await r.json() : null;
+    if (cfg && cfg.client_id) oauthCfgCache[service] = cfg;
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+// Send the whole tab to the provider's authorize page. DNSimple rejects popup /
+// programmatic-window navigations (the blob/access-control 400); only a top-level
+// tab navigation works — and this is also what the native app wants (consent in
+// the system browser). `state` carries this instance's origin (base64url) so the
+// broker relays the code back here, plus a nonce for CSRF matching; we stash the
+// pending {service,state} in sessionStorage because module state is lost across
+// the full-tab round-trip. The browser never holds a secret.
+function openAuthorize(service, cfg) {
+  if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
+  if (!cfg || !cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri)
+    return { ok: false, error: `${service} isn't set up for OAuth on this server yet` };
+  const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+  const state = bytesToB64url(new TextEncoder().encode(location.origin)) + "." + nonce;
+  sessionStorage.setItem("lchat_oauth", JSON.stringify({ service, state }));
+  const url =
+    `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
+    `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
+  location.assign(url);
+  return { ok: true };
+}
+
+// On the way back (the app booted at "/" after the callback stashed the code),
+// finish the exchange. Runs on ws.onopen when roster/threads are loaded; no-ops
+// unless there's a returned code waiting. Idempotent — clears the pending entry.
+async function completeOAuthReturn() {
+  let pend;
+  try {
+    pend = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
+  } catch {
+    pend = null;
+  }
+  if (!pend) return;
+  if (pend.error) {
+    sessionStorage.removeItem("lchat_oauth");
+    window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: `${pend.service || "Connection"} cancelled.` } }));
+    return;
+  }
+  if (!pend.code || oauthCompleting) return; // no code yet (still at consent), or already completing
+  oauthCompleting = true;
+  window.dispatchEvent(new CustomEvent("lchat:connected-changed")); // repaint into "Connecting…"
+  try {
+    await completeOAuth(pend, pend.code);
+    window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: `${pend.service} connected — the server never saw your token.` } }));
+  } catch (err) {
+    window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: `Couldn't connect ${pend.service}: ${err.message}` } }));
+  } finally {
+    // Clear only after completion so the surface shows "Connecting…" throughout (no flash).
+    oauthCompleting = false;
+    sessionStorage.removeItem("lchat_oauth");
+  }
+}
 
 // After the popup relays the one-time code (the verifier stayed here in memory),
 // hand code+verifier to the bot; it exchanges (no client secret) and returns the
@@ -1869,53 +1951,34 @@ setHostBridge({
       const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
       return r.ok ? (await r.json()).services || [] : [];
     },
+    // True while a returned OAuth code is being exchanged (or waiting to be) — so
+    // the surface can show "Connecting…" instead of flashing "Not connected".
+    pending() {
+      if (oauthCompleting) return true;
+      try {
+        const p = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
+        return !!(p && p.code);
+      } catch {
+        return false;
+      }
+    },
     async disconnect(service) {
       const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`, { method: "DELETE" });
       window.dispatchEvent(new CustomEvent("lchat:connected-changed", { detail: { text: r.ok ? `Disconnected ${service}.` : "" } }));
       return { ok: r.ok };
     },
-    // Start an OAuth connect with no pasted key: open the provider's authorize page
-    // (PKCE public client). The popup is opened synchronously to keep the click's
-    // user-gesture, then pointed at the URL once config + PKCE are ready.
+    // Warm the OAuth config so the Connect click can open the popup directly.
+    prepare(service) {
+      loadOAuthCfg(service);
+    },
+    // Open the authorize popup. If config is already warm (the surface prefetched
+    // it), open synchronously so the click's user-gesture is kept and the popup
+    // navigates DIRECTLY to the URL. Uncached (a very fast click) falls back to a
+    // fetch-then-open, which the browser may block — rare, given the prefetch.
     startOAuth(service) {
-      if (!session.userPriv) return Promise.resolve({ ok: false, error: "connecting services isn't supported in the native app yet" });
-      // Centre the popup over the current window (multi-monitor safe), not the
-      // top-left of the screen.
-      const w = 520;
-      const h = 680;
-      const bx = window.screenX ?? window.screenLeft ?? 0;
-      const by = window.screenY ?? window.screenTop ?? 0;
-      const bw = window.outerWidth || window.innerWidth || screen.width;
-      const bh = window.outerHeight || window.innerHeight || screen.height;
-      const left = Math.round(bx + Math.max(0, (bw - w) / 2));
-      const top = Math.round(by + Math.max(0, (bh - h) / 2));
-      const popup = window.open("", "lchat-oauth", `width=${w},height=${h},left=${left},top=${top}`);
-      return (async () => {
-        try {
-          const cr = await fetch(`/api/oauth/config?service=${encodeURIComponent(service)}&token=${encodeURIComponent(session.token)}`);
-          const cfg = cr.ok ? await cr.json() : {};
-          if (!cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri) {
-            if (popup) popup.close();
-            return { ok: false, error: `${service} isn't set up for OAuth on this server yet` };
-          }
-          // Confidential OAuth via the connect broker (docs/connected-services.md):
-          // the browser never sees a secret. redirect_uri is the BROKER's (one for
-          // the fleet); `state` carries this instance's origin (base64url) so the
-          // broker can relay the code back here, plus a nonce for CSRF matching.
-          const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
-          const state = bytesToB64url(new TextEncoder().encode(location.origin)) + "." + nonce;
-          oauthPending = { service, state };
-          const url =
-            `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
-            `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
-          if (popup) popup.location = url;
-          else location.href = url;
-          return { ok: true };
-        } catch (err) {
-          if (popup) popup.close();
-          return { ok: false, error: err.message };
-        }
-      })();
+      const cached = oauthCfgCache[service];
+      if (cached) return Promise.resolve(openAuthorize(service, cached));
+      return loadOAuthCfg(service).then((cfg) => openAuthorize(service, cfg));
     },
     request(service, op, arg, ttlMs = 120000) {
       return (async () => {
@@ -3276,6 +3339,9 @@ function connectWS() {
     // fresh load, so there's nothing to catch up on then.
     if (everConnected) resyncActive();
     everConnected = true;
+    // If we just came back from an OAuth consent redirect, finish it now that the
+    // socket's open and roster/threads are loaded.
+    completeOAuthReturn();
   };
   ws.onmessage = async (ev) => {
     let msg;

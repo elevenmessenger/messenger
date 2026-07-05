@@ -353,6 +353,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         brokerToken: process.env.LCHAT_CONNECT_BROKER_TOKEN,
       });
     } catch (e) {
+      tag(`connect: dnsimple exchange failed: ${e.message}`);
       await postReply(threadId, entry, `Couldn't finish connecting DNSimple: ${e.message}`);
       return;
     }
