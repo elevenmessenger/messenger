@@ -218,6 +218,11 @@ Principles that hold regardless of environment:
 
 ## Branches, commits & PRs
 
+- **Prefer small, focused PRs that ship incrementally.** When iterating, slice
+  work into the smallest change that stands on its own and land it, rather than
+  batching a large feature into one big PR. Small PRs review faster, merge with
+  fewer conflicts (several land in parallel), and are safer to deploy and revert.
+  Split a big idea into a sequence of shippable steps.
 - **Work on a feature branch — don't commit straight to `main`.** Several PRs
   land in parallel, so pushing directly to `main` causes push races and forced
   rebases. Branch per feature (e.g. `reply-to-messages`), open a PR, and
