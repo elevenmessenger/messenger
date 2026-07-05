@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func newTestBroker(t *testing.T, tokenURL string) *httptest.Server {
+	t.Helper()
+	db, err := openDB(filepath.Join(t.TempDir(), "broker.db"))
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	s := &Server{
+		db:           db,
+		adminHash:    hashToken("admintok"),
+		clientID:     "cid",
+		clientSecret: "sec",
+		redirectURI:  "https://broker.example/oauth/dnsimple/callback",
+		tokenURL:     tokenURL,
+		http:         &http.Client{Timeout: 5 * time.Second},
+		perInstance:  newRateLimiter(60, 10),
+		global:       newRateLimiter(600, 100),
+	}
+	// expose the db to tests via a helper server that shares it
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+	testDB = db
+	return ts
+}
+
+var testDB *DB // set by newTestBroker so tests can mint tokens directly
+
+// A fake DNSimple token endpoint: returns a token for a well-formed confidential
+// exchange (client_secret present), else 400.
+func fakeDNSimple(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.FormValue("grant_type") == "authorization_code" && r.FormValue("client_secret") != "" && r.FormValue("code") != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"access_token":"tok-abc","token_type":"Bearer","account_id":1}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"message":"invalid grant"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// The broker holds the secret and exchanges a code for a token; unauthenticated
+// callers are refused.
+func TestExchange(t *testing.T) {
+	dns := fakeDNSimple(t)
+	ts := newTestBroker(t, dns.URL)
+	_, tok, err := testDB.mintToken("https://test.luan.chat")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	req, _ := http.NewRequest("POST", ts.URL+"/api/exchange", strings.NewReader(`{"code":"c1","state":"s1"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("exchange: got %d", resp.StatusCode)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if out.AccessToken != "tok-abc" {
+		t.Fatalf("access_token = %q", out.AccessToken)
+	}
+
+	// No bearer token → 401.
+	resp2, _ := http.Post(ts.URL+"/api/exchange", "application/json", strings.NewReader(`{"code":"c"}`))
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no-token exchange: got %d want 401", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+}
+
+// The redirect relay bounces a code back only to a registered instance origin,
+// and never to an unregistered one (no open redirect).
+func TestCallbackRelay(t *testing.T) {
+	ts := newTestBroker(t, "http://unused")
+	if _, _, err := testDB.mintToken("https://test.luan.chat"); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	good := base64.RawURLEncoding.EncodeToString([]byte("https://test.luan.chat")) + ".nonce123"
+	resp, err := noRedirect.Get(ts.URL + "/oauth/dnsimple/callback?code=XYZ&state=" + good)
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("callback: got %d want 302", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if !strings.HasPrefix(loc, "https://test.luan.chat/oauth/dnsimple/callback?") || !strings.Contains(loc, "code=XYZ") || !strings.Contains(loc, "state=") {
+		t.Fatalf("relay Location = %q", loc)
+	}
+
+	// Unregistered origin → refused, no redirect.
+	bad := base64.RawURLEncoding.EncodeToString([]byte("https://evil.example")) + ".n"
+	resp2, _ := noRedirect.Get(ts.URL + "/oauth/dnsimple/callback?code=XYZ&state=" + bad)
+	if resp2.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unregistered origin: got %d want 400", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+}

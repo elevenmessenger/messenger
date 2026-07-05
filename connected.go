@@ -131,6 +131,9 @@ func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"client_id":     strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_CLIENT_ID")),
 		"authorize_url": strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_AUTHORIZE_URL")),
+		// The broker's registered redirect target (docs/connected-services.md) — the
+		// browser sends the user here via DNSimple; the broker relays the code back.
+		"redirect_uri": strings.TrimSpace(os.Getenv("LCHAT_DNSIMPLE_REDIRECT_URI")),
 	})
 }
 

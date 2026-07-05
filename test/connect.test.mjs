@@ -53,15 +53,15 @@ function startMock() {
       res.writeHead(code, { "content-type": "application/json" });
       res.end(JSON.stringify(obj));
     };
-    // OAuth token endpoint: public client (no secret), form-encoded, needs a verifier.
-    if (req.method === "POST" && req.url === "/v2/oauth/access_token") {
+    // Connect broker exchange endpoint: bearer-authed, returns an access token.
+    if (req.method === "POST" && req.url === "/api/exchange") {
+      if (!/^Bearer /.test(req.headers.authorization || "")) return send({ message: "unauthorized" }, 401);
       let body = "";
       req.on("data", (ch) => (body += ch));
       req.on("end", () => {
-        const p = new URLSearchParams(body);
-        if (p.get("grant_type") === "authorization_code" && p.get("code_verifier") && p.get("client_id"))
-          return send({ access_token: "scoped_from_exchange", token_type: "Bearer" });
-        send({ message: "bad token request" }, 400);
+        const p = JSON.parse(body || "{}");
+        if (p.code) return send({ access_token: "scoped_from_exchange" });
+        send({ message: "bad exchange request" }, 400);
       });
       return;
     }
@@ -81,11 +81,19 @@ function startMock() {
 async function testClient() {
   const server = await startMock();
   process.env.LCHAT_DNSIMPLE_BASE = `http://127.0.0.1:${server.address().port}`;
-  const { exchangeCode, checkAvailability, listDomains } = await import("../agent/dnsimple.mjs");
+  const base = process.env.LCHAT_DNSIMPLE_BASE;
+  const { exchangeViaBroker, checkAvailability, listDomains } = await import("../agent/dnsimple.mjs");
 
-  // The bot's server-side PKCE exchange (no client secret) yields a usable token.
-  const token = await exchangeCode({ code: "abc", verifier: "verf", clientId: "cid", redirectUri: "http://x/cb" });
-  assert(token === "scoped_from_exchange", "exchangeCode returns the access token (public client, form-encoded)");
+  // The sidecar swaps a code for a token via the broker (which holds the secret).
+  const token = await exchangeViaBroker({ code: "abc", state: "s", brokerUrl: base, brokerToken: "brk" });
+  assert(token === "scoped_from_exchange", "exchangeViaBroker returns the access token from the broker");
+  let noBroker = false;
+  try {
+    await exchangeViaBroker({ code: "abc", state: "s" });
+  } catch {
+    noBroker = true;
+  }
+  assert(noBroker, "exchangeViaBroker refuses without broker config");
 
   // /list — the wired, read-only command, using the exchanged token.
   const domains = await listDomains(token);

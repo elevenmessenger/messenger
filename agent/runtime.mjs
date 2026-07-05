@@ -11,7 +11,7 @@ import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed, sealForPub } 
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
-import { listDomains, exchangeCode } from "./dnsimple.mjs";
+import { listDomains, exchangeViaBroker } from "./dnsimple.mjs";
 
 const log = (m) => {
   try {
@@ -344,7 +344,14 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     if (p.service !== "dnsimple") return;
     let token;
     try {
-      token = await exchangeCode({ code: p.code, verifier: p.verifier, clientId: p.client_id, redirectUri: p.redirect_uri });
+      // The broker holds the client_secret and does the exchange; this sidecar
+      // just forwards the one-time code + state with its per-instance broker token.
+      token = await exchangeViaBroker({
+        code: p.code,
+        state: p.state,
+        brokerUrl: process.env.LCHAT_CONNECT_BROKER_URL,
+        brokerToken: process.env.LCHAT_CONNECT_BROKER_TOKEN,
+      });
     } catch (e) {
       await postReply(threadId, entry, `Couldn't finish connecting DNSimple: ${e.message}`);
       return;

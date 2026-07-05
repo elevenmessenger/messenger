@@ -1835,7 +1835,7 @@ async function completeOAuth(pend, code) {
   if (!target) throw new Error("start a chat with a bot first — it does the work");
   const key = threadKeys[target.thread.id];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) throw new Error("not connected right now");
-  const msg = { type: "connect.oauth", service: pend.service, code, verifier: pend.verifier, client_id: pend.clientId, redirect_uri: pend.redirectUri, name: session.name, ts: Date.now() };
+  const msg = { type: "connect.oauth", service: pend.service, code, state: pend.state, name: session.name, ts: Date.now() };
   if (myUserId) msg.uid = myUserId;
   ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, msg) }));
   const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
@@ -1879,23 +1879,35 @@ setHostBridge({
     // user-gesture, then pointed at the URL once config + PKCE are ready.
     startOAuth(service) {
       if (!session.userPriv) return Promise.resolve({ ok: false, error: "connecting services isn't supported in the native app yet" });
-      const popup = window.open("", "lchat-oauth", "width=520,height=680");
+      // Centre the popup over the current window (multi-monitor safe), not the
+      // top-left of the screen.
+      const w = 520;
+      const h = 680;
+      const bx = window.screenX ?? window.screenLeft ?? 0;
+      const by = window.screenY ?? window.screenTop ?? 0;
+      const bw = window.outerWidth || window.innerWidth || screen.width;
+      const bh = window.outerHeight || window.innerHeight || screen.height;
+      const left = Math.round(bx + Math.max(0, (bw - w) / 2));
+      const top = Math.round(by + Math.max(0, (bh - h) / 2));
+      const popup = window.open("", "lchat-oauth", `width=${w},height=${h},left=${left},top=${top}`);
       return (async () => {
         try {
           const cr = await fetch(`/api/oauth/config?service=${encodeURIComponent(service)}&token=${encodeURIComponent(session.token)}`);
           const cfg = cr.ok ? await cr.json() : {};
-          if (!cfg.client_id || !cfg.authorize_url) {
+          if (!cfg.client_id || !cfg.authorize_url || !cfg.redirect_uri) {
             if (popup) popup.close();
             return { ok: false, error: `${service} isn't set up for OAuth on this server yet` };
           }
-          const { verifier, challenge } = await pkcePair();
-          const state = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
-          const redirectUri = `${location.origin}/oauth/${encodeURIComponent(service)}/callback`;
-          oauthPending = { service, verifier, state, redirectUri, clientId: cfg.client_id };
+          // Confidential OAuth via the connect broker (docs/connected-services.md):
+          // the browser never sees a secret. redirect_uri is the BROKER's (one for
+          // the fleet); `state` carries this instance's origin (base64url) so the
+          // broker can relay the code back here, plus a nonce for CSRF matching.
+          const nonce = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
+          const state = bytesToB64url(new TextEncoder().encode(location.origin)) + "." + nonce;
+          oauthPending = { service, state };
           const url =
             `${cfg.authorize_url}?response_type=code&client_id=${encodeURIComponent(cfg.client_id)}` +
-            `&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}` +
-            `&code_challenge_method=S256&state=${encodeURIComponent(state)}`;
+            `&redirect_uri=${encodeURIComponent(cfg.redirect_uri)}&state=${encodeURIComponent(state)}`;
           if (popup) popup.location = url;
           else location.href = url;
           return { ok: true };
