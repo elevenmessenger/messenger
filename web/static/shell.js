@@ -50,6 +50,7 @@ import {
   setThreadHasBot,
   setThreadOpener,
   setHostBridge,
+  setSpaceInfo,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -80,7 +81,8 @@ import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
-import { setHost as setChatAppHost, setConnected as setChatAppConnected } from "/static/apps/chat.js";
+import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
@@ -169,6 +171,10 @@ const CHIP_RUNNERS = {
   },
   open_theme_picker: () => (showThemePicker(), null),
   open_profile: () => (editProfile(), null),
+  // Start Eleven's guided tour in the thread the chip was tapped in (the welcome
+  // DM). The tour renders as private notices via chat.js's appendNotice; the chip
+  // stays as-is (returns null), since the tour appears below it in the feed.
+  open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
 };
 const chipLabel = (a) =>
   a.label ||
@@ -177,6 +183,7 @@ const chipLabel = (a) =>
     set_appearance: { light: "Switch to light", dark: "Switch to dark", system: "Follow my device" }[a.appearance],
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
+    open_tutorial: "Take the tour",
   }[a.type];
 
 function buildActionChips(actions) {
@@ -2209,6 +2216,17 @@ setDefaultBot(() => {
 // Lets /help list the bot's commands only where a bot can answer them (same gate
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
+// Space info for Eleven's guided tour: the group name plus the optional
+// administrator identity. The admin fields are member-gated, so read /api/group
+// with our token; the tour degrades to just the name if it's unset or fails.
+setSpaceInfo(async () => {
+  try {
+    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+    return { name: g.name || "", adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
+  } catch {
+    return {};
+  }
+});
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
