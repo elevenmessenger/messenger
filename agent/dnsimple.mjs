@@ -56,7 +56,16 @@ export async function whoami(token) {
 export async function listDomains(token) {
   const account = await whoami(token);
   const d = await api(token, "GET", `/v2/${account}/domains?per_page=100`);
-  return ((d && d.data) || []).map((r) => r && r.name).filter(Boolean);
+  // Return structured rows so the DNSimple app can render a real table. Kept to
+  // a few useful, non-sensitive fields; everything stays client-encrypted at rest.
+  return ((d && d.data) || [])
+    .filter((r) => r && r.name)
+    .map((r) => ({
+      name: r.name,
+      state: r.state || "",
+      auto_renew: !!r.auto_renew,
+      expires_on: r.expires_on || (r.expires_at ? String(r.expires_at).slice(0, 10) : ""),
+    }));
 }
 
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](-?[a-z0-9])*\.)+[a-z]{2,}$/i;

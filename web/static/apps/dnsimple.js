@@ -19,6 +19,14 @@ import { defineApp } from "../apps.js";
 const summary = (domains) =>
   domains.length ? `${domains.length} domain${domains.length === 1 ? "" : "s"}` : "no domains yet";
 
+// Domains arrive as { name, expires_on, auto_renew, state } objects; tolerate the
+// older string form (and anything malformed) by normalising to an object with a
+// name, dropping the rest.
+const normalizeDomains = (list) =>
+  (Array.isArray(list) ? list : [])
+    .map((d) => (typeof d === "string" ? { name: d } : d))
+    .filter((d) => d && typeof d.name === "string");
+
 // Module-level UI flags (not folded state — they're transient to one render):
 // `busy` drives the "Refreshing…" affordance, `autoLoading` guards the one-shot
 // fetch we kick off when the app opens with an empty list.
@@ -38,7 +46,7 @@ export const app = defineApp({
   // append). Validate defensively — a malformed event folds to a no-op.
   events: {
     "dnsimple.domains": (s, e) =>
-      Array.isArray(e.domains) ? { domains: e.domains.filter((d) => typeof d === "string"), fetchedAt: e.ts || s.fetchedAt } : s,
+      Array.isArray(e.domains) ? { domains: normalizeDomains(e.domains), fetchedAt: e.ts || s.fetchedAt } : s,
   },
 
   // Project each fetch into the Chat view as a reply from DNSimple. Read-only:
@@ -46,8 +54,8 @@ export const app = defineApp({
   // follow-up — see the doc), so Chat is a log of what the Interface pulled.
   chatMessage(e) {
     if (e.type !== "dnsimple.domains") return null;
-    const domains = Array.isArray(e.domains) ? e.domains.filter((d) => typeof d === "string") : [];
-    return { text: domains.length ? `Your domains (${domains.length}):\n${domains.map((d) => `• ${d}`).join("\n")}` : "That DNSimple account has no domains yet." };
+    const domains = normalizeDomains(e.domains);
+    return { text: domains.length ? `Your domains (${domains.length}):\n${domains.map((d) => `• ${d.name}`).join("\n")}` : "That DNSimple account has no domains yet." };
   },
 
   chatIntro:
@@ -81,11 +89,15 @@ export const app = defineApp({
 .dns-sub { margin-left: auto; font-size: 12px; color: var(--muted); }
 .dns-refresh { flex: 0 0 auto; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); font: inherit; cursor: var(--ui-cursor, pointer); }
 .dns-refresh:disabled { opacity: .6; cursor: default; }
-.dns-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.dns-item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin: 0 -10px; border-radius: 8px; }
-.dns-item:hover { background: var(--bubble-them); }
-.dns-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.dns-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.dns-scroll { overflow-x: auto; margin: 0 -4px; }
+.dns-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.dns-table th { text-align: left; font-weight: 600; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.dns-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); }
+.dns-table tbody tr:hover { background: var(--bubble-them); }
+.dns-name { font-weight: 500; overflow-wrap: anywhere; }
+.dns-exp { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dns-c { text-align: right; white-space: nowrap; }
+.dns-on { color: #1a8f4c; }
 .dns-empty { color: var(--muted); padding: 8px 0; }
 .dns-note { margin-top: 12px; min-height: 18px; font-size: 13px; color: var(--muted); }
 `,
@@ -137,20 +149,40 @@ export const app = defineApp({
         return;
       }
       listOrEmpty.className = "";
-      const ul = document.createElement("ul");
-      ul.className = "dns-list";
-      for (const d of domains) {
-        const li = document.createElement("li");
-        li.className = "dns-item";
-        const dot = document.createElement("span");
-        dot.className = "dns-dot";
-        const name = document.createElement("span");
-        name.className = "dns-name";
-        name.textContent = d; // textContent — never innerHTML for account data
-        li.append(dot, name);
-        ul.appendChild(li);
+      const scroll = document.createElement("div");
+      scroll.className = "dns-scroll";
+      const table = document.createElement("table");
+      table.className = "dns-table";
+
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const [label, cls] of [["Domain", ""], ["Expires", "dns-exp"], ["Auto-renew", "dns-c"]]) {
+        const th = document.createElement("th");
+        th.textContent = label;
+        if (cls === "dns-c") th.className = "dns-c";
+        hr.appendChild(th);
       }
-      listOrEmpty.appendChild(ul);
+      thead.appendChild(hr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const d of [...domains].sort((a, b) => a.name.localeCompare(b.name))) {
+        const tr = document.createElement("tr");
+        const nameCell = document.createElement("td");
+        nameCell.className = "dns-name";
+        nameCell.textContent = d.name; // textContent — never innerHTML for account data
+        const expCell = document.createElement("td");
+        expCell.className = "dns-exp";
+        expCell.textContent = d.expires_on || "—";
+        const renewCell = document.createElement("td");
+        renewCell.className = "dns-c" + (d.auto_renew ? " dns-on" : "");
+        renewCell.textContent = d.auto_renew ? "On" : "Off";
+        tr.append(nameCell, expCell, renewCell);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      scroll.appendChild(table);
+      listOrEmpty.appendChild(scroll);
     };
 
     // Transient bits (busy label, count line) live outside folded state, so paint

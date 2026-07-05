@@ -1056,27 +1056,36 @@ await test("Save link routes into the bookmarks app-thread with attribution", as
 
 const dnsimpleReduce = dnsimpleApp.reduce;
 
-await test("dnsimple: a fetched list replaces state; malformed events are no-ops", () => {
+await test("dnsimple: a fetched list replaces state; normalises + drops malformed rows", () => {
   const s0 = dnsimpleApp.initialState();
   assert.deepEqual(s0.domains, []);
-  const s1 = dnsimpleReduce(s0, { type: "dnsimple.domains", domains: ["a.com", "b.net"], ts: 100 });
-  assert.deepEqual(s1.domains, ["a.com", "b.net"]);
+  // Structured rows (name + table fields) are stored as-is.
+  const rows = [
+    { name: "a.com", expires_on: "2027-01-01", auto_renew: true },
+    { name: "b.net", expires_on: "", auto_renew: false },
+  ];
+  const s1 = dnsimpleReduce(s0, { type: "dnsimple.domains", domains: rows, ts: 100 });
+  assert.deepEqual(s1.domains.map((d) => d.name), ["a.com", "b.net"]);
+  assert.equal(s1.domains[0].auto_renew, true, "table fields survive the fold");
   assert.equal(s1.fetchedAt, 100);
   // The latest refresh WINS (replace, not append) — dropped domains disappear.
-  const s2 = dnsimpleReduce(s1, { type: "dnsimple.domains", domains: ["a.com"], ts: 200 });
-  assert.deepEqual(s2.domains, ["a.com"]);
+  const s2 = dnsimpleReduce(s1, { type: "dnsimple.domains", domains: [{ name: "a.com" }], ts: 200 });
+  assert.deepEqual(s2.domains.map((d) => d.name), ["a.com"]);
   assert.equal(s2.fetchedAt, 200);
-  // Hostile / malformed inputs fold to a no-op (never crash, never lie).
-  assert.equal(dnsimpleReduce(s2, { type: "dnsimple.domains" }), s2, "missing domains → unchanged");
-  assert.equal(dnsimpleReduce(s2, { type: "dnsimple.domains", domains: "nope", ts: 300 }), s2, "non-array → unchanged");
-  const s3 = dnsimpleReduce(s2, { type: "dnsimple.domains", domains: ["ok.com", 42, null], ts: 400 });
-  assert.deepEqual(s3.domains, ["ok.com"], "non-string entries are filtered out");
+  // Old string form is normalised to objects (back-compat with pre-table events).
+  const s3 = dnsimpleReduce(s2, { type: "dnsimple.domains", domains: ["x.com", "y.io"], ts: 300 });
+  assert.deepEqual(s3.domains.map((d) => d.name), ["x.com", "y.io"]);
+  // Hostile / malformed inputs fold to a no-op or drop bad entries (never crash).
+  assert.equal(dnsimpleReduce(s3, { type: "dnsimple.domains" }), s3, "missing domains → unchanged");
+  assert.equal(dnsimpleReduce(s3, { type: "dnsimple.domains", domains: "nope", ts: 400 }), s3, "non-array → unchanged");
+  const s4 = dnsimpleReduce(s3, { type: "dnsimple.domains", domains: [{ name: "ok.com" }, 42, null, {}], ts: 500 });
+  assert.deepEqual(s4.domains.map((d) => d.name), ["ok.com"], "entries without a string name are dropped");
 });
 
 await test("dnsimple: it's a companion app and projects fetches into chat", () => {
   assert.equal(appWantsChatView("dnsimple"), true, "chatMessage present → companion");
   assert.equal(dnsimpleApp.requiresService, "dnsimple", "gated on the connected service");
-  const bubble = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: ["a.com", "b.com"] });
+  const bubble = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [{ name: "a.com" }, { name: "b.com" }] });
   assert.match(bubble.text, /2\)/); // "Your domains (2):"
   assert.match(bubble.text, /a\.com/);
   const empty = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [] });
