@@ -1,0 +1,1 @@
+A reminder now arrives as a message from Reminders — the chat floats to the top of your list with an unread dot — instead of a pop-up that covered whatever you were reading. Setting one no longer asks you to "Enable reminder alerts": you'll simply hear from Reminders directly.

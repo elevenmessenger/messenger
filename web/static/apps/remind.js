@@ -9,8 +9,9 @@
 // Firing is server-scheduled (ctx.schedule): the due `remind.fire` event is
 // encrypted NOW and held by the server, which delivers it into the thread at
 // the right moment — so it alerts reliably on every device, closed or open (the
-// service worker shows the event's encrypted `notice`; a live client toasts it).
-// The server learns only (thread, time), never the text — the accepted timing
+// service worker shows the event's encrypted `notice` when closed; a live client
+// surfaces it as a message in the Reminders thread, floated up the chat list with
+// an unread dot). The server learns only (thread, time), never the text — the accepted timing
 // trade-off of real alerts. Dismissing an unfired reminder cancels its schedule
 // via the sid recorded on remind.add, from any device. If scheduling failed
 // (offline), the reminder has no sid and the render ticker fires it best-effort
@@ -241,11 +242,6 @@ export const app = defineApp({
   border: none; border-radius: 8px; cursor: var(--ui-cursor, pointer);
 }
 .remind-hint { font-size: 12px; color: var(--muted); margin: 0 2px 14px; }
-.remind-enable {
-  display: block; width: 100%; margin-bottom: 14px; padding: 8px; font: inherit; font-size: 13px;
-  color: var(--ink); background: var(--bubble-them); border: 1px solid var(--border);
-  border-radius: 8px; cursor: var(--ui-cursor, pointer);
-}
 .remind-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .remind-item {
   display: flex; align-items: flex-start; gap: 10px;
@@ -302,17 +298,6 @@ export const app = defineApp({
     hint.className = "remind-hint";
     hint.textContent = "e.g. “… in 30m”, “… at 9:00”, or “… | 2026-08-01 14:00”";
     pane.appendChild(hint);
-
-    // Offer to turn on browser notifications if they're allowable but not yet
-    // granted — without them a due reminder can only mark itself done, silently.
-    if (typeof Notification !== "undefined" && Notification.permission === "default") {
-      const enable = document.createElement("button");
-      enable.type = "button";
-      enable.className = "remind-enable";
-      enable.textContent = "🔔 Enable reminder alerts";
-      enable.onclick = () => Notification.requestPermission().then(() => enable.remove());
-      pane.appendChild(enable);
-    }
 
     if (!items.length) {
       const empty = document.createElement("div");
@@ -392,23 +377,12 @@ export const app = defineApp({
   },
 });
 
-// remind.fire ids we've already surfaced locally via the offline-fallback fire()
-// below. Device-local (module scope) on purpose: it discriminates the firing
-// device from the user's other devices, which a shared-uid check cannot.
-const firedLocally = new Set();
-
-// fire is the offline fallback: a best-effort local notification for a due
-// reminder that has no server schedule, recording that it fired (idempotent —
-// reduce flags it, so reopening won't alert again).
+// fire is the offline fallback: when a reminder's server schedule failed (no
+// sid), the render ticker fires it best-effort while this pane is on screen. It
+// emits remind.fire WITH the notice, so an offline reminder reads exactly like a
+// server-delivered one — the bot's line in the Reminders chat, the sidebar
+// preview — just surfaced later, by whichever of your devices had the pane open.
+// Idempotent: the fold flags it, so reopening won't re-fire.
 function fire(item, ctx) {
-  try {
-    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-      new Notification("⏰ Reminder", { body: item.text, tag: "lchat-remind-" + item.id });
-      // We just alerted locally; mark it so notify() swallows the incoming echo
-      // (only set when we actually showed a Notification — otherwise the echo's
-      // toast is this device's only alert and must not be suppressed).
-      firedLocally.add(item.id);
-    }
-  } catch {}
-  ctx.emit({ type: "remind.fire", id: item.id });
+  ctx.emit({ type: "remind.fire", id: item.id, notice: { title: "⏰ Reminder", body: item.text } });
 }
