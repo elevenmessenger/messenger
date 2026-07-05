@@ -1056,6 +1056,45 @@ func TestJoinPageAppStoreURL(t *testing.T) {
 	}
 }
 
+// The join page carries an OpenGraph card so invite links preview nicely. The
+// title is the (plaintext) group name — never the inviter's screen name, which is
+// E2E — and the image is the server avatar when set, else the app logo.
+func TestJoinPageOpenGraph(t *testing.T) {
+	ts, s := newTestServer(t)
+	if err := s.db.setGroupName("Paul's Eleven Server"); err != nil {
+		t.Fatalf("setGroupName: %v", err)
+	}
+	get := func() string {
+		resp, err := http.Get(ts.URL + "/join/join")
+		if err != nil {
+			t.Fatalf("get join: %v", err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+
+	body := get()
+	if strings.Contains(body, "__OG_IMAGE__") || strings.Contains(body, "__OG_URL__") {
+		t.Fatal("join page leaks an __OG_ placeholder")
+	}
+	if !strings.Contains(body, `<meta property="og:title" content="You're invited to Paul&#39;s Eleven Server" />`) {
+		t.Fatalf("join page missing og:title with the group name:\n%s", body)
+	}
+	// No avatar set → the app logo is the preview image.
+	if !strings.Contains(body, `<meta property="og:image" content="`+ts.URL+`/static/icon-512.png" />`) {
+		t.Fatalf("join page og:image should fall back to the app logo:\n%s", body)
+	}
+
+	// With a branding avatar set, the preview image is the server avatar.
+	if err := s.db.setInstanceAvatar([]byte("\x89PNG\r\n\x1a\n"), "image/png", 1); err != nil {
+		t.Fatalf("setInstanceAvatar: %v", err)
+	}
+	if body := get(); !strings.Contains(body, `<meta property="og:image" content="`+ts.URL+`/api/server-avatar" />`) {
+		t.Fatalf("join page og:image should be the server avatar when set:\n%s", body)
+	}
+}
+
 // The chat page exposes the passkey-backup home origin to JS (window.__homeOrigin).
 // The default must be substituted and the placeholder must never leak to the client.
 func TestChatPageHomeOrigin(t *testing.T) {

@@ -2,6 +2,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
 <meta name="theme-color" content="#5b6cff" />
 <title>__GROUP_NAME__</title>
+
+<!-- Link-preview card (iMessage/Slack/WhatsApp/…). Crawlers fetch this URL with no
+     JS and no #fragment, so the card can only show what the server knows in the
+     clear: the group name (plaintext branding) and the server avatar. The inviter's
+     screen name is E2E — never sent to the server — so it deliberately can't appear
+     here. __OG_IMAGE__ is the server avatar when set, else the app logo. -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="__GROUP_NAME__" />
+<meta property="og:url" content="__OG_URL__" />
+<meta property="og:title" content="You're invited to __GROUP_NAME__" />
+<meta property="og:description" content="Private, end-to-end encrypted chat." />
+<meta property="og:image" content="__OG_IMAGE__" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:title" content="You're invited to __GROUP_NAME__" />
+<meta name="twitter:description" content="Private, end-to-end encrypted chat." />
+<meta name="twitter:image" content="__OG_IMAGE__" />
 <!-- Native wrapper detection: the Mac app's user agent carries "lchatMac". Tag the
      document so CSS can adopt native conventions (e.g. drop web hand cursors). -->
 <script nonce="__CSP_NONCE__">
