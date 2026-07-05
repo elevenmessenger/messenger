@@ -6,8 +6,9 @@
 // encrypted blob. The privileged crypto lives in shell.js and is reached via
 // ctx.host.connected (an app can't touch the session keypair, roster, or fetch).
 //
-// Commands: `/connect` opens this surface; `/list` asks the chat's bot to list
-// your domains (answered in place; the bot replies in your chat with it).
+// Command: `/connect` opens this surface. (Listing domains is not a generic
+// verb owned here — it belongs to the service you connected: the DNSimple app
+// owns a context-local `/list` that only works inside its own thread.)
 import { defineApp } from "../apps.js";
 
 const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't available here yet." });
@@ -26,23 +27,6 @@ export const app = defineApp({
       run: (_args, ctx) => {
         if (!ctx.host || !ctx.host.connected) return unavailable(ctx);
         ctx.reply({ text: "Open Connected services to link an account — you'll authorize on the provider's site, no key to paste.", actions: [{ label: "Open Connected services", run: ctx.open }] });
-      },
-    },
-    // NOTE: `/list` is a generic verb. Until the context-scoped command resolver
-    // lands (docs/connected-services.md § Command namespacing), it's registered
-    // globally and DNSimple owns it because nothing else claims it. The follow-up
-    // makes it resolve to the app you're in, with `/dnsimple list` as the alias.
-    "/list": {
-      desc: "List your domains from your connected registrar",
-      args: "",
-      run: async (_args, ctx) => {
-        if (!ctx.host || !ctx.host.connected) return unavailable(ctx);
-        const res = await ctx.host.connected.request("dnsimple", "list");
-        ctx.reply({
-          text: res.ok
-            ? `Asked ${res.bot} for your domains — the list will land in your chat with them.`
-            : `Can't do that: ${res.error}`,
-        });
       },
     },
   },

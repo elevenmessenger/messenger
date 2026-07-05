@@ -733,6 +733,11 @@ export function runCommand(text, activeThreadId, respond) {
     if (app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
     if (!target) return;
     const ctx = makeCtx(target, app);
+    // invokedHere: was the command typed INSIDE the app's own thread (vs. from
+    // another chat)? Lets a command be context-local — e.g. DNSimple's /list only
+    // acts when you're talking to DNSimple, and elsewhere offers an "open" chip
+    // instead of acting at a distance (docs/connected-services.md § namespacing).
+    ctx.invokedHere = target === activeThreadId;
     // ctx.reply is the private "only visible to you" confirmation, rendered where
     // you TYPED. Skip it when you're already IN the app's thread: there the event
     // itself lands as a visible action line in the history, so a separate ephemeral

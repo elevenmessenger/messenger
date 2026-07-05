@@ -91,9 +91,11 @@ leaks nothing"). On **native** there's no CORS wall, so the app could later call
 the API directly.
 
 Known follow-ups from this POC:
-- **Command namespacing.** `/list` is owned globally by the `connect` app; the
-  DNSimple app uses `/dnsimple` for now. Context-local resolution (`/list` inside
-  the DNSimple thread lists *its* domains) is still the follow-up below.
+- **Command namespacing (partly done).** `/list` is owned by the DNSimple app and
+  is **context-local**: it only lists domains when typed *inside* the DNSimple
+  thread (`ctx.invokedHere`), and elsewhere offers an "open DNSimple" chip rather
+  than acting at a distance. The generic resolver (every app can claim a plain
+  verb, resolved by the thread you're in) is still the fuller follow-up.
 - **Per-bot "handles connect" capability flag** to replace `findBotThread`'s
   name-ranking of Eleven/Claude.
 - **Sidebar gating is one-directional.** `requiresService` hides the app from

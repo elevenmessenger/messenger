@@ -237,6 +237,7 @@ server.
 | `ctx.me`                     | anywhere      | The current user's id. |
 | `ctx.getState()`             | anywhere      | The app's latest folded state for this thread. |
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
+| `ctx.invokedHere`            | command only  | True if the command was typed INSIDE this app's own thread (vs. from another chat) — lets a command be context-local. |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
 

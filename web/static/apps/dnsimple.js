@@ -54,13 +54,23 @@ export const app = defineApp({
     "This is DNSimple, connected to your account. Open the Interface view to see your domains, or use the ↻ Refresh there to pull the latest. (Chatting with it — asking it to register or manage domains — comes with AI.)",
 
   commands: {
-    "/dnsimple": {
-      desc: "Open DNSimple",
+    // Context-local: `/list` only lists domains when you're TALKING TO DNSimple
+    // (inside its own thread). Typed anywhere else it doesn't act at a distance —
+    // it offers a chip to open DNSimple, so leaving your current chat is your tap.
+    "/list": {
+      desc: "List your DNSimple domains (inside DNSimple)",
       args: "",
-      run: (_args, ctx) => {
-        if (!ctx.host || !ctx.host.connected || !ctx.host.connected.requestData)
-          return ctx.reply({ text: "DNSimple isn't available here yet." });
-        ctx.reply({ text: "Opening DNSimple — your domains are in the Interface view.", actions: [{ label: "Open DNSimple", run: ctx.open }] });
+      run: async (_args, ctx) => {
+        const host = ctx.host && ctx.host.connected;
+        if (!host || !host.requestData) return ctx.reply({ text: "DNSimple isn't available here yet — open it in a web browser." });
+        if (!ctx.invokedHere)
+          return ctx.reply({ text: "Open DNSimple and type /list there to see your domains.", actions: [{ label: "Open DNSimple", run: ctx.open }] });
+        const res = await host.requestData("dnsimple", "list");
+        // In-thread, a successful fetch shows itself (folded into the list + a Chat
+        // bubble); only an error needs a spoken reply, and ctx.reply is suppressed
+        // in-thread, so emit a domains event on success and surface errors via emit-less path.
+        if (res && res.ok) ctx.emit({ type: "dnsimple.domains", domains: res.domains || [] });
+        else ctx.reply({ text: `Couldn't reach DNSimple: ${(res && res.error) || "unknown error"}` });
       },
     },
   },
@@ -104,11 +114,14 @@ export const app = defineApp({
     note.className = "dns-note";
     el.appendChild(note);
 
+    // No privileged bridge means we're in the native app (no session key to seal
+    // a grant with) or on a stale page that predates requestData — connected
+    // services are web-only for now. Say so loudly, not with a muted note.
     if (!host || !host.requestData) {
       sub.textContent = "";
       refresh.hidden = true;
       listOrEmpty.className = "dns-empty";
-      listOrEmpty.textContent = "DNSimple isn't available here yet.";
+      listOrEmpty.textContent = "DNSimple needs the web app for now — open this chat in a web browser (connecting isn't supported in the app yet).";
       return;
     }
 
@@ -162,8 +175,12 @@ export const app = defineApp({
         // re-render from the framework with the fresh domains.
         ctx.emit({ type: "dnsimple.domains", domains: res.domains || [] });
       } else {
+        // Loud, in the main area — a failed load must never look like "no domains".
+        const msg = (res && res.error) || "Couldn't reach DNSimple just now.";
+        listOrEmpty.className = "dns-empty";
+        listOrEmpty.textContent = domains.length ? "" : `Couldn't load your domains: ${msg}`;
+        note.textContent = domains.length ? `Couldn't refresh: ${msg}` : "";
         paint();
-        note.textContent = (res && res.error) || "Couldn't reach DNSimple just now.";
       }
     };
     refresh.onclick = refreshNow;

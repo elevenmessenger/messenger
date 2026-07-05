@@ -13,6 +13,7 @@ import {
   setScheduleTransport,
   setEphemeralTransport,
   setAppThreadResolver,
+  setHostBridge,
   setCurrentUser,
   setToast,
   messageActionsFor,
@@ -1081,6 +1082,38 @@ await test("dnsimple: it's a companion app and projects fetches into chat", () =
   const empty = dnsimpleApp.chatMessage({ type: "dnsimple.domains", domains: [] });
   assert.match(empty.text, /no domains/i);
   assert.equal(dnsimpleApp.chatMessage({ type: "other.thing" }), null, "ignores events it doesn't own");
+});
+
+await test("dnsimple: /list is owned by DNSimple and is context-local", async () => {
+  // The global /list is gone (connect no longer owns it); DNSimple owns it now.
+  const parsed = parseCommand("/list");
+  assert.equal(parsed.app && parsed.app.name, "dnsimple");
+
+  const calls = [];
+  setHostBridge({ connected: { requestData: async (svc, op) => (calls.push([svc, op]), { ok: true, domains: ["x.com"] }) } });
+  setAppThreadResolver(async () => "dnsThread");
+  const emitted = [];
+  setEmitTransport((tid, e) => (emitted.push(e), Promise.resolve(true)));
+  const settle = () => new Promise((r) => setTimeout(r, 15)); // let the async command body run
+
+  // Typed INSIDE the DNSimple thread → it fetches and emits the list.
+  runCommand("/list", "dnsThread", () => {});
+  await settle();
+  assert.deepEqual(calls.at(-1), ["dnsimple", "list"], "fetches when talking to DNSimple");
+  assert.equal(emitted.at(-1).type, "dnsimple.domains");
+  assert.deepEqual(emitted.at(-1).domains, ["x.com"]);
+
+  // Typed ELSEWHERE → does not act at a distance; offers an open chip instead.
+  const before = calls.length;
+  const replies = [];
+  runCommand("/list", "someChat", (r) => replies.push(r));
+  await settle();
+  assert.equal(calls.length, before, "no fetch from another chat");
+  assert.ok(
+    replies.some((r) => /open dnsimple/i.test(r.text || "") && (r.actions || []).length),
+    "offers an 'Open DNSimple' chip elsewhere",
+  );
+  setHostBridge(null); // don't leak the stub into any later test
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
