@@ -584,6 +584,8 @@ function renderItem(m, ctx) {
         });
       }
       content.appendChild(img);
+    } else if (a.type && a.type.startsWith("video/")) {
+      content.appendChild(buildVideoCard(a, ctx));
     } else {
       content.appendChild(buildFileCard(a, ctx));
     }
@@ -851,7 +853,7 @@ function openMessagePicker(m, ctx, anchor) {
   }
   if (mine) {
     action(icon("trash"), "Delete", () => {
-      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+      if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
     });
   }
   for (const act of messageActionsFor({ text: m.text, from: m.name })) {
@@ -952,7 +954,7 @@ function sheetActions(m, ctx) {
       icon: icon("trash"),
       danger: true,
       run: () => {
-        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid);
+        if (confirm("Delete this message for everyone? This can't be undone.") && host) host.del(ctx.threadId, m.sid, attachmentBlobIds(m));
       },
     });
   }
@@ -1396,6 +1398,159 @@ function buildFileCard(a, ctx) {
     });
   }
   return card;
+}
+
+// A download glyph (static, in-code SVG — safe for innerHTML) for the unplayable
+// video fallback. host.icons has no download icon, so it lives here.
+const ICON_DOWNLOAD =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 21h16"/></svg>';
+
+// Whole seconds as m:ss (or h:mm:ss) for the video duration badge.
+function formatDuration(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  const mm = h ? String(m).padStart(2, "0") : String(m);
+  return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+}
+
+// Download an object-URL'd blob under a filename — the video fallback when the
+// browser can't play the format inline.
+function triggerDownload(url, name) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+// A lazy, send-and-play video card: poster + play badge + duration, with NO bytes
+// fetched until it's tapped (a thread full of clips must not auto-download). On
+// tap we download+decrypt the clip (a radial ring shows progress) then play it
+// full-screen in the lightbox. If the browser can't decode the format (e.g. an
+// iPhone HEVC clip) we download it instead — the bytes are always retrievable.
+function buildVideoCard(a, ctx) {
+  const card = document.createElement("div");
+  card.className = "msg-video";
+  // Reserve the box before the poster loads so the feed doesn't jump; fall back to
+  // 16/9 when we couldn't read the clip's dimensions (so it's never a collapsed or
+  // oddly-shaped box).
+  if (a.w && a.h) {
+    // Reserve the box before the poster loads so the feed doesn't jump.
+    card.style.aspectRatio = `${a.w} / ${a.h}`;
+    const scale = Math.min(260 / a.w, 320 / a.h, 1);
+    card.style.width = Math.round(a.w * scale) + "px";
+  } else {
+    // No stored dimensions (older upload, or a clip whose metadata didn't decode):
+    // a sensible default box — NOT a 16px sliver from treating the 16:9 fallback
+    // ratio as pixel dimensions.
+    card.style.aspectRatio = "16 / 9";
+    card.style.width = "260px";
+  }
+
+  // canPlayType is only a hint. "" means definitely-can't-play → the card is a
+  // download from the start.
+  const probe = document.createElement("video");
+  const playable = !!(a.type && probe.canPlayType && probe.canPlayType(a.type) !== "");
+
+  // The resting (poster) contents, reused if we have to revert after a failed play.
+  const renderPoster = (downloadOnly) => {
+    const poster = document.createElement("img");
+    poster.className = "msg-video-poster";
+    poster.alt = a.name || "video";
+    if (host && a.poster) {
+      host.loadBlob(ctx.threadId, { id: a.poster, type: "image/jpeg" }).then((url) => url && (poster.src = url));
+    }
+    const badge = document.createElement("span");
+    badge.className = "msg-video-play";
+    badge.innerHTML = downloadOnly ? ICON_DOWNLOAD : icon("play");
+    const kids = [poster, badge];
+    if (a.dur) {
+      const dur = document.createElement("span");
+      dur.className = "msg-video-dur";
+      dur.textContent = formatDuration(a.dur);
+      kids.push(dur);
+    }
+    card.replaceChildren(...kids);
+    card.classList.toggle("unplayable", !!downloadOnly);
+  };
+  renderPoster(!playable);
+
+  card.onclick = () => {
+    if (!host || card.dataset.loading === "1") return;
+    card.dataset.loading = "1";
+    // Show the radial progress ring only if the download takes a beat — a cached
+    // or fast load skips it, so there's no flash of an empty ring.
+    let ring = null;
+    const ringTimer = setTimeout(() => { ring = showVideoRing(card); }, 150);
+    host.loadBlob(ctx.threadId, a, (p) => ring && ring.set(p)).then((url) => {
+      clearTimeout(ringTimer);
+      card.dataset.loading = "";
+      if (ring) ring.remove();
+      if (!url) return;
+      if (!playable) { triggerDownload(url, a.name || "video"); return; }
+      openVideoLightbox(url, () => triggerDownload(url, a.name || "video"));
+    });
+  };
+  return card;
+}
+
+// A circular download-progress ring around the play button, shown while a clip
+// downloads on tap. Returns { set(0..1), remove() }.
+function showVideoRing(card) {
+  const R = 20, C = 2 * Math.PI * R;
+  const wrap = document.createElement("div");
+  wrap.className = "msg-video-ring";
+  wrap.innerHTML =
+    '<svg viewBox="0 0 48 48"><circle class="ring-track" cx="24" cy="24" r="' + R + '"></circle>' +
+    '<circle class="ring-fill" cx="24" cy="24" r="' + R + '"></circle></svg>';
+  const fill = wrap.querySelector(".ring-fill");
+  fill.style.strokeDasharray = String(C);
+  fill.style.strokeDashoffset = String(C);
+  card.appendChild(wrap);
+  card.classList.add("downloading");
+  return {
+    set: (p) => { fill.style.strokeDashoffset = String(C * (1 - Math.max(0, Math.min(1, p)))); },
+    remove: () => { wrap.remove(); card.classList.remove("downloading"); },
+  };
+}
+
+// Play a decrypted clip full-screen in the lightbox (a small inline player isn't
+// worth much). Backdrop tap / Escape closes; a decode error falls back to download.
+function openVideoLightbox(url, onDownloadFallback) {
+  const back = document.createElement("div");
+  back.className = "lightbox video-lightbox";
+  const backdrop = document.createElement("div");
+  backdrop.className = "lightbox-backdrop";
+  const vid = document.createElement("video");
+  vid.className = "lightbox-video";
+  vid.src = url;
+  vid.controls = true;
+  vid.autoplay = true;
+  vid.playsInline = true;
+  back.append(backdrop, vid);
+  const close = () => {
+    vid.pause();
+    back.remove();
+    document.removeEventListener("keydown", onKey);
+  };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  back.addEventListener("click", (e) => { if (e.target !== vid) close(); });
+  vid.onerror = () => { close(); if (onDownloadFallback) onDownloadFallback(); };
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(back);
+  vid.play().catch(() => {});
+}
+
+// The attachment blob ids a message references (clip + poster + images/files),
+// reported to the host on delete so the server can GC them.
+function attachmentBlobIds(m) {
+  const ids = [];
+  for (const a of (m && m.attachments) || []) {
+    if (a && a.id) ids.push(a.id);
+    if (a && a.poster) ids.push(a.poster);
+  }
+  return ids;
 }
 
 function openLightbox(url, source) {
@@ -1953,7 +2108,7 @@ function buildSkeleton(el, ctx) {
   const fileInput = document.createElement("input");
   fileInput.type = "file";
   fileInput.multiple = true;
-  fileInput.accept = "image/*,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
+  fileInput.accept = "image/*,video/mp4,video/quicktime,video/webm,.pdf,.txt,.md,.markdown,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx";
   fileInput.hidden = true;
   const field = document.createElement("div");
   field.className = "composer-field";
@@ -2079,18 +2234,47 @@ function buildSkeleton(el, ctx) {
       const chip = document.createElement("div");
       chip.className = "preview-chip";
       if (!p.att) {
-        const spin = document.createElement("span");
-        spin.className = "preview-spinner";
-        spin.setAttribute("aria-hidden", "true");
         const label = document.createElement("span");
         label.className = "preview-name";
-        label.textContent = p.isImage ? "Adding photo…" : "Adding file…";
-        chip.append(spin, label);
+        if (p.isVideo && typeof p.progress === "number") {
+          // Determinate upload progress for the (large) clip: percentage + a bar,
+          // updated in place by the onProgress callback (see stageFiles).
+          chip.classList.add("preview-uploading");
+          label.textContent = "Uploading " + Math.round(p.progress * 100) + "%";
+          const bar = document.createElement("div");
+          bar.className = "preview-progress";
+          const fill = document.createElement("div");
+          fill.className = "preview-progress-fill";
+          fill.style.width = Math.round(p.progress * 100) + "%";
+          bar.appendChild(fill);
+          chip.append(label, bar);
+          p._fill = fill;
+          p._label = label;
+        } else {
+          const spin = document.createElement("span");
+          spin.className = "preview-spinner";
+          spin.setAttribute("aria-hidden", "true");
+          label.textContent = p.isImage ? "Adding photo…" : p.isVideo ? "Adding video…" : "Adding file…";
+          chip.append(spin, label);
+        }
       } else if (p.isImage) {
         const img = document.createElement("img");
         img.alt = p.att.name || "photo";
         if (host) host.loadBlob(ctx.threadId, p.att).then((url) => url && (img.src = url));
         chip.appendChild(img);
+      } else if (p.isVideo) {
+        // Show the poster thumbnail with a small play glyph, so a staged clip
+        // reads as a video rather than a generic file.
+        chip.classList.add("preview-video");
+        const img = document.createElement("img");
+        img.alt = p.att.name || "video";
+        if (host && p.att.poster) {
+          host.loadBlob(ctx.threadId, { id: p.att.poster, type: "image/jpeg" }).then((url) => url && (img.src = url));
+        }
+        const play = document.createElement("span");
+        play.className = "preview-play";
+        play.innerHTML = icon("play");
+        chip.append(img, play);
       } else {
         const ic = document.createElement("span");
         ic.className = "preview-file";
@@ -2147,7 +2331,8 @@ function buildSkeleton(el, ctx) {
   // Matches maxUploadBytes (main.go) / the original composer's MAX_UPLOAD — used
   // only to word the "too big" message; the host bridge does the real limiting.
   const MAX_UPLOAD = 25 * 1024 * 1024;
-  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, PDFs, text, CSV, JSON, and Office documents.";
+  const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024; // clips get a larger cap (see shell.js)
+  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, video, PDFs, text, CSV, JSON, and Office documents.";
   // alert() would freeze an embedded webview (modal blocks the native message
   // channel) — route the error to the shell instead.
   const stageError = (msg) => {
@@ -2159,17 +2344,28 @@ function buildSkeleton(el, ctx) {
     if (!host || !host.upload) return;
     for (const file of files) {
       const isImage = !!(file.type && file.type.startsWith("image/"));
+      const isVideo = !!(file.type && file.type.startsWith("video/"));
       // Reject unsupported types before staging so no loading chip flashes for a
       // file we were never going to accept (the same allow-list the bridge uses).
-      if (!isImage && !fileAllowed(file.name)) {
+      if (!isImage && !isVideo && !fileAllowed(file.name)) {
         stageError(UNSUPPORTED_TYPE);
         continue;
       }
-      const entry = { att: null, isImage };
+      const entry = { att: null, isImage, isVideo };
       pending.push(entry);
       refreshStaged();
       refreshSend();
-      const att = await host.upload(ctx.threadId, file);
+      const att = await host.upload(ctx.threadId, file, (p) => {
+        // First measurable byte → build the bar once (a refresh); after that update
+        // it in place so we don't rebuild the whole strip on every progress tick.
+        const first = typeof entry.progress !== "number";
+        entry.progress = p;
+        if (first || !entry._fill || !entry._fill.isConnected) refreshStaged();
+        else {
+          entry._fill.style.width = Math.round(p * 100) + "%";
+          if (entry._label) entry._label.textContent = "Uploading " + Math.round(p * 100) + "%";
+        }
+      });
       if (!pending.includes(entry)) continue; // removed while uploading
       if (att && typeof att === "object") entry.att = att;
       else {
@@ -2178,6 +2374,7 @@ function buildSkeleton(el, ctx) {
         // gets the original composer's distinct wording.
         const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
           : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
+          : att === "video" ? `Couldn't add that video (max ${formatBytes(MAX_VIDEO_UPLOAD)}).`
           : att === "type" ? UNSUPPORTED_TYPE
           : "Couldn't add that file.";
         stageError(msg);

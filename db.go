@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -80,7 +82,14 @@ func (db *DB) setUsersCanInvite(on bool) error {
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque
 // ciphertext blobs produced by the browser.
-type DB struct{ sql *sql.DB }
+type DB struct {
+	sql *sql.DB
+	// blobDir holds attachment/photo bytes as files (see putBlob/getBlob). It sits
+	// next to the DB file (<db>-blobs/) so it's per-instance and a data snapshot
+	// captures both by copying the DB and its sibling dir. Large media never bloats
+	// the SQLite file itself (keeping WAL/VACUUM/snapshots lean).
+	blobDir string
+}
 
 func openDB(path string) (*DB, error) {
 	d, err := sql.Open("sqlite", path)
@@ -99,7 +108,10 @@ func openDB(path string) (*DB, error) {
 			return nil, err
 		}
 	}
-	db := &DB{sql: d}
+	db := &DB{sql: d, blobDir: strings.TrimSuffix(path, filepath.Ext(path)) + "-blobs"}
+	if err := os.MkdirAll(db.blobDir, 0o755); err != nil {
+		return nil, err
+	}
 	if err := db.migrate(); err != nil {
 		return nil, err
 	}
@@ -137,10 +149,15 @@ CREATE TABLE IF NOT EXISTS reactions (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (message_id, token, emoji)
 );
+-- Attachment/photo bytes. Two storage modes coexist so older DBs keep working:
+--   * disk-backed (new): bytes live at blobDir/id; the data column is empty, size>0.
+--   * legacy (pre-disk): bytes live in the data column; no file. getBlob falls back.
+-- thread_id ties a blob to its thread for GC + quota (NULL for legacy/branding).
 CREATE TABLE IF NOT EXISTS blobs (
   id         TEXT PRIMARY KEY,
   data       BLOB NOT NULL,
   size       INTEGER NOT NULL,
+  thread_id  TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -338,6 +355,9 @@ CREATE TABLE IF NOT EXISTS connected_services (
 		// '' = the shipped default; a literal '{name}' is replaced with the new
 		// member's name. Operator copy, like the persona — never message content.
 		"ALTER TABLE bot_configs ADD COLUMN welcome TEXT NOT NULL DEFAULT ''",
+		// Blobs gain a thread tag (for thread-scoped GC + quota accounting). Older
+		// blobs (branding, pre-disk photos) stay NULL and are never thread-GC'd.
+		"ALTER TABLE blobs ADD COLUMN thread_id TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1312,7 +1332,11 @@ func (db *DB) deleteThread(id string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// The thread's messages referenced these blobs; drop their bytes too.
+	return db.deleteThreadBlobs(id)
 }
 
 // wrappedKeyFor returns a member's wrapped thread key (to unwrap client-side).
@@ -1770,16 +1794,46 @@ func (db *DB) messagesAfter(threadID string, after int64, limit int) ([]Message,
 // the server stores only opaque bytes — no filename, type, or content. The
 // referencing message (also encrypted) carries the metadata.
 
-func (db *DB) putBlob(id string, data []byte) error {
+// blobPath is the on-disk location of a disk-backed blob's bytes. Blob ids are
+// randToken (base64url), so they're always safe filename components — but the
+// HTTP handler still validates the id (validBlobID) before building this path.
+func (db *DB) blobPath(id string) string { return filepath.Join(db.blobDir, id) }
+
+// recordBlob inserts the metadata row for a disk-backed blob whose bytes the
+// caller has already written to blobPath(id). `data` is stored empty — the row
+// exists only for quota accounting and thread-scoped GC. threadID ties the blob
+// to its thread (empty → NULL, e.g. profile-avatar uploads that aren't
+// thread-scoped and are replaced rather than message-GC'd).
+func (db *DB) recordBlob(id, threadID string, size int64) error {
+	var tid any
+	if threadID != "" {
+		tid = threadID
+	}
 	_, err := db.sql.Exec(
-		"INSERT INTO blobs(id, data, size, created_at) VALUES(?, ?, ?, ?)",
-		id, data, len(data), time.Now().Unix(),
+		"INSERT INTO blobs(id, data, size, thread_id, created_at) VALUES(?, X'', ?, ?, ?)",
+		id, size, tid, time.Now().Unix(),
 	)
 	return err
 }
 
-// getBlob returns the stored bytes, or (nil, nil) if the id is unknown.
-func (db *DB) getBlob(id string) ([]byte, error) {
+// putBlob stores small in-memory blob bytes on disk + records the row. Kept for
+// callers that already hold the bytes (tests, any non-streaming path); the HTTP
+// upload path streams straight to disk instead (see uploadBlob).
+func (db *DB) putBlob(id, threadID string, data []byte) error {
+	if err := os.WriteFile(db.blobPath(id), data, 0o644); err != nil {
+		return err
+	}
+	if err := db.recordBlob(id, threadID, int64(len(data))); err != nil {
+		_ = os.Remove(db.blobPath(id))
+		return err
+	}
+	return nil
+}
+
+// legacyBlob returns the bytes of a pre-disk (column-stored) blob, or nil if the
+// blob is disk-backed (empty column) or unknown. Only the HTTP handler's fallback
+// path calls this, after it fails to find the blob file.
+func (db *DB) legacyBlob(id string) ([]byte, error) {
 	var data []byte
 	err := db.sql.QueryRow("SELECT data FROM blobs WHERE id = ?", id).Scan(&data)
 	if err == sql.ErrNoRows {
@@ -1788,7 +1842,67 @@ func (db *DB) getBlob(id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(data) == 0 {
+		return nil, nil // disk-backed row — bytes live on disk, not here
+	}
 	return data, nil
+}
+
+// blobBytesTotal is the sum of all stored blob sizes — the figure the
+// per-instance storage quota is checked against.
+func (db *DB) blobBytesTotal() (int64, error) {
+	var n sql.NullInt64
+	err := db.sql.QueryRow("SELECT COALESCE(SUM(size), 0) FROM blobs").Scan(&n)
+	return n.Int64, err
+}
+
+// deleteBlobs removes the given blobs *scoped to one thread*: a row only goes if
+// its thread_id matches, so a client reporting ids to GC when it deletes its own
+// message can never drop another thread's (or another member's) blobs. On-disk
+// bytes are unlinked best-effort for each row actually removed.
+func (db *DB) deleteBlobs(threadID string, ids []string) error {
+	for _, id := range ids {
+		if !validBlobID(id) {
+			continue
+		}
+		res, err := db.sql.Exec("DELETE FROM blobs WHERE id = ? AND thread_id = ?", id, threadID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			_ = os.Remove(db.blobPath(id))
+		}
+	}
+	return nil
+}
+
+// deleteThreadBlobs unlinks + removes every blob tagged to a thread, called when
+// the whole thread is torn down (the messages referencing them are going too).
+func (db *DB) deleteThreadBlobs(threadID string) error {
+	rows, err := db.sql.Query("SELECT id FROM blobs WHERE thread_id = ?", threadID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := db.sql.Exec("DELETE FROM blobs WHERE thread_id = ?", threadID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		_ = os.Remove(db.blobPath(id))
+	}
+	return nil
 }
 
 // ---- scheduled messages (mini-app "future messages") ---------------------

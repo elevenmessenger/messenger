@@ -99,7 +99,11 @@ import {
 const SESSION_KEY = "lchat_session";
 const ACTIVE_KEY = "lchat_active"; // last-open thread id, so a refresh lands back in it
 const isCoarse = matchMedia("(pointer: coarse)").matches;
-const MAX_UPLOAD = 25 * 1024 * 1024; // matches maxUploadBytes (main.go)
+const MAX_UPLOAD = 25 * 1024 * 1024; // matches the default upload cap (main.go)
+// Video clips get a larger ceiling (Signal-style send-and-play). Matches the
+// server's default LCHAT_MAX_UPLOAD_BYTES; a lower per-instance cap just means
+// the server rejects the upload and the composer shows a "couldn't add" message.
+const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024;
 const MAX_IMAGE_DIM = 2048; // long-edge cap; bigger images are downscaled in-browser
 
 // ---- themes -------------------------------------------------------------
@@ -1889,9 +1893,13 @@ setChatAppHost({
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
     return true;
   },
-  del: (threadId, messageId) => {
+  del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify({ type: "delete", thread_id: threadId, message_id: messageId }));
+    const frame = { type: "delete", thread_id: threadId, message_id: messageId };
+    // The server can't see which blobs a message referenced (they're inside the
+    // ciphertext), so the app — which can — reports them for GC on delete.
+    if (blobIds && blobIds.length) frame.blob_ids = blobIds;
+    ws.send(JSON.stringify(frame));
   },
   // Status pill for app-side actions (e.g. Copy) — reuses the classic feed's
   // toast so confirmations look identical to the original chat.
@@ -1908,8 +1916,8 @@ setChatAppHost({
   },
   // Fetch + decrypt an attachment blob (cached object URL — same path the
   // original feed uses for thumbnails and downloads).
-  loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type),
-  upload: (threadId, file) => chatAppUpload(threadId, file),
+  loadBlob: (threadId, att, onProgress) => loadBlob(att.id, threadId, att.type, onProgress),
+  upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
   unfurl: async (url) => {
     try {
       return await (
@@ -1985,23 +1993,72 @@ let chatAppNative = null;
 // it returns the attachment metadata that rides inside the encrypted payload; on
 // failure it returns a reason string ("type" / "photo" / "size" / "generic") so
 // the app can restore the original composer's three distinct error messages.
-async function chatAppUpload(threadId, file) {
+// POST encrypted bytes to the blob store, reporting upload progress (0..1) via
+// onProgress. Uses XHR because fetch() can't observe request-body upload progress
+// (and streaming request bodies aren't supported on Safari/iOS).
+function uploadEncrypted(threadId, bytes, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(
+      "POST",
+      `/api/upload?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}`,
+    );
+    if (onProgress && xhr.upload) {
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText).id); } catch { reject(new Error("bad upload response")); }
+      } else {
+        reject(new Error("upload " + xhr.status));
+      }
+    };
+    xhr.onerror = () => reject(new Error("upload network error"));
+    xhr.send(bytes);
+  });
+}
+
+async function chatAppUpload(threadId, file, onProgress) {
   const key = threadKeys[threadId];
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
-  if (!isImage && !fileAllowed(file.name)) return "type";
+  const isVideo = !!(file.type && file.type.startsWith("video/"));
+  if (!isImage && !isVideo && !fileAllowed(file.name)) return "type";
   try {
-    const post = async (bytes) => {
+    // Every blob is tagged with its thread so the server can GC it with the
+    // thread / when the referencing message is deleted — it never sees the blob
+    // id (it's inside the encrypted payload). The thread id isn't secret to it.
+    const post = async (bytes, onProg) => {
       const enc = await encryptBytes(key, bytes);
-      const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
-      if (!res.ok) throw new Error("upload");
-      return (await res.json()).id;
+      return uploadEncrypted(threadId, enc, onProg);
     };
     if (isImage) {
       const { bytes, type, w, h } = await processImage(file);
       if (bytes.length > MAX_UPLOAD) return "photo";
       const id = await post(bytes);
       return { id, name: (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg", type, w, h };
+    }
+    if (isVideo) {
+      // Send-and-play: encrypt the clip whole + upload it, plus a client-extracted
+      // poster frame (the server can't make one — it only holds ciphertext). Dims
+      // and duration ride inside the encrypted payload as attachment metadata.
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length > MAX_VIDEO_UPLOAD) return "video";
+      // Extract the poster concurrently with the clip upload (independent work),
+      // so it doesn't delay the progress bar starting to move.
+      const metaPromise = videoMeta(file);
+      const id = await post(bytes, onProgress);
+      const att = { id, name: file.name || "video", type: file.type || "video/mp4", size: bytes.length };
+      const meta = await metaPromise;
+      if (meta) {
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        if (meta.dur) att.dur = Math.round(meta.dur);
+        if (meta.posterBytes) {
+          try { att.poster = await post(meta.posterBytes); } catch { /* poster is optional */ }
+        }
+      }
+      return att;
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes.length > MAX_UPLOAD) return "size";
@@ -2499,6 +2556,76 @@ function deleteMessage(msgId) {
 
 // ---- attachments (images + files) ---------------------------------------
 
+// Pull a poster frame (JPEG), native dimensions, and duration out of a video
+// File entirely client-side — the server only ever holds ciphertext, so it can't
+// make a thumbnail. We draw the first decodable frame to a canvas and re-encode
+// it small (which also strips any metadata). Resolves with a null posterBytes on
+// failure (a codec the browser can't decode, a draw that throws) — the clip still
+// uploads and plays wherever the format is supported. Never rejects.
+function videoMeta(file, maxPosterDim = 640) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement("video");
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    // Safari won't decode/paint frames from a *detached* <video>, so a canvas draw
+    // would come out blank — keep it in the DOM but off-screen while we grab the
+    // frame, then remove it.
+    // Keep it in the DOM but off-screen at its NATURAL size while we grab a frame.
+    // Safari won't decode frames for a detached or effectively-invisible video (a
+    // 1px/opacity:0 element blanks the canvas), so only push it off-screen.
+    v.style.cssText = "position:fixed;left:-9999px;top:0;pointer-events:none";
+    document.body.appendChild(v);
+
+    let done = false;
+    let w = 0, h = 0, dur = 0; // captured at loadedmetadata, so dims survive a failed frame grab
+    const finish = (posterBytes) => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      try { v.pause(); } catch { /* ignore */ }
+      URL.revokeObjectURL(url);
+      v.remove();
+      resolve({ w, h, dur, posterBytes });
+    };
+    // Give up (still returning any dims we captured) if decoding stalls.
+    const guard = setTimeout(() => finish(null), 8000);
+
+    const grab = async () => {
+      if (done || !w || !h) return;
+      let posterBytes = null;
+      try {
+        const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
+        const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+        if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
+      } catch { /* undecodable frame → no poster (dims kept) */ }
+      finish(posterBytes);
+    };
+
+    v.onerror = () => finish(null);
+    v.onloadedmetadata = () => {
+      w = v.videoWidth || 0;
+      h = v.videoHeight || 0;
+      dur = v.duration || 0;
+    };
+    // Playing muted forces Safari to actually decode a frame (a paused video
+    // often won't); grab once it's advancing, then stop. Seek fallback if play
+    // is blocked.
+    v.oncanplay = () => {
+      v.play().catch(() => { try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* ignore */ } });
+    };
+    v.onplaying = () => { setTimeout(grab, 150); };
+    v.onseeked = grab;
+    v.src = url;
+  });
+}
+
 // Downscale + re-encode an image in-browser (caps the long edge, strips EXIF/GPS).
 async function processImage(file, maxDim = MAX_IMAGE_DIM) {
   const bitmap = await createImageBitmap(file);
@@ -2648,14 +2775,34 @@ function updateSendVisibility() {
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
 // `type` (optional) sets the Blob's MIME so non-image files open/download right.
-async function loadBlob(id, threadId = activeId, type) {
+async function loadBlob(id, threadId = activeId, type, onProgress) {
   if (blobURLs[id]) return blobURLs[id];
   const key = threadKeys[threadId];
   if (!key) return null;
   try {
-    const buf = new Uint8Array(
-      await (await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`)).arrayBuffer()
-    );
+    const resp = await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`);
+    if (!resp.ok) return null;
+    let buf;
+    const total = Number(resp.headers.get("Content-Length")) || 0;
+    // Stream the body so download progress can drive the video card's radial ring
+    // (fetch CAN observe download progress, unlike upload); plain read otherwise.
+    if (onProgress && total && resp.body && resp.body.getReader) {
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.length;
+        onProgress(Math.min(1, received / total));
+      }
+      buf = new Uint8Array(received);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.length; }
+    } else {
+      buf = new Uint8Array(await resp.arrayBuffer());
+    }
     const plain = await decryptBytes(key, buf);
     const url = URL.createObjectURL(new Blob([plain], type ? { type } : undefined));
     blobURLs[id] = url;
