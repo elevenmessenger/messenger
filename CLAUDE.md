@@ -178,6 +178,11 @@ decision lives there, not spread through `shell.js`.
   conflict). Entries are embedded in the binary and served at `/api/changelog`;
   the deploy announcer bot posts new ones to its groups after a deploy, so write
   them for members, not developers.
+- **Refresh Eleven's stats periodically.** `agent/knowledge.mjs` §16 has a *"By
+  the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members. The
+  figures are hand-measured and drift every release, so re-measure and update
+  them (and the "as of" date) every so often — a quick `git ls-files '*.go' …|
+  wc -l` for lines, and `du -h` on the built binaries / `.app` bundles for sizes.
 
 ## Build & test
 
