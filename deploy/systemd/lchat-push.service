@@ -1,0 +1,16 @@
+[Unit]
+Description=lchat push relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# /data/push.env holds LCHAT_ADMIN_TOKEN + the APNs signing key (LCHAT_APNS_*).
+# Required (no leading '-'): a push relay with no signing key is a fleet-wide iOS
+# push outage, so it must fail to boot rather than start silently broken.
+EnvironmentFile=/data/push.env
+ExecStart=/opt/lchat/push --addr /run/lchat/push.sock --db /data/push.db
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

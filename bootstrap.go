@@ -20,6 +20,16 @@ var unitInstance string
 //go:embed deploy/systemd/lchat-bot@.service
 var unitBot string
 
+// The push relay + home server are optional sibling services (one each per box).
+// Their units install alongside the rest but stay inert until enabled with a
+// /data/{push,home}.env present, so a box that runs neither is unaffected.
+//
+//go:embed deploy/systemd/lchat-push.service
+var unitPush string
+
+//go:embed deploy/systemd/lchat-home.service
+var unitHome string
+
 // tmpfilesConf keeps /run/lchat across reboots (/run is tmpfs); bootstrap also
 // creates it now.
 const tmpfilesConf = "d /run/lchat 0710 root root -\n"
@@ -52,6 +62,8 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-router.service"), unitRouter)
 	write(filepath.Join(*unitDir, "lchat@.service"), unitInstance)
 	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
+	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
+	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
 
 	if err := systemctl("daemon-reload"); err != nil {

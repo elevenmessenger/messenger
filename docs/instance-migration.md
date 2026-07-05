@@ -47,21 +47,22 @@ landed intact (`integrity_check` + a couple of row counts against the source).
 
 ### 4. Import on the destination (preserve token + config)
 
-This is an **import**, not a fresh `add-instance` (which would mint a *new* token
-and a *new* DB). With the DB already in place:
+With the migrated DB already at `/data/<host>.db`, run `add-instance` with
+`--admin-token` so it **imports** the existing token instead of minting a new one
+(a fresh token would rewrite `admin_token_hash` on boot and orphan every saved
+admin link). It writes the EnvironmentFile, registers the route, starts the unit
+against the pre-placed DB, health-checks it, and reloads the router:
 
-- write `/data/<host>.env` (mode `0600`) with the **existing** `LCHAT_ADMIN_TOKEN`
-  + the recovered config vars;
-- register the route (`routes` row: host, kind `instance`, socket, db_path,
-  status `ready`);
-- `systemctl enable --now lchat@<host>` and reload the router.
+```sh
+lchat add-instance <host> \
+  --admin-token "<existing token>" \
+  --push-relay-url https://push.example.com --push-relay-token "<existing relay token>"
+```
 
-Verify **before any DNS change**, over the instance's unix socket: `GET /` → 200,
-an admin-token request → 200, and the row counts match the source.
-
-> Tooling gap worth closing: `add-instance` mints fresh; there's no first-class
-> "import existing DB + token" command yet, so step 4 is done by hand. A `--admin-token`
-> flag (or an `import-instance` command) would make this one command.
+Pass whatever per-instance config the source had (`--push-relay-url`/`-token`,
+`--home-origin`, `--app-store-url`). Verify **before any DNS change**, over the
+instance's unix socket: `GET /` → 200, an admin-token request → 200, and the row
+counts match the source.
 
 ### 5. Gap check
 
