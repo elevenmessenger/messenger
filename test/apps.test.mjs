@@ -26,6 +26,8 @@ import {
   addItem,
   updateItem,
   removeItem,
+  partitionByGrace,
+  DONE_GRACE_MS,
   keyedList,
   appWantsChatView,
   noticeParts,
@@ -215,19 +217,43 @@ await test("updateItem patches one item into a fresh array; removeItem drops it"
 
 await test("reduce adds, completes, reopens, and removes items", () => {
   let s = reduce(undefined, { type: "todo.add", id: "a", text: "apples", name: "Jo" });
-  assert.deepEqual(s.items, [{ id: "a", text: "apples", done: false, by: "Jo" }]);
+  assert.deepEqual(s.items, [{ id: "a", text: "apples", done: false, doneAt: 0, by: "Jo" }]);
 
   s = reduce(s, { type: "todo.add", id: "b", text: "bread" });
   assert.equal(s.items.length, 2);
 
-  s = reduce(s, { type: "todo.done", id: "a" });
+  // done records WHEN (the event's send time) so the grace→archive split converges.
+  s = reduce(s, { type: "todo.done", id: "a", ts: 1700 });
   assert.equal(s.items.find((i) => i.id === "a").done, true);
+  assert.equal(s.items.find((i) => i.id === "a").doneAt, 1700);
 
   s = reduce(s, { type: "todo.reopen", id: "a" });
   assert.equal(s.items.find((i) => i.id === "a").done, false);
+  assert.equal(s.items.find((i) => i.id === "a").doneAt, 0, "reopen clears doneAt");
 
   s = reduce(s, { type: "todo.remove", id: "a" });
   assert.deepEqual(s.items.map((i) => i.id), ["b"]);
+});
+
+await test("partitionByGrace: active / recently-done (grace) / archived by doneAt", () => {
+  const now = 100000;
+  const items = [
+    { id: "a", doneAt: 0 }, // active (not done)
+    { id: "b", doneAt: now - 1000 }, // done 1s ago → grace (< DONE_GRACE_MS)
+    { id: "c", doneAt: now - (DONE_GRACE_MS + 5000) }, // done long ago → archived
+    { id: "d", doneAt: now - (DONE_GRACE_MS - 1) }, // just inside the window → grace
+    { id: "e", doneAt: now - DONE_GRACE_MS }, // exactly at the edge → archived
+  ];
+  const { active, grace, archived } = partitionByGrace(items, (i) => i.doneAt, now);
+  assert.deepEqual(active.map((i) => i.id), ["a"]);
+  assert.deepEqual(grace.map((i) => i.id), ["b", "d"]);
+  assert.deepEqual(archived.map((i) => i.id), ["c", "e"]);
+  // A custom grace window is honoured.
+  assert.deepEqual(
+    partitionByGrace(items, (i) => i.doneAt, now, 500).grace.map((i) => i.id),
+    [],
+    "nothing is within a 500ms window",
+  );
 });
 
 await test("reduce ignores a malformed add (missing text) and unknown events", () => {
