@@ -92,7 +92,11 @@ export const app = defineApp({
 
   render(state, el, ctx) {
     const host = ctx.host && ctx.host.connected;
-    const domains = (state && state.domains) || [];
+    // appStateFor returns undefined for a thread with no folded state yet (a
+    // freshly-opened app-thread), so normalise before touching any field — an
+    // unguarded state.fetchedAt here is exactly what crashed the pane.
+    state = state || { domains: [], fetchedAt: 0 };
+    const domains = state.domains || [];
 
     const head = document.createElement("div");
     head.className = "dns-head";
