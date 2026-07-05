@@ -1,0 +1,1 @@
+Reminders that have gone off no longer pile up in your list. When one fires it lingers briefly — with a little ring counting down — then tucks itself into a “Previous reminders” section at the bottom, which you can expand any time to look back over what you've been reminded about (or clear items from it). Your upcoming reminders stay front and centre, soonest first.

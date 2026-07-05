@@ -486,8 +486,10 @@ await test("remind: reduce adds (soonest first), fires, and dismisses", () => {
   assert.equal(s.items.length, 1);
   s = remindReduce(s, { type: "remind.add", id: "r2", text: "sooner", when: 100, ts: 2 });
   assert.equal(s.items[0].id, "r2", "sorted soonest-first");
-  s = remindReduce(s, { type: "remind.fire", id: "r2" });
+  // fire records firedAt (the event's send time) so it can tuck into Previous.
+  s = remindReduce(s, { type: "remind.fire", id: "r2", ts: 555 });
   assert.equal(s.items.find((i) => i.id === "r2").fired, true);
+  assert.equal(s.items.find((i) => i.id === "r2").firedAt, 555);
   s = remindReduce(s, { type: "remind.done", id: "r2" });
   assert.deepEqual(s.items.map((i) => i.id), ["r1"]);
 });
