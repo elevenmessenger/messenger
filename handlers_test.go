@@ -570,6 +570,72 @@ func TestGroupNameEscapedInHTML(t *testing.T) {
 	}
 }
 
+func TestAdminIdentity(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// Set the space name + the optional administrator identity.
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_name":"Paul Campbell","admin_email":"paul@example.com"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set: %d", resp.StatusCode)
+	}
+
+	// The admin console reads it back via the admin-authed settings endpoint.
+	var s struct {
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
+	}
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&s)
+	if s.AdminName != "Paul Campbell" || s.AdminEmail != "paul@example.com" {
+		t.Fatalf("settings identity = %q / %q", s.AdminName, s.AdminEmail)
+	}
+
+	// Public /api/group (onboarding, no token) must NOT leak the admin identity.
+	var pub map[string]any
+	json.NewDecoder(mustGet(t, ts.URL+"/api/group").Body).Decode(&pub)
+	if _, ok := pub["admin_name"]; ok {
+		t.Fatal("public /api/group leaked admin_name")
+	}
+
+	// A valid member token gets it (used by Eleven's tour).
+	adminPost(t, ts.URL+"/api/admin/key-invites", `{"label":"Paul","id":"inv-1","wrapped":"w1","claim_hash":"`+testClaimHash+`"}`)
+	r, _ := http.Post(ts.URL+"/api/key-invite/inv-1/claim", "application/json", strings.NewReader(`{"claim_secret":"test-claim-secret-vector"}`))
+	var claim struct {
+		Token string `json:"token"`
+	}
+	json.NewDecoder(r.Body).Decode(&claim)
+	var member struct {
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
+	}
+	json.NewDecoder(mustGet(t, ts.URL+"/api/group?token="+claim.Token).Body).Decode(&member)
+	if member.AdminName != "Paul Campbell" || member.AdminEmail != "paul@example.com" {
+		t.Fatalf("member identity = %q / %q", member.AdminName, member.AdminEmail)
+	}
+
+	// Both are optional: empty clears them.
+	adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam"}`)
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&s)
+	if s.AdminName != "" || s.AdminEmail != "" {
+		t.Fatalf("expected cleared identity, got %q / %q", s.AdminName, s.AdminEmail)
+	}
+
+	// A malformed email is rejected (so does an over-long name).
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_email":"not an email"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad email: want 400, got %d", resp.StatusCode)
+	}
+	if resp := adminPost(t, ts.URL+"/api/admin/group", `{"name":"Fam","admin_name":"`+strings.Repeat("x", 61)+`"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("long name: want 400, got %d", resp.StatusCode)
+	}
+}
+
+func mustGet(t *testing.T, url string) *http.Response {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("get %s: %v", url, err)
+	}
+	return resp
+}
+
 // adminReq issues a request with a raw body and the admin bearer token.
 func adminReq(t *testing.T, method, url, contentType string, body []byte) *http.Response {
 	t.Helper()
@@ -1053,6 +1119,45 @@ func TestJoinPageAppStoreURL(t *testing.T) {
 	s.appStoreURL = "https://testflight.apple.com/join/xyz"
 	if body := get(); !strings.Contains(body, `data-store-url="https://testflight.apple.com/join/xyz"`) {
 		t.Fatal("join page missing configured app store URL")
+	}
+}
+
+// The join page carries an OpenGraph card so invite links preview nicely. The
+// title is the (plaintext) group name — never the inviter's screen name, which is
+// E2E — and the image is the server avatar when set, else the app logo.
+func TestJoinPageOpenGraph(t *testing.T) {
+	ts, s := newTestServer(t)
+	if err := s.db.setGroupName("Paul's Eleven Server"); err != nil {
+		t.Fatalf("setGroupName: %v", err)
+	}
+	get := func() string {
+		resp, err := http.Get(ts.URL + "/join/join")
+		if err != nil {
+			t.Fatalf("get join: %v", err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+
+	body := get()
+	if strings.Contains(body, "__OG_IMAGE__") || strings.Contains(body, "__OG_URL__") {
+		t.Fatal("join page leaks an __OG_ placeholder")
+	}
+	if !strings.Contains(body, `<meta property="og:title" content="You're invited to Paul&#39;s Eleven Server" />`) {
+		t.Fatalf("join page missing og:title with the group name:\n%s", body)
+	}
+	// No avatar set → the app logo is the preview image.
+	if !strings.Contains(body, `<meta property="og:image" content="`+ts.URL+`/static/icon-512.png" />`) {
+		t.Fatalf("join page og:image should fall back to the app logo:\n%s", body)
+	}
+
+	// With a branding avatar set, the preview image is the server avatar.
+	if err := s.db.setInstanceAvatar([]byte("\x89PNG\r\n\x1a\n"), "image/png", 1); err != nil {
+		t.Fatalf("setInstanceAvatar: %v", err)
+	}
+	if body := get(); !strings.Contains(body, `<meta property="og:image" content="`+ts.URL+`/api/server-avatar" />`) {
+		t.Fatalf("join page og:image should be the server avatar when set:\n%s", body)
 	}
 }
 

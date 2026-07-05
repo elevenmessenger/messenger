@@ -34,7 +34,9 @@ export const app = defineApp({
         const text = args.trim();
         if (!text) return ctx.reply({ text: "Usage: /todo <task> — e.g. /todo buy milk" });
         ctx.emit({ type: "todo.add", id: ctx.id(), text });
-        ctx.reply({ text: `Added “${text}” to your to-do list.`, actions: [{ label: "View to-do", run: ctx.open }] });
+        // `short` is the terse one-liner the reply calms down to (~30s): "To-do
+        // added “…”", vs. the loud "Added “…” to your to-do list." card.
+        ctx.reply({ text: `Added “${text}” to your to-do list.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
       },
     },
   },

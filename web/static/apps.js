@@ -22,6 +22,7 @@
 // reducer shape here is deliberately snapshot-ready.
 
 import { BOT_COMMANDS } from "./bot-commands.js";
+import { richTokens } from "./format.js";
 
 const apps = [];
 const typeOwner = new Map(); // event type → owning app
@@ -526,6 +527,46 @@ let hostBridge = null;
 export function setHostBridge(b) {
   hostBridge = b;
 }
+// Space info for Eleven's guided tour: a promise of { name, adminName, adminEmail }
+// — the group name plus the optional administrator identity (a member-gated read).
+// shell.js injects the fetch; absent or failing → the tour degrades to just a name.
+let spaceInfoFn = null;
+export function setSpaceInfo(fn) {
+  spaceInfoFn = fn;
+}
+export function spaceInfo() {
+  if (!spaceInfoFn) return Promise.resolve({});
+  return Promise.resolve()
+    .then(() => spaceInfoFn())
+    .catch(() => ({}));
+}
+// The default bot (Eleven), for modules that speak in Eleven's voice or need to
+// know whether conversational AI is on here (kind === "ai"). Null when no bot.
+export function defaultBot() {
+  return defaultBotFn ? defaultBotFn() : null;
+}
+// Open a personal app's own thread (created on first use) — for a chip that invites
+// someone to try To-do / Reminders. Leaving the current context is always their tap.
+export async function openAppThread(name) {
+  if (!resolveAppThread || !openThreadFn) return;
+  const id = await resolveAppThread(name);
+  if (id) openThreadFn(id);
+}
+// The guided tour lives in your DM with Eleven. When "Show me around" is tapped
+// from anywhere else, this navigates there (finding or creating the DM) and
+// returns a notice sink bound to it, so the rest of the tour renders in the DM.
+// Returns null when there's no Eleven to DM (the tour then just stays in place).
+// shell.js injects the implementation (roster + DM create + open live there).
+let elevenTourFn = null;
+export function setElevenTour(fn) {
+  elevenTourFn = fn;
+}
+export function elevenTour() {
+  if (!elevenTourFn) return Promise.resolve(null);
+  return Promise.resolve()
+    .then(() => elevenTourFn())
+    .catch(() => null);
+}
 
 function makeCtx(threadId, app) {
   return {
@@ -588,6 +629,16 @@ function makeCtx(threadId, app) {
 // commandCatalog flags them non-bot so the typeahead shows them everywhere.
 const CLIENT_ANSWERED = new Set(["/help"]);
 
+// Floor commands the CLIENT answers in place, owned by no app and never sent to a
+// bot (like /help, but contributed by a feature module — e.g. /tutorial). Each is
+// run(args, threadId, reply), rendering private notices via reply. Kept apart from
+// BOT_COMMANDS so the sidecar never sees a command it has no handler for, and
+// listed in the "/" typeahead everywhere (bot:false), like the client-answered set.
+const floorCommands = new Map(); // name -> { desc, args, run(args, threadId, reply) }
+export function registerFloorCommand(name, spec) {
+  floorCommands.set(name, { desc: (spec && spec.desc) || "", args: (spec && spec.args) || "", run: spec && spec.run });
+}
+
 // helpNotice lists the commands you can use, as the private "/help" reply. Mirrors
 // the typeahead: the bot's commands (/theme, …) show only where a bot can answer
 // them, so /help never advertises a command that would do nothing here.
@@ -634,6 +685,12 @@ export function runCommand(text, activeThreadId, respond) {
     }
   };
   if (!cmd.app) {
+    // A registered floor command (e.g. /tutorial) answers itself, in place.
+    const floor = floorCommands.get(cmd.name);
+    if (floor && floor.run) {
+      floor.run(cmd.args, activeThreadId, reply);
+      return true;
+    }
     // /help (and any other CLIENT_ANSWERED floor command) is answered right here
     // with a private notice — no bot needed, so it works in every thread.
     if (cmd.name === "/help") {
@@ -675,6 +732,8 @@ export function commandCatalog() {
     args: (app.commands[name] && app.commands[name].args) || "",
     bot: false,
   }));
+  // Floor commands (e.g. /tutorial) are client-answered → shown in every thread.
+  for (const [name, c] of floorCommands) out.push({ name, desc: c.desc, args: c.args, bot: false });
   // bot:false for the ones the client answers itself (/help) → the typeahead lists
   // them in every thread, not only where a bot is present.
   for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: !CLIENT_ANSWERED.has(name) });
@@ -686,19 +745,83 @@ export function commandNames() {
   return [...commandOwner.keys()];
 }
 
-// buildLocalNotice renders a command's private "only visible to you" reply as a
-// CLIENT-ONLY feed row — never sent to the server or other members, gone on
-// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
-// stacks in the feed like a chat bubble and multiple replies pile up in order.
-// Attributed to the answering bot/app, with optional trusted action chips
-// ({ label, run }): they reuse the message action-chip look but bypass the
-// untrusted-payload whitelist, since we mint them locally. The chat app appends
-// the returned node into its feed (chat.js interleaves it as a keyed row).
-export function buildLocalNotice({ sender, text, actions } = {}) {
-  const row = document.createElement("div");
-  row.className = "local-notice";
-  row.setAttribute("role", "status"); // announced to screen readers on insert
-  row.setAttribute("aria-live", "polite");
+// A CONFIRMATION reply is loud for a while, then calms down: after this long, the
+// full card collapses to a one-line record. Exported + with pure sibling helpers
+// so the decision is testable without a DOM.
+export const NOTICE_COMPACT_AFTER_MS = 30000;
+
+// Only a confirmation calms down — a genuine content reply (like /help) is a real
+// chat message and stays put. The signal is already in the reply: a confirmation
+// gives a terse `short` (what it shrinks to, e.g. `added "milk"`); /help gives
+// none. So "has a short" == "is a transient confirmation that counts down."
+export function noticeCalmsDown(spec = {}) {
+  return !!(spec && spec.short && String(spec.short).trim());
+}
+
+// The two pieces the calmed-down one-liner shows: who answered, and a terse "what
+// happened" — the reply's own `short` if it gave one (e.g. `added "milk"`), else
+// its full text. Pure so it's unit-tested directly.
+export function noticeParts({ sender, text, short } = {}) {
+  return { from: (sender && sender.name) || "", what: (short || text || "").trim() };
+}
+
+// Whether a notice created at `at` (epoch ms) should already render compact by
+// `now` — true once it's aged past the threshold. A reply reopened long after it
+// landed (its node rebuilt on thread reopen) thus starts compact, no timer.
+export function noticeIsCompact(at, now) {
+  return !!at && now - at >= NOTICE_COMPACT_AFTER_MS;
+}
+
+function runNoticeAction(a) {
+  try {
+    a && a.run && a.run();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// Whether animations are allowed (honours the OS "reduce motion" setting).
+function motionOK() {
+  try {
+    return !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    return true;
+  }
+}
+
+// The loud card, styled like a chat reply: the sender (+ AI/BOT badge) and the
+// "Only visible to you" tag sit OUTSIDE the bubble (above it, like a message's
+// name row), the reply text is a chat-style bubble, and any trusted action chips
+// ({ label, run } — minted locally, so they bypass the untrusted-payload
+// whitelist) sit below.
+//
+// Notice bodies render the same safe inline formatting as chat messages, so a
+// command example in `backticks` shows as monospace code (and **bold**, links,
+// etc. work too). Built from richTokens as text nodes + a single wrapper element
+// each — never innerHTML, so untrusted text (a to-do name in a confirmation)
+// stays inert.
+const NOTICE_MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
+function renderNoticeBody(text, el) {
+  for (const tok of richTokens(text)) {
+    if (tok.href) {
+      const a = document.createElement("a");
+      a.href = tok.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = tok.text;
+      el.appendChild(a);
+    } else if (tok.mark) {
+      const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
+      w.textContent = tok.text;
+      el.appendChild(w);
+    } else {
+      el.appendChild(document.createTextNode(tok.text));
+    }
+  }
+}
+
+function fillFullNotice(row, spec = {}) {
+  const { sender, text, actions } = spec;
   const head = document.createElement("div");
   head.className = "local-notice-head";
   if (sender && sender.name) {
@@ -724,10 +847,15 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
   tag.textContent = "Only visible to you";
   head.appendChild(tag);
   row.appendChild(head);
+
+  const bubble = document.createElement("div");
+  bubble.className = "local-notice-bubble";
   const body = document.createElement("div");
   body.className = "local-notice-body";
-  body.textContent = text || "";
-  row.appendChild(body);
+  renderNoticeBody(text || "", body);
+  bubble.appendChild(body);
+  row.appendChild(bubble);
+
   if (Array.isArray(actions) && actions.length) {
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
@@ -737,16 +865,112 @@ export function buildLocalNotice({ sender, text, actions } = {}) {
       b.type = "button";
       b.className = "action-chip";
       b.textContent = a.label;
-      b.onclick = () => {
-        try {
-          a.run && a.run();
-        } catch (e) {
-          console.error(e);
-        }
-      };
+      b.onclick = () => runNoticeAction(a);
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);
+  }
+}
+
+// The calmed-down one-liner: glyph · sender · what happened · action link(s).
+function fillCompactNotice(row, spec = {}) {
+  row.classList.add("local-notice--compact");
+  const { sender, actions } = spec;
+  const { from, what } = noticeParts(spec);
+  if (sender && sender.glyph) {
+    const g = document.createElement("span");
+    g.className = "local-notice-glyph";
+    g.textContent = sender.glyph;
+    row.appendChild(g);
+  }
+  if (from) {
+    const nm = document.createElement("span");
+    nm.className = "lc-from";
+    nm.textContent = from;
+    row.appendChild(nm);
+  }
+  if (what) {
+    const summary = document.createElement("span");
+    summary.className = "lc-summary";
+    summary.textContent = what;
+    row.appendChild(summary);
+  }
+  if (Array.isArray(actions)) {
+    for (const a of actions) {
+      if (!a || !a.label) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lc-action";
+      b.textContent = a.label;
+      b.onclick = () => runNoticeAction(a);
+      row.appendChild(b);
+    }
+  }
+}
+
+// Collapse the loud card down to the compact one-liner with a "blind up": swap in
+// the compact content, then animate the row's HEIGHT from its full height down to
+// the compact height so the feed below slides up smoothly instead of jerking.
+// Reduced-motion (or a detached node — navigated away, the rebuilt node starts
+// compact) just swaps instantly.
+function collapseNotice(row, spec) {
+  if (!row.isConnected) return;
+  row.setAttribute("aria-live", "off"); // don't re-announce the collapsed copy
+  const swap = () => {
+    row.replaceChildren();
+    fillCompactNotice(row, spec);
+  };
+  if (!motionOK()) {
+    swap();
+    return;
+  }
+  const startH = row.offsetHeight; // full height, before the swap
+  swap();
+  const endH = row.offsetHeight; // compact height, after the swap
+  if (endH >= startH) return; // nothing to roll up
+  row.style.overflow = "hidden";
+  row.style.height = startH + "px";
+  void row.offsetHeight; // force a reflow so the start height sticks
+  row.style.transition = "height 0.28s ease";
+  row.style.height = endH + "px";
+  const cleanup = () => {
+    row.style.removeProperty("height");
+    row.style.removeProperty("overflow");
+    row.style.removeProperty("transition");
+  };
+  // transitionend normally clears the inline styles; a timeout is the backstop
+  // if it doesn't fire (e.g. the tab was hidden for the whole animation).
+  row.addEventListener("transitionend", cleanup, { once: true });
+  setTimeout(cleanup, 400);
+}
+
+// buildLocalNotice renders a command's private "only visible to you" reply as a
+// CLIENT-ONLY feed row — never sent to the server or other members, gone on
+// reload (like Slack's ephemeral replies). It PERSISTS: no auto-dismiss, so it
+// stacks in the feed like a chat bubble and multiple replies pile up in order.
+// It's loud at first, then calms: a fresh reply shows the full card and, after
+// NOTICE_COMPACT_AFTER_MS, blind-collapses to a compact one-line record; a reply
+// already older than that (rebuilt when you reopen the thread) starts compact.
+// The chat app appends the returned node into its feed (chat.js keys it as a row).
+export function buildLocalNotice(spec = {}) {
+  const row = document.createElement("div");
+  row.className = "local-notice";
+  row.setAttribute("role", "status"); // announced to screen readers on insert
+  row.setAttribute("aria-live", "polite");
+  const at = spec.at || 0;
+  const now = Date.now();
+  // Only confirmations calm down; a content reply (/help) renders full and stays.
+  const calms = noticeCalmsDown(spec);
+  if (calms && noticeIsCompact(at, now)) {
+    fillCompactNotice(row, spec);
+  } else {
+    fillFullNotice(row, spec);
+    // A confirmation still inside its loud window schedules its collapse for the
+    // time remaining before it's due to calm down.
+    const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;
+    if (remaining > 0 && typeof setTimeout !== "undefined") {
+      setTimeout(() => collapseNotice(row, spec), remaining);
+    }
   }
   return row;
 }
@@ -830,9 +1054,9 @@ export function appUnread(event) {
 // notification (permission permitting) — the background equivalent of the push
 // a closed app gets. There is deliberately no in-app floating toast: a live app
 // event announces itself where it belongs — the event lands in its thread, which
-// floats up the chat list with an unread dot and preview (see bumpThread). A
-// pop-up that overlays whatever you're reading is exactly the thing CLAUDE.md
-// bans. Never called during history refolds: replaying the past must not re-alert.
+// floats to the top of the chat list (sorted by recency) with an unread dot and
+// preview. A pop-up that overlays whatever you're reading is exactly the thing
+// CLAUDE.md bans. Never called during history refolds: replaying the past must not re-alert.
 export function notifyLive(threadId, event) {
   const app = typeOwner.get(event && event.type);
   if (!app) return;

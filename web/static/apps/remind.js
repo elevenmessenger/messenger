@@ -193,7 +193,9 @@ export const app = defineApp({
         const p = parseReminder(args);
         if (!p) return ctx.reply({ text: "Try: /remind me in 10 minutes to call mum (or /remind call mum at 18:30)" });
         addReminder(ctx, p.text, p.when);
-        ctx.reply({ text: `I'll remind you: “${p.text}”.`, actions: [{ label: "View reminders", run: ctx.open }] });
+        // `short` is what the reply collapses to once it calms down (~30s): a terse
+        // "Reminders added “…”" one-liner, vs. the loud "I'll remind you: …" card.
+        ctx.reply({ text: `I'll remind you: “${p.text}”.`, short: `added “${p.text}”`, actions: [{ label: "View reminders", run: ctx.open }] });
       },
     },
   },

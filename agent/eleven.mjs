@@ -20,6 +20,7 @@ import { importKey, encrypt, decrypt, generateKey, wrapThreadKey, unwrapThreadKe
 import { BASE, requireBase, AI_ENABLED } from "./config.mjs";
 import { provision } from "./provision.mjs";
 import { commandSummary } from "./commands.mjs";
+import { APP_KNOWLEDGE } from "./knowledge.mjs";
 
 const log = (m) => {
   try {
@@ -48,21 +49,16 @@ export const ELEVEN_PERSONA =
   "natural, mention the quick command alongside the button so people learn the shortcut. " +
   "If someone asks something unrelated to the app, you can chat — but gently note that Claude (the other " +
   "helper) is the better companion for general questions.";
+// Eleven's reference: the exhaustive, open app/architecture knowledge base
+// (knowledge.mjs — updated with every deploy and marked cacheable in the runtime),
+// followed by the LIVE list of slash commands so the two never drift from the
+// shared BOT_COMMANDS. Console config can still override `docs` per instance.
 export const ELEVEN_DOCS = [
-  "Eleven (the app) basics: every chat is end-to-end encrypted — the server (and its operator) can never read messages.",
-  "Start a chat: tap ➕, pick a person for a DM, or 'New group' to pick several people and name the group.",
-  "Helpers: bots live under the Helpers section of the ➕ picker; each says what it does. @mention a bot (@Claude) to get its attention in a group; in a DM it always replies.",
-  "Invite someone new: if the admin enabled member invites, ➕ → 'Invite someone' creates a private link — share it only with that person, since the link can read the chat it opens.",
-  "Groups: tap the group name for members; add people via the menu; swipe right on a message (or use the message menu) to reply; double-tap (touch) or press-and-hold (desktop) to react.",
-  "Photos & files: the paperclip attaches them; images are shrunk and stripped of location data before upload, and everything is encrypted.",
-  "Profile: tap your avatar to set a photo; it's encrypted so only members see it.",
-  "Themes: the ⋮ menu has a Theme picker with light/dark and colour options — or people can just ask you to switch it (you offer a one-tap button).",
-  "Notifications: enable them from the ⋮ menu; you won't be notified for chats you have open.",
-  "The Announcer helper posts a note in groups it's added to whenever the app gets new features.",
-  "You answer these slash commands as well as free-form questions — they run instantly and work even " +
-    "when AI is off, so point people at the one that fits:\n" +
+  APP_KNOWLEDGE,
+  "Slash commands you can run yourself — they work instantly, even when conversational AI is off, so " +
+    "point people at the one that fits:\n" +
     commandSummary(),
-].join("\n");
+].join("\n\n");
 
 const readJSON = (p) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : null);
 
@@ -83,13 +79,16 @@ export async function loadElevenSession() {
 // actually run — so the welcome never promises what this instance can't do.
 const welcomeText = (name, aiEnabled) =>
   `Hi ${name || "there"}, welcome! 👋 I'm ${ELEVEN_NAME}, your guide to this app.\n\n` +
-  `A few things worth knowing:\n` +
-  `• Everything here is end-to-end encrypted — only the people in a chat can read it.\n` +
-  `• Tap ➕ to start a chat or a group. Helpers (like me) have their own section there.\n` +
-  `• Double-tap a message to react, swipe right to reply.\n\n` +
+  `Everything here is end-to-end encrypted — only the people in a chat can read it, never the server.\n\n` +
+  `Tap “Take the tour” below for a quick guided walkthrough (or type /tutorial anytime). ` +
   (aiEnabled
-    ? `Ask me anything about how the app works — I'm happy to help!`
-    : `Try /help to see what I can do.`);
+    ? `You can also just ask me anything about how the app works.`
+    : `And /help lists what I can do.`);
+
+// The welcome offers a one-tap chip that starts the client-side guided tour
+// (tutorial.js). It's a harmless client action, so it rides even on an
+// admin-customised welcome — the tour is useful either way.
+const WELCOME_ACTIONS = [{ type: "open_tutorial" }];
 
 // Member display names are encrypted under the instance key (the server is
 // blind to them). Fetch + unwrap our copy; null if a holder hasn't granted it to
@@ -182,7 +181,7 @@ export async function welcomeTick() {
       }
       const name = await memberName(person, instanceKey);
       const text = welcomeTmpl ? welcomeTmpl.replaceAll("{name}", name || "there") : welcomeText(name, AI_ENABLED);
-      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now() });
+      const blob = await encrypt(key, { name: ELEVEN_NAME, text, ts: Date.now(), actions: WELCOME_ACTIONS });
       const pr = await fetch(`${BASE}/api/messages?token=${encodeURIComponent(session.token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },

@@ -43,6 +43,14 @@ APP_NAME="Eleven"
 # Keep in sync with the `packages.Sparkle.exactVersion` pin in ios/project.yml
 # — generate_appcast's flags are matched against this exact release's --help.
 SPARKLE_VERSION="2.9.4"
+
+# Optional release notes ("what's new"), surfaced two ways. The HTML is embedded
+# inline as the appcast item's <description> (see embed-release-notes.py) so it
+# renders in Sparkle's in-app updater; the markdown is used as the GitHub release
+# page body. Either var may be unset — that channel falls back to a generic
+# one-liner.
+NOTES_HTML="${LCHAT_RELEASE_NOTES_HTML:-}"
+NOTES_MD="${LCHAT_RELEASE_NOTES_MD:-}"
 command -v dmgbuild >/dev/null || {
   echo "error: dmgbuild not found — install it with: pip install dmgbuild" >&2
   exit 1
@@ -134,8 +142,19 @@ chmod +x "$TMP/sparkle-tools/bin/generate_appcast"
   --maximum-deltas 0 \
   "$APPCAST_DIR"
 
+# Embed the "what's new" HTML inline as this item's <description> so it renders
+# in the in-app updater (see embed-release-notes.py for why inline beats a link).
+if [ -n "$NOTES_HTML" ]; then
+  python3 "$IOS/embed-release-notes.py" "$APPCAST_DIR/appcast.xml" "$VERSION" "$NOTES_HTML"
+fi
+
+# Publish the DMG + appcast; use the markdown notes (when provided) as the
+# GitHub release page body, else a generic one-liner.
+NOTES_ARG=(--notes "$APP_NAME $VERSION for macOS.")
+[ -n "$NOTES_MD" ] && NOTES_ARG=(--notes-file "$NOTES_MD")
+
 gh release create "v$VERSION" -R "$RELEASES_REPO" \
-  --title "$APP_NAME $VERSION" --notes "$APP_NAME $VERSION for macOS." \
+  --title "$APP_NAME $VERSION" "${NOTES_ARG[@]}" \
   "$APPCAST_DIR/$APP_NAME-$VERSION.dmg" "$APPCAST_DIR/appcast.xml"
 
 echo

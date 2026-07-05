@@ -322,6 +322,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/connected/{service}", s.getConnected)
 	mux.HandleFunc("PUT /api/connected/{service}", s.putConnected)
 	mux.HandleFunc("DELETE /api/connected/{service}", s.deleteConnected)
+	// OAuth connect (docs/connected-services.md): public config for the browser to
+	// start a PKCE flow, and the redirect landing that relays the code back.
+	mux.HandleFunc("GET /api/oauth/config", s.oauthConfig)
+	mux.HandleFunc("GET /oauth/{service}/callback", s.oauthCallbackPage)
 
 	// Encrypted attachments: bytes are E2E-encrypted in the browser; the server
 	// stores/serves opaque blobs only. Both ends are token-gated.
@@ -424,6 +428,20 @@ func loadPages() (map[string][]byte, error) {
 	return pages, nil
 }
 
+// requestBase reconstructs the external scheme+host (e.g. "https://chat.paulca.com")
+// as the browser reached us. The router terminates TLS and proxies over a unix
+// socket, so the real scheme rides in X-Forwarded-Proto (SetXForwarded, router.go);
+// prod is always TLS, so default to https when unproxied.
+func requestBase(r *http.Request) string {
+	scheme := "https"
+	if xfp := r.Header.Get("X-Forwarded-Proto"); xfp != "" {
+		scheme = xfp
+	} else if r.TLS == nil {
+		scheme = "http"
+	}
+	return scheme + "://" + r.Host
+}
+
 func (s *Server) servePage(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// "GET /" matches everything; only the exact root serves the chat page.
@@ -461,6 +479,19 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 		page = strings.ReplaceAll(page, "__APP_STORE_URL__", html.EscapeString(s.appStoreURL))
 		// The home server the chat page enrols into for passkey backup.
 		page = strings.ReplaceAll(page, "__HOME_ORIGIN__", html.EscapeString(s.homeOrigin))
+		// Link-preview (OpenGraph) fields for the join page. Absolute URLs, since
+		// crawlers fetch with no base. The image is the server branding avatar when
+		// set, else the app logo — both plaintext branding, never user content, so
+		// this leaks nothing beyond what the group name already does.
+		if name == "join.html" {
+			base := requestBase(r)
+			ogImage := base + "/static/icon-512.png"
+			if _, _, _, hasAvatar := s.db.getInstanceAvatar(); hasAvatar {
+				ogImage = base + "/api/server-avatar"
+			}
+			page = strings.ReplaceAll(page, "__OG_URL__", html.EscapeString(base+r.URL.EscapedPath()))
+			page = strings.ReplaceAll(page, "__OG_IMAGE__", html.EscapeString(ogImage))
+		}
 		page = strings.ReplaceAll(page, "__CSP_NONCE__", nonce)
 		w.Write([]byte(page))
 	}
@@ -2079,7 +2110,15 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
 	_, _, _, hasAvatar := s.db.getInstanceAvatar()
-	writeJSON(w, http.StatusOK, map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar})
+	out := map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar}
+	// The administrator identity is member-only, not public branding: this
+	// endpoint is also the unauthenticated onboarding read, so only add the
+	// admin's name + contact email when a valid member token is presented.
+	if s.tokenOK(r.URL.Query().Get("token")) {
+		out["admin_name"] = s.db.getAdminName()
+		out["admin_email"] = s.db.getAdminEmail()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---- server avatar (instance branding photo) ----------------------------
@@ -2159,7 +2198,9 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		AdminName  string `json:"admin_name"`
+		AdminEmail string `json:"admin_email"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 	name := strings.TrimSpace(body.Name)
@@ -2167,11 +2208,43 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "name must be 1–60 characters")
 		return
 	}
+	// The administrator name + contact email are optional (empty clears them).
+	adminName := strings.TrimSpace(body.AdminName)
+	adminEmail := strings.TrimSpace(body.AdminEmail)
+	if len(adminName) > 60 {
+		httpError(w, http.StatusBadRequest, "administrator name must be at most 60 characters")
+		return
+	}
+	// A light sanity check, not full RFC validation: a contact email should look
+	// like one (an @ with something either side) and stay short.
+	if adminEmail != "" && (len(adminEmail) > 120 || !isRoughEmail(adminEmail)) {
+		httpError(w, http.StatusBadRequest, "contact email doesn't look valid")
+		return
+	}
 	if err := s.db.setGroupName(name); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+	if err := s.db.setAdminName(adminName); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if err := s.db.setAdminEmail(adminEmail); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
+}
+
+// isRoughEmail is a deliberately loose check — just enough to reject obvious
+// typos in the admin's optional contact address without pretending to validate
+// deliverability. "a@b.c" passes; "not an email" doesn't.
+func isRoughEmail(s string) bool {
+	at := strings.IndexByte(s, '@')
+	if at <= 0 || at == len(s)-1 {
+		return false
+	}
+	return strings.Contains(s[at+1:], ".") && !strings.ContainsAny(s, " \t\n")
 }
 
 // ---- instance settings (admin) ------------------------------------------
@@ -2181,7 +2254,11 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_invites": s.db.usersCanInvite()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_invites": s.db.usersCanInvite(),
+		"admin_name":   s.db.getAdminName(),
+		"admin_email":  s.db.getAdminEmail(),
+	})
 }
 
 // setSettings toggles instance settings. Fields are pointers so an omitted field

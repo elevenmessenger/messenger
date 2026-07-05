@@ -7,12 +7,12 @@
 import fs from "node:fs";
 import Anthropic from "@anthropic-ai/sdk";
 import WebSocket from "ws";
-import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed } from "../web/static/crypto.js";
+import { importKey, encrypt, decrypt, unwrapThreadKey, openSealed, sealForPub } from "../web/static/crypto.js";
 import { BASE, WS_BASE, MODEL, CLASSIFIER_MODEL, APP_NAME, AI_ENABLED } from "./config.mjs";
 import { actionsFromToolUse } from "./actions.mjs";
 import { runCommand } from "./commands.mjs";
 import { trimContext } from "./context.mjs";
-import { listDomains } from "./dnsimple.mjs";
+import { listDomains, exchangeViaBroker } from "./dnsimple.mjs";
 
 const log = (m) => {
   try {
@@ -78,6 +78,19 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         `before — never write them yourself.`;
     if (docs) s += `\n\nAlways keep this reference in mind:\n${docs}`;
     return s;
+  }
+
+  // The system prompt as a cache-friendly content block. Eleven ships an
+  // exhaustive app/architecture reference, so the same large system prompt rides
+  // EVERY DM and @mention; marking it cacheable lets Anthropic serve it from the
+  // prompt cache instead of re-reading it each call — a big cost + latency win.
+  // The whole prompt is stable between calls (the reference and persona don't
+  // change; only an occasional roster change to the "other helpers" line busts
+  // it), and `docs` sits last, so one trailing breakpoint caches everything.
+  // Small prompts (no docs) fall below the cache floor and simply aren't cached —
+  // harmless, so the marker is unconditional.
+  function systemBlocks() {
+    return [{ type: "text", text: systemPrompt(), cache_control: { type: "ephemeral" } }];
   }
 
   const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
@@ -242,7 +255,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         // Thinking, text and any tool call all share this budget — a tight cap
         // truncates the tool_use off the end and the chip silently vanishes.
         max_tokens: 4096,
-        system: systemPrompt(),
+        system: systemBlocks(),
         thinking: { type: "adaptive" },
         ...(tools ? { tools } : {}),
         messages: context.length ? context : [{ role: "user", content: "Say hello." }],
@@ -265,7 +278,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
         const r2 = await api().messages.create({
           model,
           max_tokens: 4096,
-          system: systemPrompt(),
+          system: systemBlocks(),
           thinking: { type: "disabled" },
           tools,
           tool_choice: { type: "any" },
@@ -334,6 +347,46 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       await postReply(threadId, entry, `DNSimple error: ${e.message}`);
     } finally {
       grant.token = null; // drop the token
+    }
+  }
+
+  // A connected-service OAuth exchange (docs/connected-services.md). The member
+  // did the PKCE dance in their browser — no key pasted — and hands us the
+  // one-time `code` + `verifier`. We run the server-side token exchange (public
+  // client, no secret), seal the token to the MEMBER's public key so only they
+  // can open it, and hand it straight back. We keep no copy.
+  async function handleOAuthExchange(threadId, entry, p) {
+    if (p.service !== "dnsimple") return;
+    let token;
+    try {
+      // The broker holds the client_secret and does the exchange; this sidecar
+      // just forwards the one-time code + state with its per-instance broker token.
+      token = await exchangeViaBroker({
+        code: p.code,
+        state: p.state,
+        brokerUrl: process.env.LCHAT_CONNECT_BROKER_URL || "https://connect.elevenmessenger.com",
+        brokerToken: process.env.LCHAT_CONNECT_BROKER_TOKEN,
+      });
+    } catch (e) {
+      tag(`connect: dnsimple exchange failed: ${e.message}`);
+      await postReply(threadId, entry, `Couldn't finish connecting DNSimple: ${e.message}`);
+      return;
+    }
+    try {
+      const { roster = [] } = await get("/api/roster");
+      const sender = roster.find((e) => e.user_id === p.uid);
+      if (!sender || !sender.public_key) {
+        await postReply(threadId, entry, "Connected, but I couldn't find your key to hand it back — try again.");
+        return;
+      }
+      const sealed = await sealForPub(sender.public_key, { secret: token });
+      send({
+        type: "msg",
+        thread_id: threadId,
+        blob: await encrypt(entry.key, { type: "connect.token", service: "dnsimple", sealed, name, ts: Date.now() }),
+      });
+    } finally {
+      token = null; // drop the token; the member holds the only copy now
     }
   }
 
@@ -438,6 +491,10 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     // chat trigger — handle it whether or not we have a model brain.
     if (p.type === "connect.op") {
       await handleConnect(threadId, entry, p);
+      return;
+    }
+    if (p.type === "connect.oauth") {
+      await handleOAuthExchange(threadId, entry, p);
       return;
     }
     const trigger = replyTrigger(entry.kind, p.text);
