@@ -164,6 +164,28 @@ await test("pinnedFirst: no pins leaves the list unchanged", () => {
   assert.deepEqual(pinnedFirst(list, () => false), list);
 });
 
+await test("pinnedFirst: orders each band most-recent-first by lastOf", () => {
+  // Out-of-recency-order input (the pinned d is older than pinned b; unpinned c
+  // newer than a) — each band is re-sorted newest-first, pinned band on top.
+  const list = [
+    { id: "a", at: 10 },
+    { id: "b", at: 40 },
+    { id: "c", at: 30 },
+    { id: "d", at: 20 },
+  ];
+  const pins = { b: true, d: true };
+  assert.deepEqual(
+    pinnedFirst(list, (t) => pins[t.id], (t) => t.at).map((t) => t.id),
+    ["b", "d", "c", "a"],
+  );
+  // Ties keep input order (stable) — so a same-second burst doesn't jump around.
+  const tied = [{ id: "x", at: 5 }, { id: "y", at: 5 }, { id: "z", at: 9 }];
+  assert.deepEqual(
+    pinnedFirst(tied, () => false, (t) => t.at).map((t) => t.id),
+    ["z", "x", "y"],
+  );
+});
+
 await test("ownMessage: matches by uid when both sides have one", () => {
   assert.equal(ownMessage({ uid: "u1", name: "Paul" }, "u1", "Paul"), true);
   assert.equal(ownMessage({ uid: "u2", name: "Paul" }, "u1", "Paul"), false); // same name, other user
