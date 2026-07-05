@@ -1851,7 +1851,7 @@ setChatAppHost({
   // Fetch + decrypt an attachment blob (cached object URL — same path the
   // original feed uses for thumbnails and downloads).
   loadBlob: (threadId, att) => loadBlob(att.id, threadId, att.type),
-  upload: (threadId, file) => chatAppUpload(threadId, file),
+  upload: (threadId, file, onProgress) => chatAppUpload(threadId, file, onProgress),
   unfurl: async (url) => {
     try {
       return await (
@@ -1927,7 +1927,32 @@ let chatAppNative = null;
 // it returns the attachment metadata that rides inside the encrypted payload; on
 // failure it returns a reason string ("type" / "photo" / "size" / "generic") so
 // the app can restore the original composer's three distinct error messages.
-async function chatAppUpload(threadId, file) {
+// POST encrypted bytes to the blob store, reporting upload progress (0..1) via
+// onProgress. Uses XHR because fetch() can't observe request-body upload progress
+// (and streaming request bodies aren't supported on Safari/iOS).
+function uploadEncrypted(threadId, bytes, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(
+      "POST",
+      `/api/upload?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}`,
+    );
+    if (onProgress && xhr.upload) {
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText).id); } catch { reject(new Error("bad upload response")); }
+      } else {
+        reject(new Error("upload " + xhr.status));
+      }
+    };
+    xhr.onerror = () => reject(new Error("upload network error"));
+    xhr.send(bytes);
+  });
+}
+
+async function chatAppUpload(threadId, file, onProgress) {
   const key = threadKeys[threadId];
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
@@ -1937,14 +1962,9 @@ async function chatAppUpload(threadId, file) {
     // Every blob is tagged with its thread so the server can GC it with the
     // thread / when the referencing message is deleted — it never sees the blob
     // id (it's inside the encrypted payload). The thread id isn't secret to it.
-    const post = async (bytes) => {
+    const post = async (bytes, onProg) => {
       const enc = await encryptBytes(key, bytes);
-      const res = await fetch(
-        `/api/upload?token=${encodeURIComponent(session.token)}&thread=${encodeURIComponent(threadId)}`,
-        { method: "POST", body: enc },
-      );
-      if (!res.ok) throw new Error("upload");
-      return (await res.json()).id;
+      return uploadEncrypted(threadId, enc, onProg);
     };
     if (isImage) {
       const { bytes, type, w, h } = await processImage(file);
@@ -1958,9 +1978,12 @@ async function chatAppUpload(threadId, file) {
       // and duration ride inside the encrypted payload as attachment metadata.
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (bytes.length > MAX_VIDEO_UPLOAD) return "video";
-      const meta = await videoMeta(file);
-      const id = await post(bytes);
+      // Extract the poster concurrently with the clip upload (independent work),
+      // so it doesn't delay the progress bar starting to move.
+      const metaPromise = videoMeta(file);
+      const id = await post(bytes, onProgress);
       const att = { id, name: file.name || "video", type: file.type || "video/mp4", size: bytes.length };
+      const meta = await metaPromise;
       if (meta) {
         if (meta.w) att.w = meta.w;
         if (meta.h) att.h = meta.h;

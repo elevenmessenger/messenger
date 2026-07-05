@@ -1435,10 +1435,18 @@ function buildVideoCard(a, ctx) {
   // Reserve the box before the poster loads so the feed doesn't jump; fall back to
   // 16/9 when we couldn't read the clip's dimensions (so it's never a collapsed or
   // oddly-shaped box).
-  const vw = a.w || 16, vh = a.h || 9;
-  card.style.aspectRatio = `${vw} / ${vh}`;
-  const scale = Math.min(260 / vw, 320 / vh, 1);
-  card.style.width = Math.round(vw * scale) + "px";
+  if (a.w && a.h) {
+    // Reserve the box before the poster loads so the feed doesn't jump.
+    card.style.aspectRatio = `${a.w} / ${a.h}`;
+    const scale = Math.min(260 / a.w, 320 / a.h, 1);
+    card.style.width = Math.round(a.w * scale) + "px";
+  } else {
+    // No stored dimensions (older upload, or a clip whose metadata didn't decode):
+    // a sensible default box — NOT a 16px sliver from treating the 16:9 fallback
+    // ratio as pixel dimensions.
+    card.style.aspectRatio = "16 / 9";
+    card.style.width = "260px";
+  }
 
   // canPlayType is only a hint. "" means definitely-can't-play → the card is a
   // download from the start.
@@ -2191,13 +2199,29 @@ function buildSkeleton(el, ctx) {
       const chip = document.createElement("div");
       chip.className = "preview-chip";
       if (!p.att) {
-        const spin = document.createElement("span");
-        spin.className = "preview-spinner";
-        spin.setAttribute("aria-hidden", "true");
         const label = document.createElement("span");
         label.className = "preview-name";
-        label.textContent = p.isImage ? "Adding photo…" : p.isVideo ? "Adding video…" : "Adding file…";
-        chip.append(spin, label);
+        if (p.isVideo && typeof p.progress === "number") {
+          // Determinate upload progress for the (large) clip: percentage + a bar,
+          // updated in place by the onProgress callback (see stageFiles).
+          chip.classList.add("preview-uploading");
+          label.textContent = "Uploading " + Math.round(p.progress * 100) + "%";
+          const bar = document.createElement("div");
+          bar.className = "preview-progress";
+          const fill = document.createElement("div");
+          fill.className = "preview-progress-fill";
+          fill.style.width = Math.round(p.progress * 100) + "%";
+          bar.appendChild(fill);
+          chip.append(label, bar);
+          p._fill = fill;
+          p._label = label;
+        } else {
+          const spin = document.createElement("span");
+          spin.className = "preview-spinner";
+          spin.setAttribute("aria-hidden", "true");
+          label.textContent = p.isImage ? "Adding photo…" : p.isVideo ? "Adding video…" : "Adding file…";
+          chip.append(spin, label);
+        }
       } else if (p.isImage) {
         const img = document.createElement("img");
         img.alt = p.att.name || "photo";
@@ -2296,7 +2320,17 @@ function buildSkeleton(el, ctx) {
       pending.push(entry);
       refreshStaged();
       refreshSend();
-      const att = await host.upload(ctx.threadId, file);
+      const att = await host.upload(ctx.threadId, file, (p) => {
+        // First measurable byte → build the bar once (a refresh); after that update
+        // it in place so we don't rebuild the whole strip on every progress tick.
+        const first = typeof entry.progress !== "number";
+        entry.progress = p;
+        if (first || !entry._fill || !entry._fill.isConnected) refreshStaged();
+        else {
+          entry._fill.style.width = Math.round(p * 100) + "%";
+          if (entry._label) entry._label.textContent = "Uploading " + Math.round(p * 100) + "%";
+        }
+      });
       if (!pending.includes(entry)) continue; // removed while uploading
       if (att && typeof att === "object") entry.att = att;
       else {
