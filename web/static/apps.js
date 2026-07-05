@@ -961,9 +961,9 @@ export function appUnread(event) {
 // notification (permission permitting) — the background equivalent of the push
 // a closed app gets. There is deliberately no in-app floating toast: a live app
 // event announces itself where it belongs — the event lands in its thread, which
-// floats up the chat list with an unread dot and preview (see bumpThread). A
-// pop-up that overlays whatever you're reading is exactly the thing CLAUDE.md
-// bans. Never called during history refolds: replaying the past must not re-alert.
+// floats to the top of the chat list (sorted by recency) with an unread dot and
+// preview. A pop-up that overlays whatever you're reading is exactly the thing
+// CLAUDE.md bans. Never called during history refolds: replaying the past must not re-alert.
 export function notifyLive(threadId, event) {
   const app = typeOwner.get(event && event.type);
   if (!app) return;
