@@ -2506,15 +2506,19 @@ function videoMeta(file, maxPosterDim = 640) {
     // Safari won't decode/paint frames from a *detached* <video>, so a canvas draw
     // would come out blank — keep it in the DOM but off-screen while we grab the
     // frame, then remove it.
-    v.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    // Keep it in the DOM but off-screen at its NATURAL size while we grab a frame.
+    // Safari won't decode frames for a detached or effectively-invisible video (a
+    // 1px/opacity:0 element blanks the canvas), so only push it off-screen.
+    v.style.cssText = "position:fixed;left:-9999px;top:0;pointer-events:none";
     document.body.appendChild(v);
 
     let done = false;
-    let w = 0, h = 0, dur = 0; // captured at loadedmetadata, so we keep dims even if the frame grab fails
+    let w = 0, h = 0, dur = 0; // captured at loadedmetadata, so dims survive a failed frame grab
     const finish = (posterBytes) => {
       if (done) return;
       done = true;
       clearTimeout(guard);
+      try { v.pause(); } catch { /* ignore */ }
       URL.revokeObjectURL(url);
       v.remove();
       resolve({ w, h, dur, posterBytes });
@@ -2522,33 +2526,36 @@ function videoMeta(file, maxPosterDim = 640) {
     // Give up (still returning any dims we captured) if decoding stalls.
     const guard = setTimeout(() => finish(null), 8000);
 
+    const grab = async () => {
+      if (done || !w || !h) return;
+      let posterBytes = null;
+      try {
+        const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
+        const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+        if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
+      } catch { /* undecodable frame (e.g. HEVC in Safari) → no poster, dims kept */ }
+      finish(posterBytes);
+    };
+
     v.onerror = () => finish(null);
     v.onloadedmetadata = () => {
       w = v.videoWidth || 0;
       h = v.videoHeight || 0;
       dur = v.duration || 0;
-      // Seek a hair in so we don't grab a black leading frame; the grab runs on seeked.
-      try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* seek may throw */ }
     };
-    v.onseeked = () => {
-      if (done || !w || !h) return;
-      // A rAF gives Safari a paint tick so the seeked frame is actually on the
-      // element before we read it into the canvas.
-      requestAnimationFrame(async () => {
-        let posterBytes = null;
-        try {
-          const scale = Math.min(maxPosterDim / w, maxPosterDim / h, 1);
-          const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = cw;
-          canvas.height = ch;
-          canvas.getContext("2d").drawImage(v, 0, 0, cw, ch);
-          const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.8));
-          if (blob && blob.size > 0) posterBytes = new Uint8Array(await blob.arrayBuffer());
-        } catch { /* draw/encode failed → no poster (dims still returned) */ }
-        finish(posterBytes);
-      });
+    // Playing muted forces Safari to actually decode a frame (a paused/seeked
+    // video often won't); grab once it's advancing, then stop. Seek as a fallback
+    // if play is blocked.
+    v.oncanplay = () => {
+      v.play().catch(() => { try { v.currentTime = Math.min(0.1, (dur || 0) / 2); } catch { /* ignore */ } });
     };
+    v.onplaying = () => { setTimeout(grab, 150); };
+    v.onseeked = grab;
     v.src = url;
   });
 }
