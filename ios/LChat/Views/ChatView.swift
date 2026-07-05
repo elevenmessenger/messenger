@@ -77,7 +77,7 @@ struct ChatView: View {
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1) // sit on top where it overlaps the pill
             Text(thread.title)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
                 .lineLimit(1)
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
