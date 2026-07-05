@@ -86,8 +86,10 @@ export const app = defineApp({
 }
 .todo-item.done .todo-check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 /* During the grace period the circle carries a depleting ring; drop the solid fill
-   and border so the ring reads clearly, keep the ✓. */
+   and border so the ring reads clearly. The ✓ then can't be accent-ink (white) —
+   there's no accent fill behind it — so colour it accent so it stays visible. */
 .todo-item.grace .todo-check { background: transparent; border-color: transparent; }
+.todo-item.grace .todo-tick { color: var(--accent); }
 .todo-ring { position: absolute; inset: -1.5px; width: 23px; height: 23px; }
 .todo-ring-track { fill: none; stroke: var(--border); stroke-width: 2; }
 .todo-ring-fill {
@@ -96,7 +98,13 @@ export const app = defineApp({
   transform: rotate(-90deg); transform-origin: 50% 50%;
 }
 @keyframes todo-ring-deplete { to { stroke-dashoffset: 62.83; } }
-.todo-check .todo-tick { position: relative; z-index: 1; }
+/* Fill the circle and flex-centre, so the ✓ sits dead-centre inside the ring
+   regardless of the glyph's own metrics. */
+.todo-check .todo-tick {
+  position: absolute; inset: 0; z-index: 1;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; line-height: 1;
+}
 .todo-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .todo-item.done .todo-text { text-decoration: line-through; color: var(--muted); }
 .todo-remove {
