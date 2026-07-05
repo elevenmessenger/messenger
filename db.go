@@ -260,6 +260,19 @@ CREATE TABLE IF NOT EXISTS instance_avatar (
   data       BLOB NOT NULL,
   mime       TEXT NOT NULL,
   updated_at INTEGER NOT NULL
+);
+-- Connected third-party services (docs/connected-services.md): one opaque,
+-- client-encrypted credential blob per (member, service) — e.g. a scoped
+-- DNSimple token the member sealed to their OWN key. The server keys it by
+-- member + service and never reads it (same trust boundary as instance_keys).
+-- Actually *using* a credential is a separate, time-boxed grant the member seals
+-- to a bot; nothing usable rests here.
+CREATE TABLE IF NOT EXISTS connected_services (
+  user_id    TEXT NOT NULL,
+  service    TEXT NOT NULL,
+  blob       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, service)
 );`)
 	if err != nil {
 		return err
@@ -1963,6 +1976,60 @@ func (db *DB) putThreadState(threadID, slot, blob string, expect int64) (int64, 
 		return 0, false, nil // stale version — conflict
 	}
 	return expect + 1, true, nil
+}
+
+// ---- connected services (docs/connected-services.md) --------------------
+//
+// One opaque, client-encrypted credential blob per (member, service). The server
+// keys/indexes it but never reads it. Keyed by user_id like instance_keys.
+
+// putConnectedService upserts a member's blob for a service.
+func (db *DB) putConnectedService(userID, service, blob string) error {
+	_, err := db.sql.Exec(
+		"INSERT INTO connected_services(user_id, service, blob, updated_at) VALUES(?, ?, ?, ?) "+
+			"ON CONFLICT(user_id, service) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at",
+		userID, service, blob, time.Now().Unix(),
+	)
+	return err
+}
+
+// getConnectedService returns a member's blob for a service (ok=false if none).
+func (db *DB) getConnectedService(userID, service string) (string, bool, error) {
+	var blob string
+	err := db.sql.QueryRow(
+		"SELECT blob FROM connected_services WHERE user_id = ? AND service = ?", userID, service,
+	).Scan(&blob)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return blob, true, nil
+}
+
+// deleteConnectedService removes a member's connection to a service (disconnect).
+func (db *DB) deleteConnectedService(userID, service string) error {
+	_, err := db.sql.Exec("DELETE FROM connected_services WHERE user_id = ? AND service = ?", userID, service)
+	return err
+}
+
+// listConnectedServices returns the service names a member has connected.
+func (db *DB) listConnectedServices(userID string) ([]string, error) {
+	rows, err := db.sql.Query("SELECT service FROM connected_services WHERE user_id = ? ORDER BY service", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var svc string
+		if err := rows.Scan(&svc); err != nil {
+			return nil, err
+		}
+		out = append(out, svc)
+	}
+	return out, rows.Err()
 }
 
 // ---- reactions ----------------------------------------------------------

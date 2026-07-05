@@ -180,3 +180,36 @@ export async function unwrapThreadKey(wrappedB64, privKeyB64) {
   const aes = await eciesKey(priv, ephPub);
   return bytesToB64url(await decryptBytes(aes, buf.slice(65)));
 }
+
+// ---- capability grants (see docs/connected-services.md) -----------------
+// sealForPub / openSealed are wrapThreadKey's sibling for arbitrary JSON: the
+// same ECIES-to-a-public-key wire shape (ephPub(65) || iv(12) || ciphertext),
+// but the sealed payload is a small object rather than a bare key. Binding
+// metadata *inside* the seal (e.g. an `exp` expiry) means the relaying server
+// can't extend or alter it — it only ever holds the opaque blob. Used to hand a
+// bot a time-boxed capability (a third-party token, or a data key) that only
+// that bot's private key can open.
+
+// sealForPub seals `obj` (JSON-serialisable) to a recipient's user public key.
+export async function sealForPub(recipientPubB64, obj) {
+  const recipient = await crypto.subtle.importKey("raw", b64urlToBytes(recipientPubB64), EC, false, []);
+  const eph = await crypto.subtle.generateKey(EC, true, ["deriveBits"]);
+  const aes = await eciesKey(eph.privateKey, recipient);
+  const body = await encryptBytes(aes, new TextEncoder().encode(JSON.stringify(obj))); // iv||ct
+  const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const out = new Uint8Array(ephPub.length + body.length);
+  out.set(ephPub, 0);
+  out.set(body, ephPub.length);
+  return bytesToB64url(out);
+}
+
+// openSealed opens a sealForPub blob with your user private key (base64url
+// pkcs8), returning the object. Throws if it wasn't sealed to your key.
+export async function openSealed(sealedB64, privKeyB64) {
+  const buf = b64urlToBytes(sealedB64);
+  const ephPub = await crypto.subtle.importKey("raw", buf.slice(0, 65), EC, false, []);
+  const priv = await crypto.subtle.importKey("pkcs8", b64urlToBytes(privKeyB64), EC, false, ["deriveBits"]);
+  const aes = await eciesKey(priv, ephPub);
+  const pt = await decryptBytes(aes, buf.slice(65));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
