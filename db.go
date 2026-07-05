@@ -32,6 +32,17 @@ func (db *DB) setGroupName(name string) error {
 	return db.setConfig("group_name", name)
 }
 
+// getAdminName / getAdminEmail return the optional administrator identity an
+// admin may publish to members (who runs this space + how to reach them). Shown
+// by Eleven's guided tour and answers. Plaintext branding like the group name —
+// admin-authored, never user content — and empty until set. Served only to
+// authenticated members (see getGroup), not on the public onboarding read.
+func (db *DB) getAdminName() string  { v, _, _ := db.getConfig("admin_name"); return v }
+func (db *DB) getAdminEmail() string { v, _, _ := db.getConfig("admin_email"); return v }
+
+func (db *DB) setAdminName(v string) error  { return db.setConfig("admin_name", v) }
+func (db *DB) setAdminEmail(v string) error { return db.setConfig("admin_email", v) }
+
 // getInstanceAvatar returns the admin-set instance branding photo (bytes + MIME +
 // an updated-at stamp for cache validation), or ok=false when none is set. Like the
 // group name, this is plaintext branding the server serves in the clear.

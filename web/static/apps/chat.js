@@ -69,7 +69,25 @@ const refreshTyping = new Map(); // threadId → fn redrawing the typing row
 // it. render() folds these into its keyedList (see the notice branch in renderItem).
 const localNotices = new Map(); // threadId → [{ id, seq, sender, text, actions }]
 const refreshFeed = new Map(); // threadId → fn re-rendering this chat pane
+const mountedCtx = new Map(); // threadId → live app ctx (for shell-injected notices)
+const pendingNotices = new Map(); // threadId → [spec] queued until that thread mounts
 let noticeSeq = 0; // monotonic: unique ids + a stable tie-break within a thread
+
+// appendNotice injects a private "only visible to you" notice into a thread's feed
+// from OUTSIDE a command (the shell uses it when an action chip answers in place —
+// the welcome's "Take the tour", and the tour continuing after it navigates you to
+// the Eleven DM). If the target thread isn't mounted yet (we just navigated to it
+// and its feed is still loading), the notice is queued and flushed when it mounts.
+export function appendNotice(threadId, spec) {
+  const ctx = mountedCtx.get(threadId);
+  if (ctx) {
+    addLocalNotice(ctx, spec);
+    return;
+  }
+  const q = pendingNotices.get(threadId) || [];
+  q.push(spec);
+  pendingNotices.set(threadId, q);
+}
 
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
@@ -110,6 +128,14 @@ const myReactions = new Set();
 // The composer controller for each mounted thread, so bubble actions (Reply,
 // Edit) can reach the composer they share a pane with.
 const composers = new Map(); // threadId → { refreshSend(), startReply(item), startEdit(item) }
+
+// Threads whose next render should snap to the newest message even if the reader
+// had scrolled up — set when you send from the composer (a reply included), since
+// there's no optimistic echo: your message only lands on the server round-trip's
+// re-render, by which time render()'s scroll-position check has forgotten you just
+// sent. render() consumes (and clears) this so a send always brings your message
+// into view, like every familiar chat client.
+const pinNext = new Set(); // threadId
 
 // Whether the socket is currently open. chat.js flips this on ws open/close so
 // each composer can grey its send button while a message can't reach the server
@@ -365,12 +391,26 @@ export const app = defineApp({
     // (like the hotkeys/native re-points above), self-removed on teardown.
     const doRefresh = () => renderApp(ctx.threadId, "chat", el);
     refreshFeed.set(ctx.threadId, doRefresh);
+    // Keep the live mount ctx so the shell can inject a private notice into this
+    // thread (e.g. the welcome DM's "Take the tour" chip starting Eleven's tour).
+    mountedCtx.set(ctx.threadId, ctx);
+    // Flush any notices that were queued for this thread before it mounted (the
+    // tour navigating to the Eleven DM appends its next step while the feed loads).
+    const queued = pendingNotices.get(ctx.threadId);
+    if (queued) {
+      pendingNotices.delete(ctx.threadId);
+      for (const spec of queued) addLocalNotice(ctx, spec);
+    }
     ctx.onCleanup(() => {
       if (refreshFeed.get(ctx.threadId) === doRefresh) refreshFeed.delete(ctx.threadId);
+      if (mountedCtx.get(ctx.threadId) === ctx) mountedCtx.delete(ctx.threadId);
     });
 
     const feed = root.querySelector(".chatapp-feed");
-    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
+    // A local send arms pinNext: snap to the newest even if we'd scrolled up.
+    // Set.delete both reads and clears it, so it only forces this one render.
+    const forcePin = pinNext.delete(ctx.threadId);
+    const wasAtBottom = forcePin || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
 
     const msgs = (state && state.msgs) || [];
     // A sender's message arriving means they've stopped typing — clear their
@@ -405,9 +445,11 @@ export const app = defineApp({
       update: (node, m) => patchBubble(node, m, ctx),
     });
     if (wasAtBottom) {
-      // History builds jump straight to the newest; a live append glides (the
-      // original ease), respecting reduced-motion.
-      if (firstBuild || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      // History builds — and a local send from scrolled-up (forcePin) — jump
+      // straight to the newest; a plain live append glides (the original ease),
+      // respecting reduced-motion. A send jumps rather than gliding the whole
+      // history so it lands instantly on your message, not after a long scroll.
+      if (firstBuild || forcePin || matchMedia("(prefers-reduced-motion: reduce)").matches) {
         feed.scrollTop = feed.scrollHeight;
       } else {
         feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
@@ -2726,6 +2768,10 @@ function buildSkeleton(el, ctx) {
     // files, and reply target intact to resend — never silently drop what was typed.
     ctx.emit(payload).then((sent) => {
       if (!sent) return;
+      // Snap to the newest on the echo's re-render — your message should land in
+      // view even if you'd scrolled up to reply. Set now (well before the server
+      // round-trip); render() clears it.
+      pinNext.add(ctx.threadId);
       resetInput();
       pending = [];
       cancelReply();

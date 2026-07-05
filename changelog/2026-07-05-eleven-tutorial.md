@@ -1,0 +1,1 @@
+New: a guided tour from Eleven. Type /tutorial anytime — or tap “Take the tour” when Eleven first welcomes you — for a quick, tappable walkthrough: what this space is and who runs it, how To-dos and Reminders work (with a nudge to try each), and a gentle explainer of how everything stays private and encrypted. It ends with a little 🎉.

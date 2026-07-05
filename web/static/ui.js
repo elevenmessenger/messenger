@@ -101,11 +101,16 @@ export function memberCountLabel(people, bots, agents = 0) {
 }
 
 // ---- chat list ordering --------------------------------------------------
-// Stable pinned-first partition of the thread list: pinned chats float to the
-// top keeping their relative (recency) order, everything else follows in its
-// existing order. Pure, so the ordering rule is unit-tested in Node.
-export function pinnedFirst(list, isPinned) {
-  return [...list.filter((t) => isPinned(t)), ...list.filter((t) => !isPinned(t))];
+// Pinned-first ordering of the thread list: pinned chats float to the top, and
+// WITHIN each band chats are ordered most-recent-first by `lastOf(t)` (a
+// timestamp). This is the single source of truth for list order — every chat
+// with newer activity rises, mirroring the server's ORDER BY, so the list stays
+// correct without any imperative bump. `lastOf` defaults to a no-op (sort by 0),
+// which — because the sort is stable — leaves the input order untouched. Pure,
+// so the ordering rule is unit-tested in Node.
+export function pinnedFirst(list, isPinned, lastOf = () => 0) {
+  const byRecent = (a, b) => (lastOf(b) || 0) - (lastOf(a) || 0);
+  return [...list.filter((t) => isPinned(t)).sort(byRecent), ...list.filter((t) => !isPinned(t)).sort(byRecent)];
 }
 
 // ---- attachment policy --------------------------------------------------
@@ -167,6 +172,7 @@ export const CHIP_TYPES = {
   set_appearance: { param: "appearance", valid: (v) => APPEARANCES.includes(v) },
   open_theme_picker: {},
   open_profile: {},
+  open_tutorial: {}, // starts Eleven's guided tour (e.g. the welcome DM's "Take the tour")
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
