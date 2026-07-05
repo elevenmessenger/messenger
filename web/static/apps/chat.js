@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -61,6 +61,31 @@ const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse
 // transient UI, allowed to differ between devices.
 const typing = new Map(); // threadId → Map(name → until)
 const refreshTyping = new Map(); // threadId → fn redrawing the typing row
+
+// Private command replies ("only visible to you") live in the feed as CLIENT-ONLY
+// rows: never sent, gone on reload, and interleaved with real messages so they
+// stack like chat bubbles and persist (no auto-dismiss). Each carries a `seq` just
+// above the newest message at creation time, so a later real message falls below
+// it. render() folds these into its keyedList (see the notice branch in renderItem).
+const localNotices = new Map(); // threadId → [{ id, seq, sender, text, actions }]
+const refreshFeed = new Map(); // threadId → fn re-rendering this chat pane
+let noticeSeq = 0; // monotonic: unique ids + a stable tie-break within a thread
+
+// addLocalNotice records a command reply for `threadId` and re-renders the pane so
+// it appears immediately. Anchored just above the current newest message so it
+// sits where you typed it and never jumps around as the conversation continues.
+function addLocalNotice(ctx, spec) {
+  const msgs = (ctx.getState() && ctx.getState().msgs) || [];
+  const maxSid = msgs.length ? msgs[msgs.length - 1].sid : 0;
+  const list = localNotices.get(ctx.threadId) || [];
+  noticeSeq += 1;
+  // maxSid + a tiny monotonic fraction: strictly between this sid and the next, so
+  // ordering vs. integer message sids is unambiguous and creation order is kept.
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", actions: spec.actions || null });
+  localNotices.set(ctx.threadId, list);
+  const refresh = refreshFeed.get(ctx.threadId);
+  if (refresh) refresh();
+}
 
 function typingNames(threadId, exceptName) {
   const m = typing.get(threadId);
@@ -277,7 +302,7 @@ export const app = defineApp({
 /* Embedded in the native shell: the shell draws its own composer + banners, so
    the app shows only the feed (mirrors the original .native-embed layout). */
 .chatapp-root.embed > .composer,
-.chatapp-root.embed > .typeahead,
+.chatapp-root.embed .typeahead,
 .chatapp-root.embed > .composer-reply,
 .chatapp-root.embed > .composer-edit { display: none; }
 /* Embedded: keep the attachment preview visible (a staged photo shows just above
@@ -327,15 +352,19 @@ export const app = defineApp({
       const fileDropInput = document.getElementById("file-input");
       if (fileDropInput) fileDropInput.onchange = root._dropFiles;
     }
-    // Note: the notices strip is NOT cleared on re-render — a command reply owns
-    // its own lifecycle now (auto-dismiss countdown + ✕), and clearing here wiped
-    // the reply the instant its own event folded a bubble into this thread's feed
-    // (the flash you'd see running /todo inside the Todo thread). New replies still
-    // replace the previous one (respond() empties the strip before appending).
     // Chat hosts its sibling SHARED apps (poll, …), exactly like the original
     // feed's panel above the messages: same .app-surface mount, same framework
     // renderer, so /poll shows the same card in the same place.
     renderSurfaces(ctx.threadId, root.querySelector(":scope > .app-surface"));
+
+    // Let addLocalNotice re-render this pane when a command reply comes in — the
+    // reply isn't folded state, so nothing else would. Points at the live mount
+    // (like the hotkeys/native re-points above), self-removed on teardown.
+    const doRefresh = () => renderApp(ctx.threadId, "chat", el);
+    refreshFeed.set(ctx.threadId, doRefresh);
+    ctx.onCleanup(() => {
+      if (refreshFeed.get(ctx.threadId) === doRefresh) refreshFeed.delete(ctx.threadId);
+    });
 
     const feed = root.querySelector(".chatapp-feed");
     const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
@@ -350,6 +379,15 @@ export const app = defineApp({
     }
     const firstBuild = !feed.childElementCount;
     const items = viewItems(msgs);
+    // Client-only command replies ("only visible to you") ride in the feed as keyed
+    // rows, interleaved by their creation-time seq (see addLocalNotice) so they
+    // stack like bubbles and stay put as the conversation continues. Merge + sort
+    // only when some exist, so a normal feed keeps its plain message order.
+    const notices = localNotices.get(ctx.threadId);
+    if (notices && notices.length) {
+      for (const n of notices) items.push({ id: n.id, notice: n, seq: n.seq, vrev: "notice", srev: "" });
+      items.sort((a, b) => (a.notice ? a.seq : a.sid) - (b.notice ? b.seq : b.sid));
+    }
     // The bot's intro ("This is the start of your chat history with To-do…") is a
     // PERSISTENT first item — a keyed row that scrolls up as the conversation and
     // its action lines grow, marking the beginning, rather than a vanishing
@@ -463,6 +501,13 @@ function renderItem(m, ctx) {
     el.className = "chatapp-intro";
     el.textContent = m.text;
     item.appendChild(el);
+    return item;
+  }
+
+  // A private "only visible to you" command reply — a client-only feed row that
+  // persists and stacks like a bubble (see addLocalNotice / buildLocalNotice).
+  if (m.notice) {
+    item.appendChild(buildLocalNotice(m.notice));
     return item;
   }
 
@@ -1877,22 +1922,20 @@ function buildSkeleton(el, ctx) {
   const feed = document.createElement("div");
   feed.className = "feed chatapp-feed"; // .feed for original descendant rules; .chatapp-feed mirrors #feed's layout
 
-  // Private command replies ("only visible to you") render in this strip, just
-  // below the feed — NOT inside it: the feed is a keyedList container, which
-  // strands/reorders any foreign child it doesn't own. render() clears it, so a
-  // reply is transient (gone once the conversation continues or you reopen).
-  const notices = document.createElement("div");
-  notices.className = "chatapp-notices";
-
   const float = document.createElement("div");
   float.className = "composer-float";
   const preview = document.createElement("div");
   preview.className = "composer-preview hidden";
   float.appendChild(preview);
 
+  // The typeahead is a drop-UP that OVERLAYS the feed (not a flex band that shoves
+  // the messages up as you type), so it lives inside .composer-float — the
+  // zero-height anchor at the top of the composer stack, exactly like the
+  // attachment preview above. Positioned absolutely in CSS.
   const taBox = document.createElement("div");
   taBox.className = "typeahead hidden";
   taBox.setAttribute("role", "listbox");
+  float.appendChild(taBox);
 
   const replyBanner = document.createElement("div");
   replyBanner.className = "composer-reply hidden";
@@ -1929,7 +1972,7 @@ function buildSkeleton(el, ctx) {
   compose.append(attach, fileInput, field);
 
 
-  root.append(surface, feed, notices, float, taBox, replyBanner, editBanner, compose);
+  root.append(surface, feed, float, replyBanner, editBanner, compose);
   el.appendChild(root);
 
   // Keep the feed pinned to the newest message when the composer, its staged
@@ -2426,16 +2469,11 @@ function buildSkeleton(el, ctx) {
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
     };
-    // A slash command (mini-app command, or an unknown "/foo") is handled instead
-    // of sending — it answers in place with a private "only visible to you" reply
-    // appended to this feed. Skipped while editing, like the original composer.
-    if (
-      !editing &&
-      runCommand(text, ctx.threadId, (r) => {
-        notices.textContent = ""; // one reply at a time — the latest replaces the last
-        notices.appendChild(buildLocalNotice(r));
-      })
-    ) {
+    // A slash command (mini-app command, /help, or an unknown "/foo") is handled
+    // instead of sending — it answers in place with a private "only visible to you"
+    // reply that stacks in the feed and persists (addLocalNotice). Skipped while
+    // editing, like the original composer.
+    if (!editing && runCommand(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
     }
