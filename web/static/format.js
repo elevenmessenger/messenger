@@ -281,6 +281,20 @@ export function autoGroupTitle(names) {
   return `${list[0]}, ${list[1]} & ${n - 2} more`;
 }
 
+// Join names into a natural English list — "Alice" / "Alice and Bob" /
+// "Alice, Bob and Dave". Used to announce who was just added to a group (the
+// centered .chatapp-action line; see addPeople in shell.js). Pure so it stays
+// unit-testable; the names are user-controlled, so the caller renders the
+// result with textContent.
+export function nameList(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  const n = list.length;
+  if (n === 0) return "";
+  if (n === 1) return list[0];
+  if (n === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(", ")} and ${list[n - 1]}`;
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";

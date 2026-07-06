@@ -1,0 +1,1 @@
+🤖 Adding people to a group now leaves a note in the chat — a small centered line like “Paul added Alice, Bob and Dave” — so everyone can see who joined and when. Like everything else, it’s end-to-end encrypted: the server never sees the names.

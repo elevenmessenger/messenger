@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, youtubeId } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, youtubeId } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -314,6 +314,19 @@ await test("autoGroupTitle lists members and collapses past three", () => {
 await test("autoGroupTitle ignores empty names", () => {
   assert.equal(autoGroupTitle(["Paul", "", "Ciara"]), "Paul & Ciara");
   assert.equal(autoGroupTitle(null), "Group");
+});
+
+await test("nameList joins names naturally with 'and'", () => {
+  assert.equal(nameList([]), "");
+  assert.equal(nameList(["Alice"]), "Alice");
+  assert.equal(nameList(["Alice", "Bob"]), "Alice and Bob");
+  assert.equal(nameList(["Alice", "Bob", "Dave"]), "Alice, Bob and Dave");
+  assert.equal(nameList(["Alice", "Bob", "Carol", "Dave"]), "Alice, Bob, Carol and Dave");
+});
+
+await test("nameList ignores empty names and non-arrays", () => {
+  assert.equal(nameList(["Alice", "", "Bob"]), "Alice and Bob");
+  assert.equal(nameList(null), "");
 });
 
 await test("emojiMatches ranks prefix hits and finds :tada:", () => {

@@ -37,7 +37,7 @@ import {
   sanitizeActions,
   memberCountLabel,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, emojiOnlyCount, youtubeId } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
@@ -2508,6 +2508,21 @@ async function sendChatText(threadId, text) {
   return true;
 }
 
+// Announce that people were just added to a group: a centered .chatapp-action
+// line ("Paul added Alice and Bob"), sent as a normal thread-key-encrypted
+// message so it persists in history and renders for every member (including the
+// newcomers, from stored history on their first load) — the server never sees
+// the names. The `action` flag routes it through the action-line path in
+// apps/chat.js rather than rendering as a bubble.
+async function announceJoin(threadId, names) {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = { name: session.name, text: `${session.name} added ${nameList(names)}`, ts: Date.now(), action: true };
+  if (myUserId) payload.uid = myUserId;
+  const blob = await encrypt(key, payload);
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+}
+
 // createAppThread makes a personal app's single-member thread: a `self` thread
 // whose name_blob is the ENCRYPTED app id, wrapped only to us. The server sees
 // just another opaque self thread — it never learns which app it hosts.
@@ -4306,6 +4321,7 @@ function addPeople() {
     add.disabled = true;
     try {
       const b64 = threadKeyB64[activeId];
+      const added = [];
       for (const uid of selected) {
         const e = roster.find((x) => x.user_id === uid);
         const wrapped = await wrapThreadKey(b64, e.public_key);
@@ -4315,7 +4331,10 @@ function addPeople() {
           body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
         });
         if (!r.ok) throw new Error("server");
+        added.push(rosterLabel(uid));
       }
+      // Announce the additions in the thread as a centered action line.
+      if (added.length) await announceJoin(activeId, added);
       backdrop.remove();
       await loadThreads();
       renderThreadList();
