@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // Native layout: a fixed server rail on the left, the selected instance's web feed
@@ -11,6 +12,9 @@ struct RootView: View {
     // Chats whose webview has been created. Once opened, a webview stays mounted
     // (just hidden) so switching back is instant — no reload / loader.
     @State private var activated: Set<SavedChat.ID> = []
+    // Servers ▸ Native Feed (Debug): show the natively-decrypted feed beside the
+    // webview to diff the two pipelines (docs/native-chat.md commit 4).
+    @AppStorage("nativeFeedDebug") private var nativeFeedDebug = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -18,6 +22,10 @@ struct RootView: View {
                 .frame(width: 76)
             Divider()
             detail
+            if nativeFeedDebug {
+                Divider()
+                nativeDebugPane
+            }
         }
         .ignoresSafeArea()
         .coordinateSpace(.named(RailTooltip.space))
@@ -36,6 +44,27 @@ struct RootView: View {
         .sheet(isPresented: $app.showAdd) { AddChatView() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
+    }
+
+    // The native-feed debug pane for the selected server — needs its extracted
+    // identity (ChatFeedWebView parks one the first time a feed loads).
+    @ViewBuilder private var nativeDebugPane: some View {
+        if let inst = selectedInstance {
+            NativeFeedDebugPane(instance: inst)
+                .id(inst.id) // switching servers rebuilds the pane's store
+        } else {
+            Text("No native identity for this server yet —\nits feed stores one when it loads.")
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(width: 340)
+                .frame(maxHeight: .infinity)
+        }
+    }
+
+    private var selectedInstance: SavedInstance? {
+        guard let origin = app.selected?.origin?.absoluteString else { return nil }
+        return app.instances.first { $0.origin == origin }
     }
 
     // Every opened instance stays alive in the ZStack; only the selected one is
