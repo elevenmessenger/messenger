@@ -8,6 +8,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 
@@ -19,15 +20,69 @@ func runBotCmd(args []string) {
 		fmt.Fprintln(os.Stderr, `usage: lchat bot <command>
 
 commands:
-  provision   claim an agent invite and write the bot's session file`)
+  provision   claim an agent invite and write the bot's session file
+  announce    post new changelog entries to the bot's threads (the Announcer)`)
 		os.Exit(2)
 	}
 	switch args[0] {
 	case "provision":
 		runBotProvision(args[1:])
+	case "announce":
+		runBotAnnounce(args[1:])
 	default:
 		die("bot: unknown command %q", args[0])
 	}
+}
+
+// runBotAnnounce is the Announcer (agent/announcer.mjs in Go): one tick by
+// default (cron-friendly), a poll loop with -poll. Env names match the Node
+// sidecar's so a systemd unit can swap implementations without edits; the
+// session, state file, and invite flow are all Node-compatible too, so the Go
+// announcer takes over an existing one's identity and memory in place.
+func runBotAnnounce(args []string) {
+	fs := flag.NewFlagSet("bot announce", flag.ExitOnError)
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	session := fs.String("session", envOr("LCHAT_ANNOUNCER_SESSION", "announcer-session.json"), "session file (env: LCHAT_ANNOUNCER_SESSION)")
+	name := fs.String("name", envOr("LCHAT_ANNOUNCER_NAME", "Announcer"), "bot name (env: LCHAT_ANNOUNCER_NAME)")
+	poll := fs.Duration("poll", 0, "poll interval, e.g. 5m; 0 runs exactly one tick and exits")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *base == "" {
+		die("bot announce: set -base (or LCHAT_BASE) to your instance URL")
+	}
+	sess, err := bot.LoadSession(*session)
+	if err != nil {
+		die("bot announce: %v", err)
+	}
+	if sess == nil {
+		// First boot: self-provision from the announcer's invite, like the Node
+		// sidecar. Env-only for the same secrecy reason as `bot provision`.
+		fragment := strings.TrimSpace(os.Getenv("LCHAT_ANNOUNCER_INVITE"))
+		if fragment == "" {
+			die("bot announce: no session at %s and no LCHAT_ANNOUNCER_INVITE set", *session)
+		}
+		if sess, err = bot.Provision(*base, fragment, *name); err != nil {
+			die("bot announce: %v", err)
+		}
+		if err := sess.Save(*session); err != nil {
+			die("bot announce: %v", err)
+		}
+		log.Printf("announcer: provisioned %q (session %s)", *name, *session)
+	}
+
+	a := &bot.Announcer{
+		Base:      strings.TrimRight(*base, "/"),
+		Session:   sess,
+		StatePath: bot.StatePathFor(*session),
+		Logf:      log.Printf,
+	}
+	if *poll <= 0 {
+		if err := a.Tick(); err != nil {
+			die("bot announce: %v", err)
+		}
+		return
+	}
+	a.Run(*poll)
 }
 
 func runBotProvision(args []string) {
