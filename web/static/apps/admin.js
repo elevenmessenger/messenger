@@ -47,7 +47,9 @@ export const app = defineApp({
 .admin-status { font-size: 13px; color: var(--muted); min-height: 1.2em; }
 .admin-photo { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }
 .admin-row-end { justify-content: flex-end; }
-.admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; flex: 1 1 auto; min-width: 0; }
+/* More specific than the generic .admin-row label column rule above — the
+   switch's label IS the whole row (sentence left, switch right). */
+.admin-row .admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; flex: 1 1 auto; min-width: 0; }
 .admin-switch-text { flex: 1 1 auto; }
 .admin-switch { position: relative; width: 42px; height: 26px; flex: none; }
 .admin-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
