@@ -1,0 +1,65 @@
+// The `lchat bot` subcommand family: the Go bot sidecar (docs/bots.md §
+// Direction: a Go sidecar). Distinct from `add-bot` (a router-box control
+// command that stands up the Node sidecar): `lchat bot ...` IS the sidecar,
+// run wherever the operator wants the bot's keys to live — which need not be
+// the server box, since it only ever dials out.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+
+	"lchat/internal/bot"
+)
+
+func runBotCmd(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, `usage: lchat bot <command>
+
+commands:
+  provision   claim an agent invite and write the bot's session file`)
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "provision":
+		runBotProvision(args[1:])
+	default:
+		die("bot: unknown command %q", args[0])
+	}
+}
+
+func runBotProvision(args []string) {
+	fs := flag.NewFlagSet("bot provision", flag.ExitOnError)
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://test.luan.chat (env: LCHAT_BASE)")
+	session := fs.String("session", envOr("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
+	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Claude"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *base == "" {
+		die("bot provision: set -base (or LCHAT_BASE) to your instance URL")
+	}
+	// The invite fragment is a secret, so read it from the environment only (a
+	// flag would leak it into the process table + shell history) — same rule as
+	// ANTHROPIC_API_KEY in add-bot.
+	fragment := strings.TrimSpace(os.Getenv("LCHAT_INVITE"))
+	if fragment == "" {
+		die("bot provision: set LCHAT_INVITE to the #fragment of a /join/... link (mint an agent invite in the admin console)")
+	}
+	if existing, err := bot.LoadSession(*session); err != nil {
+		die("bot provision: %v", err)
+	} else if existing != nil {
+		die("bot provision: already provisioned (%s) — delete it to re-provision", *session)
+	}
+
+	s, err := bot.Provision(*base, fragment, *name)
+	if err != nil {
+		die("bot provision: %v", err)
+	}
+	if err := s.Save(*session); err != nil {
+		die("bot provision: %v", err)
+	}
+	fmt.Printf("Provisioned %q. Session written to %s — it holds the bot's private key; keep it secret, back it up.\n", *name, *session)
+	fmt.Println("Now add the bot to a group, or start a DM with it from the app.")
+}

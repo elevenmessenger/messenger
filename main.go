@@ -110,6 +110,9 @@ func main() {
 		case "add-bot":
 			runAddBot(os.Args[2:])
 			return
+		case "bot":
+			runBotCmd(os.Args[2:])
+			return
 		case "remove":
 			runRemove(os.Args[2:])
 			return
