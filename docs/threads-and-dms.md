@@ -1,4 +1,4 @@
-# Threads & DMs — multiple conversations per instance
+# 🤖 Threads & DMs — multiple conversations per instance
 
 Status: **in progress** (branch `threads-and-dms`, testing on `test`). This builds
 on `docs/invite-redesign.md` (users, device tokens, server-blind key delivery).

@@ -1,4 +1,4 @@
-# The push relay — sharing APNs without sharing the signing key
+# 🤖 The push relay — sharing APNs without sharing the signing key
 
 Status: **shipped** (`push/`, deployed as `push.elevenmessenger.com`). This is
 the design note; the code is the source of truth.

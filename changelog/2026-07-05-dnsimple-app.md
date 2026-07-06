@@ -1,4 +1,4 @@
-Once you connect DNSimple, it now installs as its own app — open it like any
+🤖 Once you connect DNSimple, it now installs as its own app — open it like any
 chat and you'll find your domains listed in its Interface view, with a Refresh to
 pull the latest. It's a companion app: a Chat view sits alongside the list, so
 what it fetches reads back as a conversation. Nothing new runs behind the scenes

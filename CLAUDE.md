@@ -1,4 +1,4 @@
-# CLAUDE.md
+# 🤖 CLAUDE.md
 
 Working notes for anyone (human or agent) changing this codebase. User-facing
 docs and the encryption rationale live in `README.md`; this file is about how we
@@ -142,6 +142,37 @@ Interface via `render`. No `chatMessage` → takeover. So "wants a chat view" an
 "knows how to project into chat" are the same declaration, and the companion split
 is opt-in, not mandatory. The gate is `appWantsChatView(name)` in `apps.js`; the
 decision lives there, not spread through `shell.js`.
+
+## Who wrote this: AI vs human markers (🤖 / 👨)
+
+Prose in this repo carries an authorship marker, so a reader (human or agent)
+can tell who wrote what — and so a human can **fence text off** from AI rewriting.
+
+- **🤖 — written by an LLM.** Always **visible**, immediately before the heading,
+  paragraph, or section it applies to (`# 🤖 Title`, or a leading `🤖 ` on a
+  paragraph). A 🤖 on a heading **cascades**: it marks that heading and everything
+  beneath it — sub-headings, paragraphs, lists — down to the next marker of the
+  same-or-higher level or a human-certified block. So one 🤖 on a document's top
+  heading marks the whole document.
+- **No marker — ambiguous.** Could be either; today's status quo. Never *assume*
+  AI authorship; when you genuinely don't know, leave it unmarked.
+- **A person emoji (👨 / 👤 / 🧑 …) — certified human, off-limits.** The text was
+  written or vetted by a person. **An LLM must not rewrite, rephrase, condense,
+  or delete it.** You may add new 🤖 prose nearby, but the human's words are
+  fixed. In HTML/Markdown the person marker may hide in a comment (`<!-- 👨 -->`)
+  so it doesn't render; the 🤖 marker must **never** be hidden.
+
+Transitions:
+- An LLM writing new prose marks it 🤖 (including new `changelog/*.md` entries —
+  their first line gets the 🤖).
+- An LLM that substantially rewrites *unmarked* prose makes it 🤖.
+- A human rewriting 🤖 text **removes the 🤖** (back to ambiguous), or adds their
+  person marker to certify and lock it.
+- An LLM that reaches a person-marked block hands off — leave it exactly as is.
+
+Baseline: **everything in this repo was AI-written unless a block carries a person
+marker.** Every Markdown file is stamped 🤖 at its top; changelog entries (which
+open with the note itself) carry the 🤖 on their first line.
 
 ## Conventions
 

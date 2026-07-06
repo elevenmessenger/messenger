@@ -1,4 +1,4 @@
-# Cross-instance relay — chatting across the trust boundary
+# 🤖 Cross-instance relay — chatting across the trust boundary
 
 Status: **proposal / for discussion** (no code). This is a design sketch, not a
 commitment. It builds on `docs/threads-and-dms.md` (user keypairs, per-thread

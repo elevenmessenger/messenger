@@ -1,4 +1,4 @@
-# Migrating an instance from one server to another
+# 🤖 Migrating an instance from one server to another
 
 Status: **procedure** (validated once in practice). Moving a running messenger
 instance to a new box is **data movement + a DNS flip**, done so it's reversible:

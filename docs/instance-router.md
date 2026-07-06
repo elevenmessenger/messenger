@@ -1,4 +1,4 @@
-# The instance router — a single-machine bootstrap
+# 🤖 The instance router — a single-machine bootstrap
 
 Status: **proposal for discussion** (no code yet). This is the design note; when
 it ships the code becomes the source of truth.

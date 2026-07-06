@@ -1,4 +1,4 @@
-# The home server
+# 🤖 The home server
 
 A tiny, anonymous, content-blind, passkey-gated blob store — the optional
 backup half of the onboarding design

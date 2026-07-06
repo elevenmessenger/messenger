@@ -1,1 +1,1 @@
-Added: your screen name is now private. It's encrypted on your device before it ever leaves, so the server only sees an anonymous ID — your name shows only to the people you're in chats with. (Helper bots keep their names, since those are set by the person who runs the chat.)
+🤖 Added: your screen name is now private. It's encrypted on your device before it ever leaves, so the server only sees an anonymous ID — your name shows only to the people you're in chats with. (Helper bots keep their names, since those are set by the person who runs the chat.)

@@ -1,1 +1,1 @@
-Smoother gestures: swipe-right-to-reply now glides without the little stutter it sometimes had, especially in the app. Tap a photo to open it and you can now pinch to zoom, double-tap to zoom in and out, drag to pan around, and flick it away to close.
+🤖 Smoother gestures: swipe-right-to-reply now glides without the little stutter it sometimes had, especially in the app. Tap a photo to open it and you can now pinch to zoom, double-tap to zoom in and out, drag to pan around, and flick it away to close.

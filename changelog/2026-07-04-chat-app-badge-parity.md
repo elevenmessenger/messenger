@@ -1,1 +1,1 @@
-Brought the newer chat engine up to date with the recent AI/BOT badge split — helper senders now show the right "AI" or "BOT" chip, centered next to their name, everywhere the classic chat already did.
+🤖 Brought the newer chat engine up to date with the recent AI/BOT badge split — helper senders now show the right "AI" or "BOT" chip, centered next to their name, everywhere the classic chat already did.

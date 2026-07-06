@@ -1,4 +1,4 @@
-# Bots (agents) — design
+# 🤖 Bots (agents) — design
 
 Status: **the sidecar exists and runs** (`agent/`, deployed to the `test` instance);
 everything past "What exists today" is proposed direction captured from design

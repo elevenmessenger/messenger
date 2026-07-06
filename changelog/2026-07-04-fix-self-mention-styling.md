@@ -1,1 +1,1 @@
-When a message @-mentions your own name, it now shows as plain bold text instead of a tappable link — matching the classic chat. Mentions of other people stay tappable (with the "Message them" menu); only your own name was ever a dead link.
+🤖 When a message @-mentions your own name, it now shows as plain bold text instead of a tappable link — matching the classic chat. Mentions of other people stay tappable (with the "Message them" menu); only your own name was ever a dead link.

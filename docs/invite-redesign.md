@@ -1,4 +1,4 @@
-# Invite redesign — short links, server-blind key delivery
+# 🤖 Invite redesign — short links, server-blind key delivery
 
 Status: Phase 1 (link + QR). Phase 2 (spoken word-code via PAKE) is parked.
 
