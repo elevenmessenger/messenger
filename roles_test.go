@@ -156,6 +156,49 @@ func TestSetupCompleteBackfill(t *testing.T) {
 	}
 }
 
+// LCHAT_SKIP_SETUP seeds a usable test instance: setup marked complete, a
+// group name and member invites defaulted — but only where nothing was set,
+// so restarts don't clobber in-test edits.
+func TestApplySkipSetup(t *testing.T) {
+	db, err := openDB(t.TempDir() + "/skip.db")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	t.Setenv("LCHAT_SKIP_SETUP", "1")
+	t.Setenv("LCHAT_GROUP_NAME", "Canary Nest")
+	if err := applySkipSetup(db); err != nil {
+		t.Fatalf("applySkipSetup: %v", err)
+	}
+	if !db.setupComplete() {
+		t.Fatal("setup should be marked complete")
+	}
+	if got := db.getGroupName(); got != "Canary Nest" {
+		t.Fatalf("group name: got %q", got)
+	}
+	if !db.usersCanInvite() {
+		t.Fatal("member invites should default on")
+	}
+	// A restart must not clobber values changed during the test session.
+	db.setGroupName("Renamed")
+	db.setUsersCanInvite(false)
+	if err := applySkipSetup(db); err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	if got := db.getGroupName(); got != "Renamed" {
+		t.Fatalf("restart clobbered the group name: %q", got)
+	}
+	if db.usersCanInvite() {
+		t.Fatal("restart clobbered the invites toggle")
+	}
+	// Unset → no-op.
+	t.Setenv("LCHAT_SKIP_SETUP", "")
+	db2, _ := openDB(t.TempDir() + "/plain.db")
+	applySkipSetup(db2)
+	if db2.setupComplete() {
+		t.Fatal("without the env var, setup must stay pending")
+	}
+}
+
 // /api/me tells a member their role and whether first-run setup is done — the
 // client-side gate for the setup conversation.
 func TestMeExposesRoleAndSetupState(t *testing.T) {

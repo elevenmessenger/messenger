@@ -180,6 +180,9 @@ func main() {
 		}
 		printAdminLink(*addr, tok)
 	}
+	if err := applySkipSetup(db); err != nil {
+		log.Fatalf("skip-setup defaults: %v", err)
+	}
 
 	pages, err := loadPages()
 	if err != nil {
@@ -2297,6 +2300,38 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
+}
+
+// applySkipSetup is a TEST/DEV convenience (LCHAT_SKIP_SETUP=1): mark the
+// first-run setup conversation complete and seed workable defaults, so a
+// scratch instance is usable the moment its setup link is claimed — the
+// claimer still becomes the admin, they just skip the conversation. Values an
+// admin can change are seeded only when unset, so restarts never clobber
+// in-test edits. Never set this on a real instance: it forfeits onboarding.
+func applySkipSetup(db *DB) error {
+	if strings.TrimSpace(os.Getenv("LCHAT_SKIP_SETUP")) == "" {
+		return nil
+	}
+	log.Printf("LCHAT_SKIP_SETUP set: first-run setup conversation disabled (test/dev)")
+	if err := db.setSetupComplete(true); err != nil {
+		return err
+	}
+	if !db.groupNameSet() {
+		name := strings.TrimSpace(os.Getenv("LCHAT_GROUP_NAME"))
+		if name == "" {
+			name = "Test Space"
+		}
+		if err := db.setGroupName(name); err != nil {
+			return err
+		}
+	}
+	// Members can invite — the joiner flow is usually what a test instance is for.
+	if _, ok, _ := db.getConfig("user_invites_enabled"); !ok {
+		if err := db.setUsersCanInvite(true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trimAltText caps the photo's alt text at a RUNE boundary — a plain byte slice
