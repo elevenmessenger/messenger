@@ -43,6 +43,14 @@ func (db *DB) getAdminEmail() string { v, _, _ := db.getConfig("admin_email"); r
 func (db *DB) setAdminName(v string) error  { return db.setConfig("admin_name", v) }
 func (db *DB) setAdminEmail(v string) error { return db.setConfig("admin_email", v) }
 
+// setupComplete gates the first-run Eleven setup conversation: false until the
+// admin finishes (or dismisses) it. See docs/conversational-onboarding.md.
+func (db *DB) setupComplete() bool {
+	v, _, _ := db.getConfig("setup_complete")
+	return v == "1"
+}
+func (db *DB) setSetupComplete(on bool) error { return db.setConfig("setup_complete", boolStr(on)) }
+
 // getInstanceAvatar returns the admin-set instance branding photo (bytes + MIME +
 // an updated-at stamp for cache validation), or ok=false when none is set. Like the
 // group name, this is plaintext branding the server serves in the clear.
@@ -369,6 +377,15 @@ CREATE TABLE IF NOT EXISTS connected_services (
 		// Blobs gain a thread tag (for thread-scoped GC + quota accounting). Older
 		// blobs (branding, pre-disk photos) stay NULL and are never thread-GC'd.
 		"ALTER TABLE blobs ADD COLUMN thread_id TEXT",
+		// Roles (docs/conversational-onboarding.md): 'admin' | 'moderator' |
+		// 'member'. Authorisation only — a role grants no key material. The admin
+		// bearer token remains as break-glass; role-admins reach the same admin API
+		// with their own device token. Moderator is reserved (nothing enforces it
+		// yet). Existing members default to 'member'.
+		"ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'",
+		// A setup invite (minted by add-instance for a fresh instance) makes its
+		// claimer the first admin. Ordinary invites never carry this.
+		"ALTER TABLE key_invites ADD COLUMN grants_admin INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -566,6 +583,8 @@ type User struct {
 	IsAgent bool `json:"is_agent,omitempty"`
 	// Kind is "ai" or "bot" for agents (drives the admin AI/BOT badge); "" for people.
 	Kind string `json:"kind,omitempty"`
+	// Role is 'admin' | 'moderator' | 'member' (authorisation only, no keys).
+	Role string `json:"role"`
 }
 
 func (db *DB) createUser(label string) (string, error) {
@@ -580,7 +599,7 @@ func (db *DB) createUser(label string) (string, error) {
 func (db *DB) listUsers() ([]User, error) {
 	now := time.Now().Unix()
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0),
+		SELECT u.id, u.label, u.created_at, COALESCE(u.is_agent, 0), COALESCE(u.role, 'member'),
 		  (SELECT COUNT(*) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT MIN(d.created_at) FROM device_tokens d WHERE d.user_id = u.id),
 		  (SELECT COUNT(*) FROM key_invites k WHERE k.user_id = u.id
@@ -599,7 +618,7 @@ func (db *DB) listUsers() ([]User, error) {
 		var joinedAt sql.NullInt64
 		var pending, pendingDM, isAgent int
 		var kind string
-		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Devices, &joinedAt, &pending, &pendingDM, &kind); err != nil {
+		if err := rows.Scan(&u.ID, &u.Label, &u.CreatedAt, &isAgent, &u.Role, &u.Devices, &joinedAt, &pending, &pendingDM, &kind); err != nil {
 			return nil, err
 		}
 		if joinedAt.Valid {
@@ -707,22 +726,24 @@ func (db *DB) createUserInvite(inviterID, inviteID, labelBlob, bootstrapWrapped,
 }
 
 type KeyInvite struct {
-	ID        string
-	UserID    string
-	Wrapped   string
-	ThreadID  string // the pending DM this invite drops the joiner into ("" if none)
-	ClaimHash string // hashToken of the claim secret; "" for pre-migration invites
-	Used      bool
-	Expired   bool
+	ID          string
+	UserID      string
+	Wrapped     string
+	ThreadID    string // the pending DM this invite drops the joiner into ("" if none)
+	ClaimHash   string // hashToken of the claim secret; "" for pre-migration invites
+	GrantsAdmin bool   // a setup invite: claiming makes the user the (first) admin
+	Used        bool
+	Expired     bool
 }
 
 func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 	var ki KeyInvite
 	var used, exp sql.NullInt64
 	var threadID, claimHash sql.NullString
+	var grantsAdmin int
 	err := db.sql.QueryRow(
-		"SELECT id, user_id, wrapped, thread_id, claim_hash, used_at, expires_at FROM key_invites WHERE id = ?", id,
-	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &claimHash, &used, &exp)
+		"SELECT id, user_id, wrapped, thread_id, claim_hash, COALESCE(grants_admin, 0), used_at, expires_at FROM key_invites WHERE id = ?", id,
+	).Scan(&ki.ID, &ki.UserID, &ki.Wrapped, &threadID, &claimHash, &grantsAdmin, &used, &exp)
 	if err == sql.ErrNoRows {
 		return KeyInvite{}, false, nil
 	}
@@ -731,9 +752,17 @@ func (db *DB) getKeyInvite(id string) (KeyInvite, bool, error) {
 	}
 	ki.ThreadID = threadID.String
 	ki.ClaimHash = claimHash.String
+	ki.GrantsAdmin = grantsAdmin != 0
 	ki.Used = used.Valid
 	ki.Expired = exp.Valid && time.Now().Unix() > exp.Int64
 	return ki, true, nil
+}
+
+// setInviteGrantsAdmin marks an unclaimed invite as a setup invite: whoever
+// claims it becomes an admin. Only reachable via admin-authed invite creation.
+func (db *DB) setInviteGrantsAdmin(id string) error {
+	_, err := db.sql.Exec("UPDATE key_invites SET grants_admin = 1 WHERE id = ? AND used_at IS NULL", id)
+	return err
 }
 
 // claimKeyInvite marks an unused, unexpired invite as used (single-use) and mints
@@ -787,7 +816,28 @@ func (db *DB) claimKeyInvite(id, deviceLabel, wrappedSelf, claimSecret string) (
 			return "", false, err
 		}
 	}
+	if ki.GrantsAdmin {
+		// A setup invite: its claimer is the (first) admin. Role is authorisation
+		// only — no key material rides on it.
+		if err := db.setUserRole(ki.UserID, "admin"); err != nil {
+			return "", false, err
+		}
+	}
 	return tok, true, nil
+}
+
+// userRole returns a user's role ('member' when unset or unknown).
+func (db *DB) userRole(id string) string {
+	var r string
+	if db.sql.QueryRow("SELECT COALESCE(role, 'member') FROM users WHERE id = ?", id).Scan(&r) != nil || r == "" {
+		return "member"
+	}
+	return r
+}
+
+func (db *DB) setUserRole(id, role string) error {
+	_, err := db.sql.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
+	return err
 }
 
 // deviceCount returns how many devices (tokens) a user currently has signed in — so

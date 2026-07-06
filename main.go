@@ -119,6 +119,9 @@ func main() {
 		case "admin-link":
 			runAdminLink(os.Args[2:])
 			return
+		case "setup-invite":
+			runSetupInvite(os.Args[2:])
+			return
 		case "version":
 			// The build id compiled in via -ldflags "-X main.buildVersion=<id>".
 			// `stage` reads it from a built binary; the running instance reports it
@@ -784,7 +787,14 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_id": uid, "device_count": s.db.deviceCount(uid)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id":      uid,
+		"device_count": s.db.deviceCount(uid),
+		"role":         s.db.userRole(uid),
+		// setup_complete gates the first-run setup conversation. It's instance
+		// state (not a secret), but only an admin's client acts on it.
+		"setup_complete": s.db.setupComplete(),
+	})
 }
 
 // signout revokes the caller's own device token (sign out on this device) and drops
@@ -1553,6 +1563,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// Listen mode (only when Agent): when the bot replies in groups —
 		// ""/"mention" = @mention only (default), "name" = also on its bare name.
 		Listen string `json:"listen"`
+		// GrantsAdmin marks a setup invite: its claimer becomes an admin. Minted by
+		// add-instance for a fresh instance's first user (and available to admins
+		// for promoting someone at invite time). See docs/conversational-onboarding.md.
+		GrantsAdmin bool `json:"grants_admin"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1603,6 +1617,12 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	if body.GrantsAdmin {
+		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
 }
 
@@ -1621,6 +1641,10 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// A user invite drops the joiner into a pending DM. The client uses this to
 		// (a) re-wrap the DM key to itself and (b) know an existing member can adopt.
 		resp["dm"] = ki.ThreadID != ""
+		// A setup invite lands chat-first: the join page skips its name form (the
+		// setup conversation asks instead). Only link-holders can derive the id, so
+		// this flags nothing to anyone who couldn't claim it anyway.
+		resp["grants_admin"] = ki.GrantsAdmin
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.
 	}
@@ -1983,8 +2007,18 @@ func (s *Server) cancelInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	const p = "Bearer "
 	h := r.Header.Get("Authorization")
-	if strings.HasPrefix(h, p) && s.db.checkAdmin(strings.TrimSpace(strings.TrimPrefix(h, p))) {
-		return true
+	if strings.HasPrefix(h, p) {
+		bearer := strings.TrimSpace(strings.TrimPrefix(h, p))
+		// Two ways in: the admin token (break-glass / provisioning), or a member's
+		// own device token when their user holds the admin role — so the in-app
+		// admin surface works with the session it already has. Either way this is
+		// authorisation only; no key material rides on it.
+		if s.db.checkAdmin(bearer) {
+			return true
+		}
+		if uid, ok := s.db.deviceTokenUser(bearer); ok && s.db.userRole(uid) == "admin" {
+			return true
+		}
 	}
 	httpError(w, http.StatusUnauthorized, "admin auth required")
 	return false
@@ -2255,9 +2289,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites": s.db.usersCanInvite(),
-		"admin_name":   s.db.getAdminName(),
-		"admin_email":  s.db.getAdminEmail(),
+		"user_invites":   s.db.usersCanInvite(),
+		"admin_name":     s.db.getAdminName(),
+		"admin_email":    s.db.getAdminEmail(),
+		"setup_complete": s.db.setupComplete(),
 	})
 }
 
@@ -2269,6 +2304,8 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
+		// The setup conversation marks itself done (or the admin dismisses it).
+		SetupComplete *bool `json:"setup_complete"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2276,6 +2313,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UserInvites != nil {
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.SetupComplete != nil {
+		if err := s.db.setSetupComplete(*body.SetupComplete); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
