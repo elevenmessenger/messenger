@@ -37,7 +37,7 @@ import {
   sanitizeActions,
   memberCountLabel,
 } from "/static/ui.js";
-import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, emojiOnlyCount, youtubeId } from "/static/format.js";
+import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
@@ -2508,19 +2508,67 @@ async function sendChatText(threadId, text) {
   return true;
 }
 
+// Blobs we've sent over the socket and are waiting to see echoed back, keyed by
+// the exact blob string → a resolver. The server stores a message before it
+// broadcasts (hub.go), so the echo is proof of a durable write; announceLeave uses
+// this to land the "X left" line before /leave drops our membership.
+const pendingSends = new Map();
+
+// Send a message and resolve once the server echoes it back (durably stored) — or
+// after a timeout, so a WS hiccup can never hang the caller.
+function sendAndConfirm(threadId, blob) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      pendingSends.delete(blob);
+      resolve();
+    };
+    pendingSends.set(blob, finish);
+    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+    setTimeout(finish, 2000);
+  });
+}
+
 // Announce that people were just added to a group: a centered .chatapp-action
-// line ("Paul added Alice and Bob"), sent as a normal thread-key-encrypted
-// message so it persists in history and renders for every member (including the
-// newcomers, from stored history on their first load) — the server never sees
-// the names. The `action` flag routes it through the action-line path in
-// apps/chat.js rather than rendering as a bubble.
-async function announceJoin(threadId, names) {
+// line, sent as a normal thread-key-encrypted message so it persists in history
+// and renders for every member (including the newcomers, from stored history on
+// their first load) — the server never sees the names. We send the added members'
+// user *ids* (plus our own), not baked names, so each recipient renders the line
+// from their own point of view — "Paul added you and Bob" (membershipLine, applied
+// at fold time). The baked `text` is a fallback for surfaces that don't run that
+// rewrite (native clients, the sidebar preview, push). The `action` flag routes it
+// through the action-line path in apps/chat.js rather than rendering as a bubble.
+async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
-  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name, text: `${session.name} added ${nameList(names)}`, ts: Date.now(), action: true };
+  if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = { name: session.name, text: `${session.name} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+}
+
+// Announce that we're leaving a group, as our final act before the server drops
+// our membership. Same shape as announceJoin (recipients render "Paul left"). The
+// server gates every msg on membership, so we must get this stored BEFORE /leave —
+// and the two travel on different channels (WebSocket vs HTTP), so we await the
+// echo (proof of the write) with sendAndConfirm's timeout guard rather than firing
+// and hoping it wins the race.
+function announceLeave(threadId) {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
+  const payload = { name: session.name, text: `${session.name} left`, left: true, ts: Date.now(), action: true };
+  if (myUserId) payload.uid = myUserId;
+  return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
+}
+
+// Build the chat.msg fold event for a plain message. Membership announcements
+// (join/leave) get their text rewritten to the viewer's point of view here, so the
+// live and history fold paths share one rewrite and can't drift.
+function chatMsgEvent(payload) {
+  const line = membershipLine(payload, myUserId, rosterLabel);
+  return line ? { ...payload, type: "chat.msg", text: line } : { ...payload, type: "chat.msg" };
 }
 
 // createAppThread makes a personal app's single-member thread: a `self` thread
@@ -2607,7 +2655,7 @@ async function chatAppFoldMessage(threadId, m) {
       return;
     }
     if (data.type || (!data.text && !data.attachments)) return;
-    foldHostEvent(threadId, "chat", { ...data, type: "chat.msg" }, { id: m.id, ts: data.ts || m.created_at * 1000 });
+    foldHostEvent(threadId, "chat", chatMsgEvent(data), { id: m.id, ts: data.ts || m.created_at * 1000 });
     if (m.reactions && m.reactions.length) {
       foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
     }
@@ -3722,6 +3770,10 @@ function connectWS() {
     }
     if (msg.type !== "msg") return;
     const tid = msg.thread_id;
+    // Echo of a message we're awaiting confirmation for (the server stores before
+    // it broadcasts, so seeing it back means it's durably persisted). Resolve it
+    // before any early return below, so announceLeave can proceed to /leave.
+    if (msg.blob && pendingSends.has(msg.blob)) pendingSends.get(msg.blob)();
     // A message in a DM we thought was pending means the invited person has joined
     // and started chatting — refresh roster + threads so their identity lands and the
     // "waiting to join" state clears (only they can post here until they've joined).
@@ -3799,7 +3851,7 @@ function connectWS() {
     // app-thread's chat view — it's a regular DM, so notes you type there just work
     // (folded + rendered), whether or not its bot ever replies.
     if ((chatAppFor(tid) || threadApp[tid]) && payload && !payload.type && (payload.text || payload.attachments)) {
-      foldHostEvent(tid, "chat", { ...payload, type: "chat.msg" }, { id: msg.id, ts: payload.ts });
+      foldHostEvent(tid, "chat", chatMsgEvent(payload), { id: msg.id, ts: payload.ts });
       if (tid === activeId) renderActiveSurfaces();
     }
     if (tid !== activeId) {
@@ -4331,9 +4383,11 @@ function addPeople() {
           body: JSON.stringify({ token: session.token, user_id: uid, wrapped }),
         });
         if (!r.ok) throw new Error("server");
-        added.push(rosterLabel(uid));
+        added.push(uid);
       }
-      // Announce the additions in the thread as a centered action line.
+      // Announce the additions in the thread as a centered action line. We pass
+      // user ids (not names) so each member sees it from their own view — a
+      // newcomer reads "Paul added you and Bob".
       if (added.length) await announceJoin(activeId, added);
       backdrop.remove();
       await loadThreads();
@@ -4356,6 +4410,9 @@ async function leaveGroup() {
   const t = threads.find((x) => x.id === activeId);
   if (!t || t.kind !== "group") return;
   if (!confirm(`Leave "${threadName[activeId] || "this group"}"? You won't get new messages.`)) return;
+  // Leave a parting "Paul left" action line — sent (and confirmed stored) while
+  // we're still a member, since the server drops our posts the moment we leave.
+  await announceLeave(activeId);
   try {
     const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/leave`, {
       method: "POST",

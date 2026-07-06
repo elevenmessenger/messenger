@@ -295,6 +295,28 @@ export function nameList(names) {
   return `${list.slice(0, -1).join(", ")} and ${list[n - 1]}`;
 }
 
+// Render a group membership announcement (someone added people, or someone left)
+// from the *current viewer's* point of view: "you"/"You" is substituted for the
+// reader and every id is resolved to a live name via labelOf, so one stored
+// message reads "Paul added you and Bob" for a newcomer, "You added Alice and Bob"
+// for the person who did it, and "Paul added Alice and Bob" for a bystander. The
+// announcement carries user *ids* (not baked names) precisely so each client can
+// do this locally — see announceJoin/announceLeave in shell.js. Returns null when
+// the payload isn't a membership event. Pure (ids in, string out) so it's
+// unit-testable; the caller renders the result with textContent (names are
+// user-controlled).
+export function membershipLine(payload, meId, labelOf) {
+  if (!payload || typeof payload !== "object") return null;
+  const actor = payload.uid;
+  const actorName = actor ? (actor === meId ? "You" : labelOf(actor)) : payload.name || "Someone";
+  if (Array.isArray(payload.join) && payload.join.length) {
+    const names = payload.join.map((uid) => (uid === meId ? "you" : labelOf(uid)));
+    return `${actorName} added ${nameList(names)}`;
+  }
+  if (payload.left) return `${actorName} left`;
+  return null;
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";
