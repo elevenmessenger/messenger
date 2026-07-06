@@ -889,33 +889,40 @@ function renderNoticeBody(text, el) {
   }
 }
 
-function fillFullNotice(row, spec = {}) {
+function fillFullNotice(row, spec = {}, opts = {}) {
   const { sender, text, actions } = spec;
-  const head = document.createElement("div");
-  head.className = "local-notice-head";
-  if (sender && sender.name) {
-    if (sender.glyph) {
-      const g = document.createElement("span");
-      g.className = "local-notice-glyph";
-      g.textContent = sender.glyph;
-      head.appendChild(g);
+  // A continuation row in a same-speaker run carries no header at all — the
+  // name/badge live on the run's first bubble, like regular message runs.
+  if (!opts.cont) {
+    const head = document.createElement("div");
+    head.className = "local-notice-head";
+    if (sender && sender.name) {
+      if (sender.glyph) {
+        const g = document.createElement("span");
+        g.className = "local-notice-glyph";
+        g.textContent = sender.glyph;
+        head.appendChild(g);
+      }
+      const nm = document.createElement("span");
+      nm.className = "local-notice-from";
+      nm.textContent = sender.name;
+      head.appendChild(nm);
+      if (sender.kind === "ai" || sender.kind === "bot") {
+        const badge = document.createElement("span");
+        badge.className = "local-notice-badge";
+        badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
+        head.appendChild(badge);
+      }
     }
-    const nm = document.createElement("span");
-    nm.className = "local-notice-from";
-    nm.textContent = sender.name;
-    head.appendChild(nm);
-    if (sender.kind === "ai" || sender.kind === "bot") {
-      const badge = document.createElement("span");
-      badge.className = "local-notice-badge";
-      badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
-      head.appendChild(badge);
+    // In a solo thread privacy is implicit — everything here is only yours.
+    if (!opts.solo) {
+      const tag = document.createElement("span");
+      tag.className = "local-notice-tag";
+      tag.textContent = "Only visible to you";
+      head.appendChild(tag);
     }
+    if (head.childElementCount) row.appendChild(head);
   }
-  const tag = document.createElement("span");
-  tag.className = "local-notice-tag";
-  tag.textContent = "Only visible to you";
-  head.appendChild(tag);
-  row.appendChild(head);
 
   const bubble = document.createElement("div");
   bubble.className = "local-notice-bubble";
@@ -1030,9 +1037,13 @@ function collapseNotice(row, spec) {
 // NOTICE_COMPACT_AFTER_MS, blind-collapses to a compact one-line record; a reply
 // already older than that (rebuilt when you reopen the thread) starts compact.
 // The chat app appends the returned node into its feed (chat.js keys it as a row).
-export function buildLocalNotice(spec = {}) {
+export function buildLocalNotice(spec = {}, opts = {}) {
   const row = document.createElement("div");
   row.className = "local-notice";
+  // Notices behave like regular participants: a run of them from the same
+  // speaker keeps one header (opts.cont drops it), and in a solo thread the
+  // "Only visible to you" tag is implicit (opts.solo drops it).
+  if (opts.cont) row.classList.add("local-notice--cont");
   row.setAttribute("role", "status"); // announced to screen readers on insert
   row.setAttribute("aria-live", "polite");
   const at = spec.at || 0;
@@ -1045,7 +1056,7 @@ export function buildLocalNotice(spec = {}) {
   if (calms && noticeIsCompact(at, now)) {
     fillCompactNotice(row, spec);
   } else {
-    fillFullNotice(row, spec);
+    fillFullNotice(row, spec, opts);
     // A confirmation still inside its loud window schedules its collapse for the
     // time remaining before it's due to calm down.
     const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;

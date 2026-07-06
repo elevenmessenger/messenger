@@ -122,15 +122,18 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 let sayQueue = Promise.resolve();
+let firstSay = true; // the opener greets faster — you just arrived, Eleven was expecting you
 function say(env, text, actions, extra) {
+  const opener = firstSay;
+  firstSay = false;
   sayQueue = sayQueue.then(async () => {
     if (env.typing) {
       // A beat of "thinking" before the indicator, then typing scaled to the
       // reply's length, with a little jitter — quick enough not to drag, uneven
       // enough to read as natural rather than mechanical.
-      await sleep(350 + Math.random() * 300);
+      await sleep(opener ? 150 : 300 + Math.random() * 250);
       env.typing(true);
-      const ms = Math.min(2400, 700 + text.length * 5);
+      const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
       await sleep(ms * (0.85 + Math.random() * 0.3));
       env.typing(false);
     }

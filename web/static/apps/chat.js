@@ -445,8 +445,23 @@ export const app = defineApp({
     // only when some exist, so a normal feed keeps its plain message order.
     const notices = localNotices.get(ctx.threadId);
     if (notices && notices.length) {
-      for (const n of notices) items.push({ id: n.id, notice: n, seq: n.seq, vrev: "notice", srev: "" });
+      // In a solo thread (a persona conversation like setup — no other members)
+      // "Only visible to you" is implicit, so the tag stays off.
+      const solo = !!(host && host.soloThread && host.soloThread(ctx.threadId));
+      for (const n of notices) items.push({ id: n.id, notice: n, seq: n.seq, solo, vrev: "notice", srev: "" });
       items.sort((a, b) => (a.notice ? a.seq : a.sid) - (b.notice ? b.seq : b.sid));
+      // Notices stack in sender runs like regular messages: consecutive notices
+      // from the same speaker keep one header (name + badge), the rest continue.
+      let prevNotice = null;
+      for (const it of items) {
+        if (it.notice) {
+          it.cont = !!(prevNotice && prevNotice.sender && it.notice.sender && prevNotice.sender.name === it.notice.sender.name);
+          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}`;
+          prevNotice = it.notice;
+        } else {
+          prevNotice = null;
+        }
+      }
     }
     // The bot's intro ("This is the start of your chat history with To-do…") is a
     // PERSISTENT first item — a keyed row that scrolls up as the conversation and
@@ -569,7 +584,7 @@ function renderItem(m, ctx) {
   // A private "only visible to you" command reply — a client-only feed row that
   // persists and stacks like a bubble (see addLocalNotice / buildLocalNotice).
   if (m.notice) {
-    item.appendChild(buildLocalNotice(m.notice));
+    item.appendChild(buildLocalNotice(m.notice, { cont: !!m.cont, solo: !!m.solo }));
     return item;
   }
 

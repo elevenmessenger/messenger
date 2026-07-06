@@ -2153,6 +2153,12 @@ setScheduleTransport({
 // apply identically); blobs, uploads, unfurls, and history pages reuse the
 // original machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
+  // A thread with no other members (self threads — the setup conversation, app
+  // threads): notices there are implicitly private, so no "Only visible to you".
+  soloThread: (threadId) => {
+    const t = threads.find((x) => x.id === threadId);
+    return !!t && t.kind === "self";
+  },
   react: (threadId, messageId, emoji, on) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
