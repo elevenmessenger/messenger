@@ -101,6 +101,13 @@ same fixture set. Incremental path: port the **Announcer** first (write-only,
 no model API — exercises provision/connect/encrypt with the least surface),
 then the shared runtime, then Eleven's persona layer.
 
+**Status: the crypto port is landed.** `internal/e2ee` mirrors `crypto.js`
+(AES-GCM blobs, ECIES wrap/seal/open, invite derivation, WebCrypto-compatible
+raw/pkcs8 keypairs), pinned by `internal/e2ee/testdata/vectors.json` — fixtures
+generated from `crypto.js` itself by `test/gen-e2ee-vectors.mjs` (regenerate
+them after any deliberate `crypto.js` change and re-run `go test
+./internal/e2ee`). Next slices: headless provisioning, then the Announcer.
+
 ## What exists today (`agent/`)
 
 A headless Node sidecar that behaves like a member's browser:
