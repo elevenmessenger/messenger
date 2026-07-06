@@ -115,9 +115,9 @@ private struct FeedList: View {
         let startsRun = previous.map { $0.name != m.name || m.at - $0.at > 300 } ?? true
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
-            MessageBubble(message: m, showSender: isGroup && startsRun) { target in
-                jump(to: target, proxy: proxy)
-            }
+            MessageBubble(message: m, showSender: isGroup && startsRun,
+                          onJump: { target in jump(to: target, proxy: proxy) },
+                          blobSource: { att in model.blobSource(att) })
             if !m.mine { Spacer(minLength: 48) }
         }
         .listRowInsets(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,

@@ -18,7 +18,7 @@ public final class ChatFeedModel: ObservableObject {
         public var mine: Bool
         public var at: Int64      // server created_at, seconds
         public var edited: Bool
-        public var attachmentCount: Int
+        public var attachments: [Attachment] = []
         public var reply: ReplyRef?    // set when this message quotes another
         public var reactions: [Reaction] = []
         // Folded from the other direction: how many messages quote THIS one,
@@ -32,6 +32,7 @@ public final class ChatFeedModel: ObservableObject {
 
     private let instance: SavedInstance
     private let threadID: String
+    private let threadKeyB64: String
     private let myUserId: String
     private let api: LChatAPI?
     private let key: GroupKey?
@@ -40,9 +41,19 @@ public final class ChatFeedModel: ObservableObject {
     public init(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         self.instance = instance
         self.threadID = thread.id
+        self.threadKeyB64 = thread.threadKeyB64
         self.myUserId = myUserId
         self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
         self.key = Data(base64urlEncoded: thread.threadKeyB64).flatMap { try? GroupKey(rawKey: $0) }
+    }
+
+    /// Where an attachment's encrypted bytes live + the key to open them — an
+    /// AvatarSource because it's the same fetch+decrypt (BlobImageLoader), just
+    /// with the thread key instead of the instance key.
+    public func blobSource(_ att: Attachment) -> AvatarSource? {
+        guard let base = instance.baseURL else { return nil }
+        return AvatarSource(blobID: att.id, keyB64: threadKeyB64,
+                            baseURL: base, token: instance.deviceToken)
     }
 
     public func start() {
@@ -117,16 +128,20 @@ public final class ChatFeedModel: ObservableObject {
                       edited: Bool = false, reactions: [Reaction] = []) {
         guard let key, let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
               p.isRenderableChat else { return }
+        let attachments = p.attachments ?? []
         var text = p.text ?? ""
-        if text.isEmpty, let n = p.attachments?.count, n > 0 {
-            text = n == 1 ? "📎 attachment" : "📎 \(n) attachments"
+        // Images render as themselves; only non-image attachments (file chips —
+        // a later message type) still fall back to the 📎 marker.
+        let files = attachments.filter { !$0.isImage }
+        if text.isEmpty, !files.isEmpty {
+            text = files.count == 1 ? "📎 \(files[0].name ?? "attachment")" : "📎 \(files.count) attachments"
         }
         // Own-message check mirrors the web (ownMessage in ui.js): uid when the
         // payload carries one, else the screen name (old payloads).
         let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
             ?? (p.name == instance.screenName)
         var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
-                          edited: edited, attachmentCount: p.attachments?.count ?? 0,
+                          edited: edited, attachments: attachments,
                           reply: p.replyTo, reactions: reactions)
         if let i = messages.firstIndex(where: { $0.id == id }) {
             // A live echo carries no reactions/edit state — keep what we have

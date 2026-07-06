@@ -15,15 +15,20 @@ public struct MessageBubble: View {
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
     public let onJump: ((Int64) -> Void)?
+    /// Resolve an attachment to its encrypted-blob location + key (the feed
+    /// model owns the thread key; the leaf just renders what it's given).
+    public let blobSource: ((Attachment) -> AvatarSource?)?
 
     @Environment(\.colorScheme) private var scheme
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
-                theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil) {
+                theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
+                blobSource: ((Attachment) -> AvatarSource?)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
         self.onJump = onJump
+        self.blobSource = blobSource
     }
 
     public var body: some View {
@@ -37,7 +42,12 @@ public struct MessageBubble: View {
             if let reply = message.reply, reply.name != nil || reply.snippet != nil {
                 replyQuote(reply)
             }
-            bubble
+            ForEach(message.attachments.filter(\.isImage), id: \.id) { att in
+                AttachmentImage(attachment: att, source: blobSource?(att), theme: theme)
+            }
+            if !message.text.isEmpty {
+                bubble
+            }
             if !message.reactions.isEmpty {
                 reactionChips
             }
@@ -134,6 +144,54 @@ public struct MessageBubble: View {
             // every row (the web shows time on demand too).
             .help(Date(timeIntervalSince1970: TimeInterval(message.at))
                 .formatted(date: .abbreviated, time: .shortened))
+    }
+
+    // One image attachment, sized exactly like the web (.msg-image + chat.js):
+    // the payload's w/h reserve the final box BEFORE the blob decrypts, so the
+    // feed doesn't jump as photos pop in; capped at 260×320, 18pt corners,
+    // them-bubble placeholder while loading.
+    private struct AttachmentImage: View {
+        let attachment: Attachment
+        let source: AvatarSource?
+        let theme: ChatTheme
+
+        @Environment(\.colorScheme) private var scheme
+        @State private var image: PlatformImage?
+
+        var body: some View {
+            let box = displaySize()
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.bubbleThem.resolved(scheme))
+                if let image {
+                    Image(platform: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: box.width, height: box.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .task(id: attachment.id) {
+                guard image == nil, let source else { return }
+                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                    image = hit
+                    return
+                }
+                image = await BlobImageLoader.shared.image(source)
+            }
+            .help(attachment.name ?? "photo")
+        }
+
+        // chat.js: scale = min(260/w, 320/h, 1). Unknown dimensions (very old
+        // payloads) get a modest square placeholder rather than a layout jump.
+        private func displaySize() -> CGSize {
+            guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
+                return CGSize(width: 200, height: 200)
+            }
+            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            return CGSize(width: Double(w) * scale, height: Double(h) * scale)
+        }
     }
 
     // The web bubble's signature shape: fully rounded except the corner that
