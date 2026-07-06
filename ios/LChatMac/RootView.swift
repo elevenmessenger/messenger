@@ -282,9 +282,15 @@ struct CommandPalette: View {
                         .padding(8)
                     }
                     .frame(maxHeight: 340)
-                    // Keep the keyboard highlight in view as ↑/↓ walk the list.
-                    .onChange(of: index) { _, i in
-                        if i < rows.count { proxy.scrollTo(rows[i].id) }
+                    // Keep the keyboard highlight in view as ↑/↓ walk the list. An
+                    // explicit directional anchor (not nil, which macOS sometimes
+                    // ignores): moving down pins the row to the bottom edge, moving
+                    // up to the top — the ScrollView clamps, so nothing moves until
+                    // the highlight actually reaches an edge.
+                    .onChange(of: index) { old, new in
+                        if new < rows.count {
+                            proxy.scrollTo(rows[new].id, anchor: new > old ? .bottom : .top)
+                        }
                     }
                 }
                 Divider().opacity(0.5)
@@ -307,6 +313,19 @@ struct CommandPalette: View {
         .onAppear {
             index = 0
             loadWebItems()
+            DispatchQueue.main.async { focused = true }
+        }
+        // While the palette is up it owns the keyboard. If anything else grabs
+        // first responder (switching away and back re-focuses the web composer;
+        // see ChatFeedWebView.focusComposer, which also guards on showPalette),
+        // take it straight back — and re-assert on app re-activation too, since
+        // a focus lost to another app comes back to whoever asks.
+        .onChange(of: focused) { _, isFocused in
+            if !isFocused && app.showPalette {
+                DispatchQueue.main.async { focused = true }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             DispatchQueue.main.async { focused = true }
         }
         .onChange(of: query) { _, _ in index = 0 }
