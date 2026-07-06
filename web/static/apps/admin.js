@@ -46,7 +46,9 @@ export const app = defineApp({
 .admin-row button { flex: none; }
 .admin-status { font-size: 13px; color: var(--muted); min-height: 1.2em; }
 .admin-photo { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }
+.admin-row-end { justify-content: flex-end; }
 .admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; flex: 1 1 auto; min-width: 0; }
+.admin-switch-text { flex: 1 1 auto; }
 .admin-switch { position: relative; width: 42px; height: 26px; flex: none; }
 .admin-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .admin-switch .knob {
@@ -95,7 +97,7 @@ export const app = defineApp({
       }, 2500);
     };
 
-    // ---- Space: name, contact email, member invites, photo -----------------
+    // ---- This space: name + contact, saved together -------------------------
     const space = section("This space");
     const nameRow = document.createElement("div");
     nameRow.className = "admin-row";
@@ -104,9 +106,7 @@ export const app = defineApp({
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.maxLength = 60;
-    const nameSave = document.createElement("button");
-    nameSave.textContent = "Save";
-    nameRow.append(nameLabel, nameInput, nameSave);
+    nameRow.append(nameLabel, nameInput);
     space.appendChild(nameRow);
 
     const emailRow = document.createElement("div");
@@ -115,19 +115,39 @@ export const app = defineApp({
     emailLabel.textContent = "Contact email";
     const emailInput = document.createElement("input");
     emailInput.type = "email";
-    const emailSave = document.createElement("button");
-    emailSave.textContent = "Save";
-    emailRow.append(emailLabel, emailInput, emailSave);
+    emailRow.append(emailLabel, emailInput);
     space.appendChild(emailRow);
 
+    const saveRow = document.createElement("div");
+    saveRow.className = "admin-row admin-row-end";
+    const save = document.createElement("button");
+    save.textContent = "Save";
+    saveRow.appendChild(save);
+    space.appendChild(saveRow);
+    const spaceStatus = statusLine(space);
+
+    save.onclick = async () => {
+      const result = await bridge.saveSpace({ name: nameInput.value.trim(), email: emailInput.value.trim() });
+      flash(
+        spaceStatus,
+        result === "ok"
+          ? "Saved."
+          : result === "invalid"
+            ? "That didn't save — names are 1–60 characters, and the email has to look like one."
+            : "Couldn't save — try again.",
+      );
+    };
+
+    // ---- Permissions ---------------------------------------------------------
+    const perms = section("Permissions");
     const invRow = document.createElement("div");
     invRow.className = "admin-row";
-    const invLabel = document.createElement("label");
-    invLabel.textContent = "Invites";
-    // An on/off setting is a SWITCH: the label + track toggle together, and the
-    // state is visible at a glance rather than encoded in button copy.
+    // The setting IS the sentence: text on the left, switch on the right.
     const invWrap = document.createElement("label");
     invWrap.className = "admin-switch-label";
+    const invText = document.createElement("span");
+    invText.className = "admin-switch-text";
+    invText.textContent = "Members can invite people";
     const invSwitch = document.createElement("span");
     invSwitch.className = "admin-switch";
     const invCheck = document.createElement("input");
@@ -135,35 +155,45 @@ export const app = defineApp({
     const invKnob = document.createElement("span");
     invKnob.className = "knob";
     invSwitch.append(invCheck, invKnob);
-    const invText = document.createElement("span");
-    invText.textContent = "Members can invite people";
-    invWrap.append(invSwitch, invText);
-    invRow.append(invLabel, invWrap);
-    space.appendChild(invRow);
+    invWrap.append(invText, invSwitch);
+    invRow.appendChild(invWrap);
+    perms.appendChild(invRow);
+    const permsStatus = statusLine(perms);
 
+    invCheck.onchange = async () => {
+      const want = invCheck.checked;
+      const ok = await bridge.setUserInvites(want);
+      if (ok) {
+        flash(permsStatus, want ? "Members can now invite people." : "Only admins can invite now.");
+      } else {
+        invCheck.checked = !want; // revert — the server didn't take it
+        flash(permsStatus, "Couldn't save — try again.");
+      }
+    };
+
+    // ---- Photo ----------------------------------------------------------------
+    const photoSec = section("Photo");
     const photoRow = document.createElement("div");
     photoRow.className = "admin-row";
-    const photoLabel = document.createElement("label");
-    photoLabel.textContent = "Photo";
     const photoImg = document.createElement("img");
     photoImg.className = "admin-photo";
     photoImg.alt = "";
     photoImg.style.display = "none";
     const photoPick = document.createElement("button");
-    photoPick.textContent = "Upload photo";
+    photoPick.textContent = "Upload";
     const photoRemove = document.createElement("button");
     photoRemove.className = "linkish danger";
     photoRemove.textContent = "Remove";
     photoRemove.style.display = "none";
-    photoRow.append(photoLabel, photoImg, photoPick, photoRemove);
-    space.appendChild(photoRow);
-    const spaceStatus = statusLine(space);
+    photoRow.append(photoImg, photoPick, photoRemove);
+    photoSec.appendChild(photoRow);
+    const photoStatus = statusLine(photoSec);
 
     const paintPhoto = (has) => {
       photoImg.style.display = has ? "" : "none";
       photoRemove.style.display = has ? "" : "none";
       if (has) photoImg.src = "/api/server-avatar?t=" + Date.now();
-      photoPick.textContent = has ? "Change photo" : "Upload photo";
+      photoPick.textContent = has ? "Change" : "Upload";
     };
 
     bridge.groupInfo().then((info) => {
@@ -175,35 +205,17 @@ export const app = defineApp({
       photoImg.alt = info.avatarAlt || "";
     });
 
-    nameSave.onclick = async () => {
-      const result = await bridge.setGroupName(nameInput.value.trim());
-      flash(spaceStatus, result === "ok" ? "Name saved." : result === "invalid" ? "Names are 1–60 characters." : "Couldn't save — try again.");
-    };
-    emailSave.onclick = async () => {
-      const result = await bridge.setContactEmail(emailInput.value.trim());
-      flash(spaceStatus, result === "ok" ? "Contact email saved." : result === "invalid" ? "That doesn't look like an email address." : "Couldn't save — try again.");
-    };
-    invCheck.onchange = async () => {
-      const want = invCheck.checked;
-      const ok = await bridge.setUserInvites(want);
-      if (ok) {
-        flash(spaceStatus, want ? "Members can now invite people." : "Only admins can invite now.");
-      } else {
-        invCheck.checked = !want; // revert — the server didn't take it
-        flash(spaceStatus, "Couldn't save — try again.");
-      }
-    };
     photoPick.onclick = async () => {
       if (await bridge.pickServerPhoto()) {
         paintPhoto(true);
-        flash(spaceStatus, "Photo saved.");
+        flash(photoStatus, "Photo saved.");
       }
     };
     photoRemove.onclick = async () => {
       if (await bridge.removeServerPhoto()) {
         paintPhoto(false);
-        flash(spaceStatus, "Photo removed.");
-      } else flash(spaceStatus, "Couldn't remove the photo.");
+        flash(photoStatus, "Photo removed.");
+      } else flash(photoStatus, "Couldn't remove the photo.");
     };
 
     // Deliberately NOT here: inviting people (part of the main chat experience —

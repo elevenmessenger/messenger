@@ -2558,6 +2558,8 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
+  // The admin panel saves name + contact together (one Save for the section).
+  saveSpace: ({ name, email }) => saveGroupSettings({ name, admin_email: email }),
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
