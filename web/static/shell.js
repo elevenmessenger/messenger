@@ -2589,7 +2589,18 @@ async function maybeStartSetup() {
     if (!id) return;
     appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
     await openThread(id);
-    startSetup({ threadId: id, respond: (spec) => appendNotice(id, spec) });
+    startSetup({
+      threadId: id,
+      respond: (spec) => {
+        appendNotice(id, spec);
+        // Keep the conversation pinned to its newest question — chips/answers
+        // append content the reader must see to continue.
+        requestAnimationFrame(() => {
+          const feed = document.querySelector(".chatapp-feed");
+          if (feed) feed.scrollTop = feed.scrollHeight;
+        });
+      },
+    });
   } catch {}
 }
 
@@ -5376,7 +5387,9 @@ function showA2HS(done) {
 function loadSession() {
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (s && s.token && s.name && s.userPub && s.userPriv) return s;
+    // name may be EMPTY (not just missing): a setup-invite claim signs in
+    // nameless and the setup conversation asks for the name in-chat.
+    if (s && s.token && typeof s.name === "string" && s.userPub && s.userPriv) return s;
   } catch {}
   return null;
 }
