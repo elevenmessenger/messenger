@@ -971,6 +971,7 @@ function startHeartbeat() {
   beat();
   setInterval(beat, 30000);
   document.addEventListener("visibilitychange", beat);
+  clearNotifications();
   // Returning to the app (tab/window visible again) → check for a newer build,
   // and catch up on any messages missed while hidden. This is what fixes a tapped
   // notification landing on a stale thread: the socket may still look OPEN (the OS
@@ -981,6 +982,7 @@ function startHeartbeat() {
       checkForUpdate();
       resyncActive();
       focusChatComposer();
+      clearNotifications();
     }
   });
   // ...and when the window itself regains focus (clicking back into the app from
@@ -988,6 +990,18 @@ function startHeartbeat() {
   // doesn't fire). Both routes drop the caret into the composer so you're ready
   // to type — the Mac app does the same on didBecomeActive.
   window.addEventListener("focus", focusChatComposer);
+}
+
+// Being in the app means you've seen what the banners were shouting about: close
+// any lchat notifications still sitting in the shade. Same sweep a notification
+// tap does in sw.js — the shared "lchat-message" tag means there's at most one,
+// covering whichever thread pushed last, so closing all loses nothing.
+function clearNotifications() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.getRegistration().then(async (reg) => {
+    if (!reg) return;
+    for (const n of await reg.getNotifications()) n.close();
+  }).catch(() => {});
 }
 
 // Drop the caret into the live chat composer (the id-less chat.js <textarea>

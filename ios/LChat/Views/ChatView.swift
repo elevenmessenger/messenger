@@ -189,7 +189,13 @@ struct ChatView: View {
         // first consumes the force-scroll marker (a notification tap wants the
         // newest message even if the feed had been scrolled up into history).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { bridge.didAttach(force: consumeNotificationScroll()) }
+            if phase == .active {
+                bridge.didAttach(force: consumeNotificationScroll())
+                // Also the moment this chat's banners become read: notifications
+                // delivered while the phone was locked (willPresent never ran)
+                // are on-screen now, so sweep them from Notification Center.
+                PushManager.clearDelivered(thread: thread.id)
+            }
         }
         #if targetEnvironment(macCatalyst)
         .background(MacWindowTitle(title: thread.title))
