@@ -2558,6 +2558,26 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
+  // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
+  // decrypt the attachment (it's an ordinary E2E blob), then re-post the bytes
+  // to the plaintext branding endpoint — deliberately so; the server photo must
+  // render where no key exists yet (join/welcome cards).
+  adoptServerPhoto: async (threadId, att) => {
+    try {
+      const url = await loadBlob(att.id, threadId, att.type);
+      if (!url) return false;
+      const blob = await (await fetch(url)).blob();
+      const { bytes } = await processImage(blob, 400);
+      const r = await fetch("/api/admin/server-avatar", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + session.token },
+        body: bytes,
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
   // The server photo is plaintext branding by design (it must render where no
   // key exists yet — the join/welcome cards). Same downscale as the admin console.
   pickServerPhoto: () =>

@@ -12,7 +12,7 @@
 // home: a personal thread whose chat view is the surface, whose `setup.step`
 // events make completed steps part of the encrypted transcript (the ✓ action
 // lines you see after a reload), and whose Interface view is a progress card.
-import { defineApp, setupBridge, awaitAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
 import { startTour } from "./tutorial.js";
 
 // Step keys, in conversation order. `steps` in folded state marks what's done —
@@ -252,25 +252,41 @@ function askEmail(env, text) {
 
 function stepPhoto(env) {
   if (env.done("photo")) return stepInvites(env);
-  const go = onceStep();
-  say(
-    env,
-    "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.",
-    [
-      {
-        label: "Choose a photo…",
-        run: async () => {
-          const ok = await setupBridge().pickServerPhoto();
-          if (!ok) return; // cancelled / failed — the chips stay live
-          go(() => stepPhotoPreview(env));
-        },
-      },
-      advance(go, "Skip for now", () => stepInvites(env)),
-    ],
-  );
+  say(env, "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box — or skip for now.");
 }
 
-// Show the just-uploaded photo back and let them swap it until it's right.
+// The photo arrives THROUGH THE CHAT, like sending any picture: the next
+// message with an image attachment is the answer (it's an ordinary encrypted
+// attachment; the host re-posts its bytes as the plaintext branding photo).
+function askPhoto(env, prompt) {
+  const go = onceStep();
+  // Skipping must disarm the photo waiter, or the next thing typed (steps from
+  // here on are chip-only) would still be treated as a photo attempt.
+  say(env, prompt, [
+    advance(go, "Skip for now", () => {
+      cancelAnswer(env.threadId);
+      stepInvites(env);
+    }),
+  ]);
+  const arm = () =>
+    awaitAnswer(env.threadId, async (_text, payload) => {
+      const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
+      if (!img) {
+        say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
+        return arm();
+      }
+      const ok = await setupBridge().adoptServerPhoto(env.threadId, img);
+      if (!ok) {
+        say(env, "Hmm, I couldn't use that one — try another?");
+        return arm();
+      }
+      go(() => stepPhotoPreview(env));
+    });
+  arm();
+}
+
+// Show the adopted photo back and let them swap it until it's right.
 // Recorded (and moved past) only on an explicit keep.
 function stepPhotoPreview(env) {
   const go = onceStep();
@@ -282,14 +298,7 @@ function stepPhotoPreview(env) {
         await env.record("photo", "set the space photo");
         stepInvites(env);
       }),
-      {
-        label: "Use a different photo…",
-        run: async () => {
-          const ok = await setupBridge().pickServerPhoto();
-          if (!ok) return;
-          go(() => stepPhotoPreview(env));
-        },
-      },
+      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then.")),
     ],
     { img: "/api/server-avatar?t=" + Date.now() },
   );

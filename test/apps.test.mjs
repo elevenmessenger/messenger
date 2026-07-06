@@ -1142,5 +1142,12 @@ await test("conversational answers: one waiter per thread, consumed on delivery"
   assert.equal(deliverAnswer("t2", "x", () => {}), false, "cancelled waiter never fires");
 });
 
+await test("conversational answers: attachments ride the payload (the photo step)", () => {
+  const got = [];
+  awaitAnswer("t3", (text, payload) => got.push([text, ((payload && payload.attachments) || []).length]));
+  deliverAnswer("t3", { text: "", attachments: [{ id: "b1", type: "image/jpeg" }] }, () => {});
+  assert.deepEqual(got, [["", 1]], "an attachment-only send still answers the waiter");
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

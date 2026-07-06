@@ -615,11 +615,15 @@ export function cancelAnswer(threadId) {
 }
 // Called by the chat app after a message actually sent. Consumes the waiter —
 // a follow-up question re-arms it — and returns whether one was listening.
-export function deliverAnswer(threadId, text, respond) {
+// `payload` is the sent message ({ text, attachments }) so a script can also
+// take a PHOTO as the answer (the setup flow's server-photo step); a bare
+// string is accepted for convenience.
+export function deliverAnswer(threadId, payload, respond) {
   const fn = answerWaiters.get(threadId);
   if (!fn) return false;
   answerWaiters.delete(threadId);
-  fn(text, respond);
+  const p = typeof payload === "string" ? { text: payload } : payload || {};
+  fn(p.text || "", p, respond);
   return true;
 }
 

@@ -2809,9 +2809,11 @@ function buildSkeleton(el, ctx) {
       cancelReply();
       refreshStaged();
       input.focus();
-      // A scripted conversation awaiting an answer in this thread is told what was
-      // said (the message itself already sent normally — it's in the transcript).
-      if (text) deliverAnswer(ctx.threadId, text, (r) => addLocalNotice(ctx, r));
+      // A scripted conversation awaiting an answer in this thread is told what
+      // was sent — text AND attachments (the setup photo step takes a picture as
+      // its answer). The message itself already sent normally; it's in the
+      // transcript either way.
+      deliverAnswer(ctx.threadId, payload, (r) => addLocalNotice(ctx, r));
     });
   };
 
