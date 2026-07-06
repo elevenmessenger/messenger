@@ -110,8 +110,15 @@ them after any deliberate `crypto.js` change and re-run `go test
 (`internal/bot` + `botcmd.go`) claims an agent invite headlessly — the invite
 secret comes from `LCHAT_INVITE` in the env, never argv — and writes a session
 file byte-compatible with the Node sidecar's `session.json`, so either
-implementation can take over the other's identity in place. Next slice: the
-Announcer.
+implementation can take over the other's identity in place. **And the
+Announcer**: `lchat bot announce` (one tick, cron-friendly; `-poll 5m` to
+loop) is the full Go port of `announcer.mjs` — auto-provisions from
+`LCHAT_ANNOUNCER_INVITE`, baselines silently on first run, batches new
+changelog entries into one encrypted post per thread, self-declares kind
+`bot`. Env names and the `.state.json` shape match the Node announcer, so a
+unit swap inherits identity *and* memory (no replayed entries). Remaining for
+full Node parity: the chat runtime (WS loop + Claude API) and Eleven's
+welcome/persona layer.
 
 ## What exists today (`agent/`)
 
