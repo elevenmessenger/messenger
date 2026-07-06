@@ -43,6 +43,17 @@ Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
 Keep branding to this narrow set; anything that is *user* content still gets
 encrypted client-side.
 
+**Bots** are the rule's scoped, disclosed exception-by-membership: a bot is an
+ordinary E2EE member whose "device" is a machine the operator runs (`agent/`),
+so that machine holds the bot's private key and can decrypt exactly the threads
+the bot is in — never anything else, and the lchat *server process* still never
+holds a usable key. Two invariants follow: **bot code never runs inside the
+server process** (compromising the server must not yield bot keys or the
+Anthropic key), and the sidecar stays a **pure outbound client** (no inbound
+ports), so operators can move it to a better-defended machine — off-box, behind
+NAT, or in a no-inbound private network. Trust model + the planned Go port (a
+`lchat bot` subcommand; `agent/` remains the Node reference): `docs/bots.md`.
+
 Native iOS push goes through a central APNs relay (`push.elevenmessenger.com`,
 `push/`) so the Apple `.p8` signing key lives in exactly one place instead of on
 every instance. Like the admin token, the `.p8` is *auth*, not a decryption key:
@@ -72,6 +83,11 @@ in, so deploy is one file (no cgo).
   **Authoring guide: `web/static/apps/README.md`** — read it before writing or
   changing a mini-app.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
+- `agent/` — the bot sidecar (Claude / Eleven / Announcer): a separate headless
+  Node process that is just another E2EE member; holds bot private keys + the
+  `ANTHROPIC_API_KEY`, outbound-only, runs on any machine (see `docs/bots.md`).
+  A Go port (`lchat bot` subcommand) is the planned default; the Node version
+  stays as the reference implementation.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`

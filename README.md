@@ -47,6 +47,17 @@ see Trade-offs.)
   guarantee above holds), but an *active* malicious server could substitute a
   public key to intercept *new* conversations. Out-of-band key verification is
   planned to close this.
+- **A bot is a member whose "device" is a machine you choose.** Adding a bot
+  (see `agent/`) to a thread hands that thread's key to the machine the bot
+  runs on — so whoever controls that machine holds the key to those
+  conversations, exactly as if they were a member. Threads without a bot are
+  untouched. Crucially, the bot doesn't have to live on the chat server: it's a
+  pure outbound client (it dials the instance and the model API; nothing ever
+  dials it — no open ports), so you can run it on any machine you already
+  trust — a home server behind your router, or a box on a private network
+  whose only way out is to your instance and the model API. Run it there and a
+  fully compromised chat server still yields nothing: the keys are on a
+  machine an attacker can't even reach.
 
 ## Run it
 
