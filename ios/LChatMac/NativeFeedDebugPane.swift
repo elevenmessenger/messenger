@@ -130,14 +130,24 @@ private struct FeedList: View {
     // Staged reply target / message being edited (the composer banners).
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
-    // Messages' "Show Times": bubbles slide left to reveal a time gutter.
-    // Deliberately NOT persisted — it's a peek, not a mode; a fresh open
-    // always starts with clean bubbles.
-    @State private var showTimes = false
+    // Messages' "Show Times": how far the time gutter is revealed (0…44).
+    // Driven continuously by two-finger horizontal swipes over the feed and
+    // snapped open/closed on release, or toggled whole from the context menu.
+    // Deliberately NOT persisted — it's a peek, not a mode.
+    @State private var timesReveal: CGFloat = 0
+    // The feed's window frame + the swipe monitor handle, for routing
+    // horizontal scroll events (vertical ones pass through untouched).
+    @State private var paneFrame: CGRect = .zero
+    @State private var swipeMonitor: Any?
+    // True while a horizontal swipe is actively dragging the gutter — the
+    // zero-delta release event snaps only when a drag was in flight.
+    @State private var draggingTimes = false
     // Pane 480 − row padding 20 − run spacer 48 − the gutter: bubbles wrap to
     // this whether or not the gutter is on screen.
     static let timeGutter: CGFloat = 44
     static let bubbleMaxWidth: CGFloat = 480 - 20 - 48 - 44
+
+    private var timesShown: Bool { timesReveal > 0 }
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -210,8 +220,62 @@ private struct FeedList: View {
             }
             .background(.bar)
         }
-        .onAppear { model.start() }
-        .onDisappear { model.stop() }
+        // Track the feed's window frame so the swipe monitor only claims
+        // scroll events that happen over it.
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { paneFrame = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { _, f in paneFrame = f }
+        })
+        .onAppear {
+            model.start()
+            installSwipeMonitor()
+        }
+        .onDisappear {
+            model.stop()
+            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
+            swipeMonitor = nil
+        }
+    }
+
+    // Messages' two-finger reveal: horizontal-dominant scrolls over the feed
+    // drag the time gutter open (swipe left) or closed (swipe right),
+    // snapping at release; vertical scrolling passes through untouched. A
+    // local event monitor rather than an overlay view — an NSView in the way
+    // would have to fight the scroll view for every vertical event too.
+    private func installSwipeMonitor() {
+        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard let window = event.window,
+                  let content = window.contentView else { return event }
+            // Window coords are bottom-left; SwiftUI's .global is top-left.
+            let p = event.locationInWindow
+            let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
+            guard paneFrame.contains(point) else { return event }
+
+            // The release event arrives with ZERO deltas, so it must be
+            // handled before any horizontal-dominance check — that guard
+            // silently ate it and the gutter froze wherever it was left.
+            if event.phase == .ended || event.phase == .cancelled {
+                guard draggingTimes else { return event }
+                draggingTimes = false
+                // Spring-loaded release: settle open or shut with a gentle bounce.
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
+                    timesReveal = timesReveal > Self.timeGutter / 2 ? Self.timeGutter : 0
+                }
+                return nil
+            }
+            // Momentum after a horizontal fling: swallow it so the feed
+            // doesn't sideways-scroll, but don't keep dragging the gutter.
+            if event.momentumPhase != [] {
+                return abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? nil : event
+            }
+            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
+
+            // Natural scrolling: fingers left → negative deltaX → reveal grows.
+            draggingTimes = true
+            timesReveal = min(Self.timeGutter, max(0, timesReveal - event.scrollingDeltaX))
+            return nil // consumed
+        }
     }
 
     // Bubble row with run-grouping, mirroring the web feed: the sender name
@@ -277,26 +341,32 @@ private struct FeedList: View {
                                   NSPasteboard.general.setString(m.text, forType: .string)
                               },
                               onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) },
-                              timesShown: showTimes,
+                              timesShown: timesShown,
                               onToggleTimes: {
-                                  withAnimation(.easeOut(duration: 0.25)) { showTimes.toggle() }
+                                  withAnimation(.easeOut(duration: 0.25)) {
+                                      timesReveal = timesShown ? 0 : Self.timeGutter
+                                  }
                               }))
-                // Sized as if the gutter were present even when it isn't, so
-                // Show Times translates rows without a single rewrap.
-                .frame(maxWidth: Self.bubbleMaxWidth,
+                // A FIXED-width stage for the bubble (it aligns to its side
+                // within), sized as if the gutter were always present. Only
+                // YOUR bubbles slide (explicit offset) when times reveal —
+                // their bubbles are already clear of the gutter and never move.
+                .frame(width: Self.bubbleMaxWidth,
                        alignment: m.mine ? .trailing : .leading)
+                .offset(x: m.mine ? -timesReveal : 0)
             if !m.mine { Spacer(minLength: 48) }
-            // Messages' time gutter, sliding in on Show Times. Bubbles never
-            // resize during the slide because their max width is capped as if
-            // the gutter were always there (see bubbleMaxWidth) — the rows
-            // just translate.
-            if showTimes {
+        }
+        // The time never participates in layout — it's a trailing overlay that
+        // slides/fades in place, so row widths are constant and the LazyVStack
+        // can't re-centre anything as the gutter reveals.
+        .overlay(alignment: .trailing) {
+            if timesReveal > 0 {
                 Text(chatTime(m.at))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize()
-                    .frame(width: Self.timeGutter, alignment: .trailing)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .offset(x: (Self.timeGutter - timesReveal) * 0.6)
+                    .opacity(timesReveal / Self.timeGutter)
             }
         }
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
