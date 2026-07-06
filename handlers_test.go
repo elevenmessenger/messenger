@@ -1311,3 +1311,50 @@ func TestCustomAppsRejectsInvalidNames(t *testing.T) {
 		}
 	}
 }
+
+// The mini-app authoring guide is embedded in the binary and served as markdown
+// at /api/app-guide — deliberately un-gated (static docs, not instance data),
+// so an external LLM can be pointed straight at the URL.
+func TestAppGuide(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/api/app-guide")
+	if err != nil {
+		t.Fatalf("get app guide: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/markdown") {
+		t.Fatalf("want text/markdown content type, got %q", ct)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	body := string(b)
+	if !strings.Contains(body, "defineApp") {
+		t.Fatal("guide body missing defineApp — wrong document served?")
+	}
+	if !strings.Contains(body, "🤖") {
+		t.Fatal("guide missing its 🤖 authorship marker")
+	}
+}
+
+// The static app checker the guide points at is served un-gated too, so an
+// author following /api/app-guide can run it with no repo checkout.
+func TestAppChecker(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/api/check-app.mjs")
+	if err != nil {
+		t.Fatalf("get app checker: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("want text/javascript content type, got %q", ct)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), "defineApp") {
+		t.Fatal("checker body missing defineApp — wrong file served?")
+	}
+}

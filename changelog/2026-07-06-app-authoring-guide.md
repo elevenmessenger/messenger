@@ -1,0 +1,1 @@
+🤖 Want a mini-app of your very own — a tracker, a checklist, a little game? There's now a built-in guide any AI assistant can read: point it at `/api/app-guide` on your chat's web address and ask it to build you an app. It comes back with a single file your admin can install, and everything it does stays end-to-end encrypted, just like your messages.
