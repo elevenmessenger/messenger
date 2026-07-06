@@ -54,6 +54,7 @@ import {
   setHostBridge,
   setSpaceInfo,
   setElevenTour,
+  setSetupBridge,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -86,10 +87,11 @@ import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
+import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -513,6 +515,8 @@ async function boot() {
     // Reveal only once the initial feed is loaded + scrolled — so the first paint
     // is the finished layout, not an empty feed that then jumps to the bottom.
     await opened;
+    // First-run: open the admin's setup conversation (no-op for everyone else).
+    maybeStartSetup();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -2494,6 +2498,100 @@ setElevenTour(async () => {
     ask: (text) => sendChatText(id, text),
   };
 });
+
+// The setup conversation's host bridge (docs/conversational-onboarding.md): the
+// script is a host-level feature like the tour, and these are the real-world
+// capabilities it drives. Admin writes authenticate with the member's own device
+// token — the server accepts it because their user holds the admin role.
+const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
+// setGroup clears any field it isn't sent, so writes always carry the full
+// current trio (name + admin name + contact email) with one field changed.
+async function saveGroupSettings(patch) {
+  try {
+    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+    const body = {
+      name: g.name || "",
+      admin_name: g.admin_name || "",
+      admin_email: g.admin_email || "",
+      ...patch,
+    };
+    const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
+    if (r.ok && patch.name) document.title = patch.name; // header text updates on next load
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+setSetupBridge({
+  myName: () => session.name || "",
+  setMyName: async (name) => {
+    session.name = name.slice(0, 32);
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    setCurrentUser(myUserId, session.name); // emitted events carry the new name
+    const me = document.getElementById("me-avatar");
+    if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
+    await publishMyLabel();
+  },
+  setGroupName: (name) => saveGroupSettings({ name }),
+  setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
+  // The server photo is plaintext branding by design (it must render where no
+  // key exists yet — the join/welcome cards). Same downscale as the admin console.
+  pickServerPhoto: () =>
+    new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.onchange = async () => {
+        const f = input.files[0];
+        if (!f) return resolve(false);
+        try {
+          const { bytes } = await processImage(f, 400);
+          const r = await fetch("/api/admin/server-avatar", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + session.token },
+            body: bytes,
+          });
+          resolve(r.ok);
+        } catch {
+          resolve(false);
+        }
+      };
+      input.oncancel = () => resolve(false);
+      input.click();
+    }),
+  setUserInvites: async (on) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ user_invites: on }) })).ok;
+    } catch {
+      return false;
+    }
+  },
+  markSetupComplete: async () => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ setup_complete: true }) })).ok;
+    } catch {
+      return false;
+    }
+  },
+  savePasskey: () => launchEnrol(session),
+  enrolled: () => isEnrolled(),
+});
+
+// First run: the instance's admin lands in a conversation with Eleven that walks
+// setup (name, space name, email, photo, invites, the key backup) — chat-first,
+// no /admin. Gated server-side by role + the setup_complete flag, so it appears
+// for exactly one person, until finished.
+async function maybeStartSetup() {
+  try {
+    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+    if (me.role !== "admin" || me.setup_complete) return;
+    const id = await resolveAppThread("setup");
+    if (!id) return;
+    appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
+    await openThread(id);
+    startSetup({ threadId: id, respond: (spec) => appendNotice(id, spec) });
+  } catch {}
+}
 
 // Send a normal chat message (name + text) into a thread, as if typed. Same
 // envelope + encryption as the composer and the app-event transport; used by the

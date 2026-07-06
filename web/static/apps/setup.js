@@ -1,0 +1,302 @@
+// First-run setup — Eleven walks a fresh instance's admin through naming
+// themselves and the space, contact email, server photo, member invites, and —
+// most importantly — backing up their key. Chat-first: the whole thing is a
+// conversation (chips + typed answers), not a console. See
+// docs/conversational-onboarding.md.
+//
+// Like /tutorial, this is a CLIENT-DRIVEN script in Eleven's voice — it must
+// work with no AI and no bot at all (a fresh instance has neither, and "enable
+// AI?" will itself be a setup question). Unlike a mini-app it writes real
+// instance settings, so it talks to a host bridge (setSetupBridge in shell.js)
+// — the small "setup" app defined here exists only to give the conversation a
+// home: a personal thread whose chat view is the surface, whose `setup.step`
+// events make completed steps part of the encrypted transcript (the ✓ action
+// lines you see after a reload), and whose Interface view is a progress card.
+import { defineApp, setupBridge, awaitAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { startTour } from "./tutorial.js";
+
+// Step keys, in conversation order. `steps` in folded state marks what's done —
+// the resume point after a reload or the passkey round-trip to the home server.
+const ORDER = ["name", "group", "email", "photo", "invites", "keys"];
+
+export const app = defineApp({
+  name: "setup",
+  title: "Eleven",
+  glyph: "🕚",
+  // System scope: never offered in the Apps menu — the host mounts it for the
+  // admin on first run (maybeStartSetup in shell.js), and only for them.
+  scope: "system",
+  initialState: () => ({ steps: {} }),
+  events: {
+    // A completed step. `label` is the human line the chat view shows; `value`
+    // (optional) remembers the answer for the Interface card.
+    "setup.step": (s, e) => (e.step ? { steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+  },
+  // Completed steps project into the chat view as /me-style action lines, so the
+  // transcript survives reloads even though the questions (local notices) don't.
+  chatMessage(e) {
+    if (e.type !== "setup.step" || !e.label) return null;
+    return { text: e.label, action: true };
+  },
+  styles: `
+.setup-card { max-width: 520px; margin: 24px auto; padding: 20px; }
+.setup-card h2 { margin: 0 0 12px; font-size: 1.05rem; }
+.setup-row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.setup-row:last-child { border-bottom: 0; }
+.setup-mark { width: 1.4em; }
+.setup-what { color: var(--muted); }
+`,
+  // The Interface view: a quiet progress card (the conversation is the real UI).
+  render(state, el) {
+    const card = document.createElement("div");
+    card.className = "setup-card";
+    const h = document.createElement("h2");
+    h.textContent = "Setting up this space";
+    card.appendChild(h);
+    const labels = {
+      name: "Your name",
+      group: "Space name",
+      email: "Contact email",
+      photo: "Server photo",
+      invites: "Member invites",
+      keys: "Key backed up",
+    };
+    for (const step of ORDER) {
+      const row = document.createElement("div");
+      row.className = "setup-row";
+      const mark = document.createElement("span");
+      mark.className = "setup-mark";
+      const done = state.steps && state.steps[step] && state.steps[step].done;
+      mark.textContent = done ? "✅" : "◻️";
+      const what = document.createElement("span");
+      what.className = "setup-what";
+      what.textContent = labels[step];
+      const val = document.createElement("span");
+      val.textContent = done && state.steps[step].value ? state.steps[step].value : "";
+      row.append(mark, what, val);
+      card.appendChild(row);
+    }
+    el.appendChild(card);
+  },
+});
+
+// ---- the conversation -----------------------------------------------------
+
+// One live run per thread (a reload starts a fresh one; onceStep guards within).
+const running = new Set();
+
+// startSetup(env): env = { threadId, respond } — respond appends one Eleven
+// notice to the setup thread's feed. The host guarantees we're the admin and
+// setup isn't complete before calling.
+export function startSetup(env) {
+  const bridge = setupBridge();
+  if (!bridge || running.has(env.threadId)) return;
+  running.add(env.threadId);
+  env.sender = { name: "Eleven", kind: "bot" };
+  env.done = (step) => {
+    const st = appStateFor(env.threadId, "setup");
+    return !!(st && st.steps && st.steps[step] && st.steps[step].done);
+  };
+  env.record = (step, label, value) => emitAppEvent(env.threadId, { type: "setup.step", step, label, value: value || "" });
+  // A resumed run (reload, or the round-trip to the passkey page) gets a brief
+  // re-greeting instead of the full hello; the steps then skip what's done.
+  const resumed = !!bridge.myName();
+  if (resumed) say(env, "Welcome back — let's pick up where we left off.");
+  spaceInfo()
+    .then((info) => {
+      env.space = info || {};
+    })
+    .catch(() => {
+      env.space = {};
+    })
+    .finally(() => stepName(env, !resumed));
+}
+
+function say(env, text, actions) {
+  env.respond({ sender: env.sender, text, actions });
+}
+
+// The same per-step tap guard as the tour: first advancing tap wins.
+function onceStep() {
+  let done = false;
+  return (fn) => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+}
+const advance = (go, label, fn) => ({ label, run: () => go(fn) });
+
+// Ask a typed question: the next composer message in this thread is the answer.
+// Chips stay live alongside (Keep / Skip), and whichever wins cancels the other.
+function ask(env, go, onText) {
+  awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
+}
+
+// ---- steps ------------------------------------------------------------------
+
+function stepName(env, greet) {
+  // A name already exists (set on a previous run) — don't re-ask.
+  if (env.done("name") || setupBridge().myName()) return stepGroup(env);
+  const go = onceStep();
+  if (greet) {
+    say(
+      env,
+      "Hi — I'm Eleven! 👋 This is your space now: everything in it is end-to-end encrypted, and you're its administrator.\n\n" +
+        "Let's take two minutes to set things up. First — what should everyone here call you? Just type your name below and press send.",
+    );
+  } else {
+    say(env, "What should everyone here call you? Type your name below.");
+  }
+  ask(env, go, async (name) => {
+    if (!name) return stepName(env, false);
+    await setupBridge().setMyName(name);
+    await env.record("name", `noted: you're ${name}`, name);
+    say(env, `Lovely to meet you, ${name}! 🤝`);
+    stepGroup(env);
+  });
+}
+
+function stepGroup(env) {
+  if (env.done("group")) return stepEmail(env);
+  const go = onceStep();
+  const current = (env.space && env.space.name) || "";
+  const chips = [];
+  if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
+  say(
+    env,
+    `What's this space called? It's the name everyone sees — on the sign-in page, in invites, on the app icon.` +
+      (current ? `\n\nIt's currently “${current}” — keep that, or type a new name below.` : `\n\nType a name below.`),
+    chips.length ? chips : undefined,
+  );
+  ask(env, go, async (name) => {
+    if (!name) return stepGroup(env);
+    const ok = await setupBridge().setGroupName(name);
+    if (!ok) {
+      say(env, "Hmm, that name didn't stick (1–60 characters). Try another?");
+      return stepGroup(env);
+    }
+    env.space.name = name;
+    await env.record("group", `named this space “${name}”`, name);
+    stepEmail(env);
+  });
+}
+
+function stepEmail(env) {
+  if (env.done("email")) return stepPhoto(env);
+  const go = onceStep();
+  say(
+    env,
+    "If someone's locked out or needs help, how can they reach you? A contact email is shown to members as a last resort — it's optional.\n\nType an email below, or skip it.",
+    [advance(go, "Skip for now", () => stepPhoto(env))],
+  );
+  ask(env, go, async (email) => {
+    const ok = await setupBridge().setContactEmail(email);
+    if (!ok) {
+      say(env, "That doesn't look like an email address — try again, or tap Skip.");
+      return stepEmail(env);
+    }
+    await env.record("email", `noted a contact email`, email);
+    stepPhoto(env);
+  });
+}
+
+function stepPhoto(env) {
+  if (env.done("photo")) return stepInvites(env);
+  const go = onceStep();
+  say(
+    env,
+    "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.",
+    [
+      {
+        label: "Choose a photo…",
+        run: async () => {
+          const ok = await setupBridge().pickServerPhoto();
+          if (!ok) return; // cancelled / failed — the chips stay live
+          go(async () => {
+            await env.record("photo", "set the space photo");
+            say(env, "Looking good! 🖼️");
+            stepInvites(env);
+          });
+        },
+      },
+      advance(go, "Skip for now", () => stepInvites(env)),
+    ],
+  );
+}
+
+function stepInvites(env) {
+  if (env.done("invites")) return stepKeys(env);
+  const go = onceStep();
+  say(
+    env,
+    "Who gets to bring people in? You can always invite people. The question is whether members can too, or whether new faces only arrive through you.",
+    [
+      advance(go, "Members can invite people", async () => {
+        await setupBridge().setUserInvites(true);
+        await env.record("invites", "decided members can invite people", "members");
+        stepKeys(env);
+      }),
+      advance(go, "Only me", async () => {
+        await setupBridge().setUserInvites(false);
+        await env.record("invites", "decided only the admin invites people", "admin only");
+        stepKeys(env);
+      }),
+    ],
+  );
+}
+
+function stepKeys(env) {
+  const bridge = setupBridge();
+  if (bridge.enrolled()) {
+    if (!env.done("keys")) env.record("keys", "backed up the key with a passkey", "passkey");
+    return stepFinish(env, true);
+  }
+  const go = onceStep();
+  say(
+    env,
+    "Now the most important thing of all. 🔑\n\n" +
+      "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
+      "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.\n\n" +
+      "So let's put a copy somewhere safe. One tap saves it behind a passkey (Face ID / Touch ID) — you'll be sent to the backup page and brought straight back.",
+    [
+      {
+        label: "Save a passkey (recommended)",
+        run: () => bridge.savePasskey(), // navigates away; on return, setup resumes right here
+      },
+      advance(go, "Not now", () => stepKeysConfirm(env)),
+    ],
+  );
+}
+
+function stepKeysConfirm(env) {
+  const go = onceStep();
+  say(
+    env,
+    "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll keep a reminder in your sidebar until it's done.",
+    [
+      {
+        label: "Go back and save it",
+        run: () => setupBridge().savePasskey(),
+      },
+      advance(go, "I understand the risk", async () => {
+        await env.record("keys", "skipped the key backup for now", "skipped");
+        stepFinish(env, false);
+      }),
+    ],
+  );
+}
+
+async function stepFinish(env, backedUp) {
+  await setupBridge().markSetupComplete();
+  const name = (env.space && env.space.name) || "your space";
+  say(
+    env,
+    `That's it — ${name} is ready! 🎉\n\n` +
+      `Bring people in from the + button (each gets their own one-time link)` +
+      (backedUp ? "" : ` — and do come back to that key backup soon`) +
+      `.\n\nFancy a quick look around first?`,
+    [{ label: "Take the tour", run: () => startTour(env.respond) }],
+  );
+  running.delete(env.threadId);
+}

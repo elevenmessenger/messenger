@@ -475,6 +475,13 @@ export function setEmitTransport(fn) {
   transport = fn;
 }
 
+// emitAppEvent lets a HOST-LEVEL script (the setup conversation) emit a typed
+// event into a thread outside any app ctx — same transport, same encryption,
+// same injected name/ts/uid. Apps themselves should keep using ctx.emit.
+export function emitAppEvent(threadId, event) {
+  return transport ? transport(threadId, event) : Promise.resolve(false);
+}
+
 // Scheduling: the server holds an encrypted "future message" and delivers it
 // into the thread at the due time — it arrives exactly like any other event
 // (folded, notified, pushed to closed apps), the server knowing only (thread,
@@ -590,6 +597,44 @@ export function elevenTour() {
   return Promise.resolve()
     .then(() => elevenTourFn())
     .catch(() => null);
+}
+
+// ---- conversational answers ----------------------------------------------
+//
+// A scripted conversation (the setup flow) can ask a question and take the next
+// thing typed in that thread's composer as the answer. The message still sends
+// normally — the answer is a real chat bubble in the transcript — the waiter is
+// just told what it said. One waiter per thread; asking again replaces it.
+const answerWaiters = new Map(); // threadId → fn(text, respond)
+
+export function awaitAnswer(threadId, fn) {
+  answerWaiters.set(threadId, fn);
+}
+export function cancelAnswer(threadId) {
+  answerWaiters.delete(threadId);
+}
+// Called by the chat app after a message actually sent. Consumes the waiter —
+// a follow-up question re-arms it — and returns whether one was listening.
+export function deliverAnswer(threadId, text, respond) {
+  const fn = answerWaiters.get(threadId);
+  if (!fn) return false;
+  answerWaiters.delete(threadId);
+  fn(text, respond);
+  return true;
+}
+
+// ---- setup bridge ----------------------------------------------------------
+//
+// The first-run setup conversation (apps/setup.js) is a HOST-LEVEL script like
+// the tour — it writes real instance settings, which no mini-app may do (apps
+// never fetch). shell.js injects these capabilities; the script only ever talks
+// to this bridge. Null until a host provides it (e.g. Node tests, native embed).
+let setupBridgeImpl = null;
+export function setSetupBridge(b) {
+  setupBridgeImpl = b;
+}
+export function setupBridge() {
+  return setupBridgeImpl;
 }
 
 function makeCtx(threadId, app) {

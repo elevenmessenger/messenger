@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -2777,6 +2777,9 @@ function buildSkeleton(el, ctx) {
       cancelReply();
       refreshStaged();
       input.focus();
+      // A scripted conversation awaiting an answer in this thread is told what was
+      // said (the message itself already sent normally — it's in the transcript).
+      if (text) deliverAnswer(ctx.threadId, text, (r) => addLocalNotice(ctx, r));
     });
   };
 

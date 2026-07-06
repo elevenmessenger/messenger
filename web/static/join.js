@@ -98,6 +98,17 @@ async function start() {
     );
   }
 
+  // Setup invite (a fresh instance's first user, who becomes its admin): no name
+  // form — the claim lands straight in the chat view, where the Eleven setup
+  // conversation asks for a name instead. See docs/conversational-onboarding.md.
+  if (info.grants_admin) {
+    return showWelcome("setup", async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      finish(id, "", kp.publicKey, kp.privateKey);
+    });
+  }
+
   // New person (or unknown payload shape): pick a screen name (pre-filled if the
   // inviter suggested one), then generate a fresh keypair.
   showWelcome("join", () =>
@@ -131,6 +142,12 @@ function showWelcome(kind, onContinue) {
       "You're already in this chat on this device — continue to open the new conversation.";
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Continue";
+  } else if (kind === "setup") {
+    card.querySelector("#welcome-title").textContent = "Welcome to your new space";
+    card.querySelector("#welcome-sub").textContent =
+      "This one-time link makes you its administrator. Continue, and we'll set things up together.";
+    card.querySelector("#welcome-caveat").remove();
+    card.querySelector("#welcome-web").textContent = "Let's get started";
   }
   // "Open in the app" hands the full link — fragment included — to the installed
   // app via its scheme; the scheme URL never reaches any server. There's no way
