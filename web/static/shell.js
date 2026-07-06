@@ -91,7 +91,7 @@ import { startSetup } from "/static/apps/setup.js"; // the first-run setup conve
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -504,7 +504,8 @@ async function boot() {
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
-    initBackupBanner(session); // inline sidebar nudge to back up access with a passkey
+    // The backup banner is initialised inside maybeStartSetup (below): while the
+    // setup conversation runs, backup messaging is Eleven's — one voice.
     // Tapping a notification while a tab is already open posts us the thread to
     // open (the SW can't navigate a live SPA) — jump straight to it.
     if (navigator.serviceWorker) {
@@ -2575,6 +2576,9 @@ setSetupBridge({
   },
   savePasskey: () => launchEnrol(session),
   enrolled: () => isEnrolled(),
+  // Skipping the key ceremony starts the banner's escalating reminder schedule
+  // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
+  deferBackupReminders: () => deferBackupNudges(),
 });
 
 // First run: the instance's admin lands in a conversation with Eleven that walks
@@ -2582,15 +2586,23 @@ setSetupBridge({
 // no /admin. Gated server-side by role + the setup_complete flag, so it appears
 // for exactly one person, until finished.
 async function maybeStartSetup() {
+  let me = null;
   try {
-    const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
-    if (me.role !== "admin" || me.setup_complete) return;
+    me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+  } catch {}
+  const setupActive = !!me && me.role === "admin" && !me.setup_complete;
+  // The sidebar backup nudge defers to the setup conversation entirely; once
+  // setup is done (or for everyone else) it renders on its normal rules — which
+  // include the escalating 24h/72h/1w schedule a setup-time skip starts.
+  initBackupBanner(session, { suppress: setupActive });
+  if (!setupActive) return;
+  try {
     const id = await resolveAppThread("setup");
     if (!id) return;
     appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
     await openThread(id);
-    // Keep the conversation pinned to its newest content — questions and the
-    // typing beat append things the reader must see to continue.
+    // Notices pin the feed themselves (addLocalNotice arms pinNext); the typing
+    // row needs the same nudge so the beat is visible before the reply lands.
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
@@ -2602,10 +2614,7 @@ async function maybeStartSetup() {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
       },
-      respond: (spec) => {
-        appendNotice(id, spec);
-        pinFeed();
-      },
+      respond: (spec) => appendNotice(id, spec),
     });
   } catch {}
 }

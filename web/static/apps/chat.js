@@ -117,6 +117,10 @@ function addLocalNotice(ctx, spec) {
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
   list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
+  // A notice is always a response to something the reader just did (a command,
+  // an action chip, a scripted step) — snap to it like a local send, even if
+  // they'd scrolled up.
+  pinNext.add(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }

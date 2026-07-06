@@ -1037,6 +1037,9 @@ export function buildLocalNotice(spec = {}) {
   row.setAttribute("aria-live", "polite");
   const at = spec.at || 0;
   const now = Date.now();
+  // A fresh notice eases up into the feed like a live message; rebuilds of
+  // older ones (thread reopened, feed refresh) don't re-animate.
+  if (at && now - at < 3000) row.classList.add("appear");
   // Only confirmations calm down; a content reply (/help) renders full and stays.
   const calms = noticeCalmsDown(spec);
   if (calms && noticeIsCompact(at, now)) {

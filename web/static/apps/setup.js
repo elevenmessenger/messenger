@@ -122,8 +122,13 @@ let sayQueue = Promise.resolve();
 function say(env, text, actions, extra) {
   sayQueue = sayQueue.then(async () => {
     if (env.typing) {
+      // A beat of "thinking" before the indicator, then typing scaled to the
+      // reply's length, with a little jitter — quick enough not to drag, uneven
+      // enough to read as natural rather than mechanical.
+      await sleep(350 + Math.random() * 300);
       env.typing(true);
-      await sleep(Math.min(1500, 400 + text.length * 3));
+      const ms = Math.min(2400, 700 + text.length * 5);
+      await sleep(ms * (0.85 + Math.random() * 0.3));
       env.typing(false);
     }
     env.respond({ sender: env.sender, text, actions, ...(extra || {}) });
@@ -204,7 +209,7 @@ function stepEmail(env) {
   const go = onceStep();
   say(
     env,
-    "If someone's locked out or needs help, how can they reach you? A contact email is shown to members as a last resort — it's optional.\n\nType an email below, or skip it.",
+    "How can people here reach you outside the chat? Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional.\n\nType an email below, or skip it.",
     [advance(go, "Skip for now", () => stepPhoto(env))],
   );
   ask(env, go, async (email) => {
@@ -344,7 +349,7 @@ function stepKeysConfirm(env) {
   const go = onceStep();
   say(
     env,
-    "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll keep a reminder in your sidebar until it's done.",
+    "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so.",
     [
       {
         label: "Go back and save it",
@@ -364,7 +369,11 @@ function stepKeysConfirm(env) {
 }
 
 async function stepFinish(env, backedUp) {
-  await setupBridge().markSetupComplete();
+  const bridge = setupBridge();
+  // A skipped key backup hands the reminding over to the sidebar banner — on
+  // the gentle escalating schedule, not immediately (Eleven just said its piece).
+  if (!backedUp && bridge.deferBackupReminders) bridge.deferBackupReminders();
+  await bridge.markSetupComplete();
   const name = (env.space && env.space.name) || "your space";
   say(
     env,
