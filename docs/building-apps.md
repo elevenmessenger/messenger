@@ -602,12 +602,15 @@ Apps section, where available) — you don't deploy anything yourself, and the
 file needs no changes to be installed.
 
 Before delivering, self-review against the hard-constraints list and the
-invariants. The project also ships a static checker that verifies the
+invariants. The instance also serves a static checker that verifies the
 mechanical rules (one `defineApp`, allowed imports only, no forbidden APIs,
-event-type prefixes, …) — if you or the admin have the lchat repository, run:
+event-type prefixes, …). Download it from the same server this guide came
+from and run it with Node — it has zero dependencies:
 
 ```sh
-node tools/check-app.mjs path/to/your-app.js
+curl -sO https://<instance>/api/check-app.mjs
+node check-app.mjs your-app.js
 ```
 
-and iterate until it passes.
+and iterate until it passes. (If you happen to have the lchat repository
+instead, the same file is `tools/check-app.mjs`.)

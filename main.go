@@ -60,8 +60,10 @@ var changelogFS embed.FS
 // The mini-app authoring guide also ships inside the binary, served as plain
 // markdown at /api/app-guide — so a member can point any LLM at that URL and
 // have it learn how to build an app for this instance, with no repo checkout.
+// The static checker the guide's delivery step points at rides along the same
+// way (GET /api/check-app.mjs), so an author without the repo can still run it.
 //
-//go:embed docs/building-apps.md
+//go:embed docs/building-apps.md tools/check-app.mjs
 var appGuideFS embed.FS
 
 type Server struct {
@@ -387,6 +389,7 @@ func (s *Server) handler() http.Handler {
 	// binary — never instance data — so, like /api/version, it isn't token-gated:
 	// the whole point is that an external LLM can be pointed straight at it.
 	mux.HandleFunc("GET /api/app-guide", s.getAppGuide)
+	mux.HandleFunc("GET /api/check-app.mjs", s.getAppChecker)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
 	// Admin API (requires admin token)
@@ -612,6 +615,19 @@ func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Write(b)
+}
+
+// getAppChecker serves the embedded static app checker, so an author following
+// the guide can run it without a repo checkout (curl -O, then node). Un-gated
+// for the same reason as the guide: static tooling, not instance data.
+func (s *Server) getAppChecker(w http.ResponseWriter, r *http.Request) {
+	b, err := appGuideFS.ReadFile("tools/check-app.mjs")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "checker unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Write(b)
 }
 

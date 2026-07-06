@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // check-app.mjs — static validator for a single-file mini-app.
 //
-//   node tools/check-app.mjs path/to/app.js
+//   node check-app.mjs path/to/app.js
+//
+// Lives at tools/check-app.mjs in the repo, and every instance also serves it
+// at GET /api/check-app.mjs so authors following the guide can curl it down
+// with no checkout.
 //
 // Verifies the mechanical rules from docs/building-apps.md (served at
 // /api/app-guide) so an LLM-authored app can be iterated against a clear
@@ -14,7 +18,7 @@ import { spawnSync } from "node:child_process";
 
 const path = process.argv[2];
 if (!path) {
-  console.error("usage: node tools/check-app.mjs path/to/app.js");
+  console.error("usage: node check-app.mjs path/to/app.js");
   process.exit(2);
 }
 
