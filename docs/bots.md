@@ -177,11 +177,11 @@ but one process, one host, one API key.
 ### Deploy (built and proven on `test-bots`)
 
 Files: `Dockerfile.agent` (Node), `.miren/agent.app.toml` (templated per instance),
-`deploy-agent.sh`. Deploy:
+`deploy/miren/agent.sh`. Deploy:
 
 ```sh
 LCHAT_BASE=https://<host> ANTHROPIC_API_KEY=sk-ant-... LCHAT_INVITE=<T> \
-  ./deploy-agent.sh <instance>      # -> app "<instance>-bot"
+  ./deploy/miren/agent.sh <instance>      # -> app "<instance>-bot"
 ```
 
 The app has a `[services.web]` with a health port (no route → no public hostname),

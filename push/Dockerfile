@@ -1,5 +1,5 @@
 # The push relay: single static Go binary, built from the repo root so the
-# shared go.mod resolves. deploy-push.sh copies this file to the build context
+# shared go.mod resolves. deploy/miren/push.sh copies this file to the build context
 # root as "Dockerfile.push".
 
 # ---- build ----

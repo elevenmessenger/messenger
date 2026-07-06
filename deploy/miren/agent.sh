@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Deploy the bot sidecar as its own Miren app, alongside (but separate from) an
-# lchat instance. Mirrors deploy-instance.sh: templates a throwaway app.toml so
+# lchat instance. Mirrors deploy/miren.sh: templates a throwaway app.toml so
 # git stays clean.
 #
 # Usage:
 #   LCHAT_BASE=https://<host> [ANTHROPIC_API_KEY=sk-ant-...] [LCHAT_INVITE=<T>] \
-#     ./deploy-agent.sh <instance>
+#     ./deploy/miren/agent.sh <instance>
 #
 #   <instance>  ->  app "<instance>-bot", disk "<instance>-bot-data"
 #
@@ -18,12 +18,12 @@
 # and persists its session to the /data disk; later deploys ignore it).
 set -euo pipefail
 
-INSTANCE="${1:?usage: deploy-agent.sh <instance>}"
+INSTANCE="${1:?usage: deploy/miren/agent.sh <instance>}"
 : "${LCHAT_BASE:?set LCHAT_BASE (e.g. https://test-bots.luan.chat)}"
 CLUSTER="${MIREN_CLUSTER:-luanchat}"
 APP="${INSTANCE}-bot"
 
-REPO="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

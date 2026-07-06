@@ -3,19 +3,19 @@
 # app.toml — its own Miren app, disk, admin token, and route. Keeps git clean:
 # no per-instance config files.
 #
-# Usage: ./deploy-instance.sh <instance> <hostname> [admin-token]
-#   ./deploy-instance.sh paja paja.luan.chat
+# Usage: ./deploy/miren.sh <instance> <hostname> [admin-token]
+#   ./deploy/miren.sh paja paja.luan.chat
 #
 # Miren's app.toml has no variable interpolation, so we template a throwaway copy
 # in a temp dir (unique app name + unique disk name) and deploy from there.
 set -euo pipefail
 
-INSTANCE="${1:?usage: deploy-instance.sh <instance> <hostname> [admin-token]}"
-HOST="${2:?usage: deploy-instance.sh <instance> <hostname> [admin-token]}"
+INSTANCE="${1:?usage: deploy/miren.sh <instance> <hostname> [admin-token]}"
+HOST="${2:?usage: deploy/miren.sh <instance> <hostname> [admin-token]}"
 TOKEN="${3:-$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')}"
 CLUSTER="${MIREN_CLUSTER:-luanchat}"
 
-REPO="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
