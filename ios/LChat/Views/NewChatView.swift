@@ -70,6 +70,9 @@ struct NewChatView: View {
                 Spacer()
                 if busyWith == person.user_id { ProgressView() }
             }
+            // A .plain button only hit-tests its label's opaque content — the
+            // Spacer and row padding were dead zones. Make the whole row tappable.
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(busyWith != nil)
@@ -123,6 +126,10 @@ struct NewGroupView: View {
                                 Image(systemName: "circle").foregroundStyle(.tertiary)
                             }
                         }
+                        // Same as personRow: without an explicit content shape only
+                        // the glyphs hit-test, so selecting felt like tapping radio
+                        // buttons. The whole row should toggle.
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
