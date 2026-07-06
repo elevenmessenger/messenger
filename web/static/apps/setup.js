@@ -332,7 +332,7 @@ function stepKeys(env) {
   const bridge = setupBridge();
   if (bridge.enrolled()) {
     if (!env.done("keys")) {
-      env.record("keys", "backed up the key with a passkey", "passkey");
+      env.record("keys", "Saved your credentials securely with a passkey", "passkey");
       say(env, "Your key is safely backed up behind your passkey. ✅");
     }
     return stepFinish(env, true);
@@ -375,13 +375,13 @@ function stepKeysWaiting(env) {
   say(env, "I'll wait here while you finish saving the passkey. When you're done, tap Continue.", [
     advance(go, "Continue", async () => {
       const label = setupBridge().enrolled()
-        ? "backed up the key with a passkey"
-        : "saved a passkey (finished outside this app)";
+        ? "Saved your credentials securely with a passkey"
+        : "Saved your credentials with a passkey (in your browser)";
       await env.record("keys", label, "passkey");
       stepFinish(env, true);
     }),
     advance(go, "It didn't work — skip for now", async () => {
-      await env.record("keys", "skipped the key backup for now", "skipped");
+      await env.record("keys", "Skipped the credentials backup for now", "skipped");
       stepFinish(env, false);
     }),
   ]);
@@ -403,7 +403,7 @@ function stepKeysConfirm(env) {
         },
       },
       advance(go, "I understand the risk", async () => {
-        await env.record("keys", "skipped the key backup for now", "skipped");
+        await env.record("keys", "Skipped the credentials backup for now", "skipped");
         stepFinish(env, false);
       }),
     ],
