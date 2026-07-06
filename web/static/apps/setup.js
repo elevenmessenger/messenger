@@ -12,7 +12,7 @@
 // home: a personal thread whose chat view is the surface, whose `setup.step`
 // events make completed steps part of the encrypted transcript (the ✓ action
 // lines you see after a reload), and whose Interface view is a progress card.
-import { defineApp, setupBridge, awaitAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { defineApp, setupBridge, awaitAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
 import { startTour } from "./tutorial.js";
 
 // Step keys, in conversation order. `steps` in folded state marks what's done —
@@ -23,6 +23,9 @@ export const app = defineApp({
   name: "setup",
   title: "Eleven",
   glyph: "🕚",
+  // The sidebar badges this thread BOT, not APP — it presents as a conversation
+  // with Eleven, and the app machinery underneath is an implementation detail.
+  senderKind: "bot",
   // System scope: never offered in the Apps menu — the host mounts it for the
   // admin on first run (maybeStartSetup in shell.js), and only for them.
   scope: "system",
@@ -173,12 +176,14 @@ function stepName(env, greet) {
     if (!name) return stepName(env, false);
     await setupBridge().setMyName(name);
     await env.record("name", `noted: you're ${name}`, name);
-    say(env, `Lovely to meet you, ${name}! 🤝`);
-    stepGroup(env);
+    stepGroup(env, `Lovely to meet you, ${name}! 🤝`);
   });
 }
 
-function stepGroup(env) {
+// Each step is two bubbles: a (multi-line) CONTEXT message, then a single-line
+// QUESTION. `ack` folds the previous step's acknowledgement into the context so
+// steps hand over in one breath, not three bubbles.
+function stepGroup(env, ack) {
   if (env.done("group")) return stepEmail(env);
   const go = onceStep();
   // Offer "keep the current name" only when an admin explicitly chose one (a
@@ -186,7 +191,11 @@ function stepGroup(env) {
   const current = env.space && env.space.nameSet ? env.space.name || "" : "";
   const chips = [];
   if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
-  say(env, "Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.");
+  say(
+    env,
+    (ack ? ack + "\n\n" : "") +
+      "Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.",
+  );
   say(
     env,
     current ? `It's currently “${current}” — keep that, or reply with a new name.` : "What should we call it? Reply with a name.",
@@ -318,8 +327,11 @@ function stepKeys(env) {
     env,
     "Now the most important thing of all. 🔑\n\n" +
       "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
-      "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.\n\n" +
-      "So let's put a copy somewhere safe. One tap saves it behind a passkey (Face ID / Touch ID) — you'll be sent to the backup page and brought straight back.",
+      "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
+  );
+  say(
+    env,
+    "Shall we save a copy behind a passkey now? One tap — you'll be brought straight back.",
     [
       {
         label: "Save a passkey (recommended)",
@@ -393,10 +405,12 @@ async function stepFinish(env, backedUp) {
   say(
     env,
     `That's it — ${name} is ready! 🎉\n\n` +
-      `Bring people in from the + button (each gets their own one-time link)` +
-      (backedUp ? "" : ` — and do come back to that key backup soon`) +
-      `.\n\nFancy a quick look around first?`,
-    [{ label: "Take the tour", run: () => startTour(env.respond) }],
+      `Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type \`/admin\` anywhere to open it; it's yours alone as this space's admin.` +
+      (backedUp ? "" : `\n\nAnd do come back to that key backup soon.`),
   );
+  say(env, "Where would you like to start?", [
+    { label: "Open admin", run: () => openAppThread("admin") },
+    { label: "Take the tour", run: () => startTour(env.respond) },
+  ]);
   running.delete(env.threadId);
 }

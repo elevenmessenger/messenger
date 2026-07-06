@@ -46,6 +46,7 @@ import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // regist
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
 import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // registers the DNSimple companion app
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
+import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -1121,6 +1122,13 @@ await test("setup: companion projection — completed steps become action lines"
   assert.equal(setupApp.chatMessage({ type: "setup.step", step: "x" }), null, "no label → silent");
   assert.equal(setupApp.chatMessage({ type: "other" }), null);
   assert.equal(setupApp.scope, "system", "never offered in the Apps menu");
+});
+
+await test("admin: system-scope takeover, badged as an app-persona's opposite", () => {
+  assert.equal(adminApp.scope, "system", "never offered in the Apps menu");
+  assert.equal(appWantsChatView("admin"), false, "no chatMessage → takeover (the panel IS the thread)");
+  assert.equal(adminApp.senderKind, undefined, "Admin reads as an APP; only setup overrides to BOT");
+  assert.equal(setupApp.senderKind, "bot", "the setup thread presents as Eleven (BOT), not APP");
 });
 
 await test("conversational answers: one waiter per thread, consumed on delivery", () => {

@@ -88,6 +88,7 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
+import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
@@ -1336,10 +1337,17 @@ function renderThreadList() {
     }
     body.appendChild(name);
     if (appName) {
-      const badge = document.createElement("span");
-      badge.className = "app-badge";
-      badge.textContent = "app";
-      name.appendChild(badge);
+      // An app may present as a persona rather than a tool (the setup thread is
+      // "Eleven", badged BOT) — senderKind overrides the generic APP chip.
+      const a = appByName(appName);
+      if (a && a.senderKind) {
+        name.appendChild(agentTag(true, a.senderKind));
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "app-badge";
+        badge.textContent = "app";
+        name.appendChild(badge);
+      }
     }
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
@@ -2581,6 +2589,63 @@ setSetupBridge({
   // Skipping the key ceremony starts the banner's escalating reminder schedule
   // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
   deferBackupReminders: () => deferBackupNudges(),
+  // ---- the Admin app's reads/writes (role-gated server-side either way) ----
+  isAdmin: async () => {
+    try {
+      const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+      return me.role === "admin";
+    } catch {
+      return false;
+    }
+  },
+  groupInfo: async () => {
+    try {
+      const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+      const s = await (await fetch("/api/admin/settings", { headers: adminAuth() })).json();
+      return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, userInvites: !!s.user_invites };
+    } catch {
+      return null;
+    }
+  },
+  removeServerPhoto: async () => {
+    try {
+      return (await fetch("/api/admin/server-avatar", { method: "DELETE", headers: adminAuth() })).ok;
+    } catch {
+      return false;
+    }
+  },
+  // A bare one-time invite (fresh person, no pre-created DM): the id + claim
+  // hash derive from a secret that only ever lives in the link's #fragment.
+  mintInviteLink: async () => {
+    try {
+      const T = randomSecret();
+      const { id, claimHash } = await deriveInvite(T);
+      const r = await fetch("/api/admin/key-invites", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ id, claim_hash: claimHash }),
+      });
+      if (!r.ok) return null;
+      return `${location.origin}/join/join#${buildInviteFragment(T)}`;
+    } catch {
+      return null;
+    }
+  },
+  // Roster (names decrypted client-side) merged with the admin view's roles.
+  people: async () => {
+    let roles = {};
+    try {
+      const r = await (await fetch("/api/admin/users", { headers: adminAuth() })).json();
+      for (const u of r.users || r || []) roles[u.id] = u.role || "member";
+    } catch {}
+    return roster.map((e) => ({
+      id: e.user_id,
+      name: e.label || "Invited — hasn't joined yet",
+      agent: !!e.is_agent,
+      role: roles[e.user_id] || "member",
+      joined: !!e.public_key,
+    }));
+  },
 });
 
 // First run: the instance's admin lands in a conversation with Eleven that walks
