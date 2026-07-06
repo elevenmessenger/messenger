@@ -163,24 +163,77 @@ public struct MessageBubble: View {
         .padding(.top, -8)
     }
 
-    private var bubble: some View {
-        Text(message.text)
-            // The web inherits the browser's 16px default (style.css sets no
-            // body font-size), so 16pt here keeps the two feeds identical.
-            .font(.system(size: 16))
-            .lineSpacing(2)
-            .textSelection(.enabled)
-            .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
-            .foregroundStyle(message.mine
-                ? theme.bubbleMeInk.resolved(scheme)
-                : theme.bubbleThemInk.resolved(scheme))
-            .background(shape.fill(message.mine
-                ? theme.bubbleMe.resolved(scheme)
-                : theme.bubbleThem.resolved(scheme)))
-            // Mac-assed timestamp: hover for the exact time instead of cluttering
-            // every row (the web shows time on demand too).
-            .help(Date(timeIntervalSince1970: TimeInterval(message.at))
-                .formatted(date: .abbreviated, time: .shortened))
+    @ViewBuilder private var bubble: some View {
+        // A message of just a few emoji renders large and bubble-less
+        // (style.css .jumbo-emoji), like the web.
+        if emojiOnlyCount(message.text) > 0 {
+            Text(message.text)
+                .font(.system(size: 44))
+                .padding(.vertical, 2)
+                .help(hoverTime)
+        } else {
+            Text(richText)
+                // The web inherits the browser's 16px default (style.css sets
+                // no body font-size), so 16pt keeps the two feeds identical.
+                .font(.system(size: 16))
+                .lineSpacing(2)
+                .tint(ink) // links inherit the bubble's ink (style.css), underlined
+                .textSelection(.enabled)
+                .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
+                .foregroundStyle(ink)
+                .background(shape.fill(message.mine
+                    ? theme.bubbleMe.resolved(scheme)
+                    : theme.bubbleThem.resolved(scheme)))
+                // Mac-assed timestamp: hover for the exact time instead of
+                // cluttering every row (the web shows time on demand too).
+                .help(hoverTime)
+        }
+    }
+
+    private var ink: Color {
+        message.mine ? theme.bubbleMeInk.resolved(scheme) : theme.bubbleThemInk.resolved(scheme)
+    }
+
+    private var hoverTime: String {
+        Date(timeIntervalSince1970: TimeInterval(message.at))
+            .formatted(date: .abbreviated, time: .shortened)
+    }
+
+    // The message text with the web's inline formatting applied — richTokens
+    // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
+    // `code`, ~strikes~ and links render the same in both feeds.
+    private var richText: AttributedString {
+        var out = AttributedString()
+        for token in richTokens(message.text) {
+            switch token {
+            case .text(let s):
+                out += AttributedString(s)
+            case .bold(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: 16, weight: .bold)
+                out += a
+            case .italic(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: 16).italic()
+                out += a
+            case .strike(let s):
+                var a = AttributedString(s)
+                a.strikethroughStyle = .single
+                out += a
+            case .code(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: 14.7, design: .monospaced) // 0.92em of 16
+                a.backgroundColor = ink.opacity(message.mine ? 0.22 : 0.08)
+                out += a
+            case .link(let s, let url):
+                var a = AttributedString(s)
+                a.link = url
+                a.underlineStyle = .single
+                a.foregroundColor = ink
+                out += a
+            }
+        }
+        return out
     }
 
     // A download chip for a non-image, non-video attachment — style.css

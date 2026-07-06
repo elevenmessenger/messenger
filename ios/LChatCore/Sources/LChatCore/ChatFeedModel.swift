@@ -17,6 +17,7 @@ public final class ChatFeedModel: ObservableObject {
         public var text: String
         public var mine: Bool
         public var at: Int64      // server created_at, seconds
+        public var action: Bool = false // /me-style line, centred, no bubble
         public var edited: Bool
         public var attachments: [Attachment] = []
         public var reply: ReplyRef?    // set when this message quotes another
@@ -211,8 +212,8 @@ public final class ChatFeedModel: ObservableObject {
         let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
             ?? (p.name == instance.screenName)
         var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
-                          edited: edited, attachments: attachments,
-                          reply: p.replyTo, reactions: reactions)
+                          action: p.action ?? false, edited: edited,
+                          attachments: attachments, reply: p.replyTo, reactions: reactions)
         if let i = messages.firstIndex(where: { $0.id == id }) {
             // A live echo carries no reactions/edit state — keep what we have
             // unless the refold supplies fresher values.

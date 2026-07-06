@@ -154,6 +154,23 @@ private struct FeedList: View {
     @ViewBuilder
     private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
                      proxy: ScrollViewProxy) -> some View {
+        if m.action {
+            // A /me-style app action line — centred, muted, no bubble
+            // (style.css .chatapp-action).
+            Text(m.text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+        } else {
+            bubbleRow(m, previous: previous, proxy: proxy)
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                           proxy: ScrollViewProxy) -> some View {
         let startsRun = previous.map { $0.name != m.name || m.at - $0.at > 300 } ?? true
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }

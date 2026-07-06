@@ -1,0 +1,152 @@
+import Foundation
+
+// The native mirror of web/static/format.js's rich-token pipeline — the same
+// regexes, the same precedence (links first, never formatted inside), the same
+// flat single-level output — so a message formats identically in both feeds.
+// Keep in lockstep with format.js; parity cases from test/format.test.mjs run
+// in RichTextTests. Block-level structure (``` fences, > quotes) is a follow-up.
+
+public enum RichToken: Equatable {
+    case text(String)
+    case link(String, URL)     // display text + validated http(s) href
+    case bold(String)
+    case italic(String)
+    case strike(String)
+    case code(String)
+}
+
+// format.js URL_RE / TRAILING / SCHEME_RE / WWW_RE, via ICU (NSRegularExpression)
+// so the lookbehind/lookahead in FORMAT_RE work identically.
+private let urlRE = try! NSRegularExpression(
+    pattern: "https?://[^\\s<]+|www\\.[^\\s<]+|[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+(?:/[^\\s<]*)?",
+    options: [.caseInsensitive])
+private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}]+$")
+private let formatRE = try! NSRegularExpression(
+    pattern: "`([^`\\n]+)`|\\*\\*([^*\\n]+)\\*\\*|\\*([^*\\n]+)\\*|(?<![\\w])_([^_\\n]+)_(?![\\w])|~([^~\\n]+)~")
+
+// format.js BARE_TLDS: scheme-less "host.tld" links only for real TLDs, so
+// node.js / index.html / main.go stay plain text.
+private let bareTLDs: Set<String> = Set(
+    ("com org net edu gov int io ie co dev app ai me tv fm gg news info biz xyz " +
+     "eu uk us ca au nz de fr es it nl se no fi dk pl pt be ch at gr jp kr cn in " +
+     "br mx za ru").split(separator: " ").map(String.init))
+
+// format.js linkHref: the http(s) href for a matched token, or nil.
+private func linkHref(_ token: String) -> URL? {
+    let lower = token.lowercased()
+    if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return URL(string: token) }
+    if lower.hasPrefix("www.") { return URL(string: "https://" + token) }
+    let host = token.split(whereSeparator: { "/?#".contains($0) }).first.map(String.init) ?? token
+    let labels = host.split(separator: ".")
+    if labels.count >= 2, bareTLDs.contains(labels.last!.lowercased()) {
+        return URL(string: "https://" + token)
+    }
+    return nil
+}
+
+private func ns(_ s: String) -> NSString { s as NSString }
+
+// format.js tokenizeText: split into plain text + validated links.
+func tokenizeText(_ text: String) -> [(text: String, href: URL?)] {
+    let str = ns(text)
+    var tokens: [(String, URL?)] = []
+    var last = 0
+    for m in urlRE.matches(in: text, range: NSRange(location: 0, length: str.length)) {
+        var urlRange = m.range
+        var trail = ""
+        let match = str.substring(with: m.range)
+        if let t = trailingRE.firstMatch(in: match, range: NSRange(location: 0, length: ns(match).length)) {
+            trail = ns(match).substring(with: t.range)
+            urlRange.length -= t.range.length
+        }
+        let url = str.substring(with: urlRange)
+        let lower = url.lowercased()
+        let bare = !lower.hasPrefix("http://") && !lower.hasPrefix("https://") && !lower.hasPrefix("www.")
+        // A scheme-less candidate glued to a preceding word char or '@' is
+        // mid-word or an email's domain — leave it as plain text.
+        if bare, m.range.location > 0 {
+            let prev = str.substring(with: NSRange(location: m.range.location - 1, length: 1))
+            if prev.range(of: "[\\w@.]", options: .regularExpression) != nil { continue }
+        }
+        guard let href = linkHref(url) else { continue } // node.js / index.html — not a link
+        if m.range.location > last {
+            tokens.append((str.substring(with: NSRange(location: last, length: m.range.location - last)), nil))
+        }
+        tokens.append((url, href))
+        if !trail.isEmpty { tokens.append((trail, nil)) }
+        last = m.range.location + m.range.length
+    }
+    if last < str.length {
+        tokens.append((str.substring(from: last), nil))
+    }
+    if tokens.isEmpty { tokens.append(("", nil)) }
+    return tokens
+}
+
+// format.js formatSegment: inline `code` / **bold** / *italic* / _italic_ / ~strike~.
+private func formatSegment(_ text: String, into out: inout [RichToken]) {
+    let str = ns(text)
+    var last = 0
+    for m in formatRE.matches(in: text, range: NSRange(location: 0, length: str.length)) {
+        if m.range.location > last {
+            out.append(.text(str.substring(with: NSRange(location: last, length: m.range.location - last))))
+        }
+        let makers: [(Int, (String) -> RichToken)] = [
+            (1, RichToken.code), (2, RichToken.bold), (3, RichToken.italic),
+            (4, RichToken.italic), (5, RichToken.strike),
+        ]
+        for (group, make) in makers {
+            let r = m.range(at: group)
+            if r.location != NSNotFound {
+                out.append(make(str.substring(with: r)))
+                break
+            }
+        }
+        last = m.range.location + m.range.length
+    }
+    if last < str.length {
+        out.append(.text(str.substring(from: last)))
+    }
+}
+
+/// format.js richTokens: ordered links + formatted runs + plain text; links
+/// take precedence and are never formatted inside.
+public func richTokens(_ text: String) -> [RichToken] {
+    var out: [RichToken] = []
+    for (t, href) in tokenizeText(text) {
+        if let href {
+            out.append(.link(t, href))
+        } else {
+            formatSegment(t, into: &out)
+        }
+    }
+    return out.filter {
+        if case .text("") = $0 { return false }
+        return true
+    }
+}
+
+/// format.js emojiOnlyCount: 1–3 emoji (and nothing else) → their count, else 0.
+/// Drives the web's jumbo-emoji treatment (large, bubble-less).
+public func emojiOnlyCount(_ text: String) -> Int {
+    let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return 0 }
+    var count = 0
+    for ch in s {
+        if ch.isWhitespace { continue }        // whitespace between emoji is allowed
+        guard ch.isChatEmoji else { return 0 } // a non-emoji grapheme → it's text
+        count += 1
+        if count > 3 { return 0 }              // more than 3 → normal message
+    }
+    return count
+}
+
+private extension Character {
+    // A grapheme that renders as emoji: an emoji-presentation scalar, or an
+    // emoji scalar forced pictographic by a variation selector / multi-scalar
+    // sequence (flags, ZWJ families, skin tones). Digits/# stay text.
+    var isChatEmoji: Bool {
+        guard let first = unicodeScalars.first, first.properties.isEmoji else { return false }
+        return first.properties.isEmojiPresentation || unicodeScalars.count > 1
+    }
+}

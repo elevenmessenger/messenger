@@ -109,6 +109,7 @@ public struct MessagePayload: Codable {
     public var name: String?
     public var text: String?
     public var ts: Int64?       // sender clock, ms (display uses the server's created_at)
+    public var action: Bool?    // a /me-style app action line, not a bubble
     public var attachments: [Attachment]?
     public var replyTo: ReplyRef?
 
