@@ -9,7 +9,7 @@
 # always welcomes new members and answers slash commands out of the box.
 #
 # Usage: ./deploy/deploy-to-box.sh [host]
-#   ./deploy/deploy-to-box.sh                       # host defaults to james.elevenmessenger.com
+#   ./deploy/deploy-to-box.sh                       # host defaults to team.elevenmessenger.com
 #   ./deploy/deploy-to-box.sh test.luan.chat
 #   SKIP_BOT=1 ./deploy/deploy-to-box.sh            # skip the bot-ensure step
 #   ANTHROPIC_API_KEY=sk-ant-... ./deploy/deploy-to-box.sh   # AI-enabled instead
@@ -18,7 +18,7 @@
 # script can never affect an instance other than the one you asked for.
 set -euo pipefail
 
-HOST="${1:-james.elevenmessenger.com}"
+HOST="${1:-team.elevenmessenger.com}"
 BOX="${LCHAT_BOX:-root@89.167.122.227}"
 SKIP_BOT="${SKIP_BOT:-}"
 ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}"
