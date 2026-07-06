@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, youtubeId } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -314,6 +314,52 @@ await test("autoGroupTitle lists members and collapses past three", () => {
 await test("autoGroupTitle ignores empty names", () => {
   assert.equal(autoGroupTitle(["Paul", "", "Ciara"]), "Paul & Ciara");
   assert.equal(autoGroupTitle(null), "Group");
+});
+
+await test("nameList joins names naturally with 'and'", () => {
+  assert.equal(nameList([]), "");
+  assert.equal(nameList(["Alice"]), "Alice");
+  assert.equal(nameList(["Alice", "Bob"]), "Alice and Bob");
+  assert.equal(nameList(["Alice", "Bob", "Dave"]), "Alice, Bob and Dave");
+  assert.equal(nameList(["Alice", "Bob", "Carol", "Dave"]), "Alice, Bob, Carol and Dave");
+});
+
+await test("nameList ignores empty names and non-arrays", () => {
+  assert.equal(nameList(["Alice", "", "Bob"]), "Alice and Bob");
+  assert.equal(nameList(null), "");
+});
+
+await test("membershipLine renders joins from the viewer's point of view", () => {
+  const names = { u1: "Paul", u2: "Alice", u3: "Bob" };
+  const label = (id) => names[id] || "Someone";
+  // A bystander sees everyone by name.
+  assert.equal(membershipLine({ uid: "u1", join: ["u2", "u3"] }, "u9", label), "Paul added Alice and Bob");
+  // A newcomer sees "you" for themselves.
+  assert.equal(membershipLine({ uid: "u1", join: ["u2", "u3"] }, "u3", label), "Paul added Alice and you");
+  assert.equal(membershipLine({ uid: "u1", join: ["u3"] }, "u3", label), "Paul added you");
+  // The person who did it sees "You".
+  assert.equal(membershipLine({ uid: "u1", join: ["u2", "u3"] }, "u1", label), "You added Alice and Bob");
+});
+
+await test("membershipLine renders removals from the viewer's point of view", () => {
+  const names = { u1: "Paul", u2: "Alice", u3: "Bob" };
+  const label = (id) => names[id] || "Someone";
+  assert.equal(membershipLine({ uid: "u1", removed: ["u3"] }, "u9", label), "Paul removed Bob");
+  assert.equal(membershipLine({ uid: "u1", removed: ["u2", "u3"] }, "u1", label), "You removed Alice and Bob");
+  assert.equal(membershipLine({ uid: "u1", removed: ["u3"] }, "u3", label), "Paul removed you");
+});
+
+await test("membershipLine renders leaves and ignores non-membership payloads", () => {
+  const label = (id) => ({ u1: "Paul" })[id] || "Someone";
+  assert.equal(membershipLine({ uid: "u1", left: true }, "u9", label), "Paul left");
+  assert.equal(membershipLine({ uid: "u1", left: true }, "u1", label), "You left");
+  // No uid → fall back to the baked name.
+  assert.equal(membershipLine({ name: "Paul", left: true }, "u9", label), "Paul left");
+  // Not a membership event.
+  assert.equal(membershipLine({ uid: "u1", text: "hello" }, "u9", label), null);
+  assert.equal(membershipLine({ uid: "u1", join: [] }, "u9", label), null);
+  assert.equal(membershipLine({ uid: "u1", removed: [] }, "u9", label), null);
+  assert.equal(membershipLine(null, "u9", label), null);
 });
 
 await test("emojiMatches ranks prefix hits and finds :tada:", () => {

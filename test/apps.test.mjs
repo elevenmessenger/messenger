@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {
   parseCommand,
+  parseMeCommand,
   runCommand,
   commandCatalog,
   isAppType,
@@ -101,6 +102,24 @@ await test("parseCommand flags an unknown /command (app:null) but ignores plain 
   assert.equal(c.app, null); // unowned verb → a failed command, not chat (caller replies)
 });
 
+await test("parseMeCommand pulls the action out of a /me line", () => {
+  assert.equal(parseMeCommand("/me waves"), "waves");
+  assert.equal(parseMeCommand("/me   waves hello  "), "waves hello");
+  assert.equal(parseMeCommand("/ME waves"), "waves"); // case-insensitive, like other commands
+});
+
+await test("parseMeCommand allows a bare /me (composer treats it as nothing to say)", () => {
+  assert.equal(parseMeCommand("/me"), "");
+  assert.equal(parseMeCommand("/me   "), "");
+});
+
+await test("parseMeCommand ignores non-/me text, including other commands", () => {
+  assert.equal(parseMeCommand("hello"), null);
+  assert.equal(parseMeCommand(""), null);
+  assert.equal(parseMeCommand("/todo buy milk"), null);
+  assert.equal(parseMeCommand("/mean thing"), null); // "/me" must be its own token, not a prefix
+});
+
 // ---- command execution → emitted event ----------------------------------
 
 await test("runCommand routes a personal /todo into the app-thread and emits", async () => {
@@ -160,6 +179,10 @@ await test("/help is answered privately (client-side); other bot commands pass t
   assert.ok(cat.some((c) => c.name === "/help" && c.bot === false));
   assert.ok(cat.some((c) => c.name === "/theme" && c.bot === true));
   assert.ok(cat.some((c) => c.name === "/todo" && c.bot === false));
+  // /me is listed for discoverability, but it's never routed through runCommand —
+  // the composer (chat.js) handles it directly via parseMeCommand, since (unlike
+  // every other command) it broadcasts a real message rather than replying privately.
+  assert.ok(cat.some((c) => c.name === "/me" && c.bot === false));
 });
 
 // ---- type ownership (derived from each app's events map) ----------------
@@ -727,6 +750,12 @@ await test("one message folds into TWO apps (owner state + chat action bubble)",
   const chat = appStateFor("dual", "chat");
   assert.equal(chat.msgs.length, 1, "chat app also folded the same message id");
   assert.equal(chat.msgs[0].action, true, "and it's flagged as an action line");
+});
+
+await test("chat: an action line's raw payload keeps action:true (so editing it doesn't turn it into a bubble)", () => {
+  const reduce = chatApp.reduce;
+  const s = reduce(undefined, { type: "chat.msg", text: "Alice waves", name: "Alice", uid: "u-al", action: true }, { id: 90 });
+  assert.equal(s.msgs[0].raw.action, true, "{ ...raw, text } re-sends action:true on edit");
 });
 
 // ---- chat as an app (the lab) --------------------------------------------

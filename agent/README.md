@@ -6,6 +6,11 @@ ever sees ciphertext** — private keys and your `ANTHROPIC_API_KEY` live only o
 this host. It shares `web/static/crypto.js` verbatim (imported directly), so
 its wire format is guaranteed to match the app.
 
+> This Node sidecar is the **reference implementation**. A Go port (a `lchat
+> bot` subcommand — one static binary, no Node runtime) is the planned default;
+> see `docs/bots.md § Direction: a Go sidecar`. The Node version stays supported
+> as a working example for self-hosters.
+
 | agent | what it does |
 |---|---|
 | **Claude** | The plain assistant: replies to every DM; in groups only when @mentioned (the default listen mode — the console can widen a bot to also answer its bare name, gated by a cheap "am I being addressed?" classifier). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
@@ -50,6 +55,29 @@ every message in a DM, and in a group only when @mentioned. An admin can widen
 an individual bot's listen mode to `name`, where a message that just uses its
 name also gets a reply — but only when a small classifier call agrees the bot is
 being spoken *to* rather than *about*, so chatting about a bot never summons it.
+
+## Where to run it
+
+Anywhere. The sidecar is a **pure outbound client** — it dials the instance
+(HTTPS/WSS) and the Anthropic API, and nothing ever dials it: no inbound
+ports, no webhooks, no public address. The server doesn't know or care where
+it runs.
+
+That choice is the biggest security decision you make about bots, because the
+bot's private keys unlock every thread it's a member of:
+
+- **On the instance box** (the hosted default): convenient, but a compromise of
+  the chat server also reads the bot's threads.
+- **On a machine you trust more** — a home server behind NAT, a spare box, a
+  Raspberry Pi: now a fully compromised chat server yields only ciphertext,
+  same as for human members. The attacker can't even route to the keys.
+- **Inside a private network with no inbound at all**, egress allowlisted to
+  the instance + `api.anthropic.com` (or Claude via Bedrock/Vertex private
+  endpoints for zero public egress). The Announcer never calls the model API,
+  so it needs only the one route to the instance.
+
+See `docs/bots.md § The sidecar runs anywhere` for the full threat-model
+discussion.
 
 ## Eleven & the Announcer
 
