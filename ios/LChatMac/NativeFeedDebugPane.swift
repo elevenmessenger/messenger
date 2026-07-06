@@ -42,7 +42,7 @@ struct NativeFeedDebugPane: View {
                 Spacer()
             }
         }
-        .frame(width: 340)
+        .frame(width: 480)
         .background(.background)
         .task {
             await store.refresh()
@@ -127,6 +127,13 @@ private struct FeedList: View {
     // Send pressed mid-upload (the web's PR #269): the button swaps its arrow
     // for a spinner and the message goes out the moment the uploads finish.
     @State private var sendQueued = false
+    // Staged reply target / message being edited (the composer banners).
+    @State private var replyTo: ReplyRef?
+    @State private var editingID: Int64?
+    // Messages' "Show Times": bubbles slide left to reveal a time gutter.
+    // Deliberately NOT persisted — it's a peek, not a mode; a fresh open
+    // always starts with clean bubbles.
+    @State private var showTimes = false
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -226,7 +233,24 @@ private struct FeedList: View {
     @ViewBuilder
     private func bubbleRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
                            proxy: ScrollViewProxy) -> some View {
-        let startsRun = previous.map { $0.name != m.name || m.at - $0.at > 300 } ?? true
+        // The web's exact grouping (chat.js viewItems): a dated separator when
+        // the feed opens or the day changes, time-only past a 15-minute gap;
+        // a same-sender run only continues when no separator intervenes.
+        let separator = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = separator != nil || previous?.name != m.name
+        if let separator {
+            HStack(spacing: 4) {
+                if separator == .dated {
+                    Text(chatDayLabel(m.at)).fontWeight(.semibold)
+                }
+                Text(chatTime(m.at))
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+        }
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
             MessageBubble(message: m, showSender: isGroup && startsRun,
@@ -238,8 +262,31 @@ private struct FeedList: View {
                           },
                           onFileTap: { att in download(att) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
-                          downloading: videoDownload)
+                          downloading: videoDownload,
+                          actions: MessageActions(
+                              canEdit: model.canEdit(m),
+                              onReply: { startReply(m) },
+                              onEdit: { startEdit(m) },
+                              onDelete: { model.deleteMessage(m.id) },
+                              onCopy: {
+                                  NSPasteboard.general.clearContents()
+                                  NSPasteboard.general.setString(m.text, forType: .string)
+                              },
+                              onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) },
+                              timesShown: showTimes,
+                              onToggleTimes: {
+                                  withAnimation(.easeOut(duration: 0.25)) { showTimes.toggle() }
+                              }))
             if !m.mine { Spacer(minLength: 48) }
+            // Messages' revealed time gutter: bubbles slide left, times appear.
+            if showTimes {
+                Text(chatTime(m.at))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .frame(width: 44, alignment: .trailing)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
                             bottom: 2, trailing: 10))
@@ -291,6 +338,13 @@ private struct FeedList: View {
                 TypeaheadStrip(items: taItems, selected: taIndex,
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
+            }
+            if let replyTo {
+                composerBanner("Replying to \(replyTo.name ?? "")",
+                               detail: replyTo.snippet) { cancelReply() }
+            }
+            if editingID != nil {
+                composerBanner("Editing message", detail: nil) { cancelEdit() }
             }
             if !staged.isEmpty { stagedChips }
             composerRow
@@ -450,6 +504,14 @@ private struct FeedList: View {
     }
 
     private func sendDraft() {
+        // An edit replaces the message in place — no attachments/reply staging.
+        if let id = editingID {
+            if model.edit(id, text: draft) {
+                draft = ""
+                editingID = nil
+            }
+            return
+        }
         guard hasContent else { return }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.
@@ -459,11 +521,56 @@ private struct FeedList: View {
         }
         // Only clear once the send reaches the socket — a down socket keeps the
         // draft to resend, never silently drops it (the web's rule).
-        if model.send(draft, attachments: staged.compactMap(\.attachment)) {
+        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
+            replyTo = nil
             sendQueued = false
         }
+    }
+
+    // ---- reply / edit staging (the composer banners) ----------------------
+
+    private func startReply(_ m: ChatFeedModel.Message) {
+        editingID = nil
+        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        composerFocused = true
+    }
+
+    private func cancelReply() { replyTo = nil }
+
+    private func startEdit(_ m: ChatFeedModel.Message) {
+        replyTo = nil
+        editingID = m.id
+        draft = m.raw.text ?? m.text
+        composerFocused = true
+    }
+
+    private func cancelEdit() {
+        editingID = nil
+        draft = ""
+    }
+
+    private func composerBanner(_ title: String, detail: String?,
+                                onCancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
     }
 
     // A queued send resolves whenever the staged set changes: nothing left to

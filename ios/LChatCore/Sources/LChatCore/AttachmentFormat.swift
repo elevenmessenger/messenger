@@ -44,6 +44,62 @@ public func formatBytes(_ n: Int64) -> String {
     return "\(s) \(units[i])"
 }
 
+/// format.js replySnippet: the one-line quote of a payload — its text collapsed
+/// and clamped, else "📷 Photo" / "📎 name" from its first attachment.
+public func replySnippet(_ payload: MessagePayload, max: Int = 140) -> String {
+    func clamp(_ s: String) -> String {
+        s.count > max ? String(s.prefix(max - 1)).trimmingCharacters(in: .whitespaces) + "…" : s
+    }
+    let text = (payload.text ?? "")
+        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+    if !text.isEmpty { return clamp(text) }
+    if let a = payload.attachments?.first {
+        if a.isImage { return "📷 Photo" }
+        return clamp("📎 " + (a.name ?? "Attachment"))
+    }
+    return ""
+}
+
+// ---- feed time separators (chat.js viewItems/dayLabel/formatTime) ---------
+
+/// chat.js formatTime: the locale short time ("0:01", "14:32").
+public func chatTime(_ seconds: Int64) -> String {
+    Date(timeIntervalSince1970: TimeInterval(seconds))
+        .formatted(.dateTime.hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits))
+}
+
+/// chat.js dayLabel: "Today" / "Yesterday" / a weekday (past week) / a date.
+public func chatDayLabel(_ seconds: Int64, now: Date = Date()) -> String {
+    let date = Date(timeIntervalSince1970: TimeInterval(seconds))
+    let cal = Calendar.current
+    if cal.isDate(date, inSameDayAs: now) { return "Today" }
+    if cal.isDate(date, inSameDayAs: now.addingTimeInterval(-86400)) { return "Yesterday" }
+    if now.timeIntervalSince(date) < 7 * 86400 {
+        return date.formatted(.dateTime.weekday(.wide))
+    }
+    let sameYear = cal.component(.year, from: date) == cal.component(.year, from: now)
+    return date.formatted(sameYear ? .dateTime.month(.abbreviated).day()
+                                   : .dateTime.year().month(.abbreviated).day())
+}
+
+/// The web's separator rule (TIME_SEPARATOR_GAP_MS): a message opens the feed
+/// or follows a day change → dated separator; >15 min gap → time-only; else none.
+public enum TimeSeparator: Equatable {
+    case dated
+    case timeOnly
+}
+
+public func timeSeparator(at seconds: Int64, previous: Int64?) -> TimeSeparator? {
+    guard let previous else { return .dated }
+    let cal = Calendar.current
+    let newDay = !cal.isDate(Date(timeIntervalSince1970: TimeInterval(seconds)),
+                             inSameDayAs: Date(timeIntervalSince1970: TimeInterval(previous)))
+    if newDay { return .dated }
+    if seconds - previous > 15 * 60 { return .timeOnly }
+    return nil
+}
+
 /// "0:42" / "3:07" / "1:02:09" — chat.js formatDuration.
 public func formatDuration(_ secs: Double) -> String {
     let t = max(0, Int(secs.rounded()))

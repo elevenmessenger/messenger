@@ -7,9 +7,11 @@ import SwiftUI
 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 public typealias PlatformImage = NSImage
+public typealias PlatformFont = NSFont
 #else
 import UIKit
 public typealias PlatformImage = UIImage
+public typealias PlatformFont = UIFont
 #endif
 
 public extension Image {

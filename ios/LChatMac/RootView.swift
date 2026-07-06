@@ -68,7 +68,7 @@ struct RootView: View {
                 .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
-                .frame(width: 340)
+                .frame(width: 480)
                 .frame(maxHeight: .infinity)
         }
     }

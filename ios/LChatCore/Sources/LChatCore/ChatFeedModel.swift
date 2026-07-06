@@ -27,6 +27,19 @@ public final class ChatFeedModel: ObservableObject {
         // and where the thread of replies starts (the web's "N Replies" tag).
         public var replyCount: Int = 0
         public var firstReplyID: Int64?
+        // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
+        // attachments/reply metadata survive the rewrite (chat.js does the same).
+        public var raw = MessagePayload()
+    }
+
+    /// The fixed reaction set (hub.go allowedReactions — plaintext by design,
+    /// so the server can count; anything else is rejected).
+    public static let allowedReactions = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
+
+    /// The web's EDIT_WINDOW_MS: own messages are editable for 15 minutes
+    /// (the server enforces it; this just decides whether to offer the action).
+    public func canEdit(_ m: Message) -> Bool {
+        m.mine && !m.action && Date().timeIntervalSince1970 - TimeInterval(m.at) < 15 * 60
     }
 
     @Published public private(set) var messages: [Message] = []
@@ -267,6 +280,68 @@ public final class ChatFeedModel: ObservableObject {
         let ts: Int64
         var uid: String?
         var attachments: [Attachment]?
+        var replyTo: ReplyRef?
+    }
+
+    // One hub action frame (react/unreact/delete/edit) — nil fields are
+    // omitted, matching the web's hand-built JSON.
+    private struct ActionFrame: Encodable {
+        let type: String
+        let thread_id: String
+        var message_id: Int64?
+        var emoji: String?
+        var blob: String?
+    }
+
+    @discardableResult
+    private func sendFrame<T: Encodable>(_ frame: T) -> Bool {
+        guard let socket,
+              let data = try? JSONEncoder().encode(frame),
+              let json = String(data: data, encoding: .utf8) else { return false }
+        return socket.send(json)
+    }
+
+    /// Toggle a reaction, like the web's toggleReaction: react if it isn't
+    /// yours yet, unreact if it is. The hub rebroadcasts the full tally either
+    /// way, which folds back through the "reaction" frame.
+    public func toggleReaction(_ id: Int64, emoji: String) {
+        guard Self.allowedReactions.contains(emoji),
+              let m = messages.first(where: { $0.id == id }) else { return }
+        let mine = m.reactions.first { $0.emoji == emoji }?.isMine ?? false
+        sendFrame(ActionFrame(type: mine ? "unreact" : "react",
+                              thread_id: threadID, message_id: id, emoji: emoji))
+        // Optimistic local flip so the chip responds instantly; the broadcast
+        // corrects any drift.
+        var list = messages
+        if let i = list.firstIndex(where: { $0.id == id }) {
+            if let j = list[i].reactions.firstIndex(where: { $0.emoji == emoji }) {
+                list[i].reactions[j].mine = !mine
+                list[i].reactions[j].count += mine ? -1 : 1
+                if list[i].reactions[j].count <= 0 { list[i].reactions.remove(at: j) }
+            } else {
+                list[i].reactions.append(Reaction(emoji: emoji, count: 1, mine: true))
+            }
+        }
+        messages = list
+    }
+
+    /// Delete your own message. The server verifies authorship; the "delete"
+    /// broadcast removes it from every feed, ours included.
+    public func deleteMessage(_ id: Int64) {
+        sendFrame(ActionFrame(type: "delete", thread_id: threadID, message_id: id))
+    }
+
+    /// Edit your own message (within the 15-minute window — server-enforced).
+    /// Re-encrypts {…raw, text} like the web, so attachments and the reply
+    /// reference survive the rewrite. Returns false on a down socket.
+    public func edit(_ id: Int64, text: String) -> Bool {
+        guard let key, let m = messages.first(where: { $0.id == id }) else { return false }
+        var raw = m.raw
+        raw.text = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !(raw.text ?? "").isEmpty,
+              let blob = try? key.encryptJSON(raw) else { return false }
+        return sendFrame(ActionFrame(type: "edit", thread_id: threadID,
+                                     message_id: id, blob: blob))
     }
 
     private struct OutFrame: Encodable {
@@ -278,7 +353,8 @@ public final class ChatFeedModel: ObservableObject {
     /// Encrypt and send a message — the first native write path. Returns false
     /// (and sends nothing) when the socket is down or encryption is impossible,
     /// so the composer keeps the typed text to resend, like the web's.
-    public func send(_ text: String, attachments: [Attachment] = []) -> Bool {
+    public func send(_ text: String, attachments: [Attachment] = [],
+                     replyTo: ReplyRef? = nil) -> Bool {
         // Shortcodes interpolate at send time (emoji.js emojify), so the
         // ciphertext stores the real glyph and renders everywhere.
         let trimmed = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -287,6 +363,7 @@ public final class ChatFeedModel: ObservableObject {
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         if !attachments.isEmpty { payload.attachments = attachments }
+        payload.replyTo = replyTo
         guard let blob = try? key.encryptJSON(payload),
               let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
               let json = String(data: frame, encoding: .utf8) else { return false }
@@ -406,7 +483,8 @@ public final class ChatFeedModel: ObservableObject {
             ?? (p.name == instance.screenName)
         var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
                           action: p.action ?? false, edited: edited,
-                          attachments: attachments, reply: p.replyTo, reactions: reactions)
+                          attachments: attachments, reply: p.replyTo, reactions: reactions,
+                          raw: p)
         if let i = list.firstIndex(where: { $0.id == id }) {
             // A live echo carries no reactions/edit state — keep what we have
             // unless the refold supplies fresher values.

@@ -7,6 +7,35 @@ import SwiftUI
 // trailing bottom corner tightened to 6pt, 9×13 padding, muted 12pt sender
 // name above. Richer message types (reactions, replies, images, files) grow
 // alongside this one view at a time.
+// The action catalog a bubble offers — one definition feeding both the hover
+// strip and the right-click menu (the design doc's "consistent actions").
+public struct MessageActions {
+    public var canEdit: Bool
+    public var onReply: (() -> Void)?
+    public var onEdit: (() -> Void)?
+    public var onDelete: (() -> Void)?
+    public var onCopy: (() -> Void)?
+    public var onReact: ((String) -> Void)?
+    /// Messages' "Show Times": toggles the feed's right-hand time gutter.
+    public var timesShown = false
+    public var onToggleTimes: (() -> Void)?
+
+    public init(canEdit: Bool = false,
+                onReply: (() -> Void)? = nil, onEdit: (() -> Void)? = nil,
+                onDelete: (() -> Void)? = nil, onCopy: (() -> Void)? = nil,
+                onReact: ((String) -> Void)? = nil,
+                timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil) {
+        self.canEdit = canEdit
+        self.onReply = onReply
+        self.onEdit = onEdit
+        self.onDelete = onDelete
+        self.onCopy = onCopy
+        self.onReact = onReact
+        self.timesShown = timesShown
+        self.onToggleTimes = onToggleTimes
+    }
+}
+
 public struct MessageBubble: View {
     public let message: ChatFeedModel.Message
     /// Show the sender name above the bubble (group chats, first of a run).
@@ -31,6 +60,10 @@ public struct MessageBubble: View {
     /// The attachment currently downloading, with 0…1 progress — its card
     /// swaps the play badge for a radial ring (the web's showVideoRing).
     public let downloading: (id: String, progress: Double)?
+    /// The message actions this bubble offers — the desktop hover strip and
+    /// the right-click menu render from the same catalog (reply / react /
+    /// copy / edit / delete), so the two entry points can't drift.
+    public let actions: MessageActions?
 
     @Environment(\.colorScheme) private var scheme
 
@@ -40,7 +73,8 @@ public struct MessageBubble: View {
                 onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil,
                 onFileTap: ((Attachment) -> Void)? = nil,
                 onVideoTap: ((Attachment, CGRect) -> Void)? = nil,
-                downloading: (id: String, progress: Double)? = nil) {
+                downloading: (id: String, progress: Double)? = nil,
+                actions: MessageActions? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
@@ -50,7 +84,9 @@ public struct MessageBubble: View {
         self.onFileTap = onFileTap
         self.onVideoTap = onVideoTap
         self.downloading = downloading
+        self.actions = actions
     }
+
 
     public var body: some View {
         VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
@@ -95,6 +131,74 @@ public struct MessageBubble: View {
                 repliesTag
             }
         }
+        // Everything action lives behind right-click, Messages-style — no
+        // hover chrome on native (the web keeps its hover menus) except a
+        // quiet timestamp beside the bubble. On the Mac the menu is a real
+        // NSMenu via a catcher that lets left events through, so drag-to-select
+        // still works on bubble text; elsewhere it's a SwiftUI context menu.
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        .overlay {
+            if let actions, !message.action {
+                MessageRightClick(actions: actions, mine: message.mine, timestamp: hoverTime)
+            }
+        }
+        #else
+        .contextMenu { if let actions, !message.action { menuItems(actions) } }
+        #endif
+    }
+
+    // The Messages-inspired context menu: the reaction row up top (a palette
+    // ControlGroup renders the six-emoji allowlist as a Tapback-style row),
+    // then Reply / Copy / Edit / Delete, and the timestamp as a quiet footer.
+    @ViewBuilder private func menuItems(_ actions: MessageActions) -> some View {
+        if actions.onReact != nil {
+            ControlGroup {
+                ForEach(ChatFeedModel.allowedReactions, id: \.self) { emoji in
+                    Button { actions.onReact?(emoji) } label: {
+                        // Palette rows render IMAGE labels only — a text-emoji
+                        // button comes out invisible, so rasterise the glyph.
+                        Image(platform: Self.emojiImage(emoji))
+                    }
+                }
+            }
+            .controlGroupStyle(.palette)
+        }
+        if let reply = actions.onReply {
+            Button("Reply…", action: reply)
+        }
+        if let copy = actions.onCopy {
+            Button("Copy", action: copy)
+        }
+        if actions.canEdit, let edit = actions.onEdit {
+            Button("Edit…", action: edit)
+        }
+        if message.mine, let delete = actions.onDelete {
+            Divider() // the native idiom for a destructive action set apart
+            Button("Delete…", role: .destructive, action: delete)
+        }
+    }
+
+    // Rasterise an emoji for the palette row (image labels only), cached.
+    private static var emojiImages: [String: PlatformImage] = [:]
+    private static func emojiImage(_ emoji: String) -> PlatformImage {
+        if let hit = emojiImages[emoji] { return hit }
+        let side = 36.0 // @2x for a crisp ~18pt menu glyph
+        let attrs: [NSAttributedString.Key: Any] = [.font: PlatformFont.systemFont(ofSize: 28)]
+        let string = NSAttributedString(string: emoji, attributes: attrs)
+        let bounds = string.boundingRect(with: CGSize(width: side, height: side), options: [])
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        let image = NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
+            string.draw(at: CGPoint(x: (rect.width - bounds.width) / 2,
+                                    y: (rect.height - bounds.height) / 2))
+            return true
+        }
+        #else
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            string.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+        }
+        #endif
+        emojiImages[emoji] = image
+        return image
     }
 
     // The tappable quote of the parent, above the bubble (à la Messages) —
@@ -137,22 +241,25 @@ public struct MessageBubble: View {
         .buttonStyle(.plain)
     }
 
-    // The per-emoji tallies under the bubble, tucked toward its tail — your own
-    // reaction gets the accent ring, like the web's chips.
+    // The per-emoji tallies under the bubble, tucked toward its tail — the
+    // count sits beside the emoji once it passes 1, and your own reaction is
+    // unmistakable: accent-tinted fill, not just a ring.
     private var reactionChips: some View {
         HStack(spacing: 4) {
             ForEach(message.reactions, id: \.emoji) { r in
-                HStack(spacing: 3) {
-                    Text(r.emoji).font(.system(size: 12))
+                HStack(spacing: 4) {
+                    Text(r.emoji).font(.system(size: 15))
                     if r.count > 1 {
                         Text("\(r.count)")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(r.isMine ? theme.accent.resolved(scheme) : .secondary)
                     }
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(.background))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(r.isMine
+                    ? AnyShapeStyle(theme.accent.resolved(scheme).opacity(0.18))
+                    : AnyShapeStyle(.background)))
                 .overlay(Capsule().strokeBorder(
                     r.isMine ? AnyShapeStyle(theme.accent.resolved(scheme)) : AnyShapeStyle(.quaternary),
                     lineWidth: 1))
@@ -160,7 +267,7 @@ public struct MessageBubble: View {
         }
         .padding(.horizontal, 8)
         // Overlap the bubble's bottom edge slightly, the web chips' posture.
-        .padding(.top, -8)
+        .padding(.top, -9)
     }
 
     @ViewBuilder private var bubble: some View {
@@ -178,6 +285,9 @@ public struct MessageBubble: View {
                 .font(.system(size: 16))
                 .lineSpacing(2)
                 .tint(ink) // links inherit the bubble's ink (style.css), underlined
+                // Selectable AND right-clickable: the MessageRightClick catcher
+                // above only claims right/ctrl-clicks, so left-drag selection
+                // reaches the text system while our menu owns the context click.
                 .textSelection(.enabled)
                 .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
                 .foregroundStyle(ink)
