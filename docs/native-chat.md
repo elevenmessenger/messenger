@@ -1,13 +1,20 @@
 # 🤖 Native chat feed (Mac first)
 
-> Status: **in progress — through the image message type** (Catalyst removed;
-> LChatCore extracted, vectors as `swift test`; Mac native identity; native
-> WS + decrypt in the Debug ▸ Native Feed pane; shared MessageBubble with
-> reactions, replies + jump, images + lightbox; ChatTheme colours — all
-> live-verified against team.elevenmessenger.com). Next: file/video cards,
-> system/action lines, then the container milestone (composer/send, pagination,
-> retire the webview feed). Branch `native-mac-feed`. This note is the handoff
-> brief — read it, then work top-to-bottom through *The commit sequence*.
+> Status: **feed + composer at parity in the Debug ▸ Native Feed pane** (all
+> live-verified): every message type renders natively (text with format.js-
+> mirrored rich text + jumbo emoji, reactions, replies with jump, images +
+> zooming lightbox, file chips, video cards with in-memory AVPlayer playback,
+> action lines), and the composer sends everything the web's can — text,
+> images (downscale/EXIF-strip), files, video (native poster extraction) —
+> with upload progress rings, queued-send-behind-uploads, scroll-back
+> pagination, and web-parity text rendering (16px + AppleFontSmoothing=0).
+> Cross-impl gates: thread-key, push-blob, message-payload, attachment-bytes,
+> native→web message, + 12 format.js parity tests. Merged with main 2026-07-06
+> (note: main's internal/e2ee Go port has its OWN vector corpus — unify in the
+> crypto-spec follow-up). **Next: send-side actions (reply/edit/delete/react),
+> typing indicators, block formatting, link previews — then the takeover**
+> (native thread list, theme following, retire ChatFeedWebView, iOS adoption).
+> Branch `native-mac-feed`. This note is the handoff brief.
 > Everything below the top heading is 🤖-authored (see CLAUDE.md authorship).
 
 ## Goal
