@@ -189,7 +189,17 @@ func runAddInstance(args []string) {
 		die("add-instance: reload %s: %v (route added; run: systemctl reload %s)", *routerUnit, err, *routerUnit)
 	}
 
-	fmt.Printf("added %s\n  admin: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s)\n", host, host, token, host)
+	fmt.Printf("added %s\n", host)
+	// The first-user setup link: claiming it makes you the instance's admin and
+	// lands you in the chat view, where the Eleven setup conversation takes over.
+	// Minting can only fail against an unhealthy instance (we just health-checked),
+	// but if it does the admin link below still bootstraps the old way.
+	if link, err := mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token); err != nil {
+		fmt.Printf("  (setup link unavailable: %v — mint later: lchat setup-invite %s)\n", err, host)
+	} else {
+		fmt.Printf("  get started (one-time link, makes you the admin):\n  %s\n", link)
+	}
+	fmt.Printf("  admin token link: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s / lchat setup-invite %s)\n", host, token, host, host)
 }
 
 // runAddService: `lchat add-service <host> --socket <path>` — front an
@@ -441,14 +451,10 @@ func rollbackLive(host, prev, unit, socket string) {
 	_ = waitHealthy(socket, 20*time.Second)
 }
 
-// waitHealthy blocks until the instance answers an HTTP request on its socket, or
-// the timeout elapses. It retries, so it's robust to the restart window (socket
-// briefly absent, or a stale socket left by an abruptly-killed old process) — and
-// a broken new binary that never becomes healthy fails the deploy before `--all`
-// rolls it to the rest of the fleet.
-func waitHealthy(socket string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	client := &http.Client{
+// socketClient returns an HTTP client that dials an instance's unix socket
+// (request URLs use the placeholder host http://lchat).
+func socketClient(socket string) *http.Client {
+	return &http.Client{
 		Timeout: 3 * time.Second,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -456,6 +462,16 @@ func waitHealthy(socket string, timeout time.Duration) error {
 			},
 		},
 	}
+}
+
+// waitHealthy blocks until the instance answers an HTTP request on its socket, or
+// the timeout elapses. It retries, so it's robust to the restart window (socket
+// briefly absent, or a stale socket left by an abruptly-killed old process) — and
+// a broken new binary that never becomes healthy fails the deploy before `--all`
+// rolls it to the rest of the fleet.
+func waitHealthy(socket string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	client := socketClient(socket)
 	var last error
 	for time.Now().Before(deadline) {
 		resp, err := client.Get("http://lchat/")

@@ -57,10 +57,14 @@
   })();
 </script>
 
+<!-- The one loading state: the same full-screen loader the app itself uses
+     (index.html #app-loading). It covers the page from load until the welcome
+     card is ready, and again while a claim is in flight — no per-card
+     "Loading…" / spinner-card variants. -->
+<div id="app-loading" class="app-loading"><div class="spinner" aria-label="Loading"></div></div>
+
 <div class="center">
-  <div class="card" id="card">
-    <h1>Loading…</h1>
-  </div>
+  <div class="card hidden" id="card"></div>
 </div>
 
 <template id="homescreen-tpl">

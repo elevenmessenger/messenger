@@ -54,6 +54,7 @@ import {
   setHostBridge,
   setSpaceInfo,
   setElevenTour,
+  setSetupBridge,
   runCommand,
   commandCatalog,
   buildLocalNotice,
@@ -71,6 +72,7 @@ import {
   renderApp as renderMiniApp,
   appByName,
   appWantsChatView,
+  appChatOnly,
   personalApps,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -86,10 +88,12 @@ import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice } from "/static/apps/chat.js";
+import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
+import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
-import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn } from "/static/backup.js";
+import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
 import {
   needsHomeScreen,
   pushAvailable,
@@ -517,6 +521,17 @@ async function boot() {
   try {
     await loadCustomApps();
     await ensurePubkey();
+    // Role + first-run state, fetched in parallel with the heavy loads:
+    // maybeStartSetup awaits it at the end, and on first run the loading cover
+    // holds until Eleven's conversation is open (no flash of an empty home).
+    // Time-boxed: a stalled /api/me must never hold the reveal hostage for
+    // everyone — on timeout the app opens normally and setup retries next load.
+    const mePromise = Promise.race([
+      fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+        .then((r) => r.json())
+        .catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
     // Names are encrypted under the instance key, which is only ready now — decrypt
@@ -529,7 +544,8 @@ async function boot() {
     connectWS();
     registerSW(session); // best-effort; subscribes if notifications already on
     startHeartbeat();
-    initBackupBanner(session); // inline sidebar nudge to back up access with a passkey
+    // The backup banner is initialised inside maybeStartSetup (below): while the
+    // setup conversation runs, backup messaging is Eleven's — one voice.
     // Tapping a notification while a tab is already open posts us the thread to
     // open (the SW can't navigate a live SPA) — jump straight to it.
     if (navigator.serviceWorker) {
@@ -540,6 +556,9 @@ async function boot() {
     // Reveal only once the initial feed is loaded + scrolled — so the first paint
     // is the finished layout, not an empty feed that then jumps to the bottom.
     await opened;
+    // First-run: open the admin's setup conversation before the reveal, so the
+    // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
+    await maybeStartSetup(mePromise);
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -570,7 +589,7 @@ async function bootEmbed() {
     // embed path needs registration complete before its render too.
     await loadCustomApps();
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId, session.name);
+    setCurrentUser(myUserId, session.name || "Admin");
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -703,7 +722,10 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  setCurrentUser(myUserId, session.name); // let apps do per-user logic (e.g. poll "your vote")
+  // The "Admin" fallback (here and on every outbound payload): a setup-invite
+  // claimer is signed in nameless until Eleven's first question — if they send
+  // anything before answering, recipients see "Admin", never a blank sender.
+  setCurrentUser(myUserId, session.name || "Admin"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -1058,6 +1080,58 @@ function focusChatComposer() {
 }
 window.lchatFocusComposer = focusChatComposer;
 
+// ⌘K palette bridge (Mac app). The native command palette asks the web layer
+// what it can offer — the chats on this server plus the actions available to
+// this member — and calls back with a pick. Labels and behaviour live HERE
+// (one source of truth, like the native-menu bridge); native only draws rows.
+// Returns null until the app has booted, so a join/onboarding page offers
+// nothing. Kept as data-out + id-back so no web internals leak across.
+window.lchatPaletteItems = () => {
+  if (!myUserId) return null;
+  // Same set + order as the sidebar: closed chats dropped, pinned first, then
+  // most-recent-first — so the palette's top hits mirror the list you know.
+  const recencyOf = (t) => t.last_at || t.created_at || 0;
+  const shown = pinnedFirst(
+    threads.filter((t) => !hidden[t.id]),
+    (t) => pinned[t.id],
+    recencyOf,
+  );
+  const chats = shown.map((t) => ({
+    id: t.id,
+    name: threadName[t.id] || "Chat",
+    glyph: threadApp[t.id] ? (appByName(threadApp[t.id]) || {}).glyph || "▦" : null,
+    active: t.id === activeId,
+  }));
+  // Only actions that would actually work right now: a group needs someone to
+  // add, invites need the admin's say-so, apps need at least one registered.
+  const others = roster.some((e) => e.user_id !== myUserId && e.public_key);
+  const actions = [{ id: "new-chat", label: "New chat" }];
+  if (others) actions.push({ id: "new-group", label: "New group" });
+  if (USER_INVITES) actions.push({ id: "invite", label: "Invite someone" });
+  if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  actions.push(
+    { id: "add-device", label: "Add a device" },
+    { id: "theme", label: "Theme" },
+    { id: "edit-profile", label: "Edit profile" },
+    { id: "leave", label: "Leave", danger: true },
+  );
+  return { chats, actions };
+};
+window.lchatPaletteRun = (kind, id) => {
+  if (kind === "chat") return void openThreadById(id);
+  const run = {
+    "new-chat": () => showNewChat(),
+    "new-group": () => showNewChat("group"),
+    invite: () => showNewChat("invite"),
+    apps: showApps,
+    "add-device": addDevice,
+    theme: showThemePicker,
+    "edit-profile": editProfile,
+    leave,
+  }[id];
+  if (run) run();
+};
+
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
   let body = (data.text || "").replace(/\s+/g, " ").trim();
@@ -1377,10 +1451,17 @@ function renderThreadList() {
     }
     body.appendChild(name);
     if (appName) {
-      const badge = document.createElement("span");
-      badge.className = "app-badge";
-      badge.textContent = "app";
-      name.appendChild(badge);
+      // An app may present as a persona rather than a tool (the setup thread is
+      // "Eleven", badged BOT) — senderKind overrides the generic APP chip.
+      const a = appByName(appName);
+      if (a && a.senderKind) {
+        name.appendChild(agentTag(true, a.senderKind));
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "app-badge";
+        badge.textContent = "app";
+        name.appendChild(badge);
+      }
     }
     if (threadPreview[t.id]) {
       const prev = document.createElement("span");
@@ -1702,8 +1783,9 @@ function paintViewToggle(id) {
   let toggle = document.getElementById("view-toggle");
   const owner = threadApp[id];
   // Only a companion app-thread has more than one view to switch between; a
-  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
-  if (!owner || !head || !appWantsChatView(owner)) {
+  // takeover app (no chatMessage) owns the whole surface, and a chat-only app
+  // (the setup conversation) has just its chat — neither gets a toggle.
+  if (!owner || !head || !appWantsChatView(owner) || appChatOnly(owner)) {
     if (toggle) toggle.remove();
     return;
   }
@@ -2186,6 +2268,12 @@ setScheduleTransport({
 // apply identically); blobs, uploads, unfurls, and history pages reuse the
 // original machinery — the app itself never touches crypto or tokens.
 setChatAppHost({
+  // A thread with no other members (self threads — the setup conversation, app
+  // threads): notices there are implicitly private, so no "Only visible to you".
+  soloThread: (threadId) => {
+    const t = threads.find((x) => x.id === threadId);
+    return !!t && t.kind === "self";
+  },
   react: (threadId, messageId, emoji, on) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
@@ -2513,7 +2601,7 @@ setThreadHasBot((id) => threadHasBot(id));
 setSpaceInfo(async () => {
   try {
     const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-    return { name: g.name || "", adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
+    return { name: g.name || "", nameSet: !!g.name_set, adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
   } catch {
     return {};
   }
@@ -2541,13 +2629,191 @@ setElevenTour(async () => {
   };
 });
 
+// The setup conversation's host bridge (docs/conversational-onboarding.md): the
+// script is a host-level feature like the tour, and these are the real-world
+// capabilities it drives. Admin writes authenticate with the member's own device
+// token — the server accepts it because their user holds the admin role.
+const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
+// setGroup clears any field it isn't sent, so writes always carry the full
+// current trio (name + admin name + contact email) with one field changed.
+// Returns "ok" | "invalid" (the server rejected the value) | "error" (auth /
+// network / anything else) — so the conversation can be honest about which.
+async function saveGroupSettings(patch) {
+  try {
+    const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+    const body = {
+      name: g.name || "",
+      admin_name: g.admin_name || "",
+      admin_email: g.admin_email || "",
+      ...patch,
+    };
+    const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
+    if (r.ok && patch.name) document.title = patch.name; // header text updates on next load
+    return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
+  } catch {
+    return "error";
+  }
+}
+setSetupBridge({
+  myName: () => session.name || "",
+  setMyName: async (name) => {
+    session.name = name.slice(0, 32);
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    setCurrentUser(myUserId, session.name || "Admin"); // emitted events carry the new name
+    const me = document.getElementById("me-avatar");
+    if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
+    await publishMyLabel();
+  },
+  setGroupName: (name) => saveGroupSettings({ name }),
+  setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
+  // The admin panel saves name + contact together (one Save for the section).
+  saveSpace: ({ name, email }) => saveGroupSettings({ name, admin_email: email }),
+  // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
+  // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
+  // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
+  // then re-post to the plaintext branding endpoint, deliberately so; the
+  // server photo must render where no key exists yet (join/welcome cards).
+  // `alt` (the text typed alongside the photo) rides as the photo's alt text.
+  adoptServerPhoto: async (threadId, att, alt) => {
+    try {
+      const plain = await loadBlobBytes(att.id, threadId);
+      if (!plain) return false;
+      const { bytes } = await processImage(new Blob([plain], { type: att.type || "image/jpeg" }), 400);
+      const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
+        method: "POST",
+        headers: { Authorization: "Bearer " + session.token },
+        body: bytes,
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  },
+  // The server photo is plaintext branding by design (it must render where no
+  // key exists yet — the join/welcome cards). Same downscale as the admin
+  // console. `alt` accompanies the upload so a photo change never silently
+  // wipes the stored alt text (the server resets it on every upload).
+  pickServerPhoto: (alt) =>
+    new Promise((resolve) => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.onchange = async () => {
+        const f = input.files[0];
+        if (!f) return resolve(false);
+        try {
+          const { bytes } = await processImage(f, 400);
+          const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
+            method: "POST",
+            headers: { Authorization: "Bearer " + session.token },
+            body: bytes,
+          });
+          resolve(r.ok);
+        } catch {
+          resolve(false);
+        }
+      };
+      input.oncancel = () => resolve(false);
+      input.click();
+    }),
+  setUserInvites: async (on) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ user_invites: on }) })).ok;
+    } catch {
+      return false;
+    }
+  },
+  markSetupComplete: async () => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ setup_complete: true }) })).ok;
+    } catch {
+      return false;
+    }
+  },
+  savePasskey: () => launchEnrol(session),
+  enrolled: () => isEnrolled(),
+  // Skipping the key ceremony starts the banner's escalating reminder schedule
+  // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
+  deferBackupReminders: () => deferBackupNudges(),
+  // ---- the Admin app's reads/writes (role-gated server-side either way) ----
+  isAdmin: async () => {
+    try {
+      const me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
+      return me.role === "admin";
+    } catch {
+      return false;
+    }
+  },
+  groupInfo: async () => {
+    try {
+      const [g, s] = await Promise.all([
+        fetch(`/api/group?token=${encodeURIComponent(session.token)}`).then((r) => r.json()),
+        fetch("/api/admin/settings", { headers: adminAuth() }).then((r) => r.json()),
+      ]);
+      return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, avatarAlt: g.avatar_alt || "", userInvites: !!s.user_invites };
+    } catch {
+      return null;
+    }
+  },
+  // Edit the photo's alt text without re-uploading the image.
+  setAvatarAlt: async (alt) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ avatar_alt: alt }) })).ok;
+    } catch {
+      return false;
+    }
+  },
+  removeServerPhoto: async () => {
+    try {
+      return (await fetch("/api/admin/server-avatar", { method: "DELETE", headers: adminAuth() })).ok;
+    } catch {
+      return false;
+    }
+  },
+});
+
+// First run: the instance's admin lands in a conversation with Eleven that walks
+// setup (name, space name, email, photo, invites, the key backup) — chat-first,
+// no /admin. Gated server-side by role + the setup_complete flag, so it appears
+// for exactly one person, until finished.
+async function maybeStartSetup(mePromise) {
+  const me = await mePromise;
+  const setupActive = !!me && me.role === "admin" && !me.setup_complete;
+  // The sidebar backup nudge defers to the setup conversation entirely; once
+  // setup is done (or for everyone else) it renders on its normal rules — which
+  // include the escalating 24h/72h/1w schedule a setup-time skip starts.
+  initBackupBanner(session, { suppress: setupActive });
+  if (!setupActive) return;
+  try {
+    const id = await resolveAppThread("setup");
+    if (!id) return;
+    appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
+    await openThread(id);
+    // Notices pin the feed themselves (addLocalNotice arms pinNext); the typing
+    // row needs the same nudge so the beat is visible before the reply lands.
+    const pinFeed = () =>
+      requestAnimationFrame(() => {
+        const feed = document.querySelector(".chatapp-feed");
+        if (feed) feed.scrollTop = feed.scrollHeight;
+      });
+    startSetup({
+      threadId: id,
+      typing: (on) => {
+        setNoticeTyping(id, "Eleven", on);
+        if (on) pinFeed();
+      },
+      respond: (spec) => appendNotice(id, spec),
+    });
+  } catch {}
+}
+
 // Send a normal chat message (name + text) into a thread, as if typed. Same
 // envelope + encryption as the composer and the app-event transport; used by the
 // tour to ask Eleven a question on the member's behalf.
 async function sendChatText(threadId, text) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const payload = { name: session.name, text, ts: Date.now() };
+  const payload = { name: session.name || "Admin", text, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2593,7 +2859,7 @@ function sendAndConfirm(threadId, blob) {
 async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name, text: `${session.name} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2608,7 +2874,7 @@ async function announceJoin(threadId, uids) {
 function announceLeave(threadId) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
-  const payload = { name: session.name, text: `${session.name} left`, left: true, ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} left`, left: true, ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
 }
@@ -2621,7 +2887,7 @@ function announceLeave(threadId) {
 async function announceRemove(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name, text: `${session.name} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2679,7 +2945,7 @@ setAppThreadResolver(resolveAppThread);
 // Interface in view. On desktop the default split already shows it beside the chat;
 // on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
 setThreadOpener((id) => {
-  if (threadApp[id] && appWantsChatView(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
   if (id === activeId) {
     applyAppThreadView(id);
     paintViewToggle(id);
@@ -2750,8 +3016,10 @@ function renderAppFor(id) {
   const owner = threadApp[id];
   if (owner) {
     // Takeover (no chatMessage): the app's own interface IS the thread, always.
-    // Companion: the chat view by default, its interface in the "interface" view.
+    // Chat-only: the conversation IS the thread, always. Companion: the chat
+    // view by default, its interface in the "interface" view.
     if (!appWantsChatView(owner)) return owner;
+    if (appChatOnly(owner)) return "chat";
     return appThreadView[id] === "interface" ? owner : "chat";
   }
   return chatAppFor(id);
@@ -2920,7 +3188,7 @@ function applyAppThreadView(id) {
   // interface). A COMPANION app-thread defaults to split; a normal chat OR a
   // takeover app-thread has NO view attribute (→ the single pane fills, the empty
   // interface pane hides), so neither can inherit a stale one.
-  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
   else delete tv.dataset.appView;
 }
 
@@ -2930,7 +3198,10 @@ function applyAppThreadView(id) {
 function renderActiveSurfaces() {
   const owner = threadApp[activeId];
   if (owner) {
-    if (appWantsChatView(owner)) {
+    if (appChatOnly(owner)) {
+      // Chat-only: the conversation is the whole surface.
+      renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+    } else if (appWantsChatView(owner)) {
       // Companion: both Views live off the same folded log — redraw each pane.
       renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
       const iface = document.getElementById("interface-pane");
@@ -3198,6 +3469,21 @@ function updateSendVisibility() {
   // Disabled while an attachment is still uploading, or while the socket is down
   // (a send would be silently dropped) — greyed via .send-btn:disabled in CSS.
   sendBtn.disabled = pending.some((p) => p.loading) || !wsConnected;
+}
+
+// Fetch + decrypt a blob to raw bytes (no object URL) — for consumers that
+// need the plaintext itself (the setup flow re-posting a sent photo as the
+// branding image; fetch(blob:) is blocked by the page CSP's connect-src).
+async function loadBlobBytes(id, threadId = activeId) {
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const resp = await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`);
+    if (!resp.ok) return null;
+    return await decryptBytes(key, new Uint8Array(await resp.arrayBuffer()));
+  } catch {
+    return null;
+  }
 }
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.
@@ -4528,7 +4814,10 @@ function submitOnEnter(input, action) {
   });
 }
 
-function showNewChat() {
+// startMode ("group" | "invite") opens the sheet straight in that view — the ⌘K
+// palette's "New group" / "Invite someone" land there directly. Anything else
+// (including the click event the ＋ button passes) starts at "people".
+function showNewChat(startMode) {
   // Only joined connections can be picked for a new DM/group. Keyless entries are
   // pending invitees who haven't joined yet — they already have their own chat.
   const others = roster.filter((e) => e.user_id !== myUserId && e.public_key);
@@ -4783,7 +5072,60 @@ function showNewChat() {
       card.appendChild(foot);
     }
   };
-  render("people");
+  // Honour a requested start view only when it's usable, else fall back.
+  let start = "people";
+  if (startMode === "group" && others.length) start = "group";
+  if (startMode === "invite" && USER_INVITES) start = "invite";
+  render(start);
+}
+
+// Apps directory (⌘K → "Open apps"): the personal apps as a plain pick list —
+// tap one to open (or create on first use) its app-thread. Same rows the
+// New-chat sheet shows under "Apps", including the connected-service gate: a
+// `requiresService` app only lists once its service is linked, and stays hidden
+// until /api/connected answers (no flash of a not-yet-usable app).
+function showApps() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Apps";
+  head.appendChild(h);
+  card.appendChild(head);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+  let connectedServices = null; // null = unknown yet; a Set once loaded
+  const paint = () => {
+    list.innerHTML = "";
+    for (const app of personalApps()) {
+      if (app.requiresService && !(connectedServices && connectedServices.has(app.requiresService)))
+        continue;
+      const b = document.createElement("button");
+      b.className = "list-row";
+      const g = document.createElement("span");
+      g.className = "avatar app-avatar";
+      g.textContent = app.glyph || "▦";
+      const nm = document.createElement("span");
+      nm.textContent = app.title || app.name;
+      b.append(g, nm);
+      b.onclick = async () => {
+        backdrop.remove();
+        const id = await resolveAppThread(app.name);
+        if (id) openThread(id);
+      };
+      list.appendChild(b);
+    }
+  };
+  fetch(`/api/connected?token=${encodeURIComponent(session.token)}`)
+    .then((r) => (r.ok ? r.json() : { services: [] }))
+    .then((j) => {
+      connectedServices = new Set(j.services || []);
+      paint();
+    })
+    .catch(() => {});
+  paint();
 }
 
 // createThread generates a fresh key, wraps it to every member (me + picked),
@@ -5429,7 +5771,9 @@ function showA2HS(done) {
 function loadSession() {
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
-    if (s && s.token && s.name && s.userPub && s.userPriv) return s;
+    // name may be EMPTY (not just missing): a setup-invite claim signs in
+    // nameless and the setup conversation asks for the name in-chat.
+    if (s && s.token && typeof s.name === "string" && s.userPub && s.userPriv) return s;
   } catch {}
   return null;
 }

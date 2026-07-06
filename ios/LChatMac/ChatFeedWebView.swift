@@ -189,7 +189,12 @@ struct ChatFeedWebView: NSViewRepresentable {
         // no composer is present.
         func focusComposer() {
             guard let web = app.activeWebView ?? webView else { return }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [app] in
+                // Never steal the keyboard from the ⌘K palette: re-activating the
+                // app (or finishing a file pick) while it's open must leave the
+                // palette driving — making the webview first responder here is
+                // exactly what knocked its field out.
+                guard !app.showPalette else { return }
                 web.window?.makeFirstResponder(web)
                 web.evaluateJavaScript(
                     "window.lchatFocusComposer && window.lchatFocusComposer()",

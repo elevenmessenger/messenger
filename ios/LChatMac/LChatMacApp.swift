@@ -240,6 +240,16 @@ final class MacAppState: ObservableObject {
         // De-dupe by token so re-adding an instance just re-selects it.
         if let i = chats.firstIndex(where: { $0.token != nil && $0.token == chat.token }) {
             selection = chats[i].id
+        } else if let origin = chat.origin, let i = chats.firstIndex(where: { $0.origin == origin }) {
+            // Same server, different link: you're already connected, so open what
+            // you have instead of adding a second copy — the webview's keys are
+            // per-origin, so a duplicate would just mirror the identical session
+            // (and clutter the rail + ⌘K with twins). If the saved entry never got
+            // a session (its old invite may be spent), adopt the fresh link so the
+            // join can succeed — the webview only replays a join link when the
+            // origin holds no session, so a working login is never disturbed.
+            if chats[i].session == nil { chats[i].url = url }
+            selection = chats[i].id
         } else {
             chats.append(chat)
             selection = chat.id

@@ -8,6 +8,19 @@ import { parseInviteFragment } from "/static/invite.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
+const loader = document.getElementById("app-loading");
+
+// The ONE loading state: the same full-screen loader the app uses. It covers
+// the page until a card has real content, and again while a claim is in
+// flight — the card and the loader are never shown together.
+function showLoader() {
+  if (loader) loader.classList.remove("hidden");
+  card.classList.add("hidden");
+}
+function showCard() {
+  if (loader) loader.classList.add("hidden");
+  card.classList.remove("hidden");
+}
 const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
@@ -31,6 +44,7 @@ let inviteClaimSecret = "";
 // group name). Fetched in start() and shown on the onboarding cards in place of
 // the generic emoji. See docs/onboarding-and-home-server.md.
 let serverHasAvatar = false;
+let serverAvatarAlt = "";
 
 async function start() {
   let id, wrapKey, info;
@@ -50,7 +64,9 @@ async function start() {
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
   try {
-    serverHasAvatar = !!(await (await fetch("/api/group")).json()).avatar;
+    const g = await (await fetch("/api/group")).json();
+    serverHasAvatar = !!g.avatar;
+    serverAvatarAlt = g.avatar_alt || "";
   } catch {}
 
   // Everything below only *decides* what continuing means for this link — the
@@ -98,6 +114,17 @@ async function start() {
     );
   }
 
+  // Setup invite (a fresh instance's first user, who becomes its admin): no name
+  // form — the claim lands straight in the chat view, where the Eleven setup
+  // conversation asks for a name instead. See docs/conversational-onboarding.md.
+  if (info.grants_admin) {
+    return showWelcome("setup", async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      finish(id, "", kp.publicKey, kp.privateKey);
+    });
+  }
+
   // New person (or unknown payload shape): pick a screen name (pre-filled if the
   // inviter suggested one), then generate a fresh keypair.
   showWelcome("join", () =>
@@ -117,6 +144,7 @@ function showWelcome(kind, onContinue) {
   card.classList.add("onboard");
   card.classList.remove("status");
   card.innerHTML = "";
+  showCard();
   const tpl = document.getElementById("welcome-tpl");
   card.appendChild(tpl.content.cloneNode(true));
   applyServerPhoto(card);
@@ -131,6 +159,12 @@ function showWelcome(kind, onContinue) {
       "You're already in this chat on this device — continue to open the new conversation.";
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Continue";
+  } else if (kind === "setup") {
+    card.querySelector("#welcome-title").textContent = "Welcome to your new space";
+    card.querySelector("#welcome-sub").textContent =
+      "This one-time link makes you its administrator. Continue, and we'll set things up together.";
+    card.querySelector("#welcome-caveat").remove();
+    card.querySelector("#welcome-web").textContent = "Let's get started";
   }
   // "Open in the app" hands the full link — fragment included — to the installed
   // app via its scheme; the scheme URL never reaches any server. There's no way
@@ -237,6 +271,7 @@ function applyServerPhoto(root) {
   const img = root.querySelector(".onboard-photo");
   if (!img) return;
   img.src = "/api/server-avatar";
+  img.alt = serverAvatarAlt; // the admin's alt text travels with the photo
   img.classList.remove("hidden");
   const emoji = root.querySelector(".onboard-icon");
   if (emoji) emoji.classList.add("hidden");
@@ -246,6 +281,7 @@ function showForm(defaultName, onSubmit) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
+  showCard();
   applyServerPhoto(card);
   const input = card.querySelector("#name");
   if (defaultName) input.value = defaultName;
@@ -258,17 +294,11 @@ function showForm(defaultName, onSubmit) {
   };
 }
 
-function showStatus(msg) {
-  card.classList.remove("onboard");
-  card.classList.add("status"); // centers the spinner + message in the card
-  card.innerHTML = "";
-  const spinner = document.createElement("div");
-  spinner.className = "status-spinner";
-  const p = document.createElement("p");
-  p.className = "status-msg";
-  p.textContent = msg;
-  card.appendChild(spinner);
-  card.appendChild(p);
+// In-flight states ("Setting up…", "Signing you in…") all render as the one
+// full-screen loader — the message argument is accepted for call-site clarity
+// but the loader speaks for itself.
+function showStatus(_msg) {
+  showLoader();
 }
 
 function showError(msg) {
@@ -276,5 +306,6 @@ function showError(msg) {
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;
+  showCard();
 }
 

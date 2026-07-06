@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, parseMeCommand } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -89,6 +89,19 @@ export function appendNotice(threadId, spec) {
   pendingNotices.set(threadId, q);
 }
 
+// setNoticeTyping shows/clears a typing row for a SCRIPTED speaker (the setup
+// conversation's "Eleven is typing…" beat before each reply). Local-only — it
+// rides the same transient typing state as real members' beats, never the wire.
+// The until-cap self-expires a beat whose clear got lost.
+export function setNoticeTyping(threadId, name, on) {
+  let m = typing.get(threadId);
+  if (!m) typing.set(threadId, (m = new Map()));
+  if (on) m.set(name, Date.now() + 10000);
+  else m.delete(name);
+  const refresh = refreshTyping.get(threadId);
+  if (refresh) refresh();
+}
+
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
 // sits where you typed it and never jumps around as the conversation continues.
@@ -102,8 +115,12 @@ function addLocalNotice(ctx, spec) {
   // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
   // fresh reply shows the full card then calms down; one rebuilt long after it
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, at: Date.now() });
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
+  // A notice is always a response to something the reader just did (a command,
+  // an action chip, a scripted step) — snap to it like a local send, even if
+  // they'd scrolled up.
+  pinNext.add(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }
@@ -429,8 +446,23 @@ export const app = defineApp({
     // only when some exist, so a normal feed keeps its plain message order.
     const notices = localNotices.get(ctx.threadId);
     if (notices && notices.length) {
-      for (const n of notices) items.push({ id: n.id, notice: n, seq: n.seq, vrev: "notice", srev: "" });
+      // In a solo thread (a persona conversation like setup — no other members)
+      // "Only visible to you" is implicit, so the tag stays off.
+      const solo = !!(host && host.soloThread && host.soloThread(ctx.threadId));
+      for (const n of notices) items.push({ id: n.id, notice: n, seq: n.seq, solo, vrev: "notice", srev: "" });
       items.sort((a, b) => (a.notice ? a.seq : a.sid) - (b.notice ? b.seq : b.sid));
+      // Notices stack in sender runs like regular messages: consecutive notices
+      // from the same speaker keep one header (name + badge), the rest continue.
+      let prevNotice = null;
+      for (const it of items) {
+        if (it.notice) {
+          it.cont = !!(prevNotice && prevNotice.sender && it.notice.sender && prevNotice.sender.name === it.notice.sender.name);
+          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}`;
+          prevNotice = it.notice;
+        } else {
+          prevNotice = null;
+        }
+      }
     }
     // The bot's intro ("This is the start of your chat history with To-do…") is a
     // PERSISTENT first item — a keyed row that scrolls up as the conversation and
@@ -553,7 +585,7 @@ function renderItem(m, ctx) {
   // A private "only visible to you" command reply — a client-only feed row that
   // persists and stacks like a bubble (see addLocalNotice / buildLocalNotice).
   if (m.notice) {
-    item.appendChild(buildLocalNotice(m.notice));
+    item.appendChild(buildLocalNotice(m.notice, { cont: !!m.cont, solo: !!m.solo }));
     return item;
   }
 
@@ -2837,6 +2869,11 @@ function buildSkeleton(el, ctx) {
       cancelReply();
       refreshStaged();
       input.focus();
+      // A scripted conversation awaiting an answer in this thread is told what
+      // was sent — text AND attachments (the setup photo step takes a picture as
+      // its answer). The message itself already sent normally; it's in the
+      // transcript either way.
+      deliverAnswer(ctx.threadId, payload, (r) => addLocalNotice(ctx, r));
     });
   };
 

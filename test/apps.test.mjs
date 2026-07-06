@@ -32,10 +32,14 @@ import {
   DONE_GRACE_MS,
   keyedList,
   appWantsChatView,
+  appChatOnly,
   noticeParts,
   noticeIsCompact,
   noticeCalmsDown,
   NOTICE_COMPACT_AFTER_MS,
+  awaitAnswer,
+  cancelAnswer,
+  deliverAnswer,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -43,6 +47,8 @@ import { app as remindApp, parseReminder } from "../web/static/apps/remind.js";
 import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // registers "Save link"
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
 import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // registers the DNSimple companion app
+import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
+import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
@@ -1124,6 +1130,55 @@ await test("dnsimple: registers no slash command (the Interface IS the list)", (
   // verb would be redundant and only risks routing through (and waking) the bot.
   assert.deepEqual(Object.keys(dnsimpleApp.commands || {}), []);
   assert.equal(parseCommand("/list").app, null, "nothing owns /list");
+});
+
+await test("setup: steps fold idempotently and hostile events are no-ops", () => {
+  const r = setupApp.reduce;
+  let s = r(undefined, { type: "setup.step", step: "group", label: "named this space “C”", value: "C" });
+  assert.equal(s.steps.group.done, true);
+  assert.equal(s.steps.group.value, "C");
+  const again = r(s, { type: "setup.step", step: "group", label: "named this space “C”", value: "C" });
+  assert.equal(again.steps.group.done, true, "refold converges");
+  assert.equal(r(s, { type: "setup.step" }), s, "missing step → unchanged");
+  const two = r(s, { type: "setup.step", step: "keys", label: "skipped the key backup", value: "skipped" });
+  assert.equal(two.steps.group.done, true, "earlier steps survive");
+  assert.equal(two.steps.keys.value, "skipped");
+});
+
+await test("setup: chat-only projection — completed steps become action lines", () => {
+  assert.equal(appWantsChatView("setup"), true, "chatMessage → the chat view is the surface");
+  assert.equal(appChatOnly("setup"), true, "no Interface view or toggle — the conversation is the thread");
+  assert.equal(setupApp.render, undefined, "the progress card is gone (the Admin panel superseded it)");
+  const line = setupApp.chatMessage({ type: "setup.step", step: "name", label: "noted: you're Paul" });
+  assert.deepEqual(line, { text: "noted: you're Paul", action: true });
+  assert.equal(setupApp.chatMessage({ type: "setup.step", step: "x" }), null, "no label → silent");
+  assert.equal(setupApp.chatMessage({ type: "other" }), null);
+  assert.equal(setupApp.scope, "system", "never offered in the Apps menu");
+});
+
+await test("admin: system-scope takeover, badged as an app-persona's opposite", () => {
+  assert.equal(adminApp.scope, "system", "never offered in the Apps menu");
+  assert.equal(appWantsChatView("admin"), false, "no chatMessage → takeover (the panel IS the thread)");
+  assert.equal(adminApp.senderKind, undefined, "Admin reads as an APP; only setup overrides to BOT");
+  assert.equal(setupApp.senderKind, "bot", "the setup thread presents as Eleven (BOT), not APP");
+});
+
+await test("conversational answers: one waiter per thread, consumed on delivery", () => {
+  const got = [];
+  awaitAnswer("t1", (text) => got.push(text));
+  assert.equal(deliverAnswer("t1", "Paul", () => {}), true, "waiter consumes the answer");
+  assert.deepEqual(got, ["Paul"]);
+  assert.equal(deliverAnswer("t1", "again", () => {}), false, "consumed — nothing listening");
+  awaitAnswer("t2", () => {});
+  cancelAnswer("t2");
+  assert.equal(deliverAnswer("t2", "x", () => {}), false, "cancelled waiter never fires");
+});
+
+await test("conversational answers: attachments ride the payload (the photo step)", () => {
+  const got = [];
+  awaitAnswer("t3", (text, payload) => got.push([text, ((payload && payload.attachments) || []).length]));
+  deliverAnswer("t3", { text: "", attachments: [{ id: "b1", type: "image/jpeg" }] }, () => {});
+  assert.deepEqual(got, [["", 1]], "an attachment-only send still answers the waiter");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
