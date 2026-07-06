@@ -57,6 +57,13 @@ var webFS embed.FS
 //go:embed changelog/*.md
 var changelogFS embed.FS
 
+// The mini-app authoring guide also ships inside the binary, served as plain
+// markdown at /api/app-guide — so a member can point any LLM at that URL and
+// have it learn how to build an app for this instance, with no repo checkout.
+//
+//go:embed docs/building-apps.md
+var appGuideFS embed.FS
+
 type Server struct {
 	db        *DB
 	hub       *Hub
@@ -376,6 +383,10 @@ func (s *Server) handler() http.Handler {
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
 	mux.HandleFunc("GET /api/changelog", s.getChangelog)
+	// The mini-app authoring guide. Static documentation compiled into the
+	// binary — never instance data — so, like /api/version, it isn't token-gated:
+	// the whole point is that an external LLM can be pointed straight at it.
+	mux.HandleFunc("GET /api/app-guide", s.getAppGuide)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
 	// Admin API (requires admin token)
@@ -590,6 +601,18 @@ func (s *Server) getChangelog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": s.changelog})
+}
+
+// getAppGuide serves the embedded mini-app authoring guide as markdown. See the
+// appGuideFS comment for why this endpoint is deliberately public.
+func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
+	b, err := appGuideFS.ReadFile("docs/building-apps.md")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "guide unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Write(b)
 }
 
 // ---- chat API -----------------------------------------------------------
