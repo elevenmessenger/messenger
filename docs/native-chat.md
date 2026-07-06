@@ -1,11 +1,14 @@
 # 🤖 Native chat feed (Mac first)
 
-> Status: **in progress — commits 1–3 landed** (Catalyst removed; LChatCore
-> extracted with the vector tests as `swift test`; Mac holds native identity,
-> verified live). Next: commit 4 (native WS + decrypt behind a flag). Branch
-> `native-mac-feed`. This note is the handoff brief — read it, then work
-> top-to-bottom through *The commit sequence*. Everything below the top heading
-> is 🤖-authored (see CLAUDE.md authorship).
+> Status: **in progress — through the image message type** (Catalyst removed;
+> LChatCore extracted, vectors as `swift test`; Mac native identity; native
+> WS + decrypt in the Debug ▸ Native Feed pane; shared MessageBubble with
+> reactions, replies + jump, images + lightbox; ChatTheme colours — all
+> live-verified against team.elevenmessenger.com). Next: file/video cards,
+> system/action lines, then the container milestone (composer/send, pagination,
+> retire the webview feed). Branch `native-mac-feed`. This note is the handoff
+> brief — read it, then work top-to-bottom through *The commit sequence*.
+> Everything below the top heading is 🤖-authored (see CLAUDE.md authorship).
 
 ## Goal
 
