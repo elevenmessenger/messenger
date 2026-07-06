@@ -18,7 +18,11 @@ final class MessagePayloadVectorTests: XCTestCase {
             let ts: Int64
             let attachments: [Att]
             let replyTo: Reply
-            struct Att: Decodable { let id: String; let name: String; let type: String; let w: Int; let h: Int }
+            struct Att: Decodable {
+                let id: String; let name: String; let type: String
+                let w: Int; let h: Int; let size: Int64
+                let poster: String?; let dur: Double?
+            }
             struct Reply: Decodable { let id: Int64; let name: String; let snippet: String }
         }
     }
@@ -36,13 +40,20 @@ final class MessagePayloadVectorTests: XCTestCase {
         XCTAssertNil(p.type, "vector payload is untyped (today's messages)")
         XCTAssertTrue(p.isRenderableChat)
 
-        let att = try XCTUnwrap(p.attachments?.first, "attachment missing")
-        XCTAssertEqual(att.id, v.expect.attachments[0].id)
-        XCTAssertEqual(att.name, v.expect.attachments[0].name)
-        XCTAssertEqual(att.type, v.expect.attachments[0].type)
-        XCTAssertEqual(att.w, v.expect.attachments[0].w)
-        XCTAssertEqual(att.h, v.expect.attachments[0].h)
-        XCTAssertTrue(att.isImage)
+        let atts = try XCTUnwrap(p.attachments, "attachments missing")
+        XCTAssertEqual(atts.count, v.expect.attachments.count)
+        for (att, expect) in zip(atts, v.expect.attachments) {
+            XCTAssertEqual(att.id, expect.id)
+            XCTAssertEqual(att.name, expect.name)
+            XCTAssertEqual(att.type, expect.type)
+            XCTAssertEqual(att.w, expect.w)
+            XCTAssertEqual(att.h, expect.h)
+            XCTAssertEqual(att.size, expect.size)
+            XCTAssertEqual(att.poster, expect.poster)
+            XCTAssertEqual(att.dur, expect.dur)
+        }
+        XCTAssertTrue(atts[0].isImage)
+        XCTAssertTrue(atts[1].isVideo)
 
         let reply = try XCTUnwrap(p.replyTo, "replyTo missing")
         XCTAssertEqual(reply.id, v.expect.replyTo.id)

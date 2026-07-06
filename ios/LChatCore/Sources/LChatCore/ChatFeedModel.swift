@@ -56,6 +56,21 @@ public final class ChatFeedModel: ObservableObject {
                             baseURL: base, token: instance.deviceToken)
     }
 
+    /// An attachment's decrypted bytes — the download path (file chips, video).
+    /// One-shot, uncached: a download is a deliberate act, not a render.
+    public func blobData(_ att: Attachment) async -> Data? {
+        guard let source = blobSource(att),
+              var comps = URLComponents(
+                url: source.baseURL.appending(path: "api/blob").appending(path: source.blobID),
+                resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: source.token)]
+        guard let url = comps.url,
+              let (data, resp) = try? await URLSession.shared.data(from: url),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let key else { return nil }
+        return try? key.decryptBytes(data)
+    }
+
     public func start() {
         guard let api, key != nil, let base = instance.baseURL else {
             status = "no usable key for this chat"
@@ -129,13 +144,7 @@ public final class ChatFeedModel: ObservableObject {
         guard let key, let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
               p.isRenderableChat else { return }
         let attachments = p.attachments ?? []
-        var text = p.text ?? ""
-        // Images render as themselves; only non-image attachments (file chips —
-        // a later message type) still fall back to the 📎 marker.
-        let files = attachments.filter { !$0.isImage }
-        if text.isEmpty, !files.isEmpty {
-            text = files.count == 1 ? "📎 \(files[0].name ?? "attachment")" : "📎 \(files.count) attachments"
-        }
+        let text = p.text ?? ""
         // Own-message check mirrors the web (ownMessage in ui.js): uid when the
         // payload carries one, else the screen name (old payloads).
         let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }

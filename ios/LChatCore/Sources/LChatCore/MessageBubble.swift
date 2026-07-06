@@ -22,19 +22,24 @@ public struct MessageBubble: View {
     /// CGRect is the thumbnail's frame in .global (window) coordinates, so the
     /// lightbox can animate out from the image the way the web's does.
     public let onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)?
+    /// A file chip or video card was clicked — the container downloads it
+    /// (fetch + decrypt is a deliberate act; the leaf never touches disk).
+    public let onFileTap: ((Attachment) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
-                onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil) {
+                onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil,
+                onFileTap: ((Attachment) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
         self.onJump = onJump
         self.blobSource = blobSource
         self.onImageTap = onImageTap
+        self.onFileTap = onFileTap
     }
 
     public var body: some View {
@@ -48,9 +53,20 @@ public struct MessageBubble: View {
             if let reply = message.reply, reply.name != nil || reply.snippet != nil {
                 replyQuote(reply)
             }
-            ForEach(message.attachments.filter(\.isImage), id: \.id) { att in
-                AttachmentImage(attachment: att, source: blobSource?(att), theme: theme,
-                                onTap: onImageTap)
+            ForEach(message.attachments, id: \.id) { att in
+                if att.isImage {
+                    AttachmentImage(attachment: att, source: blobSource?(att), theme: theme,
+                                    onTap: onImageTap)
+                } else if att.isVideo {
+                    VideoCard(attachment: att, mine: message.mine, theme: theme,
+                              posterSource: att.poster.flatMap {
+                                  blobSource?(Attachment(id: $0, type: "image/jpeg"))
+                              },
+                              onTap: onFileTap)
+                } else {
+                    FileChip(attachment: att, mine: message.mine, theme: theme,
+                             onTap: onFileTap)
+                }
             }
             if !message.text.isEmpty {
                 bubble
@@ -151,6 +167,110 @@ public struct MessageBubble: View {
             // every row (the web shows time on demand too).
             .help(Date(timeIntervalSince1970: TimeInterval(message.at))
                 .formatted(date: .abbreviated, time: .shortened))
+    }
+
+    // A download chip for a non-image, non-video attachment — style.css
+    // .file-chip: emoji icon, name + size, bubble colours (me-tinted on own
+    // messages). Tapping downloads (fetch + decrypt happens in the container).
+    private struct FileChip: View {
+        let attachment: Attachment
+        let mine: Bool
+        let theme: ChatTheme
+        let onTap: ((Attachment) -> Void)?
+
+        @Environment(\.colorScheme) private var scheme
+
+        var body: some View {
+            Button { onTap?(attachment) } label: {
+                HStack(spacing: 6) {
+                    Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(attachment.name ?? "file")
+                            .font(.system(size: 14))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let size = attachment.size {
+                            Text(formatBytes(size))
+                                .font(.system(size: 12))
+                                .opacity(0.7)
+                        }
+                    }
+                }
+                .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                .frame(maxWidth: 260, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(mine ? theme.bubbleMeInk.resolved(scheme)
+                                      : theme.bubbleThemInk.resolved(scheme))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(mine ? theme.bubbleMe.resolved(scheme)
+                               : theme.bubbleThem.resolved(scheme)))
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(attachment.name ?? "file")
+        }
+    }
+
+    // A video attachment: the poster frame (sized like an image) with a play
+    // badge and duration chip — chat.js buildVideoCard's resting state. Tapping
+    // hands the attachment to the container (download for now; in-place
+    // playback without writing plaintext to disk is a follow-up).
+    private struct VideoCard: View {
+        let attachment: Attachment
+        let mine: Bool
+        let theme: ChatTheme
+        let posterSource: AvatarSource?
+        let onTap: ((Attachment) -> Void)?
+
+        @Environment(\.colorScheme) private var scheme
+        @State private var poster: PlatformImage?
+
+        var body: some View {
+            let box = displaySize()
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.bubbleThem.resolved(scheme))
+                if let poster {
+                    Image(platform: poster)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: box.width, height: box.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                Image(systemName: "play.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white)
+                    .padding(14)
+                    .background(Circle().fill(.black.opacity(0.55)))
+                if let dur = attachment.dur {
+                    Text(formatDuration(dur))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .bottomTrailing)
+                        .padding(8)
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture { onTap?(attachment) }
+            .task(id: attachment.id) {
+                guard poster == nil, let posterSource else { return }
+                poster = await BlobImageLoader.shared.image(posterSource)
+            }
+            .help(attachment.name ?? "video")
+        }
+
+        private func displaySize() -> CGSize {
+            guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
+                return CGSize(width: 260, height: 160)
+            }
+            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            return CGSize(width: Double(w) * scale, height: Double(h) * scale)
+        }
     }
 
     // One image attachment, sized exactly like the web (.msg-image + chat.js):

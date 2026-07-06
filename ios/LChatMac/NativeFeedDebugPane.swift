@@ -71,6 +71,15 @@ private struct FeedList: View {
     // it. danceTick retriggers the animation even for the same target.
     @State private var danceID: Int64?
     @State private var danceTick = 0
+    // Live row frames in the scroll viewport, written by row geometry probes and
+    // read imperatively by jump(). A plain reference (NOT @State): frames change
+    // on every scroll tick, and none of the UI derives from them — state here
+    // would re-render the whole list per tick.
+    private final class FrameStore {
+        var rows: [Int64: CGRect] = [:]
+        var viewport: CGSize = .zero
+    }
+    private let frames = FrameStore()
 
     init(instance: SavedInstance, thread: ChatThread, myUserId: String, isGroup: Bool) {
         _model = StateObject(wrappedValue: ChatFeedModel(instance: instance, thread: thread,
@@ -91,10 +100,26 @@ private struct FeedList: View {
                     ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
+                            // Geometry probe for "is this row already in view?"
+                            // (jump-without-scroll). Writes to the frame store,
+                            // never to state.
+                            .background(GeometryReader { g in
+                                let f = g.frame(in: .named("feed"))
+                                Color.clear
+                                    .onAppear { frames.rows[m.id] = f }
+                                    .onChange(of: f) { _, f in frames.rows[m.id] = f }
+                                    .onDisappear { frames.rows.removeValue(forKey: m.id) }
+                            })
                     }
                 }
                 .padding(.vertical, 6)
             }
+            .coordinateSpace(name: "feed")
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { frames.viewport = g.size }
+                    .onChange(of: g.size) { _, s in frames.viewport = s }
+            })
             // Follow the newest message, like the web feed's pin-to-bottom.
             .onChange(of: model.messages.last?.id) { _, id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
@@ -130,7 +155,8 @@ private struct FeedList: View {
                           onImageTap: { att, image, frame in
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                           image: image, sourceFrame: frame)
-                          })
+                          },
+                          onFileTap: { att in download(att) })
             if !m.mine { Spacer(minLength: 48) }
         }
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
@@ -171,12 +197,54 @@ private struct FeedList: View {
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {
         guard model.messages.contains(where: { $0.id == id }) else { return }
-        withAnimation { proxy.scrollTo(id, anchor: .top) }
+        // Already fully in view (with a little headroom for the wave)? Don't
+        // yank the feed around — just wave where it stands.
+        if let f = frames.rows[id], f.minY >= 12, f.maxY <= frames.viewport.height - 4 {
+            danceID = id
+            danceTick += 1
+            return
+        }
+        // Not visible: scroll it near the top, leaving headroom above so the
+        // wave's tiptoe stretch + wag never clip at the viewport edge.
+        withAnimation { proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: 0.06)) }
         // Let the scroll land first, then dance.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             danceID = id
             danceTick += 1
         }
+    }
+
+    // Download an attachment: fetch + decrypt, save straight to ~/Downloads
+    // (unique name, Finder reveal) — the same Safari-like convention the
+    // webview's WKDownload path uses. Writing plaintext is fine here: it's the
+    // member's own deliberate save, exactly like the web's file-chip click.
+    private func download(_ att: Attachment) {
+        Task {
+            guard let data = await model.blobData(att) else { return }
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            let dest = uniqueDestination(in: dir, filename: att.name ?? "file")
+            guard (try? data.write(to: dest, options: .atomic)) != nil else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([dest])
+        }
+    }
+
+    // "name.ext", then "name 2.ext", … — the Finder convention (the same helper
+    // as ChatFeedWebView's; folds into one place when the webview retires).
+    private func uniqueDestination(in dir: URL, filename: String) -> URL {
+        let fm = FileManager.default
+        let name = filename.isEmpty ? "download" : filename
+        var candidate = dir.appendingPathComponent(name)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        var n = 2
+        repeat {
+            let next = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            candidate = dir.appendingPathComponent(next)
+            n += 1
+        } while fm.fileExists(atPath: candidate.path)
+        return candidate
     }
 }
 

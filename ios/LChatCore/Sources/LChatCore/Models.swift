@@ -129,10 +129,13 @@ public struct Attachment: Codable, Hashable {
     public var id: String
     public var name: String?
     public var type: String?
-    public var w: Int?          // image dimensions, for layout before the blob loads
+    public var w: Int?          // image/video dimensions, for layout before the blob loads
     public var h: Int?
+    public var size: Int64?     // bytes, for the file chip's sub-line
     public var poster: String?  // video poster frame's blob id
+    public var dur: Double?     // video duration, seconds
     public var isImage: Bool { type?.hasPrefix("image/") ?? false }
+    public var isVideo: Bool { type?.hasPrefix("video/") ?? false }
 }
 
 // A group's encrypted name payload (threads.name_blob decrypts to this).

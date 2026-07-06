@@ -28,7 +28,10 @@ const payload = {
   name: "Paul",
   uid: "u_vector",
   ts: 1751830000000,
-  attachments: [{ id: "blob123", name: "photo.jpg", type: "image/jpeg", w: 800, h: 600 }],
+  attachments: [
+    { id: "blob123", name: "photo.jpg", type: "image/jpeg", w: 800, h: 600, size: 123456 },
+    { id: "blob456", name: "clip.mp4", type: "video/mp4", w: 1280, h: 720, size: 9876543, poster: "blob457", dur: 12.5 },
+  ],
   replyTo: { id: 41, name: "Ada", snippet: "the original line" },
 };
 
