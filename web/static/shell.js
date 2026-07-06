@@ -1058,6 +1058,58 @@ function focusChatComposer() {
 }
 window.lchatFocusComposer = focusChatComposer;
 
+// ⌘K palette bridge (Mac app). The native command palette asks the web layer
+// what it can offer — the chats on this server plus the actions available to
+// this member — and calls back with a pick. Labels and behaviour live HERE
+// (one source of truth, like the native-menu bridge); native only draws rows.
+// Returns null until the app has booted, so a join/onboarding page offers
+// nothing. Kept as data-out + id-back so no web internals leak across.
+window.lchatPaletteItems = () => {
+  if (!myUserId) return null;
+  // Same set + order as the sidebar: closed chats dropped, pinned first, then
+  // most-recent-first — so the palette's top hits mirror the list you know.
+  const recencyOf = (t) => t.last_at || t.created_at || 0;
+  const shown = pinnedFirst(
+    threads.filter((t) => !hidden[t.id]),
+    (t) => pinned[t.id],
+    recencyOf,
+  );
+  const chats = shown.map((t) => ({
+    id: t.id,
+    name: threadName[t.id] || "Chat",
+    glyph: threadApp[t.id] ? (appByName(threadApp[t.id]) || {}).glyph || "▦" : null,
+    active: t.id === activeId,
+  }));
+  // Only actions that would actually work right now: a group needs someone to
+  // add, invites need the admin's say-so, apps need at least one registered.
+  const others = roster.some((e) => e.user_id !== myUserId && e.public_key);
+  const actions = [{ id: "new-chat", label: "New chat" }];
+  if (others) actions.push({ id: "new-group", label: "New group" });
+  if (USER_INVITES) actions.push({ id: "invite", label: "Invite someone" });
+  if (personalApps().length) actions.push({ id: "apps", label: "Open apps" });
+  actions.push(
+    { id: "add-device", label: "Add a device" },
+    { id: "theme", label: "Theme" },
+    { id: "edit-profile", label: "Edit profile" },
+    { id: "leave", label: "Leave", danger: true },
+  );
+  return { chats, actions };
+};
+window.lchatPaletteRun = (kind, id) => {
+  if (kind === "chat") return void openThreadById(id);
+  const run = {
+    "new-chat": () => showNewChat(),
+    "new-group": () => showNewChat("group"),
+    invite: () => showNewChat("invite"),
+    apps: showApps,
+    "add-device": addDevice,
+    theme: showThemePicker,
+    "edit-profile": editProfile,
+    leave,
+  }[id];
+  if (run) run();
+};
+
 // A one-line snippet for the chat list: "Name: text" in groups, just text in DMs.
 function previewText(t, data) {
   let body = (data.text || "").replace(/\s+/g, " ").trim();
@@ -4528,7 +4580,10 @@ function submitOnEnter(input, action) {
   });
 }
 
-function showNewChat() {
+// startMode ("group" | "invite") opens the sheet straight in that view — the ⌘K
+// palette's "New group" / "Invite someone" land there directly. Anything else
+// (including the click event the ＋ button passes) starts at "people".
+function showNewChat(startMode) {
   // Only joined connections can be picked for a new DM/group. Keyless entries are
   // pending invitees who haven't joined yet — they already have their own chat.
   const others = roster.filter((e) => e.user_id !== myUserId && e.public_key);
@@ -4783,7 +4838,60 @@ function showNewChat() {
       card.appendChild(foot);
     }
   };
-  render("people");
+  // Honour a requested start view only when it's usable, else fall back.
+  let start = "people";
+  if (startMode === "group" && others.length) start = "group";
+  if (startMode === "invite" && USER_INVITES) start = "invite";
+  render(start);
+}
+
+// Apps directory (⌘K → "Open apps"): the personal apps as a plain pick list —
+// tap one to open (or create on first use) its app-thread. Same rows the
+// New-chat sheet shows under "Apps", including the connected-service gate: a
+// `requiresService` app only lists once its service is linked, and stays hidden
+// until /api/connected answers (no flash of a not-yet-usable app).
+function showApps() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  const h = document.createElement("h2");
+  h.textContent = "Apps";
+  head.appendChild(h);
+  card.appendChild(head);
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+  let connectedServices = null; // null = unknown yet; a Set once loaded
+  const paint = () => {
+    list.innerHTML = "";
+    for (const app of personalApps()) {
+      if (app.requiresService && !(connectedServices && connectedServices.has(app.requiresService)))
+        continue;
+      const b = document.createElement("button");
+      b.className = "list-row";
+      const g = document.createElement("span");
+      g.className = "avatar app-avatar";
+      g.textContent = app.glyph || "▦";
+      const nm = document.createElement("span");
+      nm.textContent = app.title || app.name;
+      b.append(g, nm);
+      b.onclick = async () => {
+        backdrop.remove();
+        const id = await resolveAppThread(app.name);
+        if (id) openThread(id);
+      };
+      list.appendChild(b);
+    }
+  };
+  fetch(`/api/connected?token=${encodeURIComponent(session.token)}`)
+    .then((r) => (r.ok ? r.json() : { services: [] }))
+    .then((j) => {
+      connectedServices = new Set(j.services || []);
+      paint();
+    })
+    .catch(() => {});
+  paint();
 }
 
 // createThread generates a fresh key, wraps it to every member (me + picked),
