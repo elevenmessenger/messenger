@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"lchat/internal/apns"
 )
@@ -124,6 +125,9 @@ func main() {
 			return
 		case "admin-link":
 			runAdminLink(os.Args[2:])
+			return
+		case "setup-invite":
+			runSetupInvite(os.Args[2:])
 			return
 		case "version":
 			// The build id compiled in via -ldflags "-X main.buildVersion=<id>".
@@ -796,7 +800,14 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user_id": uid, "device_count": s.db.deviceCount(uid)})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user_id":      uid,
+		"device_count": s.db.deviceCount(uid),
+		"role":         s.db.userRole(uid),
+		// setup_complete gates the first-run setup conversation. It's instance
+		// state (not a secret), but only an admin's client acts on it.
+		"setup_complete": s.db.setupComplete(),
+	})
 }
 
 // signout revokes the caller's own device token (sign out on this device) and drops
@@ -1565,6 +1576,10 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// Listen mode (only when Agent): when the bot replies in groups —
 		// ""/"mention" = @mention only (default), "name" = also on its bare name.
 		Listen string `json:"listen"`
+		// GrantsAdmin marks a setup invite: its claimer becomes an admin. Minted by
+		// add-instance for a fresh instance's first user (and available to admins
+		// for promoting someone at invite time). See docs/conversational-onboarding.md.
+		GrantsAdmin bool `json:"grants_admin"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1615,6 +1630,12 @@ func (s *Server) createKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	if body.GrantsAdmin {
+		if err := s.db.setInviteGrantsAdmin(body.ID); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user_id": userID})
 }
 
@@ -1633,6 +1654,10 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// A user invite drops the joiner into a pending DM. The client uses this to
 		// (a) re-wrap the DM key to itself and (b) know an existing member can adopt.
 		resp["dm"] = ki.ThreadID != ""
+		// A setup invite lands chat-first: the join page skips its name form (the
+		// setup conversation asks instead). Only link-holders can derive the id, so
+		// this flags nothing to anyone who couldn't claim it anyway.
+		resp["grants_admin"] = ki.GrantsAdmin
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.
 	}
@@ -1995,8 +2020,18 @@ func (s *Server) cancelInvite(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	const p = "Bearer "
 	h := r.Header.Get("Authorization")
-	if strings.HasPrefix(h, p) && s.db.checkAdmin(strings.TrimSpace(strings.TrimPrefix(h, p))) {
-		return true
+	if strings.HasPrefix(h, p) {
+		bearer := strings.TrimSpace(strings.TrimPrefix(h, p))
+		// Two ways in: the admin token (break-glass / provisioning), or a member's
+		// own device token when their user holds the admin role — so the in-app
+		// admin surface works with the session it already has. Either way this is
+		// authorisation only; no key material rides on it.
+		if s.db.checkAdmin(bearer) {
+			return true
+		}
+		if uid, ok := s.db.deviceTokenUser(bearer); ok && s.db.userRole(uid) == "admin" {
+			return true
+		}
 	}
 	httpError(w, http.StatusUnauthorized, "admin auth required")
 	return false
@@ -2122,7 +2157,15 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
 	_, _, _, hasAvatar := s.db.getInstanceAvatar()
-	out := map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar}
+	// name_set distinguishes an admin-chosen name from the compiled-in default,
+	// so first-run setup asks for a name instead of offering "keep the default".
+	out := map[string]any{"name": s.db.getGroupName(), "name_set": s.db.groupNameSet(), "avatar": hasAvatar}
+	if hasAvatar {
+		// The photo's alt text (plaintext branding, admin-set) — clients set it
+		// on every rendering of /api/server-avatar, join cards included.
+		alt, _, _ := s.db.getConfig("server_avatar_alt")
+		out["avatar_alt"] = alt
+	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
@@ -2190,6 +2233,13 @@ func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Optional alt text rides as a query param (the body is the raw image).
+	// Plaintext branding like the photo itself — it must be readable on keyless
+	// surfaces (the join card). A new photo always resets it (empty clears).
+	if err := s.db.setConfig("server_avatar_alt", trimAltText(r.URL.Query().Get("alt"))); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -2202,6 +2252,7 @@ func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	_ = s.db.setConfig("server_avatar_alt", "") // the alt text goes with the photo
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -2248,6 +2299,20 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
 }
 
+// trimAltText caps the photo's alt text at a RUNE boundary — a plain byte slice
+// mid-emoji would store invalid UTF-8 and render as U+FFFD on the join card.
+func trimAltText(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 300 {
+		return s
+	}
+	cut := 300
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // isRoughEmail is a deliberately loose check — just enough to reject obvious
 // typos in the admin's optional contact address without pretending to validate
 // deliverability. "a@b.c" passes; "not an email" doesn't.
@@ -2267,9 +2332,10 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites": s.db.usersCanInvite(),
-		"admin_name":   s.db.getAdminName(),
-		"admin_email":  s.db.getAdminEmail(),
+		"user_invites":   s.db.usersCanInvite(),
+		"admin_name":     s.db.getAdminName(),
+		"admin_email":    s.db.getAdminEmail(),
+		"setup_complete": s.db.setupComplete(),
 	})
 }
 
@@ -2281,6 +2347,11 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
+		// The setup conversation marks itself done (or the admin dismisses it).
+		SetupComplete *bool `json:"setup_complete"`
+		// The photo's alt text, editable without re-uploading the image (the
+		// admin panel's alt field). Plaintext branding, like the photo itself.
+		AvatarAlt *string `json:"avatar_alt"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2288,6 +2359,18 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UserInvites != nil {
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.SetupComplete != nil {
+		if err := s.db.setSetupComplete(*body.SetupComplete); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.AvatarAlt != nil {
+		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

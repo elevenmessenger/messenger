@@ -267,6 +267,15 @@ export function appWantsChatView(name) {
   return !!(app && typeof app.chatMessage === "function");
 }
 
+// appChatOnly is the third presentation: a companion that is ONLY its chat view
+// (chatMessage projections, no Interface, no view toggle). For app-threads that
+// are purely a conversation — the setup thread, whose old progress card the
+// Admin panel superseded.
+export function appChatOnly(name) {
+  const app = appByName(name);
+  return !!(app && typeof app.chatMessage === "function" && app.chatOnly);
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
@@ -475,6 +484,13 @@ export function setEmitTransport(fn) {
   transport = fn;
 }
 
+// emitAppEvent lets a HOST-LEVEL script (the setup conversation) emit a typed
+// event into a thread outside any app ctx — same transport, same encryption,
+// same injected name/ts/uid. Apps themselves should keep using ctx.emit.
+export function emitAppEvent(threadId, event) {
+  return transport ? transport(threadId, event) : Promise.resolve(false);
+}
+
 // Scheduling: the server holds an encrypted "future message" and delivers it
 // into the thread at the due time — it arrives exactly like any other event
 // (folded, notified, pushed to closed apps), the server knowing only (thread,
@@ -590,6 +606,48 @@ export function elevenTour() {
   return Promise.resolve()
     .then(() => elevenTourFn())
     .catch(() => null);
+}
+
+// ---- conversational answers ----------------------------------------------
+//
+// A scripted conversation (the setup flow) can ask a question and take the next
+// thing typed in that thread's composer as the answer. The message still sends
+// normally — the answer is a real chat bubble in the transcript — the waiter is
+// just told what it said. One waiter per thread; asking again replaces it.
+const answerWaiters = new Map(); // threadId → fn(text, respond)
+
+export function awaitAnswer(threadId, fn) {
+  answerWaiters.set(threadId, fn);
+}
+export function cancelAnswer(threadId) {
+  answerWaiters.delete(threadId);
+}
+// Called by the chat app after a message actually sent. Consumes the waiter —
+// a follow-up question re-arms it — and returns whether one was listening.
+// `payload` is the sent message ({ text, attachments }) so a script can also
+// take a PHOTO as the answer (the setup flow's server-photo step); a bare
+// string is accepted for convenience.
+export function deliverAnswer(threadId, payload, respond) {
+  const fn = answerWaiters.get(threadId);
+  if (!fn) return false;
+  answerWaiters.delete(threadId);
+  const p = typeof payload === "string" ? { text: payload } : payload || {};
+  fn(p.text || "", p, respond);
+  return true;
+}
+
+// ---- setup bridge ----------------------------------------------------------
+//
+// The first-run setup conversation (apps/setup.js) is a HOST-LEVEL script like
+// the tour — it writes real instance settings, which no mini-app may do (apps
+// never fetch). shell.js injects these capabilities; the script only ever talks
+// to this bridge. Null until a host provides it (e.g. Node tests, native embed).
+let setupBridgeImpl = null;
+export function setSetupBridge(b) {
+  setupBridgeImpl = b;
+}
+export function setupBridge() {
+  return setupBridgeImpl;
 }
 
 function makeCtx(threadId, app) {
@@ -858,11 +916,15 @@ function renderNoticeBody(text, el) {
   }
 }
 
-function fillFullNotice(row, spec = {}) {
+function fillFullNotice(row, spec = {}, opts = {}) {
   const { sender, text, actions } = spec;
+  // A continuation row in a same-speaker run drops the name/badge (they live on
+  // the run's first bubble, like regular message runs) — but NEVER the privacy
+  // tag: outside a solo thread, every full private notice stays labelled, or a
+  // continuation would read as a public message.
   const head = document.createElement("div");
   head.className = "local-notice-head";
-  if (sender && sender.name) {
+  if (!opts.cont && sender && sender.name) {
     if (sender.glyph) {
       const g = document.createElement("span");
       g.className = "local-notice-glyph";
@@ -880,11 +942,14 @@ function fillFullNotice(row, spec = {}) {
       head.appendChild(badge);
     }
   }
-  const tag = document.createElement("span");
-  tag.className = "local-notice-tag";
-  tag.textContent = "Only visible to you";
-  head.appendChild(tag);
-  row.appendChild(head);
+  // In a solo thread privacy is implicit — everything here is only yours.
+  if (!opts.solo) {
+    const tag = document.createElement("span");
+    tag.className = "local-notice-tag";
+    tag.textContent = "Only visible to you";
+    head.appendChild(tag);
+  }
+  if (head.childElementCount) row.appendChild(head);
 
   const bubble = document.createElement("div");
   bubble.className = "local-notice-bubble";
@@ -892,6 +957,15 @@ function fillFullNotice(row, spec = {}) {
   body.className = "local-notice-body";
   renderNoticeBody(text || "", body);
   bubble.appendChild(body);
+  // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
+  // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
+  if (spec.img) {
+    const img = document.createElement("img");
+    img.className = "local-notice-img";
+    img.src = spec.img;
+    img.alt = spec.imgAlt || "";
+    bubble.appendChild(img);
+  }
   row.appendChild(bubble);
 
   if (Array.isArray(actions) && actions.length) {
@@ -990,19 +1064,26 @@ function collapseNotice(row, spec) {
 // NOTICE_COMPACT_AFTER_MS, blind-collapses to a compact one-line record; a reply
 // already older than that (rebuilt when you reopen the thread) starts compact.
 // The chat app appends the returned node into its feed (chat.js keys it as a row).
-export function buildLocalNotice(spec = {}) {
+export function buildLocalNotice(spec = {}, opts = {}) {
   const row = document.createElement("div");
   row.className = "local-notice";
+  // Notices behave like regular participants: a run of them from the same
+  // speaker keeps one header (opts.cont drops it), and in a solo thread the
+  // "Only visible to you" tag is implicit (opts.solo drops it).
+  if (opts.cont) row.classList.add("local-notice--cont");
   row.setAttribute("role", "status"); // announced to screen readers on insert
   row.setAttribute("aria-live", "polite");
   const at = spec.at || 0;
   const now = Date.now();
+  // A fresh notice eases up into the feed like a live message; rebuilds of
+  // older ones (thread reopened, feed refresh) don't re-animate.
+  if (at && now - at < 3000) row.classList.add("appear");
   // Only confirmations calm down; a content reply (/help) renders full and stays.
   const calms = noticeCalmsDown(spec);
   if (calms && noticeIsCompact(at, now)) {
     fillCompactNotice(row, spec);
   } else {
-    fillFullNotice(row, spec);
+    fillFullNotice(row, spec, opts);
     // A confirmation still inside its loud window schedules its collapse for the
     // time remaining before it's due to calm down.
     const remaining = calms && at ? Math.max(0, NOTICE_COMPACT_AFTER_MS - (now - at)) : 0;

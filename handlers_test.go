@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -649,6 +650,43 @@ func adminReq(t *testing.T, method, url, contentType string, body []byte) *http.
 		t.Fatalf("request: %v", err)
 	}
 	return resp
+}
+
+// Alt text travels with the photo (plaintext branding, like the photo itself):
+// set via ?alt= on upload, served by /api/group, reset by a new photo or clear.
+func TestServerAvatarAltText(t *testing.T) {
+	ts, _ := newTestServer(t)
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
+
+	groupAlt := func() (string, bool) {
+		resp, _ := http.Get(ts.URL + "/api/group")
+		var g map[string]any
+		json.NewDecoder(resp.Body).Decode(&g)
+		alt, present := g["avatar_alt"]
+		s, _ := alt.(string)
+		return s, present
+	}
+
+	if resp := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar?alt="+url.QueryEscape("Two canaries on a branch"), "", png); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set with alt: %d", resp.StatusCode)
+	}
+	if alt, _ := groupAlt(); alt != "Two canaries on a branch" {
+		t.Fatalf("alt round-trip: got %q", alt)
+	}
+	// A new photo without alt resets it (the text belongs to the image).
+	if resp := adminReq(t, "POST", ts.URL+"/api/admin/server-avatar", "", png); resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-set: %d", resp.StatusCode)
+	}
+	if alt, _ := groupAlt(); alt != "" {
+		t.Fatalf("alt should reset with a new photo, got %q", alt)
+	}
+	// Clearing the photo drops the field from /api/group entirely.
+	if resp := adminReq(t, "DELETE", ts.URL+"/api/admin/server-avatar", "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear: %d", resp.StatusCode)
+	}
+	if _, present := groupAlt(); present {
+		t.Fatal("avatar_alt should be absent with no photo")
+	}
 }
 
 // The server avatar is admin-set, public plaintext branding: set/clear are admin

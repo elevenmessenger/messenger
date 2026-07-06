@@ -1,6 +1,6 @@
 // Tests for the passkey-backup banner visibility rule.  node test/backup.test.mjs
 import assert from "node:assert/strict";
-import { backupBannerState, parseReturnNonce, parseRestoreReturn } from "../web/static/backup.js";
+import { backupBannerState, parseReturnNonce, parseRestoreReturn, REMIND_RUNGS_MS } from "../web/static/backup.js";
 
 let failures = 0;
 async function test(name, fn) {
@@ -38,6 +38,34 @@ await test("permanently dismissed → hidden", () => {
 
 await test("enrolled wins even if the snooze has expired", () => {
   assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: now - DAY, now }), "hidden");
+});
+
+// The deferral schedule: a setup-time skip keeps the banner quiet until each
+// escalating rung (24h → 72h → 1w) is due; past the rungs, classic rules apply.
+await test("setup skip: quiet before the 24h rung, shows once due", () => {
+  const base = { enrolled: false, dismissed: false, snoozedUntil: 0, deferredAt: now, remindStage: 0 };
+  assert.equal(backupBannerState({ ...base, now: now + DAY - 1 }), "hidden");
+  assert.equal(backupBannerState({ ...base, now: now + DAY }), "show");
+});
+
+await test("setup skip: each dismissal advances to the next rung", () => {
+  const base = { enrolled: false, dismissed: false, snoozedUntil: 0, deferredAt: now };
+  assert.equal(backupBannerState({ ...base, remindStage: 1, now: now + DAY + 1 }), "hidden", "72h rung not yet due");
+  assert.equal(backupBannerState({ ...base, remindStage: 1, now: now + 3 * DAY }), "show");
+  assert.equal(backupBannerState({ ...base, remindStage: 2, now: now + 6 * DAY }), "hidden", "final rung not yet due");
+  assert.equal(backupBannerState({ ...base, remindStage: 2, now: now + 7 * DAY }), "show");
+});
+
+await test("setup skip: past the final rung the classic snooze rule owns it", () => {
+  const base = { enrolled: false, dismissed: false, deferredAt: now, remindStage: REMIND_RUNGS_MS.length };
+  assert.equal(backupBannerState({ ...base, snoozedUntil: now + 30 * DAY, now: now + 8 * DAY }), "hidden");
+  assert.equal(backupBannerState({ ...base, snoozedUntil: 0, now: now + 8 * DAY }), "show");
+});
+
+await test("setup skip: enrolment or opt-out silences the schedule", () => {
+  const due = now + 2 * DAY;
+  assert.equal(backupBannerState({ enrolled: true, dismissed: false, snoozedUntil: 0, deferredAt: now, remindStage: 0, now: due }), "hidden");
+  assert.equal(backupBannerState({ enrolled: false, dismissed: true, snoozedUntil: 0, deferredAt: now, remindStage: 0, now: due }), "hidden");
 });
 
 // parseReturnNonce: pull our one-time nonce out of the /enroll return fragment.

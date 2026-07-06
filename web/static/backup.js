@@ -35,14 +35,44 @@ const RESTORE_MARK = "lchat_restore"; // return fragment key: #lchat_restore=<bl
 
 const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000; // "remind me later" = ~7 days
 
+// The escalating reminder schedule after someone SKIPS the key backup in the
+// setup conversation: quiet for a day, then a nudge, again at three days, and a
+// final one at a week — after which the classic snooze/opt-out cycle takes
+// over. Eleven already delivered the double-prompt in chat, so the banner
+// doesn't pile on immediately.
+export const REMIND_RUNGS_MS = [24, 72, 168].map((h) => h * 60 * 60 * 1000);
+const DEFERRED_KEY = "lchat_backup_deferred_at"; // unix-ms the setup skip happened
+const STAGE_KEY = "lchat_backup_remind_stage"; // reminders dismissed so far (0..)
+
 // backupBannerState is the PURE visibility rule (no DOM, no storage), so it's
-// unit-testable. Enrolment and a permanent dismissal hide it forever; a live
-// snooze hides it until it expires; otherwise we nudge.
-export function backupBannerState({ enrolled, dismissed, snoozedUntil, now }) {
+// unit-testable. Enrolment and a permanent dismissal hide it forever; an active
+// deferral schedule (a setup-time skip) hides it until its next rung is due; a
+// live snooze hides it until it expires; otherwise we nudge.
+export function backupBannerState({ enrolled, dismissed, snoozedUntil, deferredAt, remindStage, now }) {
   if (enrolled) return "hidden";
   if (dismissed) return "hidden";
+  if (deferredAt && (remindStage || 0) < REMIND_RUNGS_MS.length) {
+    return now < deferredAt + REMIND_RUNGS_MS[remindStage || 0] ? "hidden" : "show";
+  }
   if (snoozedUntil && now < snoozedUntil) return "hidden";
   return "show";
+}
+
+// deferBackupNudges starts the reminder schedule: called when the setup
+// conversation's key step is skipped, so the banner stays quiet for the first
+// day instead of contradicting the conversation that just happened.
+export function deferBackupNudges() {
+  localStorage.setItem(DEFERRED_KEY, String(Date.now()));
+  localStorage.setItem(STAGE_KEY, "0");
+}
+
+function deferredAt() {
+  const n = parseInt(localStorage.getItem(DEFERRED_KEY) || "", 10);
+  return Number.isFinite(n) ? n : 0;
+}
+function remindStage() {
+  const n = parseInt(localStorage.getItem(STAGE_KEY) || "", 10);
+  return Number.isFinite(n) ? n : 0;
 }
 
 // isEnrolled reads the local record set once the home server confirms a backup.
@@ -120,12 +150,17 @@ export function initBackupBanner(session, opts = {}) {
   // If we've just returned from the home server's /enroll page, record the
   // backup (and scrub the marker) before deciding whether to nudge.
   checkEnrolReturn();
+  // While the setup conversation is running, backup messaging is Eleven's job —
+  // one voice, not a sidebar banner competing with the in-chat key ceremony.
+  if (opts.suppress) return;
   const el = bannerEl();
   if (!el) return;
   const state = backupBannerState({
     enrolled: isEnrolled(),
     dismissed: isDismissed(),
     snoozedUntil: snoozedUntil(),
+    deferredAt: deferredAt(),
+    remindStage: remindStage(),
     now: opts.now ?? Date.now(),
   });
   if (state !== "show") return; // leaves it .hidden
@@ -150,16 +185,31 @@ function renderBanner(el, session) {
   cta.textContent = "Save securely";
   cta.addEventListener("click", () => launchEnrol(session));
 
-  // Double-dismiss: the first click snoozes for a week and escalates the label to
-  // spell out the consequence; a second click on the escalated control opts out
-  // for good. This makes "I never want this" a deliberate, informed choice.
+  // Dismissal. On the deferral schedule's early rungs (24h / 72h), "later" just
+  // advances to the next rung. The final rung — and the no-schedule case — keeps
+  // the double-dismiss: first click snoozes for a week and escalates the label
+  // to spell out the consequence; a second click on the escalated control opts
+  // out for good. "I never want this" stays a deliberate, informed choice.
   const dismiss = document.createElement("button");
   dismiss.className = "backup-banner-dismiss linkish";
   dismiss.textContent = "Remind me later";
   let escalated = false;
   dismiss.addEventListener("click", () => {
+    const stage = remindStage();
+    if (deferredAt() && stage < REMIND_RUNGS_MS.length - 1) {
+      // Re-anchor the schedule at THIS dismissal: the rungs are minimum gaps
+      // from the last time the user waved it away, not absolute deadlines — or
+      // a user who first sees the banner days late would dismiss it only to
+      // have an already-elapsed rung bring it straight back.
+      localStorage.setItem(DEFERRED_KEY, String(Date.now()));
+      localStorage.setItem(STAGE_KEY, String(stage + 1));
+      removeBanner();
+      return;
+    }
     if (!escalated) {
       localStorage.setItem(SNOOZE_KEY, String(Date.now() + SNOOZE_MS));
+      // Leaving the final rung: the classic snooze cycle owns it from here.
+      if (deferredAt()) localStorage.setItem(STAGE_KEY, String(REMIND_RUNGS_MS.length));
       dismiss.textContent = "I understand — I can lose access to this chat";
       dismiss.classList.add("danger");
       escalated = true;
