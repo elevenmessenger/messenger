@@ -154,6 +154,41 @@ public final class ChatFeedModel: ObservableObject {
 
     public func stop() { socket?.stop() }
 
+    // The outgoing envelope — EXACTLY what shell.js emit builds: the app event
+    // ({text}, later +replyTo/attachments) stamped with name, ts (ms) and uid.
+    // Untyped, like every message the web sends today (message.js's type stamp
+    // is still future work there too). native-message-vector.json pins this
+    // shape from the other direction: the web must decrypt what we encrypt.
+    private struct Outgoing: Encodable {
+        let text: String
+        let name: String
+        let ts: Int64
+        var uid: String?
+    }
+
+    private struct OutFrame: Encodable {
+        let type = "msg"
+        let thread_id: String
+        let blob: String
+    }
+
+    /// Encrypt and send a message — the first native write path. Returns false
+    /// (and sends nothing) when the socket is down or encryption is impossible,
+    /// so the composer keeps the typed text to resend, like the web's.
+    public func send(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let key, let socket else { return false }
+        var payload = Outgoing(text: trimmed, name: instance.screenName,
+                               ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        guard let blob = try? key.encryptJSON(payload),
+              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
+              let json = String(data: frame, encoding: .utf8) else { return false }
+        // The hub stores + broadcasts to everyone including us; the echo frame
+        // folds the message into the list (same as the web — no optimistic row).
+        return socket.send(json)
+    }
+
     private func loadHistory(_ api: LChatAPI) async {
         let rows = await api.messages(thread: threadID, after: 0)
         for row in rows {

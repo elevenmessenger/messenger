@@ -93,6 +93,9 @@ private struct FeedList: View {
     // Transient status-bar line while a video/file fetches ("nothing happened"
     // is worse than a quiet caption; the web shows a radial ring here).
     @State private var busyText: String?
+    // The native composer's draft — cleared only when a send actually reaches
+    // the server (model.send returns false on a down socket, keeping the text).
+    @State private var draft = ""
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -137,12 +140,15 @@ private struct FeedList: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Text(busyText ?? model.status)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(4)
-                .background(.bar)
+            VStack(spacing: 0) {
+                composer
+                Text(busyText ?? model.status)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(4)
+            }
+            .background(.bar)
         }
         .onAppear { model.start() }
         .onDisappear { model.stop() }
@@ -220,6 +226,42 @@ private struct FeedList: View {
     private struct DancePose {
         var angle = 0.0
         var scale = 1.0
+    }
+
+    // The native composer — the first native SEND path: the message is
+    // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
+    // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("Message", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .lineLimit(1...5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                // The web composer: a bordered pill on the panel background,
+                // not a filled grey field.
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .onSubmit(sendDraft)
+            Button(action: sendDraft) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+            }
+            .buttonStyle(.plain)
+            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
+    }
+
+    private func sendDraft() {
+        // Only clear once the send reaches the socket — a down socket keeps the
+        // draft to resend, never silently drops it (the web's rule).
+        if model.send(draft) { draft = "" }
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {

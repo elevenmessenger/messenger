@@ -1,10 +1,10 @@
 import Foundation
 
 // The live half of the transport: a WebSocket to /ws?token=…, receiving the
-// hub's fan-out frames (hub.go wsOut and friends). Everything on the wire is
-// ciphertext blobs + routing metadata — decryption happens in whoever consumes
-// the frames (ChatFeedModel), never here. Read-only for now: the native layer
-// listens; sending still happens in the web layer.
+// hub's fan-out frames (hub.go wsOut and friends) and sending "msg" frames
+// back. Everything on the wire is ciphertext blobs + routing metadata —
+// encryption/decryption happens in whoever uses the socket (ChatFeedModel),
+// never here.
 public final class ChatSocket {
     // One hub frame, decoded leniently: the hub sends several shapes (msg /
     // edit / delete / react / typing) that share `type` + `thread_id`; fields
@@ -61,6 +61,17 @@ public final class ChatSocket {
         pingTimer = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+    }
+
+    /// Send one already-encoded JSON frame. Returns false when the socket has
+    /// no live task — the caller keeps what it was sending (the web's emit
+    /// resolves false on a down socket for the same reason: never silently
+    /// drop what was typed).
+    @discardableResult
+    public func send(_ jsonText: String) -> Bool {
+        guard let task, task.state == .running else { return false }
+        task.send(.string(jsonText)) { _ in }
+        return true
     }
 
     deinit { stop() }
