@@ -1179,3 +1179,97 @@ func TestChatPageHomeOrigin(t *testing.T) {
 		t.Fatal("chat page missing the default home origin")
 	}
 }
+
+// ---- custom apps (customapps.go) -----------------------------------------
+
+func TestCustomAppsManifestEmptyWhenUnset(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	resp, err := http.Get(ts.URL + "/api/apps")
+	if err != nil {
+		t.Fatalf("get manifest: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("manifest: want 200, got %d", resp.StatusCode)
+	}
+	var body struct {
+		Apps []map[string]string `json:"apps"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Apps == nil || len(body.Apps) != 0 {
+		t.Fatalf("want empty apps list, got %v", body.Apps)
+	}
+	// The module route 404s too — the feature is fully off without the env var.
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("module with no dir: want 404, got %d", resp.StatusCode)
+	}
+}
+
+func TestCustomAppsSideload(t *testing.T) {
+	ts, s := newTestServer(t)
+	src := `import { defineApp } from "../apps.js";` + "\n" + `defineApp({ name: "kanban" });` + "\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/kanban.js", []byte(src), 0o644); err != nil {
+		t.Fatalf("write app: %v", err)
+	}
+	// Non-matching names never appear in the manifest, valid or not on disk.
+	os.WriteFile(dir+"/README.md", []byte("not an app"), 0o644)
+	os.WriteFile(dir+"/Bad.js", []byte("uppercase"), 0o644)
+	s.appsDir = dir
+
+	resp, _ := http.Get(ts.URL + "/api/apps")
+	var body struct {
+		Apps []map[string]string `json:"apps"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.Apps) != 1 || body.Apps[0]["name"] != "kanban" || body.Apps[0]["url"] != "/static/apps-custom/kanban.js" {
+		t.Fatalf("manifest: got %v", body.Apps)
+	}
+
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("module: want 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("module content type: got %q", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("module cache-control: got %q", cc)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != src {
+		t.Fatalf("module body: got %q", got)
+	}
+}
+
+func TestCustomAppsRejectsInvalidNames(t *testing.T) {
+	ts, s := newTestServer(t)
+	dir := t.TempDir()
+	os.WriteFile(dir+"/kanban.js", []byte("ok"), 0o644)
+	// A secret next door that a traversal would love to read.
+	os.WriteFile(dir+"/../secret.js", []byte("nope"), 0o644)
+	s.appsDir = dir
+
+	for _, path := range []string{
+		"/static/apps-custom/Kanban.js",          // uppercase
+		"/static/apps-custom/kanban.txt",         // not .js
+		"/static/apps-custom/kanban",             // no extension
+		"/static/apps-custom/no-such.js",         // valid name, missing file
+		"/static/apps-custom/..%2Fsecret.js",     // encoded traversal
+		"/static/apps-custom/%2e%2e%2fsecret.js", // fully encoded traversal
+		"/static/apps-custom/a.b.js",             // extra dot
+	} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("get %s: %v", path, err)
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: want 404, got %d", path, resp.StatusCode)
+		}
+	}
+}
