@@ -281,6 +281,41 @@ export function autoGroupTitle(names) {
   return `${list[0]}, ${list[1]} & ${n - 2} more`;
 }
 
+// Join names into a natural English list — "Alice" / "Alice and Bob" /
+// "Alice, Bob and Dave". Used to announce who was just added to a group (the
+// centered .chatapp-action line; see addPeople in shell.js). Pure so it stays
+// unit-testable; the names are user-controlled, so the caller renders the
+// result with textContent.
+export function nameList(names) {
+  const list = Array.isArray(names) ? names.filter(Boolean) : [];
+  const n = list.length;
+  if (n === 0) return "";
+  if (n === 1) return list[0];
+  if (n === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(", ")} and ${list[n - 1]}`;
+}
+
+// Render a group membership announcement (someone added people, removed people, or
+// left) from the *current viewer's* point of view: "you"/"You" is substituted for
+// the reader and every id is resolved to a live name via labelOf, so one stored
+// message reads "Paul added you and Bob" for a newcomer, "You added Alice and Bob"
+// for the person who did it, and "Paul added Alice and Bob" for a bystander. The
+// announcement carries user *ids* (not baked names) precisely so each client can
+// do this locally — see announceJoin/announceRemove/announceLeave in shell.js.
+// Returns null when the payload isn't a membership event. Pure (ids in, string out)
+// so it's unit-testable; the caller renders the result with textContent (names are
+// user-controlled).
+export function membershipLine(payload, meId, labelOf) {
+  if (!payload || typeof payload !== "object") return null;
+  const actor = payload.uid;
+  const actorName = actor ? (actor === meId ? "You" : labelOf(actor)) : payload.name || "Someone";
+  const names = (ids) => nameList(ids.map((uid) => (uid === meId ? "you" : labelOf(uid))));
+  if (Array.isArray(payload.join) && payload.join.length) return `${actorName} added ${names(payload.join)}`;
+  if (Array.isArray(payload.removed) && payload.removed.length) return `${actorName} removed ${names(payload.removed)}`;
+  if (payload.left) return `${actorName} left`;
+  return null;
+}
+
 // Human-readable file size, e.g. 1536 → "1.5 KB".
 export function formatBytes(n) {
   if (!Number.isFinite(n) || n < 0) return "";

@@ -236,6 +236,7 @@ final class ThreadStore: ObservableObject {
     func markRead(_ thread: Thread) {
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
+        PushManager.clearDelivered(thread: thread.id)
     }
 
     // Built-in mini-app display titles, for app-threads created before the title was

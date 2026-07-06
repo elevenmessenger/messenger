@@ -39,9 +39,86 @@ Two consequences to design around:
   many private threads, so its host transiently holds all their plaintext + keys.
   Compromise of the host = read every thread that host's bots are in. Mitigate:
   one sidecar per instance, minimise threads per bot, harden the host, keep no
-  ambient prod credentials on it.
+  ambient prod credentials on it — and above all, **run the sidecar somewhere
+  better defended than the chat server** (next section).
 - **No forward secrecy on removal** — removing a bot doesn't retroactively
-  protect past messages, same as removing a human today.
+  protect past messages, same as removing a human today. Future hardening that
+  would bound both consequences: **rotate the thread key when a bot joins or
+  leaves**, so a stolen bot key decrypts only the bot's membership window, not
+  the thread's whole history.
+
+## The sidecar runs anywhere: it's a pure outbound client
+
+The sidecar never accepts a connection. It *dials out* to exactly two places —
+the instance (HTTPS/WSS) and the Anthropic API — and nothing ever dials it: no
+inbound ports, no webhooks, no route. The lchat server has zero knowledge of
+where it runs (a bot is just a member on normal endpoints). That makes the bot
+host a free variable in the threat model:
+
+- **Same box as the instance** (the default today, as separate systemd units):
+  convenient, but it puts the bot's keys on the most exposed machine in the
+  system. Root on the chat server reads every bot thread.
+- **Any other machine the operator trusts**: a home server behind NAT, a
+  workstation, a Raspberry Pi. Root on the chat server then yields ciphertext
+  and nothing else — the full "server compromise gets nothing" guarantee is
+  restored, because the bot's keys sit on a box the attacker can't route to.
+- **A private network with no inbound at all**: NAT-only, egress allowlisted to
+  the instance + `api.anthropic.com`. The bot machine's attack surface shrinks
+  to supply chain and the message content it processes. For a no-public-egress
+  deployment, Claude is also reachable via AWS Bedrock / GCP Vertex over
+  private endpoints — and the Announcer needs no model API at all.
+
+The honest framing (for consent copy too): a bot is **a member whose "device"
+is a server**, and adding one to a thread extends that thread's E2E envelope to
+the machine the operator chose. Where that machine lives is the single biggest
+security decision the operator makes about bots.
+
+## Direction: a Go sidecar (decided 2026-07-06)
+
+The sidecar will be ported to **Go** — ideally a subcommand of the single
+binary (`lchat bot`), still run as its **own process** with its own env (never
+inside the server process: the bot holds private keys + the Anthropic key, and
+folding it into the server would collapse the trust boundary above). The Node
+sidecar (`agent/`) stays in-repo as the **functional reference implementation**
+for self-hosters who prefer it.
+
+Why:
+
+- **Kills the Node runtime dependency** — today the router box needs Node 24 +
+  `npm ci` + a separate rsync deploy path solely for bots.
+- **Makes "run it anywhere" real**: copying one static binary to a Raspberry Pi
+  or a locked-down VPC box is a far better story than standing up Node there.
+- Nothing in the sidecar is Node-specific: `ws` → `coder/websocket` (already a
+  dependency), `@anthropic-ai/sdk` → the official Go SDK (which also speaks
+  Bedrock/Vertex), and the crypto is ECDH P-256 + HKDF + AES-GCM, all stdlib.
+
+The one real cost: Go must reimplement `crypto.js`'s wire format
+(ECIES seal/wrap, `iv||ciphertext` base64url) byte-for-byte and stay in
+lockstep — the Node sidecar gets that for free by importing the file. The
+native-app work is already committed to publishing **cross-language crypto test
+vectors** for its Swift port; the Go sidecar becomes the second consumer of the
+same fixture set. Incremental path: port the **Announcer** first (write-only,
+no model API — exercises provision/connect/encrypt with the least surface),
+then the shared runtime, then Eleven's persona layer.
+
+**Status: the crypto port is landed.** `internal/e2ee` mirrors `crypto.js`
+(AES-GCM blobs, ECIES wrap/seal/open, invite derivation, WebCrypto-compatible
+raw/pkcs8 keypairs), pinned by `internal/e2ee/testdata/vectors.json` — fixtures
+generated from `crypto.js` itself by `test/gen-e2ee-vectors.mjs` (regenerate
+them after any deliberate `crypto.js` change and re-run `go test
+./internal/e2ee`). **Provisioning is landed too**: `lchat bot provision`
+(`internal/bot` + `botcmd.go`) claims an agent invite headlessly — the invite
+secret comes from `LCHAT_INVITE` in the env, never argv — and writes a session
+file byte-compatible with the Node sidecar's `session.json`, so either
+implementation can take over the other's identity in place. **And the
+Announcer**: `lchat bot announce` (one tick, cron-friendly; `-poll 5m` to
+loop) is the full Go port of `announcer.mjs` — auto-provisions from
+`LCHAT_ANNOUNCER_INVITE`, baselines silently on first run, batches new
+changelog entries into one encrypted post per thread, self-declares kind
+`bot`. Env names and the `.state.json` shape match the Node announcer, so a
+unit swap inherits identity *and* memory (no replayed entries). Remaining for
+full Node parity: the chat runtime (WS loop + Claude API) and Eleven's
+welcome/persona layer.
 
 ## What exists today (`agent/`)
 

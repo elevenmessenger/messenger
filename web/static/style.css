@@ -1258,6 +1258,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .send-btn[hidden] { display: none; }
 .send-btn:disabled { opacity: 0.45; cursor: default; }
+/* A send queued behind an in-flight upload (Enter mid-upload — see chat.js
+   sendQueued): swap the arrow for a spinner, at full strength so it reads as
+   "working", not the greyed can't-send state. */
+.send-btn.send-waiting svg { display: none; }
+.send-btn.send-waiting:disabled { opacity: 1; }
+.send-btn.send-waiting::before {
+  content: "";
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent-ink) 35%, transparent);
+  border-top-color: var(--accent-ink);
+  animation: spin 0.8s linear infinite; /* @keyframes spin, top of file */
+}
 /* Enlarge the send button's tap target — mostly to the right, into the composer's
    padding — so a near-miss on touch triggers Send instead of falling through to the
    field/feed and dismissing the keyboard. */

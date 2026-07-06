@@ -93,6 +93,21 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // for the conversation you're reading is just noise.
     static var activeThreadID: String?
 
+    /// Sweep a read chat's banners out of Notification Center — iOS never does
+    /// this itself, so without it a message read in the app still sits in the
+    /// shade. Matched on the payload's thread id, which every push carries;
+    /// threadIdentifier is only set when the NSE could decrypt, so the
+    /// placeholder "New message" banners would slip through that match.
+    static func clearDelivered(thread: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { notes in
+            let ids = notes
+                .filter { ($0.request.content.userInfo["thread"] as? String) == thread }
+                .map { $0.request.identifier }
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
