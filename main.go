@@ -2147,6 +2147,12 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// name_set distinguishes an admin-chosen name from the compiled-in default,
 	// so first-run setup asks for a name instead of offering "keep the default".
 	out := map[string]any{"name": s.db.getGroupName(), "name_set": s.db.groupNameSet(), "avatar": hasAvatar}
+	if hasAvatar {
+		// The photo's alt text (plaintext branding, admin-set) — clients set it
+		// on every rendering of /api/server-avatar, join cards included.
+		alt, _, _ := s.db.getConfig("server_avatar_alt")
+		out["avatar_alt"] = alt
+	}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.
@@ -2214,6 +2220,17 @@ func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	// Optional alt text rides as a query param (the body is the raw image).
+	// Plaintext branding like the photo itself — it must be readable on keyless
+	// surfaces (the join card). A new photo always resets it (empty clears).
+	alt := strings.TrimSpace(r.URL.Query().Get("alt"))
+	if len(alt) > 300 {
+		alt = alt[:300]
+	}
+	if err := s.db.setConfig("server_avatar_alt", alt); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -2226,6 +2243,7 @@ func (s *Server) deleteServerAvatar(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	_ = s.db.setConfig("server_avatar_alt", "") // the alt text goes with the photo
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

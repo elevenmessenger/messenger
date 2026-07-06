@@ -2559,16 +2559,17 @@ setSetupBridge({
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
-  // decrypt the attachment (it's an ordinary E2E blob), then re-post the bytes
-  // to the plaintext branding endpoint — deliberately so; the server photo must
-  // render where no key exists yet (join/welcome cards).
-  adoptServerPhoto: async (threadId, att) => {
+  // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
+  // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
+  // then re-post to the plaintext branding endpoint, deliberately so; the
+  // server photo must render where no key exists yet (join/welcome cards).
+  // `alt` (the text typed alongside the photo) rides as the photo's alt text.
+  adoptServerPhoto: async (threadId, att, alt) => {
     try {
-      const url = await loadBlob(att.id, threadId, att.type);
-      if (!url) return false;
-      const blob = await (await fetch(url)).blob();
-      const { bytes } = await processImage(blob, 400);
-      const r = await fetch("/api/admin/server-avatar", {
+      const plain = await loadBlobBytes(att.id, threadId);
+      if (!plain) return false;
+      const { bytes } = await processImage(new Blob([plain], { type: att.type || "image/jpeg" }), 400);
+      const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
         method: "POST",
         headers: { Authorization: "Bearer " + session.token },
         body: bytes,
@@ -2635,7 +2636,7 @@ setSetupBridge({
     try {
       const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
       const s = await (await fetch("/api/admin/settings", { headers: adminAuth() })).json();
-      return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, userInvites: !!s.user_invites };
+      return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, avatarAlt: g.avatar_alt || "", userInvites: !!s.user_invites };
     } catch {
       return null;
     }
@@ -3292,6 +3293,21 @@ function updateSendVisibility() {
   // Disabled while an attachment is still uploading, or while the socket is down
   // (a send would be silently dropped) — greyed via .send-btn:disabled in CSS.
   sendBtn.disabled = pending.some((p) => p.loading) || !wsConnected;
+}
+
+// Fetch + decrypt a blob to raw bytes (no object URL) — for consumers that
+// need the plaintext itself (the setup flow re-posting a sent photo as the
+// branding image; fetch(blob:) is blocked by the page CSP's connect-src).
+async function loadBlobBytes(id, threadId = activeId) {
+  const key = threadKeys[threadId];
+  if (!key) return null;
+  try {
+    const resp = await fetch(`/api/blob/${encodeURIComponent(id)}?token=${encodeURIComponent(session.token)}`);
+    if (!resp.ok) return null;
+    return await decryptBytes(key, new Uint8Array(await resp.arrayBuffer()));
+  } catch {
+    return null;
+  }
 }
 
 // Fetch + decrypt a blob (with the active thread's key), cached as an object URL.

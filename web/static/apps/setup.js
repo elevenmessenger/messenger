@@ -253,7 +253,7 @@ function askEmail(env, text) {
 function stepPhoto(env) {
   if (env.done("photo")) return stepInvites(env);
   say(env, "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.");
-  askPhoto(env, "Send me a photo — tap the + next to the message box — or skip for now.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. Type a message with it if you want to include alt text.");
 }
 
 // The photo arrives THROUGH THE CHAT, like sending any picture: the next
@@ -270,13 +270,16 @@ function askPhoto(env, prompt) {
     }),
   ]);
   const arm = () =>
-    awaitAnswer(env.threadId, async (_text, payload) => {
+    awaitAnswer(env.threadId, async (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
         say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
         return arm();
       }
-      const ok = await setupBridge().adoptServerPhoto(env.threadId, img);
+      // Any text sent along with the photo becomes its alt text (screen readers,
+      // and anywhere the image can't render). Stored with the photo server-side.
+      env.photoAlt = (text || "").trim();
+      const ok = await setupBridge().adoptServerPhoto(env.threadId, img, env.photoAlt);
       if (!ok) {
         say(env, "Hmm, I couldn't use that one — try another?");
         return arm();
@@ -295,12 +298,12 @@ function stepPhotoPreview(env) {
     "Here's how it looks. Happy with it, or want to try another?",
     [
       advance(go, "Keep this photo", async () => {
-        await env.record("photo", "set the space photo");
+        await env.record("photo", "set the space photo", env.photoAlt || "");
         stepInvites(env);
       }),
-      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then.")),
+      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its alt text, if you like.")),
     ],
-    { img: "/api/server-avatar?t=" + Date.now() },
+    { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo" },
   );
 }
 

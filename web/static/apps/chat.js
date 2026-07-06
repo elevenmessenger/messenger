@@ -115,7 +115,7 @@ function addLocalNotice(ctx, spec) {
   // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
   // fresh reply shows the full card then calms down; one rebuilt long after it
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", at: Date.now() });
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", imgAlt: spec.imgAlt || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
   // A notice is always a response to something the reader just did (a command,
   // an action chip, a scripted step) — snap to it like a local send, even if

@@ -154,6 +154,7 @@ export const app = defineApp({
       invitesOn = !!info.userInvites;
       paintInvites();
       paintPhoto(!!info.avatar);
+      photoImg.alt = info.avatarAlt || "";
     });
 
     nameSave.onclick = async () => {

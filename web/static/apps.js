@@ -940,7 +940,7 @@ function fillFullNotice(row, spec = {}, opts = {}) {
     const img = document.createElement("img");
     img.className = "local-notice-img";
     img.src = spec.img;
-    img.alt = "";
+    img.alt = spec.imgAlt || "";
     bubble.appendChild(img);
   }
   row.appendChild(bubble);

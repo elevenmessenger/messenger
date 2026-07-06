@@ -44,6 +44,7 @@ let inviteClaimSecret = "";
 // group name). Fetched in start() and shown on the onboarding cards in place of
 // the generic emoji. See docs/onboarding-and-home-server.md.
 let serverHasAvatar = false;
+let serverAvatarAlt = "";
 
 async function start() {
   let id, wrapKey, info;
@@ -63,7 +64,9 @@ async function start() {
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
   try {
-    serverHasAvatar = !!(await (await fetch("/api/group")).json()).avatar;
+    const g = await (await fetch("/api/group")).json();
+    serverHasAvatar = !!g.avatar;
+    serverAvatarAlt = g.avatar_alt || "";
   } catch {}
 
   // Everything below only *decides* what continuing means for this link — the
@@ -268,6 +271,7 @@ function applyServerPhoto(root) {
   const img = root.querySelector(".onboard-photo");
   if (!img) return;
   img.src = "/api/server-avatar";
+  img.alt = serverAvatarAlt; // the admin's alt text travels with the photo
   img.classList.remove("hidden");
   const emoji = root.querySelector(".onboard-icon");
   if (emoji) emoji.classList.add("hidden");
