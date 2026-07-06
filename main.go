@@ -75,6 +75,9 @@ type Server struct {
 	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
 	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
 	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
+	// Directory of sideloaded mini-app modules served at /static/apps-custom/
+	// (LCHAT_APPS_DIR); empty disables the feature. See customapps.go.
+	appsDir string
 	// inflight de-duplicates concurrent unfurls of the same URL.
 	inflight sync.Map
 	// active tracks the last time each device token reported being open + focused
@@ -189,7 +192,8 @@ func main() {
 	s := &Server{db: db, hub: hub, pages: pages, changelog: loadChangelog(), version: frontendVersion(),
 		appStoreURL: strings.TrimSpace(os.Getenv("LCHAT_APP_STORE_URL")), homeOrigin: homeOrigin,
 		maxUpload: envBytes("LCHAT_MAX_UPLOAD_BYTES", defaultMaxUploadBytes),
-		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes)}
+		blobQuota: envBytes("LCHAT_BLOB_QUOTA_BYTES", defaultBlobQuotaBytes),
+		appsDir:   strings.TrimSpace(os.Getenv("LCHAT_APPS_DIR"))}
 
 	// Web Push: self-generated VAPID keypair (no third-party account).
 	if pub, priv, err := db.ensureVAPID(); err != nil {
@@ -277,6 +281,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /admin", s.servePage("admin.html"))
 	mux.HandleFunc("GET /join/{token}", s.servePage("join.html"))
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
+	// Custom (sideloaded) mini-apps. Deliberately one segment below /static/ so a
+	// custom app's relative `import "../apps.js"` resolves to /static/apps.js —
+	// same imports as a compiled-in app. See customapps.go for the trust model.
+	mux.Handle("GET /static/apps-custom/{name}", noCache(http.HandlerFunc(s.serveCustomApp)))
+	mux.HandleFunc("GET /api/apps", s.getCustomApps)
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)

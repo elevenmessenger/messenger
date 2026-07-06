@@ -487,8 +487,35 @@ function route() {
   boot();
 }
 
+// Custom apps: modules the server sideloads (LCHAT_APPS_DIR) register through
+// the same defineApp() the compiled-in apps use — the /api/apps manifest lists
+// them and each is dynamic-imported here, BEFORE the first render, so
+// registration (typeOwner, personalApps) is complete when folding starts. A
+// broken or slow custom app must never block or white-screen boot: every
+// import failure is contained to a console.error, and the whole phase races a
+// short timeout so boot proceeds regardless.
+const CUSTOM_APPS_TIMEOUT_MS = 4000;
+async function loadCustomApps() {
+  try {
+    const load = (async () => {
+      const r = await fetch("/api/apps");
+      if (!r.ok) return;
+      const { apps } = await r.json();
+      await Promise.all(
+        (apps || []).map((a) =>
+          import(a.url).catch((e) => console.error(`custom app "${a.name}" failed to load:`, e)),
+        ),
+      );
+    })();
+    await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
+  } catch (e) {
+    console.error("custom apps skipped:", e);
+  }
+}
+
 async function boot() {
   try {
+    await loadCustomApps();
     await ensurePubkey();
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
@@ -539,6 +566,9 @@ function hideLoading() {
 async function bootEmbed() {
   document.body.classList.add("native-embed");
   try {
+    // The native shell can land straight in a custom app's thread, so the
+    // embed path needs registration complete before its render too.
+    await loadCustomApps();
     myUserId = embed.myUserId || "";
     setCurrentUser(myUserId, session.name);
     await loadRoster(); // token-only; gives sender labels + profile photos
