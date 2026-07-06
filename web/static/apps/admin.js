@@ -254,12 +254,37 @@ export const app = defineApp({
     photoRemove.style.display = "none";
     photoRow.append(photoImg, photoPick, photoRemove);
     photoSec.appendChild(photoRow);
+    // Alt text lives with the photo (and would otherwise be silently reset by a
+    // photo change) — editable here without re-uploading the image.
+    const altRow = document.createElement("div");
+    altRow.className = "admin-row";
+    altRow.style.display = "none";
+    const altLabel = document.createElement("label");
+    altLabel.textContent = "Alt text";
+    const altInput = document.createElement("input");
+    altInput.type = "text";
+    altInput.maxLength = 300;
+    altInput.placeholder = "Describe the photo";
+    const altSave = document.createElement("button");
+    altSave.textContent = "Save";
+    altRow.append(altLabel, altInput, altSave);
+    photoSec.appendChild(altRow);
     const photoStatus = statusLine(photoSec);
+    altSave.onclick = async () => {
+      const ok = await bridge.setAvatarAlt(altInput.value.trim());
+      if (ok) {
+        photoState.alt = altInput.value.trim();
+        photoImg.alt = photoState.alt;
+        paintPreview(nameInput.value.trim(), photoState.has, photoState.alt);
+        flash(photoStatus, "Alt text saved.");
+      } else flash(photoStatus, "Couldn't save — try again.");
+    };
 
     const paintPhoto = (has) => {
       photoState.has = has;
       photoImg.style.display = has ? "" : "none";
       photoRemove.style.display = has ? "" : "none";
+      altRow.style.display = has ? "" : "none"; // alt text only means something with a photo
       if (has) photoImg.src = "/api/server-avatar?t=" + Date.now();
       photoPick.textContent = has ? "Change" : "Upload";
       paintPreview(nameInput.value.trim(), has, photoState.alt);
@@ -272,11 +297,15 @@ export const app = defineApp({
       invCheck.checked = !!info.userInvites;
       photoState.alt = info.avatarAlt || "";
       photoImg.alt = photoState.alt;
+      altInput.value = photoState.alt;
       paintPhoto(!!info.avatar);
     });
 
     photoPick.onclick = async () => {
-      if (await bridge.pickServerPhoto()) {
+      // Pass the current alt text with the upload — the server resets alt on
+      // every photo change, and a swap shouldn't silently drop the description.
+      if (await bridge.pickServerPhoto(altInput.value.trim())) {
+        photoState.alt = altInput.value.trim();
         paintPhoto(true);
         flash(photoStatus, "Photo saved.");
       }

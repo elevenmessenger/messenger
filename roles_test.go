@@ -108,6 +108,54 @@ func TestRoleBasedAdminAuth(t *testing.T) {
 	}
 }
 
+// Established instances (any device token at upgrade time) get setup_complete
+// backfilled ONCE, so promoting someone to admin later never triggers first-run
+// onboarding on a live space; a fresh instance stays pending for its first
+// claimer, and a reopen mid-setup doesn't re-run the backfill.
+func TestSetupCompleteBackfill(t *testing.T) {
+	dir := t.TempDir()
+
+	// Fresh DB: no devices → backfill marker recorded, setup stays pending.
+	db, err := openDB(dir + "/fresh.db")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	if db.setupComplete() {
+		t.Fatal("fresh instance: setup should be pending for the first claimer")
+	}
+	// Claim a device (mid-setup), then simulate a restart: the marker must stop
+	// the check from re-running and wrongly completing an in-progress setup.
+	uid, _ := db.createUser("")
+	db.createKeyInvite("inv", uid, "", testClaimHash, 0)
+	db.claimKeyInvite("inv", "", "", testClaimSecret)
+	db.sql.Close()
+	db, err = openDB(dir + "/fresh.db")
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if db.setupComplete() {
+		t.Fatal("restart mid-setup must not mark setup complete (backfill runs once)")
+	}
+	db.sql.Close()
+
+	// Established DB shape: a device token exists but the backfill never ran
+	// (simulates a pre-roles instance upgrading). Clearing the marker and
+	// reopening must complete setup.
+	db, err = openDB(dir + "/fresh.db")
+	if err != nil {
+		t.Fatalf("reopen 2: %v", err)
+	}
+	db.sql.Exec("DELETE FROM config WHERE key IN ('setup_backfilled', 'setup_complete')")
+	db.sql.Close()
+	db, err = openDB(dir + "/fresh.db")
+	if err != nil {
+		t.Fatalf("reopen 3: %v", err)
+	}
+	if !db.setupComplete() {
+		t.Fatal("established instance (devices exist, no marker) should backfill setup_complete")
+	}
+}
+
 // /api/me tells a member their role and whether first-run setup is done — the
 // client-side gate for the setup conversation.
 func TestMeExposesRoleAndSetupState(t *testing.T) {

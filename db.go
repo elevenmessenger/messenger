@@ -399,6 +399,23 @@ CREATE TABLE IF NOT EXISTS connected_services (
 			return err
 		}
 	}
+	// Established instances never ran the setup conversation — mark it complete
+	// ONCE at upgrade time, so promoting someone to admin later doesn't drop them
+	// into first-run onboarding on a live space. Guarded by its own marker: a
+	// fresh instance (no devices yet) records the marker but leaves setup pending
+	// for its first claimer, and a restart mid-setup doesn't re-run the check.
+	if v, _, _ := db.getConfig("setup_backfilled"); v != "1" {
+		var devices int
+		db.sql.QueryRow("SELECT COUNT(*) FROM device_tokens").Scan(&devices)
+		if devices > 0 {
+			if err := db.setSetupComplete(true); err != nil {
+				return err
+			}
+		}
+		if err := db.setConfig("setup_backfilled", "1"); err != nil {
+			return err
+		}
+	}
 	// Older push/APNs rows stored the session token in clear; replace it with its
 	// hash and scrub the plaintext so a stolen DB yields no live credentials.
 	return db.backfillPushTokenHashes()

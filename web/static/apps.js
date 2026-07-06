@@ -918,38 +918,38 @@ function renderNoticeBody(text, el) {
 
 function fillFullNotice(row, spec = {}, opts = {}) {
   const { sender, text, actions } = spec;
-  // A continuation row in a same-speaker run carries no header at all — the
-  // name/badge live on the run's first bubble, like regular message runs.
-  if (!opts.cont) {
-    const head = document.createElement("div");
-    head.className = "local-notice-head";
-    if (sender && sender.name) {
-      if (sender.glyph) {
-        const g = document.createElement("span");
-        g.className = "local-notice-glyph";
-        g.textContent = sender.glyph;
-        head.appendChild(g);
-      }
-      const nm = document.createElement("span");
-      nm.className = "local-notice-from";
-      nm.textContent = sender.name;
-      head.appendChild(nm);
-      if (sender.kind === "ai" || sender.kind === "bot") {
-        const badge = document.createElement("span");
-        badge.className = "local-notice-badge";
-        badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
-        head.appendChild(badge);
-      }
+  // A continuation row in a same-speaker run drops the name/badge (they live on
+  // the run's first bubble, like regular message runs) — but NEVER the privacy
+  // tag: outside a solo thread, every full private notice stays labelled, or a
+  // continuation would read as a public message.
+  const head = document.createElement("div");
+  head.className = "local-notice-head";
+  if (!opts.cont && sender && sender.name) {
+    if (sender.glyph) {
+      const g = document.createElement("span");
+      g.className = "local-notice-glyph";
+      g.textContent = sender.glyph;
+      head.appendChild(g);
     }
-    // In a solo thread privacy is implicit — everything here is only yours.
-    if (!opts.solo) {
-      const tag = document.createElement("span");
-      tag.className = "local-notice-tag";
-      tag.textContent = "Only visible to you";
-      head.appendChild(tag);
+    const nm = document.createElement("span");
+    nm.className = "local-notice-from";
+    nm.textContent = sender.name;
+    head.appendChild(nm);
+    if (sender.kind === "ai" || sender.kind === "bot") {
+      const badge = document.createElement("span");
+      badge.className = "local-notice-badge";
+      badge.textContent = sender.kind === "ai" ? "AI" : "BOT";
+      head.appendChild(badge);
     }
-    if (head.childElementCount) row.appendChild(head);
   }
+  // In a solo thread privacy is implicit — everything here is only yours.
+  if (!opts.solo) {
+    const tag = document.createElement("span");
+    tag.className = "local-notice-tag";
+    tag.textContent = "Only visible to you";
+    head.appendChild(tag);
+  }
+  if (head.childElementCount) row.appendChild(head);
 
   const bubble = document.createElement("div");
   bubble.className = "local-notice-bubble";

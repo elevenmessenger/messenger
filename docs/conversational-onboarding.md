@@ -1,6 +1,8 @@
 # 🤖 Conversational onboarding & the admin mini-app — design
 
-Status: **proposed** — captured from design discussion 2026-07-06, nothing built.
+Status: **phases 1–3 implemented** (roles, the setup conversation, the Admin
+app v1 — landed with this doc); later phases still proposed. Captured from
+design discussion 2026-07-06.
 Builds on `onboarding-and-home-server.md` (welcome page, home-server vault,
 fragility banner — phases 1–3a shipped) and the `/tutorial` mini-app
 (`web/static/apps/tutorial.js`), whose client-driven, in-Eleven's-voice pattern

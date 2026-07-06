@@ -136,6 +136,7 @@ function stepName(env, greet) {
   say(env, "First — what should everyone here call you? Reply with your name.");
   ask(env, go, async (name) => {
     if (!name) return stepName(env, false);
+    name = name.slice(0, 32); // the same cap the profile rename applies
     await setupBridge().setMyName(name);
     await env.record("name", `noted: you're ${name}`, name);
     stepGroup(env, `Lovely to meet you, ${name}! 🤝`);
@@ -229,32 +230,44 @@ function askPhoto(env, prompt) {
     }),
   ]);
   const arm = () =>
-    awaitAnswer(env.threadId, async (text, payload) => {
+    awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
         say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
         return arm();
       }
-      // Any text sent along with the photo becomes its alt text (screen readers,
-      // and anywhere the image can't render). Stored with the photo server-side.
-      env.photoAlt = (text || "").trim();
-      const ok = await setupBridge().adoptServerPhoto(env.threadId, img, env.photoAlt);
-      if (!ok) {
-        say(env, "Hmm, I couldn't use that one — try another?");
-        return arm();
-      }
-      go(() => stepPhotoPreview(env));
+      // The adopt runs INSIDE the step guard: if Skip won the race, the sent
+      // photo is never installed as branding behind the admin's back.
+      go(async () => {
+        // Any text sent along with the photo becomes its alt text (screen
+        // readers, and anywhere the image can't render) — the preview step
+        // shows it back verbatim before it's kept, because it's published as
+        // PLAINTEXT branding, unlike the chat message it arrived in.
+        env.photoAlt = (text || "").trim();
+        const ok = await setupBridge().adoptServerPhoto(env.threadId, img, env.photoAlt);
+        if (!ok) {
+          say(env, "Hmm, I couldn't use that one — try another?");
+          return askPhoto(env, "Send another photo when you're ready, or skip it.");
+        }
+        stepPhotoPreview(env);
+      });
     });
   arm();
 }
 
 // Show the adopted photo back and let them swap it until it's right.
-// Recorded (and moved past) only on an explicit keep.
+// Recorded (and moved past) only on an explicit keep. The alt text is echoed
+// VERBATIM with a plain warning: it left the encrypted chat and is now public
+// branding — the admin must see exactly what got published before keeping it.
 function stepPhotoPreview(env) {
   const go = onceStep();
   say(
     env,
-    "Here's how it looks. Happy with it, or want to try another?",
+    "Here's how it looks." +
+      (env.photoAlt
+        ? `\n\nIts alt text is the message you sent — “${env.photoAlt}” — and like the photo itself it's PUBLIC: anyone with an invite link can see both.`
+        : "") +
+      "\n\nHappy with it, or want to try another?",
     [
       advance(go, "Keep this photo", async () => {
         await env.record("photo", "set the space photo", env.photoAlt || "");

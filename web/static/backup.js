@@ -197,6 +197,11 @@ function renderBanner(el, session) {
   dismiss.addEventListener("click", () => {
     const stage = remindStage();
     if (deferredAt() && stage < REMIND_RUNGS_MS.length - 1) {
+      // Re-anchor the schedule at THIS dismissal: the rungs are minimum gaps
+      // from the last time the user waved it away, not absolute deadlines — or
+      // a user who first sees the banner days late would dismiss it only to
+      // have an already-elapsed rung bring it straight back.
+      localStorage.setItem(DEFERRED_KEY, String(Date.now()));
       localStorage.setItem(STAGE_KEY, String(stage + 1));
       removeBanner();
       return;

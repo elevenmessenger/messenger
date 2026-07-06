@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"lchat/internal/apns"
 )
@@ -2235,11 +2236,7 @@ func (s *Server) setServerAvatar(w http.ResponseWriter, r *http.Request) {
 	// Optional alt text rides as a query param (the body is the raw image).
 	// Plaintext branding like the photo itself — it must be readable on keyless
 	// surfaces (the join card). A new photo always resets it (empty clears).
-	alt := strings.TrimSpace(r.URL.Query().Get("alt"))
-	if len(alt) > 300 {
-		alt = alt[:300]
-	}
-	if err := s.db.setConfig("server_avatar_alt", alt); err != nil {
+	if err := s.db.setConfig("server_avatar_alt", trimAltText(r.URL.Query().Get("alt"))); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
@@ -2302,6 +2299,20 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
 }
 
+// trimAltText caps the photo's alt text at a RUNE boundary — a plain byte slice
+// mid-emoji would store invalid UTF-8 and render as U+FFFD on the join card.
+func trimAltText(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 300 {
+		return s
+	}
+	cut := 300
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // isRoughEmail is a deliberately loose check — just enough to reject obvious
 // typos in the admin's optional contact address without pretending to validate
 // deliverability. "a@b.c" passes; "not an email" doesn't.
@@ -2338,6 +2349,9 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		UserInvites *bool `json:"user_invites"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
+		// The photo's alt text, editable without re-uploading the image (the
+		// admin panel's alt field). Plaintext branding, like the photo itself.
+		AvatarAlt *string `json:"avatar_alt"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2351,6 +2365,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.SetupComplete != nil {
 		if err := s.db.setSetupComplete(*body.SetupComplete); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.AvatarAlt != nil {
+		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

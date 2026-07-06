@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/hkdf"
 )
@@ -72,7 +73,13 @@ func mintSetupInvite(client *http.Client, apiBase, linkBase, adminToken string) 
 	if err != nil {
 		return "", err
 	}
-	body, _ := json.Marshal(map[string]any{"id": id, "claim_hash": claimHash, "grants_admin": true})
+	// An UNCLAIMED admin-granting link must not live forever — a stale one in
+	// terminal scrollback or provisioning logs would mint an admin months later.
+	// Seven days covers any realistic bootstrap; `lchat setup-invite` re-mints.
+	body, _ := json.Marshal(map[string]any{
+		"id": id, "claim_hash": claimHash, "grants_admin": true,
+		"expires": time.Now().Add(7 * 24 * time.Hour).Unix(),
+	})
 	req, err := http.NewRequest("POST", apiBase+"/api/admin/key-invites", bytes.NewReader(body))
 	if err != nil {
 		return "", err

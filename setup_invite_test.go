@@ -56,6 +56,21 @@ func TestMintSetupInviteEndToEnd(t *testing.T) {
 	if !info.OK || !info.GrantsAdmin {
 		t.Fatalf("inspect: %+v", info)
 	}
+	// An admin-granting link must not be claimable forever: minting sets a
+	// real expiry (a stale link in scrollback/logs shouldn't mint an admin).
+	ki, found, _ := srv.db.getKeyInvite(id)
+	if !found {
+		t.Fatalf("invite not found")
+	}
+	if ki.Expired {
+		t.Fatalf("fresh setup invite should not be expired")
+	}
+	var expiresAt int64
+	srv.db.sql.QueryRow("SELECT COALESCE(expires_at, 0) FROM key_invites WHERE id = ?", id).Scan(&expiresAt)
+	if expiresAt == 0 {
+		t.Fatalf("setup invite has no expiry — a stale admin-granting link would live forever")
+	}
+
 	tok, ok, err := srv.db.claimKeyInvite(id, "", "", claimSecret)
 	if err != nil || !ok || tok == "" {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)

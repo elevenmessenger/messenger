@@ -524,9 +524,14 @@ async function boot() {
     // Role + first-run state, fetched in parallel with the heavy loads:
     // maybeStartSetup awaits it at the end, and on first run the loading cover
     // holds until Eleven's conversation is open (no flash of an empty home).
-    const mePromise = fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
-      .then((r) => r.json())
-      .catch(() => null);
+    // Time-boxed: a stalled /api/me must never hold the reveal hostage for
+    // everyone — on timeout the app opens normally and setup retries next load.
+    const mePromise = Promise.race([
+      fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+        .then((r) => r.json())
+        .catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
     // Names are encrypted under the instance key, which is only ready now — decrypt
@@ -584,7 +589,7 @@ async function bootEmbed() {
     // embed path needs registration complete before its render too.
     await loadCustomApps();
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId, session.name);
+    setCurrentUser(myUserId, session.name || "Admin");
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -717,7 +722,10 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  setCurrentUser(myUserId, session.name); // let apps do per-user logic (e.g. poll "your vote")
+  // The "Admin" fallback (here and on every outbound payload): a setup-invite
+  // claimer is signed in nameless until Eleven's first question — if they send
+  // anything before answering, recipients see "Admin", never a blank sender.
+  setCurrentUser(myUserId, session.name || "Admin"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -2651,7 +2659,7 @@ setSetupBridge({
   setMyName: async (name) => {
     session.name = name.slice(0, 32);
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    setCurrentUser(myUserId, session.name); // emitted events carry the new name
+    setCurrentUser(myUserId, session.name || "Admin"); // emitted events carry the new name
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
@@ -2682,8 +2690,10 @@ setSetupBridge({
     }
   },
   // The server photo is plaintext branding by design (it must render where no
-  // key exists yet — the join/welcome cards). Same downscale as the admin console.
-  pickServerPhoto: () =>
+  // key exists yet — the join/welcome cards). Same downscale as the admin
+  // console. `alt` accompanies the upload so a photo change never silently
+  // wipes the stored alt text (the server resets it on every upload).
+  pickServerPhoto: (alt) =>
     new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
@@ -2693,7 +2703,7 @@ setSetupBridge({
         if (!f) return resolve(false);
         try {
           const { bytes } = await processImage(f, 400);
-          const r = await fetch("/api/admin/server-avatar", {
+          const r = await fetch("/api/admin/server-avatar?alt=" + encodeURIComponent(alt || ""), {
             method: "POST",
             headers: { Authorization: "Bearer " + session.token },
             body: bytes,
@@ -2736,11 +2746,21 @@ setSetupBridge({
   },
   groupInfo: async () => {
     try {
-      const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-      const s = await (await fetch("/api/admin/settings", { headers: adminAuth() })).json();
+      const [g, s] = await Promise.all([
+        fetch(`/api/group?token=${encodeURIComponent(session.token)}`).then((r) => r.json()),
+        fetch("/api/admin/settings", { headers: adminAuth() }).then((r) => r.json()),
+      ]);
       return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, avatarAlt: g.avatar_alt || "", userInvites: !!s.user_invites };
     } catch {
       return null;
+    }
+  },
+  // Edit the photo's alt text without re-uploading the image.
+  setAvatarAlt: async (alt) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify({ avatar_alt: alt }) })).ok;
+    } catch {
+      return false;
     }
   },
   removeServerPhoto: async () => {
@@ -2793,7 +2813,7 @@ async function maybeStartSetup(mePromise) {
 async function sendChatText(threadId, text) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const payload = { name: session.name, text, ts: Date.now() };
+  const payload = { name: session.name || "Admin", text, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2839,7 +2859,7 @@ function sendAndConfirm(threadId, blob) {
 async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name, text: `${session.name} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2854,7 +2874,7 @@ async function announceJoin(threadId, uids) {
 function announceLeave(threadId) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
-  const payload = { name: session.name, text: `${session.name} left`, left: true, ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} left`, left: true, ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
 }
@@ -2867,7 +2887,7 @@ function announceLeave(threadId) {
 async function announceRemove(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name, text: `${session.name} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
