@@ -12,14 +12,18 @@ public struct MessageBubble: View {
     /// Show the sender name above the bubble (group chats, first of a run).
     public let showSender: Bool
     public let theme: ChatTheme
+    /// Jump to another message (a quote's parent, or the first reply) — the
+    /// container owns scrolling, the leaf just asks.
+    public let onJump: ((Int64) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
-                theme: ChatTheme = .classic) {
+                theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
+        self.onJump = onJump
     }
 
     public var body: some View {
@@ -30,13 +34,8 @@ public struct MessageBubble: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
-            // Placeholder reply hint — the full quoted-reply card is its own
-            // message-type step.
-            if let reply = message.replyName {
-                Label(reply, systemImage: "arrowshape.turn.up.left")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+            if let reply = message.reply, reply.name != nil || reply.snippet != nil {
+                replyQuote(reply)
             }
             bubble
             if !message.reactions.isEmpty {
@@ -48,7 +47,50 @@ public struct MessageBubble: View {
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
             }
+            if message.replyCount > 0 {
+                repliesTag
+            }
         }
+    }
+
+    // The tappable quote of the parent, above the bubble (à la Messages) —
+    // style.css .reply-quote: bordered, 14pt corners, muted name + one-line
+    // ellipsized snippet; tapping jumps to the quoted message.
+    private func replyQuote(_ reply: ReplyRef) -> some View {
+        Button {
+            if let id = reply.id, id > 0 { onJump?(id) }
+        } label: {
+            VStack(alignment: message.mine ? .trailing : .leading, spacing: 1) {
+                if let name = reply.name, !name.isEmpty {
+                    Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text(reply.snippet ?? "")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: message.mine ? .trailing : .leading)
+            }
+            .padding(EdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // "N Replies" under a message that's been replied to — jumps to the first
+    // reply (style.css .reply-count, link-coloured).
+    private var repliesTag: some View {
+        Button {
+            if let id = message.firstReplyID { onJump?(id) }
+        } label: {
+            Text(message.replyCount == 1 ? "1 Reply" : "\(message.replyCount) Replies")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.accent.resolved(scheme))
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // The per-emoji tallies under the bubble, tucked toward its tail — your own

@@ -19,8 +19,12 @@ public final class ChatFeedModel: ObservableObject {
         public var at: Int64      // server created_at, seconds
         public var edited: Bool
         public var attachmentCount: Int
-        public var replyName: String?  // set when this message quotes another
+        public var reply: ReplyRef?    // set when this message quotes another
         public var reactions: [Reaction] = []
+        // Folded from the other direction: how many messages quote THIS one,
+        // and where the thread of replies starts (the web's "N Replies" tag).
+        public var replyCount: Int = 0
+        public var firstReplyID: Int64?
     }
 
     @Published public private(set) var messages: [Message] = []
@@ -101,6 +105,7 @@ public final class ChatFeedModel: ObservableObject {
         case "delete":
             guard let id = frame.id else { return }
             messages.removeAll { $0.id == id }
+            refreshReplyCounts()
         default:
             break // react/unreact/typing — later message types
         }
@@ -122,7 +127,7 @@ public final class ChatFeedModel: ObservableObject {
             ?? (p.name == instance.screenName)
         var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
                           edited: edited, attachmentCount: p.attachments?.count ?? 0,
-                          replyName: p.replyTo?.name, reactions: reactions)
+                          reply: p.replyTo, reactions: reactions)
         if let i = messages.firstIndex(where: { $0.id == id }) {
             // A live echo carries no reactions/edit state — keep what we have
             // unless the refold supplies fresher values.
@@ -132,6 +137,24 @@ public final class ChatFeedModel: ObservableObject {
         } else {
             messages.append(msg)
             messages.sort { $0.id < $1.id }
+        }
+        refreshReplyCounts()
+    }
+
+    // Re-derive each message's reply tally (chat.js's replyCounts fold): a
+    // quote names its parent, so count inbound quotes per id. Runs after any
+    // list mutation; the list is one page of history, so O(n) is nothing.
+    private func refreshReplyCounts() {
+        var counts: [Int64: Int] = [:]
+        var first: [Int64: Int64] = [:]
+        for m in messages {
+            guard let parent = m.reply?.id, parent > 0 else { continue }
+            counts[parent, default: 0] += 1
+            if first[parent] == nil { first[parent] = m.id }
+        }
+        for i in messages.indices {
+            messages[i].replyCount = counts[messages[i].id] ?? 0
+            messages[i].firstReplyID = first[messages[i].id]
         }
     }
 }
