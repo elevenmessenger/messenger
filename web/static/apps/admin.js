@@ -49,6 +49,22 @@ export const app = defineApp({
 .admin-person { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .admin-person:last-child { border-bottom: 0; }
 .admin-person .who { flex: 1 1 auto; overflow-wrap: anywhere; }
+.admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
+.admin-switch { position: relative; width: 42px; height: 26px; flex: none; }
+.admin-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.admin-switch .knob {
+  position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  background: color-mix(in srgb, var(--ink) 22%, transparent); transition: background 0.15s ease;
+}
+.admin-switch .knob::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: left 0.15s ease;
+}
+.admin-switch input:checked + .knob { background: var(--accent); }
+.admin-switch input:checked + .knob::after { left: 19px; }
+@media (prefers-reduced-motion: reduce) {
+  .admin-switch .knob, .admin-switch .knob::after { transition: none; }
+}
 .admin-role { font-size: 11px; font-weight: 600; letter-spacing: 0.03em; color: var(--accent); }
 .admin-invite-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 `,
@@ -113,9 +129,21 @@ export const app = defineApp({
     invRow.className = "admin-row";
     const invLabel = document.createElement("label");
     invLabel.textContent = "Invites";
-    const invToggle = document.createElement("button");
-    invToggle.textContent = "…";
-    invRow.append(invLabel, invToggle);
+    // An on/off setting is a SWITCH: the label + track toggle together, and the
+    // state is visible at a glance rather than encoded in button copy.
+    const invWrap = document.createElement("label");
+    invWrap.className = "admin-switch-label";
+    const invSwitch = document.createElement("span");
+    invSwitch.className = "admin-switch";
+    const invCheck = document.createElement("input");
+    invCheck.type = "checkbox";
+    const invKnob = document.createElement("span");
+    invKnob.className = "knob";
+    invSwitch.append(invCheck, invKnob);
+    const invText = document.createElement("span");
+    invText.textContent = "Members can invite people";
+    invWrap.append(invSwitch, invText);
+    invRow.append(invLabel, invWrap);
     space.appendChild(invRow);
 
     const photoRow = document.createElement("div");
@@ -136,10 +164,6 @@ export const app = defineApp({
     space.appendChild(photoRow);
     const spaceStatus = statusLine(space);
 
-    let invitesOn = false;
-    const paintInvites = () => {
-      invToggle.textContent = invitesOn ? "Members can invite people — turn off" : "Only admins invite — allow members";
-    };
     const paintPhoto = (has) => {
       photoImg.style.display = has ? "" : "none";
       photoRemove.style.display = has ? "" : "none";
@@ -151,8 +175,7 @@ export const app = defineApp({
       if (!info) return flash(spaceStatus, "Couldn't load settings — are you an admin?");
       nameInput.value = info.name || "";
       emailInput.value = info.email || "";
-      invitesOn = !!info.userInvites;
-      paintInvites();
+      invCheck.checked = !!info.userInvites;
       paintPhoto(!!info.avatar);
       photoImg.alt = info.avatarAlt || "";
     });
@@ -165,13 +188,15 @@ export const app = defineApp({
       const result = await bridge.setContactEmail(emailInput.value.trim());
       flash(spaceStatus, result === "ok" ? "Contact email saved." : result === "invalid" ? "That doesn't look like an email address." : "Couldn't save — try again.");
     };
-    invToggle.onclick = async () => {
-      const ok = await bridge.setUserInvites(!invitesOn);
+    invCheck.onchange = async () => {
+      const want = invCheck.checked;
+      const ok = await bridge.setUserInvites(want);
       if (ok) {
-        invitesOn = !invitesOn;
-        paintInvites();
-        flash(spaceStatus, invitesOn ? "Members can now invite people." : "Only admins can invite now.");
-      } else flash(spaceStatus, "Couldn't save — try again.");
+        flash(spaceStatus, want ? "Members can now invite people." : "Only admins can invite now.");
+      } else {
+        invCheck.checked = !want; // revert — the server didn't take it
+        flash(spaceStatus, "Couldn't save — try again.");
+      }
     };
     photoPick.onclick = async () => {
       if (await bridge.pickServerPhoto()) {
