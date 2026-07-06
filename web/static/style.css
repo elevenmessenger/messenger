@@ -814,17 +814,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 12px; border: 1px solid var(--border);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
-/* The input-hint chip: the inverse of an action chip — labels what to TYPE
-   ("Type your name…"). Ghost styling (dashed, muted) so it reads as a prompt
-   for the composer, not a button; tapping it focuses the composer. */
-.input-hint-chip {
-  appearance: none; font: inherit; font-size: 14px; cursor: text;
-  padding: 6px 14px; border-radius: 999px;
-  background: transparent; color: var(--muted);
-  border: 1.5px dashed color-mix(in srgb, var(--ink) 25%, transparent);
-}
-.input-hint-chip::before { content: "✏️ "; font-size: 12px; }
-
 /* Notices ease in like live messages (see .msg.appear). */
 .local-notice.appear { animation: msg-appear 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @media (prefers-reduced-motion: reduce) {

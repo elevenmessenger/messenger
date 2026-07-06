@@ -934,25 +934,10 @@ function fillFullNotice(row, spec = {}) {
   }
   row.appendChild(bubble);
 
-  if (spec.hint || (Array.isArray(actions) && actions.length)) {
+  if (Array.isArray(actions) && actions.length) {
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
-    // An INPUT-HINT chip: the inverse of an action chip — it labels what to
-    // TYPE rather than what to tap ("Type your name…"), so a question's
-    // expected reply is visible at a glance instead of buried in the bubble.
-    // Tapping it just focuses the composer.
-    if (spec.hint) {
-      const h = document.createElement("button");
-      h.type = "button";
-      h.className = "input-hint-chip";
-      h.textContent = spec.hint;
-      h.onclick = () => {
-        const input = document.querySelector(".chatapp-root .composer textarea");
-        if (input) input.focus();
-      };
-      chipRow.appendChild(h);
-    }
-    for (const a of actions || []) {
+    for (const a of actions) {
       if (!a || !a.label) continue;
       const b = document.createElement("button");
       b.type = "button";

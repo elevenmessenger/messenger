@@ -2507,6 +2507,8 @@ setElevenTour(async () => {
 const adminAuth = () => ({ Authorization: "Bearer " + session.token, "Content-Type": "application/json" });
 // setGroup clears any field it isn't sent, so writes always carry the full
 // current trio (name + admin name + contact email) with one field changed.
+// Returns "ok" | "invalid" (the server rejected the value) | "error" (auth /
+// network / anything else) — so the conversation can be honest about which.
 async function saveGroupSettings(patch) {
   try {
     const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
@@ -2518,9 +2520,9 @@ async function saveGroupSettings(patch) {
     };
     const r = await fetch("/api/admin/group", { method: "POST", headers: adminAuth(), body: JSON.stringify(body) });
     if (r.ok && patch.name) document.title = patch.name; // header text updates on next load
-    return r.ok;
+    return r.ok ? "ok" : r.status === 400 ? "invalid" : "error";
   } catch {
-    return false;
+    return "error";
   }
 }
 setSetupBridge({

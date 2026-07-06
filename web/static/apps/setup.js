@@ -159,17 +159,16 @@ function stepName(env, greet) {
   // A name already exists (set on a previous run) — don't re-ask.
   if (env.done("name") || setupBridge().myName()) return stepGroup(env);
   const go = onceStep();
+  // Context first, then the request — two bubbles, so the scene-setting never
+  // buries what's being asked.
   if (greet) {
     say(
       env,
       "Hi — I'm Eleven! 👋 This is your space now: everything in it is end-to-end encrypted, and you're its administrator.\n\n" +
-        "Let's take two minutes to set things up. First — what should everyone here call you?",
-      null,
-      { hint: "Type your name…" },
+        "Let's take two minutes to set things up.",
     );
-  } else {
-    say(env, "What should everyone here call you?", null, { hint: "Type your name…" });
   }
+  say(env, "First — what should everyone here call you? Reply with your name.");
   ask(env, go, async (name) => {
     if (!name) return stepName(env, false);
     await setupBridge().setMyName(name);
@@ -187,18 +186,24 @@ function stepGroup(env) {
   const current = env.space && env.space.nameSet ? env.space.name || "" : "";
   const chips = [];
   if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
+  say(env, "Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.");
   say(
     env,
-    `What's this space called? It's the name everyone sees — on the sign-in page, in invites, on the app icon.` +
-      (current ? `\n\nIt's currently “${current}” — keep that, or give it a new name.` : ``),
+    current ? `It's currently “${current}” — keep that, or reply with a new name.` : "What should we call it? Reply with a name.",
     chips.length ? chips : undefined,
-    { hint: "Type a name for this space…" },
   );
   ask(env, go, async (name) => {
     if (!name) return stepGroup(env);
-    const ok = await setupBridge().setGroupName(name);
-    if (!ok) {
-      say(env, "Hmm, that name didn't stick (1–60 characters). Try another?");
+    const result = await setupBridge().setGroupName(name);
+    if (result !== "ok") {
+      // Be honest about which failure this is — a rejected value re-asks, but a
+      // save that broke for other reasons (auth, network) shouldn't blame the name.
+      say(
+        env,
+        result === "invalid"
+          ? "Hmm, that name didn't stick — it needs to be 1–60 characters. Try another?"
+          : "Something went wrong saving that — it's not the name's fault. Give it another go in a moment.",
+      );
       return stepGroup(env);
     }
     env.space.name = name;
@@ -209,20 +214,25 @@ function stepGroup(env) {
 
 function stepEmail(env) {
   if (env.done("email")) return stepPhoto(env);
-  askEmail(
-    env,
-    "How can people here reach you outside the chat? Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional.",
-  );
+  say(env, "Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional.");
+  askEmail(env, "How can people here reach you outside the chat? Reply with an email address, or skip it.");
 }
 
-// One bubble per attempt: a rejected address re-asks in place (fresh chip +
-// hint), not the whole question again.
+// One bubble per attempt: a rejected address re-asks in place, not the whole
+// question again.
 function askEmail(env, text) {
   const go = onceStep();
-  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env))], { hint: "Type your email address…" });
+  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env))]);
   ask(env, go, async (email) => {
-    const ok = await setupBridge().setContactEmail(email);
-    if (!ok) return askEmail(env, "That doesn't look like an email address — try again, or skip it.");
+    const result = await setupBridge().setContactEmail(email);
+    if (result !== "ok") {
+      return askEmail(
+        env,
+        result === "invalid"
+          ? "That doesn't look like an email address — try again, or skip it."
+          : "Something went wrong saving that — try again in a moment, or skip it.",
+      );
+    }
     await env.record("email", `noted a contact email`, email);
     stepPhoto(env);
   });
