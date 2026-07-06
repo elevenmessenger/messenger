@@ -101,16 +101,20 @@ function say(env, text, actions, extra) {
   return sayQueue;
 }
 
-// The same per-step tap guard as the tour: first advancing tap wins.
+// The same per-step tap guard as the tour: first advancing tap wins. `taken`
+// is readable so a step's chips can render themselves spent once it resolves.
 function onceStep() {
-  let done = false;
-  return (fn) => {
-    if (done) return;
-    done = true;
+  const go = (fn) => {
+    if (go.taken) return;
+    go.taken = true;
     fn();
   };
+  go.taken = false;
+  return go;
 }
-const advance = (go, label, fn) => ({ label, run: () => go(fn) });
+// An advancing chip: consumes the step; `done` is its past-tense label once
+// tapped ("Skipped"), and stale ties its liveness to the step guard.
+const advance = (go, label, fn, done) => ({ label, done, stale: () => go.taken, run: () => go(fn) });
 
 // Ask a typed question: the next composer message in this thread is the answer.
 // Chips stay live alongside (Keep / Skip), and whichever wins cancels the other.
@@ -153,7 +157,7 @@ function stepGroup(env, ack) {
   // re-run) — a fresh instance's compiled-in default is not worth keeping.
   const current = env.space && env.space.nameSet ? env.space.name || "" : "";
   const chips = [];
-  if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
+  if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env), "Kept"));
   say(
     env,
     (ack ? ack + "\n\n" : "") +
@@ -194,7 +198,7 @@ function stepEmail(env) {
 // question again.
 function askEmail(env, text) {
   const go = onceStep();
-  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env))]);
+  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env), "Skipped")]);
   ask(env, go, async (email) => {
     const result = await setupBridge().setContactEmail(email);
     if (result !== "ok") {
@@ -269,10 +273,15 @@ function stepPhotoPreview(env) {
         : "") +
       "\n\nHappy with it, or want to try another?",
     [
-      advance(go, "Keep this photo", async () => {
-        await env.record("photo", "set the space photo", env.photoAlt || "");
-        stepInvites(env);
-      }),
+      advance(
+        go,
+        "Keep this photo",
+        async () => {
+          await env.record("photo", "set the space photo", env.photoAlt || "");
+          stepInvites(env);
+        },
+        "Kept",
+      ),
       advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its alt text, if you like.")),
     ],
     { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo" },
@@ -322,6 +331,7 @@ function stepKeys(env) {
     [
       {
         label: "Save a passkey (recommended)",
+        stale: () => go.taken,
         run: () => {
           // On the web this navigates away and setup RESUMES here on return.
           // In the native app the ceremony opens in the system browser and this
@@ -333,7 +343,7 @@ function stepKeys(env) {
           }, 1500);
         },
       },
-      advance(go, "Not now", () => stepKeysConfirm(env)),
+      advance(go, "Not now", () => stepKeysConfirm(env), "Skipped"),
     ],
   );
 }
@@ -352,10 +362,15 @@ function stepKeysWaiting(env) {
       await env.record("keys", label, "passkey");
       stepFinish(env, true);
     }),
-    advance(go, "It didn't work — skip for now", async () => {
-      await env.record("keys", "Skipped the credentials backup for now", "skipped");
-      stepFinish(env, false);
-    }),
+    advance(
+      go,
+      "It didn't work — skip for now",
+      async () => {
+        await env.record("keys", "Skipped the credentials backup for now", "skipped");
+        stepFinish(env, false);
+      },
+      "Skipped",
+    ),
   ]);
 }
 
@@ -367,6 +382,7 @@ function stepKeysConfirm(env) {
     [
       {
         label: "Go back and save it",
+        stale: () => go.taken,
         run: () => {
           setupBridge().savePasskey();
           setTimeout(() => {
@@ -374,10 +390,15 @@ function stepKeysConfirm(env) {
           }, 1500);
         },
       },
-      advance(go, "I understand the risk", async () => {
-        await env.record("keys", "Skipped the credentials backup for now", "skipped");
-        stepFinish(env, false);
-      }),
+      advance(
+        go,
+        "I understand the risk",
+        async () => {
+          await env.record("keys", "Skipped the credentials backup for now", "skipped");
+          stepFinish(env, false);
+        },
+        "Understood",
+      ),
     ],
   );
 }

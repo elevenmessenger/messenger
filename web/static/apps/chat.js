@@ -457,7 +457,11 @@ export const app = defineApp({
       for (const it of items) {
         if (it.notice) {
           it.cont = !!(prevNotice && prevNotice.sender && it.notice.sender && prevNotice.sender.name === it.notice.sender.name);
-          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}`;
+          // Spent chips (their step resolved — a.stale()) fold into the vrev so
+          // the keyed renderer rebuilds the row when a later render pass finds
+          // them newly stale; without this a resolved chip stays looking live.
+          const spent = (it.notice.actions || []).reduce((n, a) => n + (a && a.stale && a.stale() ? 1 : 0), 0);
+          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}|${spent}`;
           prevNotice = it.notice;
         } else {
           prevNotice = null;

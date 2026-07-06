@@ -48,17 +48,18 @@ export function startTour(respond) {
 // notice (and its chips) are rebuilt on every feed refresh, so without this a
 // second tap on a stale "Next" would append the same step twice.
 function onceStep() {
-  let done = false;
-  return (fn) => {
-    if (done) return;
-    done = true;
+  const go = (fn) => {
+    if (go.taken) return;
+    go.taken = true;
     fn();
   };
+  go.taken = false;
+  return go;
 }
 
 // advance = a chip that moves the tour on (guarded); side = a chip that does
 // something without advancing (open an app), so it stays tappable if you return.
-const advance = (go, label, fn) => ({ label, run: () => go(fn) });
+const advance = (go, label, fn) => ({ label, stale: () => go.taken, run: () => go(fn) });
 const side = (label, fn) => ({ label, run: fn });
 
 function say(env, text, actions) {

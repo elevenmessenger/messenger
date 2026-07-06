@@ -88,15 +88,19 @@ function say(env, text, actions, extra) {
   return sayQueue;
 }
 
+// `taken` is readable so a step's chips render themselves spent once it resolves.
 function onceStep() {
-  let done = false;
-  return (fn) => {
-    if (done) return;
-    done = true;
+  const go = (fn) => {
+    if (go.taken) return;
+    go.taken = true;
     fn();
   };
+  go.taken = false;
+  return go;
 }
-const advance = (go, label, fn) => ({ label, run: () => go(fn) });
+// An advancing chip: consumes the step; `done` is its past-tense label once
+// tapped ("Skipped"), and stale ties its liveness to the step guard.
+const advance = (go, label, fn, done) => ({ label, done, stale: () => go.taken, run: () => go(fn) });
 
 function ask(env, go, onText) {
   awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
@@ -109,10 +113,17 @@ function stepName(env, greet) {
   const go = onceStep();
   const space = (env.space && env.space.name) || "this space";
   if (greet) {
-    const intro = env.inviterName
-      ? `${env.inviterName} invited you — and everything in this space is end-to-end encrypted: only the people in a chat can ever read it.`
-      : `Everything in this space is end-to-end encrypted — only the people in a chat can ever read it.`;
-    say(env, `Welcome to ${space}! 👋 I'm Eleven, your guide here. ${intro}`);
+    // Assume nothing: say what this place IS, who runs it, and what the
+    // encryption means for them — in lock-and-key terms, not jargon.
+    const admin = (env.space && env.space.adminName) || "";
+    const invited = env.inviterName ? `${env.inviterName} invited you to ${space}` : `You've been invited to ${space}`;
+    const runBy = admin ? `run by ${admin}` : `run by one of its members`;
+    say(
+      env,
+      `Welcome! 👋 I'm Eleven, your guide here.\n\n` +
+        `${invited} — a private, invite-only chat space. It isn't a big platform with accounts and feeds: it's a small server ${runBy}, just for the people in it.\n\n` +
+        `Everything here — messages, photos, even names — is locked with keys only members hold, so nobody outside a chat can ever read it. Not the server, and not whoever runs it.`,
+    );
   }
   const chips = [];
   if (env.suggested) chips.push(advance(go, `I'm ${env.suggested}`, () => acceptName(env, env.suggested)));
@@ -146,10 +157,15 @@ function stepPhoto(env, ack) {
 function askPhoto(env, prompt) {
   const go = onceStep();
   say(env, prompt, [
-    advance(go, "Skip for now", () => {
-      cancelAnswer(env.threadId);
-      stepProfile(env);
-    }),
+    advance(
+      go,
+      "Skip for now",
+      () => {
+        cancelAnswer(env.threadId);
+        stepProfile(env);
+      },
+      "Skipped",
+    ),
   ]);
   const arm = () =>
     awaitAnswer(env.threadId, (_text, payload) => {
@@ -186,6 +202,7 @@ function stepProfile(env) {
   say(env, "Shall we save your profile behind a passkey now? One tap — you'll be brought straight back.", [
     {
       label: "Save my profile (recommended)",
+      stale: () => go.taken,
       run: () => {
         bridge.savePasskey(); // web: navigates away; welcome resumes on return
         setTimeout(() => {
@@ -193,11 +210,16 @@ function stepProfile(env) {
         }, 1500);
       },
     },
-    advance(go, "Not now", async () => {
-      if (bridge.deferBackupReminders) bridge.deferBackupReminders();
-      await env.record("profile", "Skipped the profile backup for now", "skipped");
-      stepFinish(env, false);
-    }),
+    advance(
+      go,
+      "Not now",
+      async () => {
+        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
+        await env.record("profile", "Skipped the profile backup for now", "skipped");
+        stepFinish(env, false);
+      },
+      "Skipped",
+    ),
   ]);
 }
 
@@ -212,12 +234,17 @@ function stepProfileWaiting(env) {
       await env.record("profile", label, "passkey");
       stepFinish(env, true);
     }),
-    advance(go, "It didn't work — skip for now", async () => {
-      const bridge = setupBridge();
-      if (bridge.deferBackupReminders) bridge.deferBackupReminders();
-      await env.record("profile", "Skipped the profile backup for now", "skipped");
-      stepFinish(env, false);
-    }),
+    advance(
+      go,
+      "It didn't work — skip for now",
+      async () => {
+        const bridge = setupBridge();
+        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
+        await env.record("profile", "Skipped the profile backup for now", "skipped");
+        stepFinish(env, false);
+      },
+      "Skipped",
+    ),
   ]);
 }
 

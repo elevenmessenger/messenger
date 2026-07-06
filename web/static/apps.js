@@ -973,11 +973,20 @@ function fillFullNotice(row, spec = {}, opts = {}) {
     chipRow.className = "chip-row";
     for (const a of actions) {
       if (!a || !a.label) continue;
+      // A chip whose moment has passed (its step was answered or skipped —
+      // a.stale() is the script's step guard) renders spent: disabled, and the
+      // one that was actually tapped shows its past-tense label ("Skipped").
+      const stale = !!(a.stale && a.stale());
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "action-chip";
-      b.textContent = a.label;
-      b.onclick = () => runNoticeAction(a);
+      b.className = "action-chip" + (stale ? " action-chip--spent" : "");
+      b.textContent = stale && a.tapped ? a.done || a.label : a.label;
+      b.disabled = stale;
+      b.onclick = () => {
+        if (a.stale && a.stale()) return; // raced a resolution — don't claim the tap did anything
+        a.tapped = true;
+        runNoticeAction(a);
+      };
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);
@@ -1010,6 +1019,7 @@ function fillCompactNotice(row, spec = {}) {
   if (Array.isArray(actions)) {
     for (const a of actions) {
       if (!a || !a.label) continue;
+      if (a.stale && a.stale()) continue; // spent chips add nothing to a compact one-liner
       const b = document.createElement("button");
       b.type = "button";
       b.className = "lc-action";
