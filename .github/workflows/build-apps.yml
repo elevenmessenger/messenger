@@ -2,17 +2,26 @@ name: Build Native macOS App
 
 on:
   push:
+    branches: [ main ]
     paths:
       - 'ios/**'
+      - '!ios/**/*.md'
       - '.github/workflows/build-apps.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ios/**'
+      - '!ios/**/*.md'
   workflow_dispatch:
+
+concurrency:
+  group: build-apps-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: write
 
