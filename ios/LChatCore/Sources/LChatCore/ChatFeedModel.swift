@@ -279,7 +279,9 @@ public final class ChatFeedModel: ObservableObject {
     /// (and sends nothing) when the socket is down or encryption is impossible,
     /// so the composer keeps the typed text to resend, like the web's.
     public func send(_ text: String, attachments: [Attachment] = []) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Shortcodes interpolate at send time (emoji.js emojify), so the
+        // ciphertext stores the real glyph and renders everywhere.
+        let trimmed = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty || !attachments.isEmpty, let key, let socket else { return false }
         var payload = Outgoing(text: trimmed, name: instance.screenName,
                                ts: Int64(Date().timeIntervalSince1970 * 1000))

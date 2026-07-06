@@ -24,7 +24,12 @@ struct NativeFeedDebugPane: View {
             Divider()
             if let thread = store.threads.first(where: { $0.id == selectedID }) {
                 FeedList(instance: instance, thread: thread, myUserId: store.myUserId,
-                         isGroup: thread.kind == "group")
+                         isGroup: thread.kind == "group", roster: store.roster,
+                         mentionAvatar: { [weak store] uid in
+                             store.flatMap { s in
+                                 s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
+                             }
+                         })
                     // Key on the thread AND its key: a re-wrapped thread must
                     // rebuild the model, same rule as FeedWebCache's seedKey.
                     .id(thread.id + "|" + thread.threadKeyB64)
@@ -68,6 +73,10 @@ struct NativeFeedDebugPane: View {
 private struct FeedList: View {
     @StateObject private var model: ChatFeedModel
     private let isGroup: Bool
+    private let roster: [RosterEntry]
+    private let myUserId: String
+    // A bot in the thread is what makes /commands answerable (web threadHasBot).
+    private let hasBot: Bool
     // The message a quote-tap jumped to does a little dance so the eye lands on
     // it. danceTick retriggers the animation even for the same target.
     @State private var danceID: Int64?
@@ -82,10 +91,18 @@ private struct FeedList: View {
     }
     private let frames = FrameStore()
 
-    init(instance: SavedInstance, thread: ChatThread, myUserId: String, isGroup: Bool) {
+    private let mentionAvatar: (String) -> AvatarSource?
+
+    init(instance: SavedInstance, thread: ChatThread, myUserId: String, isGroup: Bool,
+         roster: [RosterEntry], mentionAvatar: @escaping (String) -> AvatarSource?) {
         _model = StateObject(wrappedValue: ChatFeedModel(instance: instance, thread: thread,
                                                          myUserId: myUserId))
         self.isGroup = isGroup
+        self.roster = roster
+        self.myUserId = myUserId
+        self.mentionAvatar = mentionAvatar
+        let members = Set(thread.members)
+        self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
     }
 
     // The lightbox lives on MacAppState (RootView overlays it window-wide).
@@ -263,11 +280,41 @@ private struct FeedList: View {
     // The native composer — the first native SEND path: the message is
     // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
     // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
+    // The active typeahead: the token under the caret + its ranked candidates.
+    @State private var taToken: ComposerToken?
+    @State private var taItems: [TypeaheadItem] = []
+    @State private var taIndex = 0
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if !taItems.isEmpty, let token = taToken {
+                TypeaheadStrip(items: taItems, selected: taIndex,
+                               mentionAvatar: mentionAvatar) { pick($0, token: token) }
+                    .padding(.horizontal, 10)
+            }
             if !staged.isEmpty { stagedChips }
             composerRow
         }
+        .onChange(of: draft) { _, text in
+            // Caret-at-end is the common case while typing; caret tracking for
+            // mid-text edits needs the NSTextView-backed field (iOS's
+            // ComposerField pattern) — container work.
+            taToken = composerToken(text)
+            taItems = taToken.map {
+                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot)
+            } ?? []
+            taIndex = 0
+        }
+    }
+
+    // Accept a candidate: splice it over the token (trigger → caret), exactly
+    // like the web's acceptTypeahead.
+    private func pick(_ item: TypeaheadItem, token: ComposerToken) {
+        let chars = Array(draft)
+        draft = String(chars[0..<token.start]) + item.insert
+        taToken = nil
+        taItems = []
+        composerFocused = true
     }
 
     // The staged-attachment chips above the field — a spinner while each
@@ -317,11 +364,11 @@ private struct FeedList: View {
             // The web composer's "+": stage photos and allowlisted documents.
             Button(action: pickFiles) {
                 Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 24))
+                    .font(.system(size: 28)) // same weight as the send button
                     .foregroundStyle(.tertiary)
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 6)
+            .padding(.bottom, 4)
             TextField("Message", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
@@ -338,6 +385,34 @@ private struct FeedList: View {
                 // Queued behind an upload = the message is committed; editing
                 // what's about to auto-send would race it.
                 .disabled(sendQueued)
+                // Typeahead keys: ↑↓ move, Tab/Return accept, Esc dismisses —
+                // Return falls through to send when no menu is up.
+                .onKeyPress(.upArrow) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taIndex = (taIndex + taItems.count - 1) % taItems.count
+                    return .handled
+                }
+                .onKeyPress(.downArrow) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taIndex = (taIndex + 1) % taItems.count
+                    return .handled
+                }
+                .onKeyPress(.tab) {
+                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
+                    pick(taItems[taIndex], token: token)
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
+                    pick(taItems[taIndex], token: token)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taToken = nil
+                    taItems = []
+                    return .handled
+                }
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
                 // same courtesy the webview shell extends (focusComposer).
