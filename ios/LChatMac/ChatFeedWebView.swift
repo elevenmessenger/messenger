@@ -314,30 +314,56 @@ struct ChatFeedWebView: NSViewRepresentable {
             web.evaluateJavaScript("window.__lchatMenuPick && window.__lchatMenuPick(\(token), '\(safeID)')", completionHandler: nil)
         }
 
-        // After the origin loads, if this origin has no stored session, claim the
-        // invite once via the join link. Guarded so we never loop or re-claim.
+        // After the origin loads: a stored session means we're signed in — extract
+        // the identity natively (below). No session → claim the invite once via the
+        // join link, guarded so we never loop or re-claim.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // WKWebView clobbers the view's registered drag types during navigation,
             // so re-assert file-drop registration after every page load.
             webView.registerForDraggedTypes([.fileURL])
-            guard !didAttemptJoin, let joinURL = URL(string: chat.url) else { return }
-            // Only the instance's OWN origin may trigger the join fallback. The page
-            // can navigate to another origin (a link, or the passkey-backup flow
-            // visiting the home server), and "no session" on a foreign origin must
-            // NEVER replay the one-time invite — that's what produced a spurious
-            // "this invite was just used" after a backup redirect.
+            // Only the instance's OWN origin counts — for the join fallback AND the
+            // identity extraction. The page can navigate to another origin (a link,
+            // or the passkey-backup flow visiting the home server): "no session" on
+            // a foreign origin must NEVER replay the one-time invite (that's what
+            // produced a spurious "this invite was just used" after a backup
+            // redirect), and a foreign session must never be stored as this chat's.
             if let cur = webView.url, let base = chat.origin,
                !(cur.scheme == base.scheme && cur.host == base.host && cur.port == base.port) {
                 return
             }
             webView.evaluateJavaScript("localStorage.getItem('lchat_session')") { [weak self] result, _ in
-                guard let self, !self.didAttemptJoin else { return }
-                let hasSession = (result as? String).map { !$0.isEmpty } ?? false
-                if !hasSession {
+                guard let self else { return }
+                if let raw = result as? String, !raw.isEmpty {
+                    // Runs on every own-origin load — noteIdentity ignores an
+                    // unchanged session, and a fresh join's session (written just
+                    // before join.js navigates home) is picked up right here.
+                    self.extractIdentity(raw)
+                } else if !self.didAttemptJoin, let joinURL = URL(string: self.chat.url) {
                     self.didAttemptJoin = true
                     webView.load(URLRequest(url: joinURL))
                 }
             }
+        }
+
+        // The webview's session IS the identity: join.js stores {token, name,
+        // userPub, userPriv} — exactly a SavedInstance minus the origin. Park it
+        // in the native store (Keychain) so the native layer holds the same keys
+        // the page uses; nothing is re-keyed and the key still never leaves the
+        // device. This is the whole Mac "migration": every already-joined chat
+        // passes through here the first time its feed loads.
+        private func extractIdentity(_ sessionJSON: String) {
+            struct WebSession: Decodable {
+                let token: String
+                let name: String
+                let userPub: String
+                let userPriv: String
+            }
+            guard let s = try? JSONDecoder().decode(WebSession.self, from: Data(sessionJSON.utf8)),
+                  let origin = chat.origin?.absoluteString else { return }
+            // evaluateJavaScript completions arrive on the main thread; app state
+            // is main-thread-owned, so this is a plain call.
+            app.noteIdentity(origin: origin, token: s.token, name: s.name,
+                             userPub: s.userPub, userPriv: s.userPriv)
         }
 
         // macOS WKWebView needs this hook or the composer's "+" file picker does

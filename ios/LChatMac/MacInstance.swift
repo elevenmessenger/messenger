@@ -1,11 +1,14 @@
 import Foundation
 
-// The Mac app's own identity model. Eleven keeps the "invite URL + keys live in the
-// WKWebView" model rather than the iOS app's native-keypair `SavedInstance`: on
-// desktop all crypto stays in the web layer (see ChatFeedWebView), so the native
-// side only needs the invite URL + screen name. This lives in the LChatMac target
-// (not the shared core) because main moved the shared `Models.swift` to
-// `SavedInstance`; the two apps legitimately differ on where keys live.
+// The Mac app's webview-plumbing record: the invite URL the rail was seeded with
+// (plus legacy claimed fields). This is no longer the identity model — the Mac
+// now also holds the iOS-style native identity (`SavedInstance` in the Keychain
+// via LChatCore's InstancesStore), extracted from each webview's session as its
+// feed loads (ChatFeedWebView.extractIdentity; docs/native-chat.md commit 3).
+// SavedChat stays because the feed is still the full web page: it needs the
+// original invite URL for the one-shot join fallback and drives the rail order.
+// Retiring it in favour of SavedInstance is deliberately deferred to the native
+// feed work (commit 4+), when native data starts driving the UI.
 
 // The persisted session for one chat. The key never leaves the device — it lives in
 // the webview's own storage, not here; this just carries what the webview needs.

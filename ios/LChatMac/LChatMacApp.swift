@@ -4,6 +4,13 @@ import AppKit
 import WebKit
 import UserNotifications
 import Sparkle
+import os
+
+// Verification tap for the native-identity store (log stream --predicate
+// 'subsystem == "com.elevenmessenger.mac"'). Names, never keys.
+extension Logger {
+    static let identity = Logger(subsystem: "com.elevenmessenger.mac", category: "identity")
+}
 
 // A genuinely native macOS app — NOT Mac Catalyst. The window, sidebar, toolbar
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
@@ -123,6 +130,13 @@ final class MacAppState: ObservableObject {
     // by any instance's (hidden, stacked) webview, so we always inject the file into
     // THIS one — the feed you're actually viewing — never a different chat.
     weak var activeWebView: WKWebView?
+    // Native identities, keyed by origin — the same {token, name, keypair} the
+    // webview keeps in its localStorage session, extracted as each feed loads
+    // (ChatFeedWebView.didFinish) and parked in the Keychain (InstancesStore,
+    // file fallback for unsigned dev builds). Nothing reads these yet: they're
+    // the prerequisite for the native feed (docs/native-chat.md commit 4 —
+    // native WebSocket + decrypt needs the private key natively).
+    @Published private(set) var instances: [SavedInstance]
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {
@@ -138,7 +152,28 @@ final class MacAppState: ObservableObject {
     init() {
         chats = MacChatsStore.load()
         recent = MacChatsStore.loadRecent()
+        instances = InstancesStore.load()
         selection = chats.first?.id // didSet doesn't fire during init
+    }
+
+    // Store (or refresh) the native identity for an origin, extracted from the
+    // webview's session. Writes only on change, so the per-page-load extraction
+    // doesn't hammer the Keychain; an unchanged identity keeps its resolved
+    // myUserId/groupName. Signing out removes it (see remove(_:)).
+    func noteIdentity(origin: String, token: String, name: String,
+                      userPub: String, userPriv: String) {
+        var inst = SavedInstance(origin: origin, deviceToken: token, screenName: name,
+                                 userPub: userPub, userPriv: userPriv)
+        if let i = instances.firstIndex(where: { $0.origin == origin }) {
+            inst.myUserId = instances[i].myUserId
+            inst.groupName = instances[i].groupName
+            guard instances[i] != inst else { return }
+            instances[i] = inst
+        } else {
+            instances.append(inst)
+        }
+        InstancesStore.save(instances)
+        Logger.identity.info("stored native identity for \(origin, privacy: .public)")
     }
 
     var selected: SavedChat? { chats.first { $0.id == selection } }
@@ -193,6 +228,13 @@ final class MacAppState: ObservableObject {
         chats.removeAll { $0.id == chat.id }
         if selection == chat.id { selection = chats.first?.id }
         MacChatsStore.save(chats)
+        // Signing out must not strand the chat's private key in the Keychain.
+        if let origin = chat.origin?.absoluteString,
+           instances.contains(where: { $0.origin == origin }) {
+            instances.removeAll { $0.origin == origin }
+            InstancesStore.save(instances)
+            Logger.identity.info("removed native identity for \(origin, privacy: .public)")
+        }
     }
 
     // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
