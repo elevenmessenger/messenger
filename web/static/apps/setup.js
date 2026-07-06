@@ -163,10 +163,12 @@ function stepName(env, greet) {
     say(
       env,
       "Hi — I'm Eleven! 👋 This is your space now: everything in it is end-to-end encrypted, and you're its administrator.\n\n" +
-        "Let's take two minutes to set things up. First — what should everyone here call you? Just type your name below and press send.",
+        "Let's take two minutes to set things up. First — what should everyone here call you?",
+      null,
+      { hint: "Type your name…" },
     );
   } else {
-    say(env, "What should everyone here call you? Type your name below.");
+    say(env, "What should everyone here call you?", null, { hint: "Type your name…" });
   }
   ask(env, go, async (name) => {
     if (!name) return stepName(env, false);
@@ -188,8 +190,9 @@ function stepGroup(env) {
   say(
     env,
     `What's this space called? It's the name everyone sees — on the sign-in page, in invites, on the app icon.` +
-      (current ? `\n\nIt's currently “${current}” — keep that, or type a new name below.` : `\n\nType a name below and press send.`),
+      (current ? `\n\nIt's currently “${current}” — keep that, or give it a new name.` : ``),
     chips.length ? chips : undefined,
+    { hint: "Type a name for this space…" },
   );
   ask(env, go, async (name) => {
     if (!name) return stepGroup(env);
@@ -206,18 +209,20 @@ function stepGroup(env) {
 
 function stepEmail(env) {
   if (env.done("email")) return stepPhoto(env);
-  const go = onceStep();
-  say(
+  askEmail(
     env,
-    "How can people here reach you outside the chat? Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional.\n\nType an email below, or skip it.",
-    [advance(go, "Skip for now", () => stepPhoto(env))],
+    "How can people here reach you outside the chat? Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional.",
   );
+}
+
+// One bubble per attempt: a rejected address re-asks in place (fresh chip +
+// hint), not the whole question again.
+function askEmail(env, text) {
+  const go = onceStep();
+  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env))], { hint: "Type your email address…" });
   ask(env, go, async (email) => {
     const ok = await setupBridge().setContactEmail(email);
-    if (!ok) {
-      say(env, "That doesn't look like an email address — try again, or tap Skip.");
-      return stepEmail(env);
-    }
+    if (!ok) return askEmail(env, "That doesn't look like an email address — try again, or skip it.");
     await env.record("email", `noted a contact email`, email);
     stepPhoto(env);
   });
