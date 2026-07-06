@@ -30,6 +30,13 @@ public final class ChatFeedModel: ObservableObject {
 
     @Published public private(set) var messages: [Message] = []
     @Published public private(set) var status = "loading…"
+    /// True once scroll-back has reached the beginning of the thread.
+    @Published public private(set) var exhausted = false
+    /// True once the first history page is in — the scroll-back trigger must
+    /// not fire during initial render.
+    public private(set) var ready = false
+    private var loadingOlder = false
+    private var lastOlderLoad = Date.distantPast
 
     private let instance: SavedInstance
     private let threadID: String
@@ -80,6 +87,46 @@ public final class ChatFeedModel: ObservableObject {
         guard let plain = data.flatMap({ try? key.decryptBytes($0) }) else { return nil }
         BlobDataCache.shared.put(att.id, plain)
         return plain
+    }
+
+    // ---- uploads (the native chatAppUpload) -------------------------------
+
+    /// Stage an image: downscale + re-encode (EXIF gone), encrypt, upload.
+    /// Returns the attachment metadata that rides INSIDE the encrypted payload
+    /// — the server only ever sees ciphertext tagged with the thread for GC.
+    public func uploadImage(_ data: Data, name: String) async -> Attachment? {
+        guard let processed = processImage(data), processed.bytes.count <= maxUploadBytes,
+              let id = await upload(processed.bytes) else { return nil }
+        let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
+        return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
+                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
+    }
+
+    /// Stage an allowlisted document (fileAllowed) verbatim: encrypt + upload.
+    public func uploadFile(_ data: Data, name: String, mimeType: String?) async -> Attachment? {
+        guard fileAllowed(name), data.count <= maxUploadBytes,
+              let id = await upload(data) else { return nil }
+        return Attachment(id: id, name: name, type: mimeType ?? "application/octet-stream",
+                          size: Int64(data.count))
+    }
+
+    // Encrypt + POST /api/upload?token&thread (raw bytes body) → the blob id.
+    private func upload(_ plain: Data) async -> String? {
+        guard let key, let base = instance.baseURL,
+              var comps = URLComponents(url: base.appending(path: "api/upload"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "token", value: instance.deviceToken),
+            URLQueryItem(name: "thread", value: threadID),
+        ]
+        guard let url = comps.url, let enc = try? key.encryptBytes(plain) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        struct Resp: Decodable { let id: String? }
+        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: enc),
+              let http = resp as? HTTPURLResponse, http.statusCode < 300,
+              let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return r.id
     }
 
     private func plainFetch(url: URL) async -> Data? {
@@ -164,6 +211,7 @@ public final class ChatFeedModel: ObservableObject {
         let name: String
         let ts: Int64
         var uid: String?
+        var attachments: [Attachment]?
     }
 
     private struct OutFrame: Encodable {
@@ -175,12 +223,13 @@ public final class ChatFeedModel: ObservableObject {
     /// Encrypt and send a message — the first native write path. Returns false
     /// (and sends nothing) when the socket is down or encryption is impossible,
     /// so the composer keeps the typed text to resend, like the web's.
-    public func send(_ text: String) -> Bool {
+    public func send(_ text: String, attachments: [Attachment] = []) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let key, let socket else { return false }
+        guard !trimmed.isEmpty || !attachments.isEmpty, let key, let socket else { return false }
         var payload = Outgoing(text: trimmed, name: instance.screenName,
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
+        if !attachments.isEmpty { payload.attachments = attachments }
         guard let blob = try? key.encryptJSON(payload),
               let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
               let json = String(data: frame, encoding: .utf8) else { return false }
@@ -191,11 +240,51 @@ public final class ChatFeedModel: ObservableObject {
 
     private func loadHistory(_ api: LChatAPI) async {
         let rows = await api.messages(thread: threadID, after: 0)
+        foldPage(rows)
+        ready = true
+        // Start the scroll-back cooldown NOW: the top row materialises during
+        // this very layout pass (before the pin-to-bottom runs), and an
+        // immediate loadOlder would anchor the view at the top instead.
+        lastOlderLoad = Date()
+        status = "\(messages.count) messages"
+    }
+
+    /// Fold the previous page of history (the web's scroll-back). Idempotent
+    /// (fold upserts by id) and self-limiting: an empty page marks the thread
+    /// exhausted, and a cooldown stops the prepend itself re-triggering the
+    /// materialisation-based trigger (which once cascaded the entire history
+    /// into the list in one go).
+    public func loadOlder() async {
+        guard ready, !loadingOlder, !exhausted, let api,
+              Date().timeIntervalSince(lastOlderLoad) > 0.5,
+              let oldest = messages.first?.id else { return }
+        loadingOlder = true
+        defer {
+            loadingOlder = false
+            lastOlderLoad = Date()
+        }
+        let rows = await api.messagesBefore(thread: threadID, before: oldest)
+        guard !rows.isEmpty else {
+            exhausted = true
+            status = "beginning of chat · \(messages.count) messages"
+            return
+        }
+        foldPage(rows)
+        status = "\(messages.count) messages"
+    }
+
+    // Fold a whole page with ONE published update: per-message publishing made
+    // SwiftUI re-diff the entire list for every folded row (O(n²) as history
+    // grew — the freeze that looked like a crash).
+    private func foldPage(_ rows: [ServerMessage]) {
+        var list = messages
         for row in rows {
             fold(id: row.id, at: row.created_at, blob: row.blob,
-                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [])
+                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
+                 into: &list)
         }
-        status = "\(messages.count) messages"
+        refreshReplyCounts(&list)
+        messages = list
     }
 
     private func apply(_ frame: ChatSocket.Frame) {
@@ -227,17 +316,29 @@ public final class ChatFeedModel: ObservableObject {
             messages[i].edited = true
         case "delete":
             guard let id = frame.id else { return }
-            messages.removeAll { $0.id == id }
-            refreshReplyCounts()
+            var list = messages
+            list.removeAll { $0.id == id }
+            refreshReplyCounts(&list)
+            messages = list
         default:
             break // react/unreact/typing — later message types
         }
     }
 
-    // Decrypt one stored blob into the list (upsert by id — history refetch and
-    // the live echo of an already-seen message must not duplicate).
+    // A live frame folds one message straight into the published list.
     private func fold(id: Int64, at: Int64, blob: String,
                       edited: Bool = false, reactions: [Reaction] = []) {
+        var list = messages
+        fold(id: id, at: at, blob: blob, edited: edited, reactions: reactions, into: &list)
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    // Decrypt one stored blob into a working list (upsert by id — history
+    // refetch and the live echo of an already-seen message must not duplicate).
+    // Batch callers (foldPage) fold a whole page before publishing once.
+    private func fold(id: Int64, at: Int64, blob: String,
+                      edited: Bool, reactions: [Reaction], into list: inout [Message]) {
         guard let key, let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
               p.isRenderableChat else { return }
         let attachments = p.attachments ?? []
@@ -249,33 +350,32 @@ public final class ChatFeedModel: ObservableObject {
         var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
                           action: p.action ?? false, edited: edited,
                           attachments: attachments, reply: p.replyTo, reactions: reactions)
-        if let i = messages.firstIndex(where: { $0.id == id }) {
+        if let i = list.firstIndex(where: { $0.id == id }) {
             // A live echo carries no reactions/edit state — keep what we have
             // unless the refold supplies fresher values.
-            if msg.reactions.isEmpty { msg.reactions = messages[i].reactions }
-            if !msg.edited { msg.edited = messages[i].edited }
-            messages[i] = msg
+            if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+            if !msg.edited { msg.edited = list[i].edited }
+            list[i] = msg
         } else {
-            messages.append(msg)
-            messages.sort { $0.id < $1.id }
+            list.append(msg)
+            list.sort { $0.id < $1.id }
         }
-        refreshReplyCounts()
     }
 
     // Re-derive each message's reply tally (chat.js's replyCounts fold): a
-    // quote names its parent, so count inbound quotes per id. Runs after any
-    // list mutation; the list is one page of history, so O(n) is nothing.
-    private func refreshReplyCounts() {
+    // quote names its parent, so count inbound quotes per id. Runs once per
+    // batch, before the list publishes.
+    private func refreshReplyCounts(_ list: inout [Message]) {
         var counts: [Int64: Int] = [:]
         var first: [Int64: Int64] = [:]
-        for m in messages {
+        for m in list {
             guard let parent = m.reply?.id, parent > 0 else { continue }
             counts[parent, default: 0] += 1
             if first[parent] == nil { first[parent] = m.id }
         }
-        for i in messages.indices {
-            messages[i].replyCount = counts[messages[i].id] ?? 0
-            messages[i].firstReplyID = first[messages[i].id]
+        for i in list.indices {
+            list[i].replyCount = counts[list[i].id] ?? 0
+            list[i].firstReplyID = first[list[i].id]
         }
     }
 }

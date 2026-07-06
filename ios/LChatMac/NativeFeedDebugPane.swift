@@ -96,6 +96,16 @@ private struct FeedList: View {
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
+    @FocusState private var composerFocused: Bool
+    // Attachments staged on the draft: picked → uploading (spinner) → ready.
+    // Several can ride one message, like the web's pending list.
+    private struct Staged: Identifiable {
+        let id = UUID()
+        let name: String
+        let isImage: Bool
+        var attachment: Attachment? // nil while the encrypt+upload is in flight
+    }
+    @State private var staged: [Staged] = []
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -121,6 +131,24 @@ private struct FeedList: View {
                                     .onChange(of: f) { _, f in frames.rows[m.id] = f }
                                     .onDisappear { frames.rows.removeValue(forKey: m.id) }
                             })
+                            // Scroll-back: the oldest row materialising means the
+                            // reader is nearing the top — fold the previous page,
+                            // then re-anchor it so history grows upward without
+                            // the viewport jumping (the web's prepend anchoring).
+                            .onAppear {
+                                // model.loadOlder self-gates (ready flag +
+                                // cooldown), so a prepend can't cascade-load
+                                // the whole history.
+                                guard m.id == model.messages.first?.id,
+                                      model.ready, !model.exhausted else { return }
+                                let anchorID = m.id
+                                Task {
+                                    await model.loadOlder()
+                                    if model.messages.first?.id != anchorID {
+                                        proxy.scrollTo(anchorID, anchor: .top)
+                                    }
+                                }
+                            }
                     }
                 }
                 .padding(.vertical, 6)
@@ -232,7 +260,53 @@ private struct FeedList: View {
     // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
     // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
     private var composer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !staged.isEmpty { stagedChips }
+            composerRow
+        }
+    }
+
+    // The staged-attachment chips above the field — a spinner while each
+    // encrypt+upload runs, the file's icon once it's ready, ✕ to unstage.
+    private var stagedChips: some View {
+        HStack(spacing: 6) {
+            ForEach(staged) { s in
+                HStack(spacing: 5) {
+                    if s.attachment == nil {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text(s.isImage ? "🖼️" : fileIcon(s.name)).font(.system(size: 13))
+                    }
+                    Text(s.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                    Button {
+                        staged.removeAll { $0.id == s.id }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(.primary.opacity(0.06)))
+                .frame(maxWidth: 180)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+    }
+
+    private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            // The web composer's "+": stage photos and allowlisted documents.
+            Button(action: pickFiles) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 6)
             TextField("Message", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
@@ -246,23 +320,83 @@ private struct FeedList: View {
                 .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .strokeBorder(.quaternary, lineWidth: 1))
                 .onSubmit(sendDraft)
+                .focused($composerFocused)
+                // Regaining the app drops the caret into the message box, the
+                // same courtesy the webview shell extends (focusComposer).
+                .onReceive(NotificationCenter.default.publisher(
+                    for: NSApplication.didBecomeActiveNotification)) { _ in
+                    composerFocused = true
+                }
+                .onAppear { composerFocused = true }
             Button(action: sendDraft) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 28))
-                    .foregroundStyle(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
+                    .foregroundStyle(canSend ? AnyShapeStyle(Color.accentColor)
+                                             : AnyShapeStyle(.tertiary))
             }
             .buttonStyle(.plain)
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!canSend)
             .padding(.bottom, 4)
         }
         .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
     }
 
+    // Text, or at least one attachment that's finished uploading — and nothing
+    // still in flight (a half-uploaded message must not send).
+    private var canSend: Bool {
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uploading = staged.contains { $0.attachment == nil }
+        return !uploading && (hasText || staged.contains { $0.attachment != nil })
+    }
+
     private func sendDraft() {
+        guard canSend else { return }
         // Only clear once the send reaches the socket — a down socket keeps the
         // draft to resend, never silently drops it (the web's rule).
-        if model.send(draft) { draft = "" }
+        if model.send(draft, attachments: staged.compactMap(\.attachment)) {
+            draft = ""
+            staged = []
+        }
+    }
+
+    // Stage photos / allowlisted documents: read, downscale+re-encode (images),
+    // encrypt, upload — all native (ChatFeedModel.uploadImage/uploadFile); the
+    // chip flips from spinner to icon when its blob id comes back.
+    private func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.begin { response in
+            guard response == .OK else { return }
+            for url in panel.urls { stage(url) }
+            composerFocused = true
+        }
+    }
+
+    private func stage(_ url: URL) {
+        guard let data = try? Data(contentsOf: url) else { return }
+        let name = url.lastPathComponent
+        let type = UTType(filenameExtension: url.pathExtension)
+        let isImage = type?.conforms(to: .image) ?? false
+        guard isImage || fileAllowed(name) else {
+            busyText = "\(name): that file type isn't supported"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            return
+        }
+        let entry = Staged(name: name, isImage: isImage)
+        staged.append(entry)
+        Task {
+            let att = isImage
+                ? await model.uploadImage(data, name: name)
+                : await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+                if att == nil { busyText = "couldn't upload \(name)" }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            }
+        }
     }
 
     private func jump(to id: Int64, proxy: ScrollViewProxy) {

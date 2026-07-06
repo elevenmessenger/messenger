@@ -52,6 +52,18 @@ public struct LChatAPI {
         return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
+    /// The page of messages immediately older than `before` (ascending) —
+    /// scroll-back pagination, mirroring the web's loadOlder.
+    public func messagesBefore(thread: String, before: Int64) async -> [ServerMessage] {
+        struct Resp: Codable { let messages: [ServerMessage]? }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "thread", value: thread),
+            URLQueryItem(name: "before", value: String(before)),
+        ]
+        return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
+    }
+
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
     public func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
