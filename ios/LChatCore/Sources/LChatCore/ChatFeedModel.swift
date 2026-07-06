@@ -20,6 +20,7 @@ public final class ChatFeedModel: ObservableObject {
         public var edited: Bool
         public var attachmentCount: Int
         public var replyName: String?  // set when this message quotes another
+        public var reactions: [Reaction] = []
     }
 
     @Published public private(set) var messages: [Message] = []
@@ -63,7 +64,10 @@ public final class ChatFeedModel: ObservableObject {
 
     private func loadHistory(_ api: LChatAPI) async {
         let rows = await api.messages(thread: threadID, after: 0)
-        for row in rows { fold(id: row.id, at: row.created_at, blob: row.blob) }
+        for row in rows {
+            fold(id: row.id, at: row.created_at, blob: row.blob,
+                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [])
+        }
         status = "\(messages.count) messages"
     }
 
@@ -74,6 +78,20 @@ public final class ChatFeedModel: ObservableObject {
             // Ephemeral frames are relay-only presence (typing) — never rendered.
             guard frame.ephemeral != true, let id = frame.id, let blob = frame.blob else { return }
             fold(id: id, at: frame.created_at ?? 0, blob: blob)
+        case "reaction":
+            // The hub rebroadcasts the FULL per-emoji tally after every toggle.
+            // The broadcast can't carry `mine` (one frame fans out to the whole
+            // thread), so keep our own flag for any emoji that survives — only
+            // wrong in the rare case of un-reacting from another device, and
+            // self-heals on the next history load.
+            guard let id = frame.message_id,
+                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
+            let previous = messages[i].reactions
+            messages[i].reactions = (frame.reactions ?? []).map { r in
+                var r = r
+                if r.mine == nil { r.mine = previous.first { $0.emoji == r.emoji }?.mine }
+                return r
+            }
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key,
                   let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
@@ -90,7 +108,8 @@ public final class ChatFeedModel: ObservableObject {
 
     // Decrypt one stored blob into the list (upsert by id — history refetch and
     // the live echo of an already-seen message must not duplicate).
-    private func fold(id: Int64, at: Int64, blob: String) {
+    private func fold(id: Int64, at: Int64, blob: String,
+                      edited: Bool = false, reactions: [Reaction] = []) {
         guard let key, let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
               p.isRenderableChat else { return }
         var text = p.text ?? ""
@@ -101,10 +120,14 @@ public final class ChatFeedModel: ObservableObject {
         // payload carries one, else the screen name (old payloads).
         let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
             ?? (p.name == instance.screenName)
-        let msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
-                          edited: false, attachmentCount: p.attachments?.count ?? 0,
-                          replyName: p.replyTo?.name)
+        var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
+                          edited: edited, attachmentCount: p.attachments?.count ?? 0,
+                          replyName: p.replyTo?.name, reactions: reactions)
         if let i = messages.firstIndex(where: { $0.id == id }) {
+            // A live echo carries no reactions/edit state — keep what we have
+            // unless the refold supplies fresher values.
+            if msg.reactions.isEmpty { msg.reactions = messages[i].reactions }
+            if !msg.edited { msg.edited = messages[i].edited }
             messages[i] = msg
         } else {
             messages.append(msg)

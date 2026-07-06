@@ -17,7 +17,8 @@ public final class ChatSocket {
         public let blob: String?
         public let edited_at: Int64?
         public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
-        public let message_id: Int64?  // react/unreact frames
+        public let message_id: Int64?  // "reaction" frames
+        public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
     }
 
     /// Delivered on the main thread.

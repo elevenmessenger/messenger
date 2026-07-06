@@ -71,12 +71,27 @@ public struct RosterEntry: Codable, Equatable {
     public var isAgent: Bool { is_agent ?? false }
 }
 
-// GET /api/messages row (used here only to count unread; the feed is rendered by
-// the webview). Opaque to the server.
+// GET /api/messages row. The blob is opaque to the server; reactions ride
+// beside it in the clear (a deliberate exception — the server counts and
+// de-duplicates them; see db.go's reactions section) with `mine` resolved for
+// the requesting token. edited_at marks server-side edits.
 public struct ServerMessage: Codable, Identifiable {
     public let id: Int64
     public let created_at: Int64
     public let blob: String
+    public var edited_at: Int64?
+    public var reactions: [Reaction]?
+}
+
+// One emoji's tally on a message. Decodes both server shapes: history rows
+// (ReactionView — has `mine`) and the live "reaction" broadcast (ReactionCount —
+// no `mine`, the fan-out can't know the receiver; the client preserves its own).
+public struct Reaction: Codable, Hashable {
+    public var emoji: String
+    public var count: Int
+    public var mine: Bool?
+
+    public var isMine: Bool { mine ?? false }
 }
 
 // ---- decrypted payloads (native decrypts only previews + group names) ----
