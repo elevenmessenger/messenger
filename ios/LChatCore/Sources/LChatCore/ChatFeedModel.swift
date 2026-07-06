@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AVFoundation
 
 // One thread's decrypted message list, folded natively: history via
 // GET /api/messages + live frames via ChatSocket, every blob opened on-device
@@ -100,6 +101,39 @@ public final class ChatFeedModel: ObservableObject {
         let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
         return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
                           w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
+    }
+
+    /// Stage a video, the web's send-and-play shape: the clip uploads whole
+    /// (≤50MB) plus a client-extracted poster frame — the server can't make
+    /// one, it only holds ciphertext. Dims (rotation applied), duration and
+    /// the poster's blob id ride inside the encrypted payload; a failed poster
+    /// is tolerated, exactly like the web.
+    public func uploadVideo(_ data: Data, name: String, mimeType: String?) async -> Attachment? {
+        guard data.count <= maxVideoUploadBytes, let id = await upload(data) else { return nil }
+        var att = Attachment(id: id, name: name, type: mimeType ?? "video/mp4",
+                             size: Int64(data.count))
+        // Metadata + poster via the same in-memory loader the player uses —
+        // the plaintext clip never touches disk here either.
+        let loader = MemoryVideoAsset(data: data, mimeType: mimeType)
+        let asset = loader.makeAsset()
+        if let track = try? await asset.loadTracks(withMediaType: .video).first {
+            if let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                let rotated = size.applying(transform)
+                att.w = Int(abs(rotated.width).rounded())
+                att.h = Int(abs(rotated.height).rounded())
+            }
+        }
+        if let dur = try? await asset.load(.duration), dur.seconds.isFinite {
+            att.dur = dur.seconds.rounded()
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxImageDim, height: maxImageDim)
+        if let poster = try? await generator.image(at: .zero).image,
+           let bytes = jpegData(from: poster) {
+            att.poster = await upload(bytes) // optional — nil just means no poster
+        }
+        return att
     }
 
     /// Stage an allowlisted document (fileAllowed) verbatim: encrypt + upload.

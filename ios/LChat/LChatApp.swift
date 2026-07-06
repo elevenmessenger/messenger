@@ -7,6 +7,12 @@ struct LChatApp: App {
     @UIApplicationDelegateAdaptor(PushManager.self) private var push
     @StateObject private var app = AppState()
 
+    init() {
+        // Reading a chat clears its delivered notifications (PR #260) — wired
+        // here because the shared ThreadStore can't depend on the app target.
+        ThreadStore.onMarkRead = { PushManager.clearDelivered(thread: $0) }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

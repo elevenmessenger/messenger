@@ -232,11 +232,17 @@ public final class ThreadStore: ObservableObject {
         return tid
     }
 
+    /// App-level tap for a chat being marked read. The core stays
+    /// platform-neutral: iOS points this at PushManager.clearDelivered (so
+    /// reading a chat clears its delivered notifications, PR #260); the Mac
+    /// has no per-thread notification-centre entries yet.
+    public static var onMarkRead: ((String) -> Void)?
+
     /// Clear a thread's unread state once it's opened.
     public func markRead(_ thread: ChatThread) {
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
-        PushManager.clearDelivered(thread: thread.id)
+        Self.onMarkRead?(thread.id)
     }
 
     // Built-in mini-app display titles, for app-threads created before the title was

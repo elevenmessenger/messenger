@@ -106,6 +106,9 @@ private struct FeedList: View {
         var attachment: Attachment? // nil while the encrypt+upload is in flight
     }
     @State private var staged: [Staged] = []
+    // Send pressed mid-upload (the web's PR #269): the button swaps its arrow
+    // for a spinner and the message goes out the moment the uploads finish.
+    @State private var sendQueued = false
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -280,6 +283,7 @@ private struct FeedList: View {
                     Text(s.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
                     Button {
                         staged.removeAll { $0.id == s.id }
+                        fireQueuedSend() // cancels or releases a queued send
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
@@ -329,33 +333,61 @@ private struct FeedList: View {
                 }
                 .onAppear { composerFocused = true }
             Button(action: sendDraft) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(canSend ? AnyShapeStyle(Color.accentColor)
-                                             : AnyShapeStyle(.tertiary))
+                if sendQueued {
+                    // Queued behind an in-flight upload — the web's .send-waiting.
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 28, height: 28)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(hasContent ? AnyShapeStyle(Color.accentColor)
+                                                    : AnyShapeStyle(.tertiary))
+                }
             }
             .buttonStyle(.plain)
-            .disabled(!canSend)
+            .disabled(!hasContent)
             .padding(.bottom, 4)
         }
         .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
     }
 
-    // Text, or at least one attachment that's finished uploading — and nothing
-    // still in flight (a half-uploaded message must not send).
-    private var canSend: Bool {
-        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let uploading = staged.contains { $0.attachment == nil }
-        return !uploading && (hasText || staged.contains { $0.attachment != nil })
+    private var hasContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty
+    }
+
+    private var uploadsInFlight: Bool {
+        staged.contains { $0.attachment == nil }
     }
 
     private func sendDraft() {
-        guard canSend else { return }
+        guard hasContent else { return }
+        // Mid-upload, the send queues instead of blocking (web PR #269): the
+        // button spins and fireQueuedSend releases it when the batch resolves.
+        guard !uploadsInFlight else {
+            sendQueued = true
+            return
+        }
         // Only clear once the send reaches the socket — a down socket keeps the
         // draft to resend, never silently drops it (the web's rule).
         if model.send(draft, attachments: staged.compactMap(\.attachment)) {
             draft = ""
             staged = []
+            sendQueued = false
+        }
+    }
+
+    // A queued send resolves whenever the staged set changes: nothing left to
+    // send cancels it; the last upload finishing releases it.
+    private func fireQueuedSend() {
+        guard sendQueued else { return }
+        guard hasContent else {
+            sendQueued = false
+            return
+        }
+        if !uploadsInFlight {
+            sendQueued = false
+            sendDraft()
         }
     }
 
@@ -378,17 +410,28 @@ private struct FeedList: View {
         let name = url.lastPathComponent
         let type = UTType(filenameExtension: url.pathExtension)
         let isImage = type?.conforms(to: .image) ?? false
-        guard isImage || fileAllowed(name) else {
+        let isVideo = type?.conforms(to: .movie) ?? false
+        guard isImage || isVideo || fileAllowed(name) else {
             busyText = "\(name): that file type isn't supported"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            return
+        }
+        if isVideo, data.count > maxVideoUploadBytes {
+            busyText = "\(name): videos are capped at 50 MB"
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             return
         }
         let entry = Staged(name: name, isImage: isImage)
         staged.append(entry)
         Task {
-            let att = isImage
-                ? await model.uploadImage(data, name: name)
-                : await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType)
+            let att: Attachment?
+            if isImage {
+                att = await model.uploadImage(data, name: name)
+            } else if isVideo {
+                att = await model.uploadVideo(data, name: name, mimeType: type?.preferredMIMEType)
+            } else {
+                att = await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType)
+            }
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
             } else {
@@ -396,6 +439,7 @@ private struct FeedList: View {
                 if att == nil { busyText = "couldn't upload \(name)" }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             }
+            fireQueuedSend() // the batch resolving may release a queued send
         }
     }
 
