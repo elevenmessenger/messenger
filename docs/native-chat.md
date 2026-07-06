@@ -1,8 +1,11 @@
 # 🤖 Native chat feed (Mac first)
 
-> Status: **design / not started.** Branch `native-mac-feed`. This note is the
-> handoff brief — read it, then work top-to-bottom through *The commit sequence*.
-> Everything below the top heading is 🤖-authored (see CLAUDE.md authorship).
+> Status: **in progress — commits 1–3 landed** (Catalyst removed; LChatCore
+> extracted with the vector tests as `swift test`; Mac holds native identity,
+> verified live). Next: commit 4 (native WS + decrypt behind a flag). Branch
+> `native-mac-feed`. This note is the handoff brief — read it, then work
+> top-to-bottom through *The commit sequence*. Everything below the top heading
+> is 🤖-authored (see CLAUDE.md authorship).
 
 ## Goal
 
