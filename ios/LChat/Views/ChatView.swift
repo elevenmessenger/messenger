@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 import WebKit
 import PhotosUI
@@ -38,12 +39,12 @@ struct ChatView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let instance: SavedInstance
-    let thread: Thread
+    let thread: ChatThread
     var myUserId: String = ""
     let instanceKeyB64: String?
 
     @MainActor
-    init(instance: SavedInstance, thread: Thread, store: ThreadStore,
+    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore,
          myUserId: String = "", instanceKeyB64: String?) {
         self.instance = instance
         self.thread = thread
@@ -772,7 +773,7 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
 // instant instead of a page boot behind the loading spinner.
 struct ChatFeedWebView: UIViewRepresentable {
     let instance: SavedInstance
-    let thread: Thread
+    let thread: ChatThread
     let myUserId: String
     let instanceKeyB64: String?
 

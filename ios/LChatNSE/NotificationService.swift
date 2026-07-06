@@ -1,3 +1,4 @@
+import LChatCore
 import UserNotifications
 
 // The E2EE half of push: the APNs payload carries only the ciphertext blob and

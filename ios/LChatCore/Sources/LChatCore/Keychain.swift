@@ -10,10 +10,10 @@ import Security
 // keychain. Without it the sandboxed Mac app's writes fail silently and nothing
 // persists — the saved-chats list comes back empty on every launch. (On iOS the
 // flag is a no-op; the data-protection keychain is already the only one.)
-enum Keychain {
+public enum Keychain {
     private static let service = "com.lchat.client"
 
-    static func load<T: Decodable>(_ type: T.Type, account: String) -> T? {
+    public static func load<T: Decodable>(_ type: T.Type, account: String) -> T? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,7 +34,7 @@ enum Keychain {
     /// builds can lack the entitlement the data-protection keychain requires,
     /// in which case SecItemAdd fails and callers need a fallback.
     @discardableResult
-    static func save<T: Encodable>(_ value: T, account: String) -> Bool {
+    public static func save<T: Encodable>(_ value: T, account: String) -> Bool {
         guard let data = try? JSONEncoder().encode(value) else { return false }
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -49,7 +49,7 @@ enum Keychain {
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
-    static func clear(account: String) {
+    public static func clear(account: String) {
         SecItemDelete([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -64,14 +64,14 @@ enum Keychain {
 // data-protection entitlement, so a failed keychain save falls back to a JSON file
 // in Application Support (the Mac scaffold hit the same wall and made the same
 // trade-off). A ship build with real signing takes the keychain path only.
-enum InstancesStore {
+public enum InstancesStore {
     private static let account = "instances"
 
-    static func load() -> [SavedInstance] {
+    public static func load() -> [SavedInstance] {
         Keychain.load([SavedInstance].self, account: account) ?? fileLoad() ?? []
     }
 
-    static func save(_ instances: [SavedInstance]) {
+    public static func save(_ instances: [SavedInstance]) {
         if Keychain.save(instances, account: account) {
             try? FileManager.default.removeItem(at: fileURL) // don't leave a stale copy behind
         } else if let data = try? JSONEncoder().encode(instances) {

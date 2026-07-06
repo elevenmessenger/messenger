@@ -12,12 +12,12 @@ import Security
 // group; ad-hoc/dev builds can't mint that entitlement, so writes retry without
 // the group (simulator keychains aren't segmented, which is what makes the
 // simulator end-to-end push test work).
-enum SharedThreadKeys {
-    struct Entry: Codable {
-        let key: Data      // raw AES-GCM thread key
-        let title: String  // decrypted chat title (never stored server-side)
-        let origin: String // owning instance, for notification → chat routing
-        let group: Bool    // groups prefix the sender name in the banner
+public enum SharedThreadKeys {
+    public struct Entry: Codable {
+        public let key: Data      // raw AES-GCM thread key
+        public let title: String  // decrypted chat title (never stored server-side)
+        public let origin: String // owning instance, for notification → chat routing
+        public let group: Bool    // groups prefix the sender name in the banner
     }
 
     private static let service = "com.lchat.client.threadkeys"
@@ -25,7 +25,7 @@ enum SharedThreadKeys {
     // entitlement (paid signing). See the go-live notes in ios/README.md.
     private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
-    static func save(threadID: String, entry: Entry) {
+    public static func save(threadID: String, entry: Entry) {
         guard let data = try? JSONEncoder().encode(entry) else { return }
         var base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -47,7 +47,7 @@ enum SharedThreadKeys {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    static func lookup(threadID: String) -> Entry? {
+    public static func lookup(threadID: String) -> Entry? {
         for withGroup in [true, false] {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,

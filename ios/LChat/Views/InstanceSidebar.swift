@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // The server switcher: the Mac app's rail, as a slide-in drawer. Every saved

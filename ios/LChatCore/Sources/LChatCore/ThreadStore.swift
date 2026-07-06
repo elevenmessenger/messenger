@@ -7,16 +7,16 @@ import SwiftUI
 // message feed itself is rendered by the webview, handed only the active thread's
 // already-unwrapped key (ThreadStore never gives the webview the private key).
 @MainActor
-final class ThreadStore: ObservableObject {
-    @Published var threads: [Thread] = []
-    @Published var instanceName: String = ""
-    @Published var loading = false
-    @Published var loadError: String?
+public final class ThreadStore: ObservableObject {
+    @Published public var threads: [ChatThread] = []
+    @Published public var instanceName: String = ""
+    @Published public var loading = false
+    @Published public var loadError: String?
 
-    @Published var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
+    @Published public var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
 
-    let instance: SavedInstance
-    private(set) var myUserId: String
+    public let instance: SavedInstance
+    public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
     private var rosterLabels: [String: String] = [:]
 
@@ -25,19 +25,19 @@ final class ThreadStore: ObservableObject {
         return LChatAPI(baseURL: base, token: instance.deviceToken)
     }
 
-    init(instance: SavedInstance) {
+    public init(instance: SavedInstance) {
         self.instance = instance
         self.myUserId = instance.myUserId
     }
 
     /// The unwrapped instance key (base64url), handed to the webview so it can show
     /// member profile photos. nil until loaded / if we haven't been granted it.
-    func instanceKey() -> String? { instanceKeyB64 }
+    public func instanceKey() -> String? { instanceKeyB64 }
 
     /// The photo source for a roster member — their profile photo (instance-key
     /// encrypted), or nil if they have none / we lack the key or address. For the
     /// new-chat picker. Mirrors avatarFor in web/static/chat.js.
-    func avatarSource(for entry: RosterEntry) -> AvatarSource? {
+    public func avatarSource(for entry: RosterEntry) -> AvatarSource? {
         memberAvatar(entry.avatar)
     }
 
@@ -67,7 +67,7 @@ final class ThreadStore: ObservableObject {
         }
     }
 
-    func refresh() async {
+    public func refresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
         defer { loading = false }
@@ -108,7 +108,7 @@ final class ThreadStore: ObservableObject {
 
         instanceName = await api.groupName()
 
-        var rows: [Thread] = []
+        var rows: [ChatThread] = []
         for t in await api.threads() {
             // No usable key → can't decrypt anything about this thread; skip it.
             guard let wrapped = t.wrapped, !wrapped.isEmpty,
@@ -135,7 +135,7 @@ final class ThreadStore: ObservableObject {
             SharedThreadKeys.save(threadID: t.id, entry: .init(
                 key: raw, title: threadTitle(t, key: key),
                 origin: instance.origin, group: t.kind == "group"))
-            rows.append(Thread(
+            rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
                 title: threadTitle(t, key: key),
@@ -158,13 +158,13 @@ final class ThreadStore: ObservableObject {
     }
 
     // Pinned chats first, then most-recent activity — mirrors the web list.
-    static func order(_ a: Thread, _ b: Thread) -> Bool {
+    public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
     }
 
     /// Pin or unpin a chat: update locally (re-sorting so it floats/settles), then
     /// tell the server. The flag is per-user and syncs to the user's other devices.
-    func setPinned(_ thread: Thread, _ pinned: Bool) {
+    public func setPinned(_ thread: ChatThread, _ pinned: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].pinned = pinned
         threads.sort(by: Self.order)
@@ -174,7 +174,7 @@ final class ThreadStore: ObservableObject {
     /// Close (hidden=true) or reopen (hidden=false) a chat. ThreadListView hides
     /// closed chats from the default list; the row stays in the store so search can
     /// still surface it. Syncs to the user's other devices via the server flag.
-    func setHidden(_ thread: Thread, _ hidden: Bool) {
+    public func setHidden(_ thread: ChatThread, _ hidden: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].hidden = hidden
         Task { await api?.setHidden(thread: thread.id, hidden: hidden) }
@@ -182,7 +182,7 @@ final class ThreadStore: ObservableObject {
 
     /// Opening a closed chat reopens it (locally + server) — mirrors the web's
     /// openThread. A no-op for chats that aren't hidden.
-    func reopenIfHidden(_ thread: Thread) {
+    public func reopenIfHidden(_ thread: ChatThread) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].hidden else { return }
         setHidden(threads[i], false)
     }
@@ -191,7 +191,7 @@ final class ThreadStore: ObservableObject {
     // DM, more = group). Generates a fresh thread key, wraps it to every member
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
-    func createChat(memberIDs others: [String], groupName: String?) async -> String? {
+    public func createChat(memberIDs others: [String], groupName: String?) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -233,7 +233,7 @@ final class ThreadStore: ObservableObject {
     }
 
     /// Clear a thread's unread state once it's opened.
-    func markRead(_ thread: Thread) {
+    public func markRead(_ thread: ChatThread) {
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
     }
@@ -279,7 +279,7 @@ final class ThreadStore: ObservableObject {
 
     // "A" / "A & B" / "A, B & C" / "A, B & N more" — keep in lockstep with
     // format.js's autoGroupTitle so a chat is called the same thing everywhere.
-    static func autoGroupTitle(_ names: [String]) -> String {
+    public static func autoGroupTitle(_ names: [String]) -> String {
         switch names.count {
         case 0: return "Group"
         case 1: return names[0]
@@ -296,10 +296,10 @@ enum ReadState {
     private static func key(_ instance: String, _ thread: String) -> String {
         "lchat.seen|\(instance)|\(thread)"
     }
-    static func lastSeen(instance: String, thread: String) -> Int64 {
+    public static func lastSeen(instance: String, thread: String) -> Int64 {
         Int64(UserDefaults.standard.integer(forKey: key(instance, thread)))
     }
-    static func setLastSeen(instance: String, thread: String, at: Int64) {
+    public static func setLastSeen(instance: String, thread: String, at: Int64) {
         UserDefaults.standard.set(Int(at), forKey: key(instance, thread))
     }
 }

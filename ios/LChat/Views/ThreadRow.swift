@@ -1,10 +1,11 @@
+import LChatCore
 import SwiftUI
 
 // One chat row's content — extracted so the UIKit list (ThreadListCollection) can
 // render it inside a UICollectionViewListCell via UIHostingConfiguration. Pure
 // presentation; the cell owns the highlight/selection chrome.
 struct ThreadRow: View {
-    let thread: Thread
+    let thread: ChatThread
 
     var body: some View {
         HStack(spacing: 12) {

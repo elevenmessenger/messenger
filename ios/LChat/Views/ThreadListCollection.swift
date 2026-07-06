@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 import UIKit
 
@@ -13,10 +14,10 @@ import UIKit
 // the scrolling content. (See the ios-native-uikit-direction note — NetNewsWire is
 // the reference for feeling natively UIKit.)
 struct ThreadListCollection: UIViewControllerRepresentable {
-    var threads: [Thread]
+    var threads: [ChatThread]
     var lockScroll: Bool
     var onSelect: (String) -> Void
-    var onClose: (Thread) -> Void
+    var onClose: (ChatThread) -> Void
     var onRefresh: () async -> Void
 
     func makeUIViewController(context: Context) -> ThreadListController { ThreadListController() }
@@ -36,11 +37,11 @@ final class ThreadListController: UICollectionViewController {
     private enum Section { case main }
 
     var onSelect: ((String) -> Void)?
-    var onClose: ((Thread) -> Void)?
+    var onClose: ((ChatThread) -> Void)?
     var onRefresh: (() async -> Void)?
 
-    private var threadsByID: [String: Thread] = [:]
-    private var latestThreads: [Thread] = []
+    private var threadsByID: [String: ChatThread] = [:]
+    private var latestThreads: [ChatThread] = []
     private var dataSource: UICollectionViewDiffableDataSource<Section, String>!
     private var populated = false
 
@@ -140,7 +141,7 @@ final class ThreadListController: UICollectionViewController {
         }
     }
 
-    func apply(_ threads: [Thread]) {
+    func apply(_ threads: [ChatThread]) {
         latestThreads = threads
         guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
         let existing = Set(threadsByID.keys)

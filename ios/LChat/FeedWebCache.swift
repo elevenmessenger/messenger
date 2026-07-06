@@ -1,3 +1,4 @@
+import LChatCore
 import WebKit
 import UIKit
 
@@ -48,7 +49,7 @@ final class FeedWebCache {
 
     // The live webview for this thread — reused if we have it, created (and left
     // loading) if not. Marks the entry most-recently-used so eviction spares it.
-    func webView(for instance: SavedInstance, thread: Thread, myUserId: String,
+    func webView(for instance: SavedInstance, thread: ChatThread, myUserId: String,
                  instanceKeyB64: String?) -> WKWebView {
         let e = entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
         e.lastUsed = Date()
@@ -57,7 +58,7 @@ final class FeedWebCache {
 
     // The bridge that owns this thread's webview. ChatView observes this instead of
     // creating its own, so composer state (staged reply/photo) survives with the page.
-    func bridge(for instance: SavedInstance, thread: Thread, myUserId: String,
+    func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
                 instanceKeyB64: String?) -> WebBridge {
         entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64).bridge
     }
@@ -65,13 +66,13 @@ final class FeedWebCache {
     // Pre-warm feeds for the given threads (the top of the sidebar): create their
     // webviews off-screen and start the page load, so the first tap attaches a
     // feed that's already rendered. Existing entries are left as they are.
-    func warm(instance: SavedInstance, threads: [Thread], myUserId: String, instanceKeyB64: String?) {
+    func warm(instance: SavedInstance, threads: [ChatThread], myUserId: String, instanceKeyB64: String?) {
         for t in threads where !t.threadKeyB64.isEmpty {
             _ = entry(for: instance, thread: t, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
         }
     }
 
-    private func entry(for instance: SavedInstance, thread: Thread, myUserId: String,
+    private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
                        instanceKeyB64: String?) -> Entry {
         let key = instance.id + "|" + thread.id
         // Reuse only if the page was seeded with the same thread key — a re-invite /
@@ -86,7 +87,7 @@ final class FeedWebCache {
     }
 
     // The webview construction that used to live in ChatFeedWebView.makeUIView.
-    private func makeEntry(instance: SavedInstance, thread: Thread, myUserId: String,
+    private func makeEntry(instance: SavedInstance, thread: ChatThread, myUserId: String,
                            instanceKeyB64: String?) -> Entry {
         let bridge = WebBridge()
         let cfg = WKWebViewConfiguration()
@@ -120,7 +121,7 @@ final class FeedWebCache {
 
     // Runs before any page script: hand chat.js the embed seed for this thread. Only
     // the thread key crosses over — never the user private key.
-    private static func bootScript(instance: SavedInstance, thread: Thread, myUserId: String,
+    private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
                                    instanceKeyB64: String?) -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,

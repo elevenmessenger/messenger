@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
@@ -18,7 +19,7 @@ struct ThreadListView: View {
     // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
     // that matches (so a closed chat can be found and reopened), while the default
     // list hides closed (hidden) chats. Case-insensitive match on the chat name.
-    private var visibleThreads: [Thread] {
+    private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return store.threads.filter { !$0.hidden } }
         return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }

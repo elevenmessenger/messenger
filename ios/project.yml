@@ -25,6 +25,12 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.9.4
+  # The platform-neutral core (crypto, models, API, thread store) shared by the
+  # iOS app, the native Mac app and the notification extension. A local package
+  # so `swift test` runs its cross-implementation crypto vectors on the Mac
+  # directly — see LChatCore/Package.swift and docs/native-chat.md.
+  LChatCore:
+    path: LChatCore
 targets:
   LChat:
     type: application
@@ -33,6 +39,7 @@ targets:
       - path: LChat
     dependencies:
       - target: LChatNSE
+      - package: LChatCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LCHAT_APP_BUNDLE_ID)
@@ -73,20 +80,18 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
 
-  # A genuinely native macOS app (NOT Catalyst). Shares only the platform-neutral
-  # core (Models/LChatAPI) with the iOS target; its own identity model + all crypto
-  # live elsewhere (LChatMac/MacInstance.swift + the WKWebView). See LChatMac/.
+  # A genuinely native macOS app (NOT Catalyst). Shares the platform-neutral core
+  # (LChatCore) with the iOS target; its own identity model + all crypto live
+  # elsewhere (LChatMac/MacInstance.swift + the WKWebView). See LChatMac/.
   LChatMac:
     type: application
     platform: macOS
     deploymentTarget: "14.0"
     sources:
       - path: LChatMac
-      - path: LChat/Models.swift
-      - path: LChat/LChatAPI.swift
-      - path: LChat/InviteLink.swift
     dependencies:
       - package: Sparkle
+      - package: LChatCore
     settings:
       base:
         PRODUCT_NAME: Eleven
@@ -128,15 +133,14 @@ targets:
         # automatically?" prompt — background checking is the default we want.
         SUEnableAutomaticChecks: true
   # Notification service extension: decrypts pushed ciphertext on-device (the
-  # E2EE half of APNs). Shares the crypto/keychain sources with the app.
+  # E2EE half of APNs). Shares the crypto/keychain code with the app via LChatCore.
   LChatNSE:
     type: app-extension
     platform: iOS
     sources:
       - path: LChatNSE
-      - path: LChat/Crypto.swift
-      - path: LChat/Models.swift
-      - path: LChat/SharedThreadKeys.swift
+    dependencies:
+      - package: LChatCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LCHAT_APP_BUNDLE_ID).nse

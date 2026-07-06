@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 import UserNotifications
 

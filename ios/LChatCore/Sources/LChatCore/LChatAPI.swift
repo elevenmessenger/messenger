@@ -4,32 +4,37 @@ import Foundation
 // device token rides in the query string (GET) or JSON body (POST), exactly as the
 // web client sends it. The server only ever sees ciphertext, opaque blob ids, and
 // wrapped key blobs it cannot open.
-struct LChatAPI {
-    let baseURL: URL
-    let token: String
+public struct LChatAPI {
+    public let baseURL: URL
+    public let token: String
     private let session = URLSession(configuration: .default)
+
+    public init(baseURL: URL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+    }
 
     // MARK: Identity / roster
 
     /// Registers (idempotently) this device's user public key in the roster.
-    func ensurePubkey(_ publicKey: String) async {
+    public func ensurePubkey(_ publicKey: String) async {
         await postJSON("/api/pubkey", ["token": token, "public_key": publicKey])
     }
 
-    func roster() async -> [RosterEntry] {
+    public func roster() async -> [RosterEntry] {
         struct Resp: Codable { let roster: [RosterEntry]? }
         return (try? await getJSON("/api/roster", Resp.self))?.roster ?? []
     }
 
     // MARK: Threads / keys
 
-    func threads() async -> [ServerThread] {
+    public func threads() async -> [ServerThread] {
         struct Resp: Codable { let threads: [ServerThread]? }
         return (try? await getJSON("/api/threads", Resp.self))?.threads ?? []
     }
 
     /// The caller's wrapped instance key (for member avatars), or nil if not granted.
-    func instanceKeyWrapped() async -> String? {
+    public func instanceKeyWrapped() async -> String? {
         struct Resp: Codable { let wrapped: String? }
         let wrapped = (try? await getJSON("/api/instance-key", Resp.self))?.wrapped
         return (wrapped?.isEmpty ?? true) ? nil : wrapped
@@ -37,7 +42,7 @@ struct LChatAPI {
 
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
-    func messages(thread: String, after: Int64) async -> [ServerMessage] {
+    public func messages(thread: String, after: Int64) async -> [ServerMessage] {
         struct Resp: Codable { let messages: [ServerMessage]? }
         let items = [
             URLQueryItem(name: "token", value: token),
@@ -49,7 +54,7 @@ struct LChatAPI {
 
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
-    func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
+    public func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
         struct Resp: Codable { let thread_id: String? }
         let body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
         guard let url = URL(string: "/api/threads", relativeTo: baseURL),
@@ -65,25 +70,25 @@ struct LChatAPI {
 
     /// Pin/unpin a chat for this user — a per-user marker the server syncs across
     /// the user's devices and floats to the top of their list.
-    func setPinned(thread: String, pinned: Bool) async {
+    public func setPinned(thread: String, pinned: Bool) async {
         await postJSON("/api/threads/\(thread)/pinned", ["token": token, "pinned": pinned])
     }
 
     /// Close (hidden=true) / reopen (hidden=false) a chat for this user — a per-user
     /// marker synced across their devices; a closed chat drops off the list.
-    func setHidden(thread: String, hidden: Bool) async {
+    public func setHidden(thread: String, hidden: Bool) async {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
     }
 
     /// The instance's display name (public; substituted into pages too).
-    func groupName() async -> String {
+    public func groupName() async -> String {
         struct Resp: Codable { let name: String? }
         return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
     }
 
     /// Public per-instance branding: the display name plus whether a server photo
     /// is set. Both are public (shown during add-a-chat, before any key exists).
-    func serverInfo() async -> (name: String, hasAvatar: Bool) {
+    public func serverInfo() async -> (name: String, hasAvatar: Bool) {
         struct Resp: Codable { let name: String?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
         return (r?.name ?? "lchat", r?.avatar ?? false)
@@ -91,7 +96,7 @@ struct LChatAPI {
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
-    func serverAvatar() async -> Data? {
+    public func serverAvatar() async -> Data? {
         guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
               let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,

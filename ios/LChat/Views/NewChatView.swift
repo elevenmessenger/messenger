@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // Start a new chat, iMessage-style: the sheet lists people — tap one and the DM
