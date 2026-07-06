@@ -2215,6 +2215,8 @@ function buildSkeleton(el, ctx) {
   let replyTo = null; // { id, name, snippet } — the original payload shape
   let editing = null; // the item being edited
   let pending = []; // staged attachments: { att | null (uploading), name, isImage }
+  let sendQueued = false; // Enter landed mid-upload — auto-send once the uploads finish
+  let staging = 0; // stageFiles batches in flight — a queued send waits for the whole batch
 
   const refreshBanners = () => {
     replyBanner.textContent = "";
@@ -2339,6 +2341,10 @@ function buildSkeleton(el, ctx) {
         pending = pending.filter((q) => q !== p);
         refreshStaged();
         refreshSend();
+        // Removing a chip can resolve a queued send either way: nothing left to
+        // send cancels it; removing the last still-uploading chip releases it.
+        if (sendQueued && !input.value.trim() && !pending.length) setSendQueued(false);
+        else fireQueuedSend();
       };
       chip.appendChild(x);
       preview.appendChild(chip);
@@ -2350,6 +2356,21 @@ function buildSkeleton(el, ctx) {
   const refreshSend = () => {
     send.hidden = input.value.trim() === "" && pending.length === 0;
     send.disabled = pending.some((p) => !p.att) || !connected;
+  };
+  // Enter during an upload queues the send instead of dropping it: the button
+  // swaps its arrow for a spinner (.send-waiting) and the message goes out the
+  // moment the last upload lands. Typing again, a failed upload, or emptying
+  // the composer cancels the queue — the auto-send must never fire on content
+  // that no longer matches what was queued.
+  const setSendQueued = (on) => {
+    sendQueued = on;
+    send.classList.toggle("send-waiting", on);
+    refreshSend();
+  };
+  const fireQueuedSend = () => {
+    if (!sendQueued || staging > 0 || pending.some((p) => !p.att)) return;
+    setSendQueued(false);
+    compose.requestSubmit();
   };
 
   composers.set(ctx.threadId, {
@@ -2385,9 +2406,21 @@ function buildSkeleton(el, ctx) {
     if (inEmbed) host.native({ error: msg });
     else alert(msg);
   };
-  // One staging path — attach button, paste, and drag-drop all land here.
+  // One staging path — attach button, paste, and drag-drop all land here. The
+  // wrapper counts in-flight batches so a queued send only fires once the whole
+  // drop/paste has staged — mid-batch, later files aren't in `pending` yet, and
+  // firing early would send the message without them.
   const stageFiles = async (files) => {
     if (!host || !host.upload) return;
+    staging++;
+    try {
+      await stageFilesBatch(files);
+    } finally {
+      staging--;
+      fireQueuedSend();
+    }
+  };
+  const stageFilesBatch = async (files) => {
     for (const file of files) {
       const isImage = !!(file.type && file.type.startsWith("image/"));
       const isVideo = !!(file.type && file.type.startsWith("video/"));
@@ -2416,6 +2449,9 @@ function buildSkeleton(el, ctx) {
       if (att && typeof att === "object") entry.att = att;
       else {
         pending = pending.filter((q) => q !== entry);
+        // A rejected upload cancels any queued send — the message would go out
+        // missing an attachment the sender believed was included.
+        if (sendQueued) setSendQueued(false);
         // The bridge returns a reason string (not a bare null) so each rejection
         // gets the original composer's distinct wording.
         const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
@@ -2662,6 +2698,7 @@ function buildSkeleton(el, ctx) {
     // stranded a line short of the bottom (the visible "jump" on WebKit / the Mac
     // app). Guard on feedAtBottom so typing never yanks a reader who scrolled up.
     if (feedAtBottom) feed.scrollTop = feed.scrollHeight;
+    if (sendQueued) setSendQueued(false); // still composing — don't auto-send under them
     refreshSend();
     updateTypeahead();
     // A "/command" in progress is private — never announce typing for it (and
@@ -2691,6 +2728,10 @@ function buildSkeleton(el, ctx) {
     if (shouldSend(e, coarse)) {
       e.preventDefault();
       compose.requestSubmit();
+      return;
+    }
+    if (e.key === "Escape" && sendQueued) {
+      setSendQueued(false); // un-queue first; a second Escape cancels reply/edit
       return;
     }
     if (e.key === "Escape" && (editing || replyTo)) {
@@ -2728,7 +2769,10 @@ function buildSkeleton(el, ctx) {
 
   compose.onsubmit = (ev) => {
     ev.preventDefault();
-    if (pending.some((p) => !p.att)) return; // still uploading
+    if (pending.some((p) => !p.att)) {
+      setSendQueued(true); // still uploading — send as soon as it lands
+      return;
+    }
     const text = emojify(input.value.trim()); // :tada: → 🎉, like the original composer
     const resetInput = () => {
       input.value = "";
