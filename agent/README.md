@@ -1,4 +1,4 @@
-# lchat agent sidecar
+# 🤖 lchat agent sidecar
 
 One headless process that hosts an instance's **default agents**, each a normal
 E2EE member with its own keypair and identity file. **The lchat server only

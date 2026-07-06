@@ -1,4 +1,4 @@
-# Eleven Messenger
+# 🤖 Eleven Messenger
 
 A small, self-hostable messenger — DMs and group chats, no logins, no passwords,
 just secret invite links. Messages are **end-to-end encrypted**: the server only

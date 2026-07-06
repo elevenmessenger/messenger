@@ -1,1 +1,1 @@
-Fixed a hiccup where an AI helper (like Claude) could occasionally answer the same message twice, or briefly go quiet on a reply. Helpers now give exactly one reply per message, even across a brief reconnect.
+🤖 Fixed a hiccup where an AI helper (like Claude) could occasionally answer the same message twice, or briefly go quiet on a reply. Helpers now give exactly one reply per message, even across a brief reconnect.

@@ -1,4 +1,4 @@
-# Connecting third-party services (`/register`, and friends)
+# 🤖 Connecting third-party services (`/register`, and friends)
 
 Status: **prototype shipping.** A connect broker is live at
 `connect.elevenmessenger.com` and `test-bots.luan.chat` is wired to it (branch

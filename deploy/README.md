@@ -1,4 +1,4 @@
-# Single-machine bootstrap
+# 🤖 Single-machine bootstrap
 
 Running the messenger behind the `lchat` router on one box (see
 `docs/instance-router.md`). The Go side is a single static binary — no runtime.

@@ -1,4 +1,4 @@
-Long-pressing a message on your phone now opens the full menu again: the
+🤖 Long-pressing a message on your phone now opens the full menu again: the
 message lifts above a dimmed background, the emoji reactions float just above
 it, and a clearly labelled Reply, Copy, Edit, and Delete list sits below — the
 same familiar sheet you get everywhere else in the app. A quick double-tap

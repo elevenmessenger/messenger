@@ -1,4 +1,4 @@
-# Building a mini-app
+# 🤖 Building a mini-app
 
 A **mini-app** is a small client-side program that lives alongside chats — a
 to-do list, a poll, reminders. This guide is written for both humans and LLMs:

@@ -1,1 +1,1 @@
-Improved: "… is typing" now appears right in the conversation, below the newest message — so it no longer nudges the chat around, and it finally shows up in the iPhone app. Typing from the iPhone app now shows the indicator to everyone else, too.
+🤖 Improved: "… is typing" now appears right in the conversation, below the newest message — so it no longer nudges the chat around, and it finally shows up in the iPhone app. Typing from the iPhone app now shows the indicator to everyone else, too.

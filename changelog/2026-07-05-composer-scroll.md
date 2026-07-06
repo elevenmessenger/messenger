@@ -1,1 +1,1 @@
-The message box now scrolls once a long draft grows past its maximum height, instead of hiding the earlier lines — and typing a multi-line message no longer nudges the conversation up a notch as the box grows.
+🤖 The message box now scrolls once a long draft grows past its maximum height, instead of hiding the earlier lines — and typing a multi-line message no longer nudges the conversation up a notch as the box grows.

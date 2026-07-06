@@ -1,4 +1,4 @@
-# lchat — iOS & macOS client
+# 🤖 lchat — iOS & macOS client
 
 A native SwiftUI client for [lchat](../README.md), running on **iPhone/iPad** and
 on **macOS via Mac Catalyst** (same target, same code). Same end-to-end

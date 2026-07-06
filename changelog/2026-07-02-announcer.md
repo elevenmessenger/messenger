@@ -1,1 +1,1 @@
-Deploy announcements are live — this very message arrived through one.
+🤖 Deploy announcements are live — this very message arrived through one.

@@ -1,4 +1,4 @@
-# Instance contexts — one engine, different social defaults
+# 🤖 Instance contexts — one engine, different social defaults
 
 Status: **design** (not built). Builds on `docs/threads-and-dms.md` and
 `docs/invite-redesign.md`. Nothing here weakens the E2EE invariant: the server

@@ -1,4 +1,4 @@
-You can now connect an outside service to a chat and let a bot act on it — the
+🤖 You can now connect an outside service to a chat and let a bot act on it — the
 first, experimental step toward things like managing domains from a message.
 Type `/connect dnsimple <your access token>` to link a DNSimple account: your
 token is encrypted on your device before it's stored, so the server never sees

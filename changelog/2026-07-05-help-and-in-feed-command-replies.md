@@ -1,4 +1,4 @@
-Slash commands got friendlier. Type `/help` in any chat to see the commands
+🤖 Slash commands got friendlier. Type `/help` in any chat to see the commands
 you can use — it replies privately, just to you, so nobody else sees it. Mistype
 a command like `/tood` and you'll get the same gentle, private nudge instead of
 accidentally sending it to everyone.

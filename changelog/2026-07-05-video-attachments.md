@@ -1,4 +1,4 @@
-You can now share videos in a chat, just like photos. Pick or drop a clip and it
+🤖 You can now share videos in a chat, just like photos. Pick or drop a clip and it
 sends with a still preview and a play button; tap it and it plays full-screen (a
 ring shows the download as it loads). Like everything else here, videos are
 encrypted end-to-end: the server only ever holds scrambled bytes, so nobody but

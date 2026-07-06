@@ -1,4 +1,4 @@
-# Onboarding & the home server — design
+# 🤖 Onboarding & the home server — design
 
 Status: **proposed** — captured from design discussion 2026-07-03, nothing built.
 This doc is the single place for where we landed. Builds on

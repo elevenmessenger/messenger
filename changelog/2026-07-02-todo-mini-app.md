@@ -1,4 +1,4 @@
-Say hello to **mini-apps** — little tools that live right alongside your chats. Open the compose (＋) menu and you'll find an **Apps** section:
+🤖 Say hello to **mini-apps** — little tools that live right alongside your chats. Open the compose (＋) menu and you'll find an **Apps** section:
 
 - **To-do** — your own personal checklist. Type `/todo buy milk` in *any* chat and it quietly files into your to-do list (you'll get a little "Added to To-do" nudge); or open the To-do app and add things directly.
 - **Reminders** — nudge yourself later: `/remind Call the plumber in 2h`, `/remind Standup at 9:00`, or `/remind Renew passport | 2026-08-01`. When the moment comes you get a real notification on all your devices — even with the app closed (allow notifications and you're set). Dismiss a reminder anywhere and it's gone everywhere.
