@@ -317,6 +317,19 @@ CREATE TABLE IF NOT EXISTS connected_services (
   blob       TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, service)
+);
+-- Custom mini-apps installed via the admin console (customapps.go): plain JS
+-- module source served to every member at /static/apps-custom/<name>.js. This
+-- is admin-chosen CODE, not user content — the compiled-in apps ship in the
+-- clear the same way — so, like branding, it lives unencrypted. version bumps
+-- on every update so the admin list can tell revisions apart.
+CREATE TABLE IF NOT EXISTS custom_apps (
+  name       TEXT PRIMARY KEY,
+  source     TEXT NOT NULL,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  version    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -2230,6 +2243,81 @@ func (db *DB) listConnectedServices(userID string) ([]string, error) {
 		out = append(out, svc)
 	}
 	return out, rows.Err()
+}
+
+// ---- custom apps (customapps.go) -----------------------------------------
+//
+// Admin-installed mini-app module source, served to members like the compiled-in
+// apps. The DB is the admin console's store and shadows a same-named file in
+// LCHAT_APPS_DIR — the console is authoritative; the disk dir stays a dev tool.
+
+// CustomApp is one installed app's metadata for the admin list (the source is
+// read separately — it can be large and the list never needs it).
+type CustomApp struct {
+	Name      string `json:"name"`
+	Version   int    `json:"version"`
+	Size      int    `json:"size"`
+	UpdatedAt int64  `json:"updated_at"`
+	// OnDisk marks an LCHAT_APPS_DIR sideload in the admin list — never a DB
+	// row; the console shows it read-only (see listCustomAppsHandler).
+	OnDisk bool `json:"on_disk,omitempty"`
+}
+
+// putCustomApp installs an app or replaces its source, bumping version on update
+// so the admin list shows that a revision landed.
+func (db *DB) putCustomApp(name, source string) error {
+	now := time.Now().Unix()
+	_, err := db.sql.Exec(
+		"INSERT INTO custom_apps(name, source, enabled, version, created_at, updated_at) VALUES(?, ?, 1, 1, ?, ?) "+
+			"ON CONFLICT(name) DO UPDATE SET source = excluded.source, enabled = 1, "+
+			"version = custom_apps.version + 1, updated_at = excluded.updated_at",
+		name, source, now, now,
+	)
+	return err
+}
+
+// getCustomApp returns an installed, enabled app's source (ok=false if none).
+func (db *DB) getCustomApp(name string) (string, bool, error) {
+	var source string
+	err := db.sql.QueryRow(
+		"SELECT source FROM custom_apps WHERE name = ? AND enabled = 1", name,
+	).Scan(&source)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return source, true, nil
+}
+
+// listCustomApps returns the installed apps' metadata, sorted by name.
+func (db *DB) listCustomApps() ([]CustomApp, error) {
+	rows, err := db.sql.Query(
+		"SELECT name, version, length(source), updated_at FROM custom_apps ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CustomApp{}
+	for rows.Next() {
+		var a CustomApp
+		if err := rows.Scan(&a.Name, &a.Version, &a.Size, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// deleteCustomApp uninstalls an app; reports whether it existed.
+func (db *DB) deleteCustomApp(name string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM custom_apps WHERE name = ?", name)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ---- reactions ----------------------------------------------------------
