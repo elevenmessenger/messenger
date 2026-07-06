@@ -46,10 +46,7 @@ export const app = defineApp({
 .admin-row button { flex: none; }
 .admin-status { font-size: 13px; color: var(--muted); min-height: 1.2em; }
 .admin-photo { width: 72px; height: 72px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }
-.admin-person { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
-.admin-person:last-child { border-bottom: 0; }
-.admin-person .who { flex: 1 1 auto; overflow-wrap: anywhere; }
-.admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
+.admin-switch-label { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; flex: 1 1 auto; min-width: 0; }
 .admin-switch { position: relative; width: 42px; height: 26px; flex: none; }
 .admin-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .admin-switch .knob {
@@ -65,8 +62,6 @@ export const app = defineApp({
 @media (prefers-reduced-motion: reduce) {
   .admin-switch .knob, .admin-switch .knob::after { transition: none; }
 }
-.admin-role { font-size: 11px; font-weight: 600; letter-spacing: 0.03em; color: var(--accent); }
-.admin-invite-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
 `,
 
   // Full-pane takeover. render() is sync; the data arrives via the bridge, so
@@ -211,65 +206,8 @@ export const app = defineApp({
       } else flash(spaceStatus, "Couldn't remove the photo.");
     };
 
-    // ---- Invite links -------------------------------------------------------
-    const invites = section("Invite someone");
-    const mintRow = document.createElement("div");
-    mintRow.className = "admin-row";
-    const mint = document.createElement("button");
-    mint.textContent = "Create invite link";
-    mintRow.appendChild(mint);
-    invites.appendChild(mintRow);
-    const linkOut = document.createElement("div");
-    linkOut.className = "admin-invite-link";
-    invites.appendChild(linkOut);
-    const inviteStatus = statusLine(invites);
-    mint.onclick = async () => {
-      mint.disabled = true;
-      const link = await bridge.mintInviteLink();
-      mint.disabled = false;
-      if (!link) return flash(inviteStatus, "Couldn't create a link — try again.");
-      linkOut.textContent = link;
-      try {
-        await navigator.clipboard.writeText(link);
-        flash(inviteStatus, "One-time link copied — send it to one person.");
-      } catch {
-        flash(inviteStatus, "One-time link — select it above to copy.");
-      }
-    };
-
-    // ---- People -------------------------------------------------------------
-    const people = section("People");
-    const list = document.createElement("div");
-    people.appendChild(list);
-    bridge.people().then((entries) => {
-      for (const p of entries || []) {
-        const row = document.createElement("div");
-        row.className = "admin-person";
-        const who = document.createElement("span");
-        who.className = "who";
-        who.textContent = p.name; // user content → textContent, never innerHTML
-        row.appendChild(who);
-        if (p.agent) {
-          const b = document.createElement("span");
-          b.className = "admin-role";
-          b.textContent = "BOT";
-          row.appendChild(b);
-        }
-        if (p.role === "admin") {
-          const b = document.createElement("span");
-          b.className = "admin-role";
-          b.textContent = "ADMIN";
-          row.appendChild(b);
-        }
-        if (!p.joined) {
-          const b = document.createElement("span");
-          b.className = "admin-role";
-          b.style.color = "var(--muted)";
-          b.textContent = "INVITED";
-          row.appendChild(b);
-        }
-        list.appendChild(row);
-      }
-    });
+    // Deliberately NOT here: inviting people (part of the main chat experience —
+    // the + menu) and the member list (people show up in New chat). The panel is
+    // for what ONLY an admin can touch.
   },
 });

@@ -2648,38 +2648,6 @@ setSetupBridge({
       return false;
     }
   },
-  // A bare one-time invite (fresh person, no pre-created DM): the id + claim
-  // hash derive from a secret that only ever lives in the link's #fragment.
-  mintInviteLink: async () => {
-    try {
-      const T = randomSecret();
-      const { id, claimHash } = await deriveInvite(T);
-      const r = await fetch("/api/admin/key-invites", {
-        method: "POST",
-        headers: adminAuth(),
-        body: JSON.stringify({ id, claim_hash: claimHash }),
-      });
-      if (!r.ok) return null;
-      return `${location.origin}/join/join#${buildInviteFragment(T)}`;
-    } catch {
-      return null;
-    }
-  },
-  // Roster (names decrypted client-side) merged with the admin view's roles.
-  people: async () => {
-    let roles = {};
-    try {
-      const r = await (await fetch("/api/admin/users", { headers: adminAuth() })).json();
-      for (const u of r.users || r || []) roles[u.id] = u.role || "member";
-    } catch {}
-    return roster.map((e) => ({
-      id: e.user_id,
-      name: e.label || "Invited — hasn't joined yet",
-      agent: !!e.is_agent,
-      role: roles[e.user_id] || "member",
-      joined: !!e.public_key,
-    }));
-  },
 });
 
 // First run: the instance's admin lands in a conversation with Eleven that walks
