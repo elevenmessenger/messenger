@@ -120,11 +120,22 @@ func (s *Server) serveCustomApp(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(src))
 }
 
+// broadcastAppsChanged tells every connected client the installed app set
+// changed (members:nil → everyone). Modules are dynamic-imported once at boot,
+// so clients respond by reloading — see the apps_changed handler in shell.js.
+func (s *Server) broadcastAppsChanged() {
+	out, _ := json.Marshal(map[string]any{"type": "apps_changed"})
+	s.hub.broadcast <- outbound{data: out}
+}
+
 // ---- admin API (requireAdmin, like every other admin route) --------------
 
-// listCustomAppsHandler returns the installed (DB) apps' metadata for the
-// admin console — name, version, size, updated. Disk-sideloaded apps aren't
-// listed here: the console manages only what it installed.
+// listCustomAppsHandler returns the apps' metadata for the admin console —
+// name, version, size, updated. DB-installed apps are the manageable ones;
+// LCHAT_APPS_DIR sideloads are listed too (marked on_disk, so the console
+// shows what members actually get) but read-only: the console can't delete a
+// file. A disk file shadowed by a same-named DB copy is omitted — the DB copy
+// is what serves.
 func (s *Server) listCustomAppsHandler(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
@@ -134,6 +145,29 @@ func (s *Server) listCustomAppsHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	inDB := map[string]bool{}
+	for _, a := range apps {
+		inDB[a.Name] = true
+	}
+	if s.appsDir != "" {
+		if entries, err := os.ReadDir(s.appsDir); err == nil {
+			for _, e := range entries {
+				if !e.Type().IsRegular() || !customAppFile.MatchString(e.Name()) {
+					continue
+				}
+				name := strings.TrimSuffix(e.Name(), ".js")
+				if inDB[name] {
+					continue
+				}
+				info, err := e.Info()
+				if err != nil {
+					continue
+				}
+				apps = append(apps, CustomApp{Name: name, Size: int(info.Size()), UpdatedAt: info.ModTime().Unix(), OnDisk: true})
+			}
+		}
+	}
+	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
@@ -162,6 +196,7 @@ func (s *Server) putCustomAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	s.broadcastAppsChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": "/static/apps-custom/" + name + ".js"})
 }
 
@@ -180,5 +215,6 @@ func (s *Server) deleteCustomAppHandler(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusNotFound, "no such app")
 		return
 	}
+	s.broadcastAppsChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

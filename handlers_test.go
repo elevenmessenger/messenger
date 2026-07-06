@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *Server) {
@@ -1512,6 +1515,18 @@ func TestCustomAppsDBWinsOverDir(t *testing.T) {
 		t.Fatalf("merged manifest: got %v", manifest.Apps)
 	}
 
+	// The admin list shows both: the DB copy manageable, the disk-only file
+	// marked on_disk — and the shadowed disk kanban.js doesn't double-list.
+	resp = adminJSON(t, "GET", ts.URL+"/api/admin/apps", "")
+	var listed struct {
+		Apps []CustomApp `json:"apps"`
+	}
+	json.NewDecoder(resp.Body).Decode(&listed)
+	if len(listed.Apps) != 2 || listed.Apps[0].Name != "kanban" || listed.Apps[0].OnDisk ||
+		listed.Apps[1].Name != "other" || !listed.Apps[1].OnDisk {
+		t.Fatalf("admin list with dir: got %+v", listed.Apps)
+	}
+
 	// Deleting the DB copy unshadows the disk file.
 	adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
 	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
@@ -1519,4 +1534,54 @@ func TestCustomAppsDBWinsOverDir(t *testing.T) {
 	if string(got) != "// disk copy" {
 		t.Fatalf("after delete the disk copy should serve: got %q", got)
 	}
+}
+
+// Installing or deleting an app broadcasts apps_changed to every connected
+// client, so open tabs reload and pick the change up right away.
+func TestCustomAppsBroadcastsAppsChanged(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Alice")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?token=" + tok
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.CloseNow()
+	// Registration races the admin call (the hub processes register/broadcast on
+	// one loop, but Dial returns before the server's register lands). A stored
+	// message round-trip proves our registration landed first.
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("warmup read: %v", err)
+	}
+
+	expectAppsChanged := func(stage string) {
+		var msg struct {
+			Type string `json:"type"`
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("%s read: %v", stage, err)
+		}
+		if json.Unmarshal(data, &msg) != nil || msg.Type != "apps_changed" {
+			t.Fatalf("%s: want apps_changed, got %s", stage, data)
+		}
+	}
+
+	resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", `{"source":"x"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install: want 200, got %d", resp.StatusCode)
+	}
+	expectAppsChanged("install")
+
+	resp = adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete: want 200, got %d", resp.StatusCode)
+	}
+	expectAppsChanged("delete")
 }

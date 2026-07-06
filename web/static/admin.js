@@ -219,27 +219,51 @@ function wireCustomApps() {
       list.appendChild(p);
       return;
     }
+    // Same row shape as the People list (.invite/.meta/.label/.status), so the
+    // two lists read as one console.
     for (const a of apps) {
       const row = document.createElement("div");
-      row.className = "row";
-      row.style.cssText = "align-items:center;gap:10px;margin:0 0 6px";
-      const name = document.createElement("span");
-      name.className = "mono";
-      name.textContent = a.name;
-      const meta = document.createElement("span");
-      meta.className = "sub";
-      meta.textContent = `v${a.version} · ${formatBytes(a.size)} · updated ${new Date(a.updated_at * 1000).toLocaleDateString()}`;
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "secondary";
-      del.textContent = "Delete";
-      del.onclick = async () => {
-        if (!confirm(`Delete the app “${a.name}” for everyone?`)) return;
-        const res = await api("DELETE", `/api/admin/apps/${encodeURIComponent(a.name)}`);
-        setStatus(res.ok ? `Deleted ${a.name}.` : "Couldn't delete that app.", !res.ok);
-        refresh();
-      };
-      row.append(name, meta, del);
+      row.className = "invite";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const label = document.createElement("div");
+      label.className = "label mono";
+      label.textContent = a.name;
+      if (a.on_disk) {
+        // Sideloaded from LCHAT_APPS_DIR — the console can't manage the file,
+        // so the row is read-only (no Delete) with a provenance tag.
+        const tag = document.createElement("span");
+        tag.textContent = "ON DISK";
+        tag.className = "bot-tag";
+        label.appendChild(tag);
+      }
+      const status = document.createElement("div");
+      status.className = "status";
+      const updated = `${formatBytes(a.size)} · updated ${new Date(a.updated_at * 1000).toLocaleDateString()}`;
+      status.textContent = a.on_disk ? updated : `v${a.version} · ${updated}`;
+      meta.append(label, status);
+      // The module route serves the stored source as text/javascript, so a plain
+      // link is a source viewer.
+      const view = document.createElement("a");
+      view.className = "linkish";
+      view.textContent = "View source";
+      view.href = `/static/apps-custom/${encodeURIComponent(a.name)}.js`;
+      view.target = "_blank";
+      view.rel = "noopener";
+      row.append(meta, view);
+      if (!a.on_disk) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "linkish danger";
+        del.textContent = "Delete";
+        del.onclick = async () => {
+          if (!confirm(`Delete the app “${a.name}” for everyone?`)) return;
+          const res = await api("DELETE", `/api/admin/apps/${encodeURIComponent(a.name)}`);
+          setStatus(res.ok ? `Deleted ${a.name}.` : "Couldn't delete that app.", !res.ok);
+          refresh();
+        };
+        row.append(del);
+      }
       list.appendChild(row);
     }
   }
@@ -252,7 +276,7 @@ function wireCustomApps() {
     setStatus("Installing…");
     const res = await api("PUT", `/api/admin/apps/${encodeURIComponent(name)}`, { source: src });
     if (!res.ok) return setStatus("Couldn't install that app.", true);
-    setStatus(`Installed ${name}. Members get it the next time the app loads.`);
+    setStatus(`Installed ${name}. Members' open apps refresh to pick it up.`);
     nameInput.value = "";
     source.value = "";
     refresh();

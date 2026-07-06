@@ -2258,6 +2258,9 @@ type CustomApp struct {
 	Version   int    `json:"version"`
 	Size      int    `json:"size"`
 	UpdatedAt int64  `json:"updated_at"`
+	// OnDisk marks an LCHAT_APPS_DIR sideload in the admin list — never a DB
+	// row; the console shows it read-only (see listCustomAppsHandler).
+	OnDisk bool `json:"on_disk,omitempty"`
 }
 
 // putCustomApp installs an app or replaces its source, bumping version on update

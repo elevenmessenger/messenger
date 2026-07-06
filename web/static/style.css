@@ -1371,6 +1371,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .invite .meta .label { font-weight: 600; }
 .invite .meta .status { font-size: 12px; color: var(--muted); }
 .invite .device-note { flex: none; max-width: 220px; font-size: 12px; color: var(--muted); text-align: right; }
+/* custom-app rows: the name is an identifier, so it's mono — but row-title sized,
+   not .mono's 12px */
+.invite .label.mono { font-size: 14px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .key-box {
   background: var(--bubble-them);
