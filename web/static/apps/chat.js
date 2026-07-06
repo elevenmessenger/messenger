@@ -105,6 +105,16 @@ export function setNoticeTyping(threadId, name, on) {
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
 // sits where you typed it and never jumps around as the conversation continues.
+// The composer placeholder follows the conversation: a scripted question can
+// carry a `hint` ("Type your name") that replaces "Message" the moment the
+// question renders; the next hint-less notice resets it. Keyed like refreshFeed.
+const composerHints = new Map();
+const refreshComposerHint = new Map();
+function applyComposerHint(threadId) {
+  const fn = refreshComposerHint.get(threadId);
+  if (fn) fn(composerHints.get(threadId) || "");
+}
+
 function addLocalNotice(ctx, spec) {
   const msgs = (ctx.getState() && ctx.getState().msgs) || [];
   const maxSid = msgs.length ? msgs[msgs.length - 1].sid : 0;
@@ -121,6 +131,8 @@ function addLocalNotice(ctx, spec) {
   // an action chip, a scripted step) — snap to it like a local send, even if
   // they'd scrolled up.
   pinNext.add(ctx.threadId);
+  composerHints.set(ctx.threadId, spec.hint || "");
+  applyComposerHint(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }
@@ -2195,7 +2207,10 @@ function buildSkeleton(el, ctx) {
   const field = document.createElement("div");
   field.className = "composer-field";
   const input = document.createElement("textarea");
-  input.placeholder = "Message";
+  input.placeholder = composerHints.get(ctx.threadId) || "Message";
+  refreshComposerHint.set(ctx.threadId, (hint) => {
+    input.placeholder = hint || "Message";
+  });
   input.rows = 1;
   input.autocomplete = "off";
   const send = document.createElement("button");

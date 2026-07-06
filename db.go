@@ -338,6 +338,10 @@ CREATE TABLE IF NOT EXISTS connected_services (
 		// Bots keep their plaintext `label` (admin-authored); people move here so the
 		// server never holds a readable name. Set by the member who holds the key.
 		"ALTER TABLE users ADD COLUMN label_blob TEXT",
+		// The profile photo's alt text, encrypted under the instance key like the
+		// label — unlike the server photo's plaintext alt (branding), a member's
+		// photo description is user content and never readable by the server.
+		"ALTER TABLE users ADD COLUMN avatar_alt_blob TEXT",
 		// Group photo: an encrypted blob id (encrypted with the thread key).
 		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
 		// User invites: the pending DM thread an invite bootstraps the joiner into
@@ -914,7 +918,9 @@ type RosterEntry struct {
 	LabelBlob string `json:"label_blob,omitempty"`
 	PublicKey string `json:"public_key"`
 	Avatar    string `json:"avatar,omitempty"`
-	IsAgent   bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
+	// The photo's alt text, encrypted under the instance key (client decrypts).
+	AvatarAltBlob string `json:"avatar_alt_blob,omitempty"`
+	IsAgent       bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
 	// One-line admin-authored blurb for agents (the Helpers catalog entry —
 	// doubles as the consent hint). Always "" for people.
 	Description string `json:"description,omitempty"`
@@ -1177,12 +1183,17 @@ func (db *DB) fullBotConfig(userID string) (FullBotConfig, bool, error) {
 	return c, err == nil, err
 }
 
-func (db *DB) setAvatar(userID, blobID string) error {
-	var b any
+// setAvatar sets the photo and its (encrypted) alt text together — a photo
+// change always re-states the alt, so a swap never keeps a stale description.
+func (db *DB) setAvatar(userID, blobID, altBlob string) error {
+	var b, a any
 	if blobID != "" {
 		b = blobID
+		if altBlob != "" {
+			a = altBlob
+		}
 	}
-	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ? WHERE id = ?", b, userID)
+	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ?, avatar_alt_blob = ? WHERE id = ?", b, a, userID)
 	return err
 }
 
@@ -1191,7 +1202,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -1214,7 +1225,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1238,7 +1249,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 		var e RosterEntry
 		var isAgent int
 		var kind string
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description, &kind); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &isAgent, &e.Description, &kind); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0

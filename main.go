@@ -1132,6 +1132,9 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token  string `json:"token"`
 		BlobID string `json:"blob_id"`
+		// The photo's alt text, encrypted under the instance key by the client
+		// (opaque here, like the label blob).
+		AltBlob string `json:"alt_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1142,17 +1145,17 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
-	if !ok || len(body.BlobID) > 200 {
+	if !ok || len(body.BlobID) > 200 || len(body.AltBlob) > 4096 {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if err := s.db.setAvatar(uid, body.BlobID); err != nil {
+	if err := s.db.setAvatar(uid, body.BlobID, body.AltBlob); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Tell every connected client to refresh this user's avatar (profile photos
 	// are instance-wide). members:nil → broadcast to everyone.
-	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID})
+	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID, "alt_blob": body.AltBlob})
 	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

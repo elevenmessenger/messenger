@@ -226,3 +226,40 @@ func TestMeExposesRoleAndSetupState(t *testing.T) {
 		t.Fatalf("want setup_complete true after set")
 	}
 }
+
+// A profile photo's alt text rides as an opaque encrypted blob, set with the
+// photo and cleared with it — the server never sees a readable description.
+func TestAvatarAltBlob(t *testing.T) {
+	ts, srv := newTestServer(t)
+	uid, _ := srv.db.createUser("")
+	srv.db.createKeyInvite("av", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("av", "", "", testClaimSecret)
+	srv.db.sql.Exec("UPDATE users SET public_key = 'pk' WHERE id = ?", uid) // roster lists joined (keyed) members only
+
+	body := `{"token":"` + tok + `","blob_id":"blob1","alt_blob":"enc-alt"}`
+	resp, err := http.Post(ts.URL+"/api/avatar", "application/json", strings.NewReader(body))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("post avatar: %v %d", err, resp.StatusCode)
+	}
+	roster, _ := srv.db.roster()
+	var e *RosterEntry
+	for i := range roster {
+		if roster[i].UserID == uid {
+			e = &roster[i]
+		}
+	}
+	if e == nil || e.Avatar != "blob1" || e.AvatarAltBlob != "enc-alt" {
+		t.Fatalf("roster entry: %+v", e)
+	}
+
+	// Removing the photo removes its description with it.
+	if err := srv.db.setAvatar(uid, "", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	roster, _ = srv.db.roster()
+	for i := range roster {
+		if roster[i].UserID == uid && (roster[i].Avatar != "" || roster[i].AvatarAltBlob != "") {
+			t.Fatalf("clear left residue: %+v", roster[i])
+		}
+	}
+}

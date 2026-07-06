@@ -127,7 +127,7 @@ function stepName(env, greet) {
   }
   const chips = [];
   if (env.suggested) chips.push(advance(go, `I'm ${env.suggested}`, () => acceptName(env, env.suggested)));
-  say(env, "First things first — what should everyone here call you? Reply with your name.", chips.length ? chips : undefined);
+  say(env, "First things first — what should everyone here call you? Reply with your name.", chips.length ? chips : undefined, { hint: "Type your name" });
   ask(env, go, (name) => {
     if (!name) return stepName(env, false);
     acceptName(env, name);
@@ -148,7 +148,7 @@ function stepPhoto(env, ack) {
     (ack ? ack + "\n\n" : "") +
       "Want to add a profile photo? Only members of this space can see it — like everything else here, it's encrypted.",
   );
-  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send — or skip for now.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. If you type a message with it, I\u2019ll keep that as the photo\u2019s description. Or skip for now.");
 }
 
 // The photo arrives through the chat, like sending any picture. Unlike the
@@ -166,16 +166,19 @@ function askPhoto(env, prompt) {
       },
       "Skipped",
     ),
-  ]);
+  ], { hint: "Optional: describe your photo" });
   const arm = () =>
-    awaitAnswer(env.threadId, (_text, payload) => {
+    awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
         say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
         return arm();
       }
       go(async () => {
-        const ok = await setupBridge().adoptProfilePhoto(env.threadId, img);
+        // Any text sent with the photo becomes its description (alt text) —
+        // encrypted like everything else here, unlike the admin setup's public
+        // branding photo, so no consent warning is needed.
+        const ok = await setupBridge().adoptProfilePhoto(env.threadId, img, (text || "").trim());
         if (!ok) {
           say(env, "Hmm, I couldn't use that one — try another?");
           return askPhoto(env, "Send another photo when you're ready, or skip it.");

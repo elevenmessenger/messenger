@@ -747,6 +747,11 @@ async function decryptRosterLabels() {
           e.label = await decrypt(instanceKey, e.label_blob);
         } catch {}
       }
+      if (e.avatar_alt_blob) {
+        try {
+          e.avatarAlt = await decrypt(instanceKey, e.avatar_alt_blob);
+        } catch {}
+      }
     }),
   );
 }
@@ -2744,11 +2749,11 @@ setSetupBridge({
   // A joiner's profile photo, sent through the chat (an ordinary E2E
   // attachment): decrypt, then re-encrypt under the INSTANCE key as their
   // avatar — unlike the server photo, it never leaves the encryption.
-  adoptProfilePhoto: async (threadId, att) => {
+  adoptProfilePhoto: async (threadId, att, alt) => {
     try {
       const plain = await loadBlobBytes(att.id, threadId);
       if (!plain) return false;
-      await uploadAvatar(new Blob([plain], { type: att.type || "image/jpeg" }));
+      await uploadAvatar(new Blob([plain], { type: att.type || "image/jpeg" }), (alt || "").trim());
       return true;
     } catch {
       return false;
@@ -4143,7 +4148,17 @@ function connectWS() {
     }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
-      if (e) e.avatar = msg.blob_id;
+      if (e) {
+        e.avatar = msg.blob_id;
+        e.avatarAlt = "";
+        if (msg.alt_blob && instanceKey) {
+          decrypt(instanceKey, msg.alt_blob)
+            .then((alt) => {
+              e.avatarAlt = alt;
+            })
+            .catch(() => {});
+        }
+      }
       delete avatarURLs[msg.user_id];
       refreshAvatars();
       return;
@@ -5507,7 +5522,11 @@ function avatarColor(name) {
 // Paints initials immediately, then the photo (if any) when its loader resolves.
 // Returns a promise of the photo URL (or null), so callers can react to it —
 // e.g. the header avatar wires a tap-to-zoom only when there's a real photo.
-function paintAvatar(el, name, loader) {
+function paintAvatar(el, name, loader, alt) {
+  // Avatars are background-image spans, invisible to screen readers without
+  // this: the member's own (encrypted) photo description wins over their name.
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", alt || name || "");
   el.style.backgroundImage = "";
   el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
   el.style.background = avatarColor(name);
@@ -5538,6 +5557,10 @@ function editProfile() {
   card.appendChild(h);
 
   const meAvatar = () => avatarFor(myUserId);
+  const meAlt = () => {
+    const e = roster.find((x) => x.user_id === myUserId);
+    return (e && e.avatarAlt) || "";
+  };
   const av = avatarEl(session.name, meAvatar);
   av.classList.add("avatar-lg");
   const photoBtn = document.createElement("button");
@@ -5564,7 +5587,7 @@ function editProfile() {
     photoBtn.disabled = true;
     photoBtn.textContent = "Uploading…";
     try {
-      await uploadAvatar(f);
+      await uploadAvatar(f, meAlt()); // keep the existing description on a photo swap
       delete avatarURLs[myUserId];
       paintAvatar(av, session.name, meAvatar);
       const me = document.getElementById("me-avatar");
@@ -5621,7 +5644,7 @@ function editProfile() {
 
 // Encrypt a profile photo with the instance key, upload it, and point the user's
 // avatar at the blob. Downscaled small; readable by every member, never the server.
-async function uploadAvatar(file) {
+async function uploadAvatar(file, alt = "") {
   if (!instanceKey) throw new Error("no instance key");
   const { bytes } = await processImage(file, 400);
   if (bytes.length > MAX_UPLOAD) throw new Error("too big");
@@ -5629,13 +5652,19 @@ async function uploadAvatar(file) {
   const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
   if (!res.ok) throw new Error("upload");
   const { id } = await res.json();
+  // The alt text is user content: it ships encrypted under the instance key,
+  // like the display name — the server stores an opaque blob.
+  const altBlob = alt ? await encrypt(instanceKey, alt) : "";
   await fetch("/api/avatar", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob_id: id }),
+    body: JSON.stringify({ token: session.token, blob_id: id, alt_blob: altBlob }),
   });
   const me = roster.find((e) => e.user_id === myUserId);
-  if (me) me.avatar = id; // so avatarFor() picks it up immediately
+  if (me) {
+    me.avatar = id; // so avatarFor() picks it up immediately
+    me.avatarAlt = alt;
+  }
 }
 
 async function leave() {

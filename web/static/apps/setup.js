@@ -137,7 +137,7 @@ function stepName(env, greet) {
         "Let's take two minutes to set things up.",
     );
   }
-  say(env, "First — what should everyone here call you? Reply with your name.");
+  say(env, "First — what should everyone here call you? Reply with your name.", undefined, { hint: "Type your name" });
   ask(env, go, async (name) => {
     if (!name) return stepName(env, false);
     name = name.slice(0, 32); // the same cap the profile rename applies
@@ -167,6 +167,7 @@ function stepGroup(env, ack) {
     env,
     current ? `It's currently “${current}” — keep that, or reply with a new name.` : "What should we call it? Reply with a name.",
     chips.length ? chips : undefined,
+    { hint: "Type a name for this space" },
   );
   ask(env, go, async (name) => {
     if (!name) return stepGroup(env);
@@ -198,7 +199,7 @@ function stepEmail(env) {
 // question again.
 function askEmail(env, text) {
   const go = onceStep();
-  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env), "Skipped")]);
+  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env), "Skipped")], { hint: "Type a contact email" });
   ask(env, go, async (email) => {
     const result = await setupBridge().setContactEmail(email);
     if (result !== "ok") {
@@ -227,12 +228,22 @@ function askPhoto(env, prompt) {
   const go = onceStep();
   // Skipping must disarm the photo waiter, or the next thing typed (steps from
   // here on are chip-only) would still be treated as a photo attempt.
-  say(env, prompt, [
-    advance(go, "Skip for now", () => {
-      cancelAnswer(env.threadId);
-      stepInvites(env);
-    }),
-  ]);
+  say(
+    env,
+    prompt,
+    [
+      advance(
+        go,
+        "Skip for now",
+        () => {
+          cancelAnswer(env.threadId);
+          stepInvites(env);
+        },
+        "Skipped",
+      ),
+    ],
+    { hint: "Optional: type alt text for the photo" },
+  );
   const arm = () =>
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
