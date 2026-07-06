@@ -44,10 +44,15 @@ struct RootView: View {
         .sheet(isPresented: $app.showAdd) { AddChatView() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
-        // The photo lightbox, zooming out of its bubble over a black scrim.
+        // The photo / video lightboxes, zooming out of their bubble over black.
         .overlay {
             if let item = app.lightbox {
                 LightboxOverlay(item: item) { app.lightbox = nil }
+            }
+        }
+        .overlay {
+            if let item = app.videoLightbox {
+                VideoLightboxOverlay(item: item) { app.videoLightbox = nil }
             }
         }
     }

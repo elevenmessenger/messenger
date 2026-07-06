@@ -1,5 +1,6 @@
 import LChatCore
 import SwiftUI
+import AVKit
 
 // The native lightbox. A clicked photo zooms OUT FROM ITS BUBBLE to the middle
 // of the window over a fade-to-black scrim (the web lightbox's feel), shown at
@@ -84,5 +85,103 @@ struct LightboxOverlay: View {
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
         // Tear down once the zoom-back has played.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
+    }
+}
+
+// A clicked video, decrypted in memory and ready to play. Retains the
+// MemoryVideoAsset loader — AVAssetResourceLoader only holds it weakly.
+struct VideoLightboxItem: Identifiable {
+    let id: String            // blob id
+    let name: String?
+    let player: AVPlayer
+    let loader: MemoryVideoAsset
+    let videoSize: CGSize     // payload w/h, for the target frame
+    let sourceFrame: CGRect   // the card's window frame — where the zoom starts
+}
+
+// The video lightbox: same zoom-out-of-the-bubble over black as the photo one,
+// with an AVKit player that autoplays on arrival and never touches disk.
+struct VideoLightboxOverlay: View {
+    let item: VideoLightboxItem
+    let onClose: () -> Void
+
+    @State private var shown = false
+    private let margin: CGFloat = 40
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(shown ? 0.82 : 0)
+                    .onTapGesture { close() }
+
+                let target = targetRect(in: geo.size)
+                let src = item.sourceFrame
+                PlayerView(player: item.player)
+                    .frame(width: shown ? target.width : src.width,
+                           height: shown ? target.height : src.height)
+                    .clipShape(RoundedRectangle(cornerRadius: shown ? 6 : 18, style: .continuous))
+                    .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
+                    .position(x: shown ? target.midX : src.midX,
+                              y: shown ? target.midY : src.midY)
+
+                if shown {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 12) {
+                            Text(item.name ?? "Video")
+                                .font(.callout)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                            Button("Done") { close() }
+                                .keyboardShortcut(.cancelAction)
+                        }
+                        .padding(.bottom, 14)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
+            item.player.play()
+        }
+    }
+
+    // The video at its natural size, scaled down only past viewport − margin.
+    private func targetRect(in viewport: CGSize) -> CGRect {
+        let size = item.videoSize.width > 0 ? item.videoSize : CGSize(width: 1280, height: 720)
+        let scale = min(1,
+                        (viewport.width - margin * 2) / size.width,
+                        (viewport.height - margin * 2) / size.height)
+        let w = size.width * scale
+        let h = size.height * scale
+        return CGRect(x: (viewport.width - w) / 2, y: (viewport.height - h) / 2, width: w, height: h)
+    }
+
+    private func close() {
+        item.player.pause()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
+    }
+}
+
+// AVKit's real AVPlayerView, wrapped directly. NOT SwiftUI's VideoPlayer: its
+// _AVKit_SwiftUI overlay aborts in the Swift runtime (getSuperclassMetadata)
+// instantiating its view class on macOS 15 — crashed the app the moment the
+// lightbox rendered. The AppKit view is also the more Mac-assed control set.
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = false
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
     }
 }

@@ -22,9 +22,15 @@ public struct MessageBubble: View {
     /// CGRect is the thumbnail's frame in .global (window) coordinates, so the
     /// lightbox can animate out from the image the way the web's does.
     public let onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)?
-    /// A file chip or video card was clicked — the container downloads it
-    /// (fetch + decrypt is a deliberate act; the leaf never touches disk).
+    /// A file chip was clicked — the container downloads it (fetch + decrypt
+    /// is a deliberate act; the leaf never touches disk).
     public let onFileTap: ((Attachment) -> Void)?
+    /// A video card was clicked; the CGRect is the card's window frame so the
+    /// video lightbox can zoom out of it like the photo one.
+    public let onVideoTap: ((Attachment, CGRect) -> Void)?
+    /// The attachment currently downloading, with 0…1 progress — its card
+    /// swaps the play badge for a radial ring (the web's showVideoRing).
+    public let downloading: (id: String, progress: Double)?
 
     @Environment(\.colorScheme) private var scheme
 
@@ -32,7 +38,9 @@ public struct MessageBubble: View {
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
                 onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil,
-                onFileTap: ((Attachment) -> Void)? = nil) {
+                onFileTap: ((Attachment) -> Void)? = nil,
+                onVideoTap: ((Attachment, CGRect) -> Void)? = nil,
+                downloading: (id: String, progress: Double)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
@@ -40,6 +48,8 @@ public struct MessageBubble: View {
         self.blobSource = blobSource
         self.onImageTap = onImageTap
         self.onFileTap = onFileTap
+        self.onVideoTap = onVideoTap
+        self.downloading = downloading
     }
 
     public var body: some View {
@@ -62,7 +72,8 @@ public struct MessageBubble: View {
                               posterSource: att.poster.flatMap {
                                   blobSource?(Attachment(id: $0, type: "image/jpeg"))
                               },
-                              onTap: onFileTap)
+                              ringProgress: downloading?.id == att.id ? downloading?.progress : nil,
+                              onTap: onVideoTap)
                 } else {
                     FileChip(attachment: att, mine: message.mine, theme: theme,
                              onTap: onFileTap)
@@ -76,7 +87,7 @@ public struct MessageBubble: View {
             }
             if message.edited {
                 Text("edited")
-                    .font(.caption2)
+                    .font(.system(size: 11)) // .edited-tag
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
             }
@@ -154,6 +165,9 @@ public struct MessageBubble: View {
 
     private var bubble: some View {
         Text(message.text)
+            // The web inherits the browser's 16px default (style.css sets no
+            // body font-size), so 16pt here keeps the two feeds identical.
+            .font(.system(size: 16))
             .lineSpacing(2)
             .textSelection(.enabled)
             .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
@@ -220,10 +234,13 @@ public struct MessageBubble: View {
         let mine: Bool
         let theme: ChatTheme
         let posterSource: AvatarSource?
-        let onTap: ((Attachment) -> Void)?
+        let ringProgress: Double?   // non-nil while this clip downloads
+        let onTap: ((Attachment, CGRect) -> Void)?
 
         @Environment(\.colorScheme) private var scheme
         @State private var poster: PlatformImage?
+        // The card's live window frame — the video lightbox zooms out from here.
+        @State private var globalFrame = CGRect.zero
 
         var body: some View {
             let box = displaySize()
@@ -237,11 +254,29 @@ public struct MessageBubble: View {
                         .frame(width: box.width, height: box.height)
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
+                // While the clip downloads, a radial progress ring wraps the
+                // play badge (the web's showVideoRing).
                 Image(systemName: "play.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(.white)
                     .padding(14)
                     .background(Circle().fill(.black.opacity(0.55)))
+                    .overlay {
+                        if let p = ringProgress {
+                            // Flush with the badge's black disc: the stroke is
+                            // centred on its path, so inset by half the line
+                            // width and the ring's outer edge kisses the rim.
+                            ZStack {
+                                Circle().stroke(.white.opacity(0.3), lineWidth: 3)
+                                Circle()
+                                    .trim(from: 0, to: p)
+                                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .animation(.linear(duration: 0.1), value: p)
+                            }
+                            .padding(1.5)
+                        }
+                    }
                 if let dur = attachment.dur {
                     Text(formatDuration(dur))
                         .font(.system(size: 11, weight: .semibold))
@@ -255,8 +290,13 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .onTapGesture { onTap?(attachment) }
+            .onTapGesture { onTap?(attachment, globalFrame) }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
                 poster = await BlobImageLoader.shared.image(posterSource)

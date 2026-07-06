@@ -26,6 +26,15 @@ struct LChatMacApp: App {
     @StateObject private var app = MacAppState()
     @AppStorage("nativeFeedDebug") private var nativeFeedDebug = false
 
+    init() {
+        // Match the web feed's text rendering: style.css sets
+        // -webkit-font-smoothing: antialiased, which turns OFF macOS's
+        // stroke-dilating font smoothing — AppKit leaves it on, so the same
+        // SF glyphs render visibly heavier in native text than in the
+        // webview. This is the app-wide equivalent of that CSS.
+        UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -146,9 +155,11 @@ final class MacAppState: ObservableObject {
     // the prerequisite for the native feed (docs/native-chat.md commit 4 —
     // native WebSocket + decrypt needs the private key natively).
     @Published private(set) var instances: [SavedInstance]
-    // The photo the lightbox is showing (nil = closed). App-level state because
-    // the overlay must cover the whole window, not the pane that spawned it.
+    // The photo / video the lightbox is showing (nil = closed). App-level state
+    // because the overlay must cover the whole window, not the pane that
+    // spawned it.
     @Published var lightbox: LightboxItem?
+    @Published var videoLightbox: VideoLightboxItem?
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {

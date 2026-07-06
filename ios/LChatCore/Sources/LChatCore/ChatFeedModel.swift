@@ -57,18 +57,79 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// An attachment's decrypted bytes — the download path (file chips, video).
-    /// One-shot, uncached: a download is a deliberate act, not a render.
-    public func blobData(_ att: Attachment) async -> Data? {
+    /// Cached in memory by blob id (RAM only, like the web's object-URL cache —
+    /// nothing decrypted ever lands on disk), so replaying a clip is instant.
+    /// `onProgress` (0…1, main thread) drives the radial ring on the video
+    /// card, mirroring the web's streamed loadBlob.
+    public func blobData(_ att: Attachment,
+                         onProgress: (@MainActor (Double) -> Void)? = nil) async -> Data? {
+        if let hit = BlobDataCache.shared.get(att.id) { return hit }
         guard let source = blobSource(att),
               var comps = URLComponents(
                 url: source.baseURL.appending(path: "api/blob").appending(path: source.blobID),
                 resolvingAgainstBaseURL: false) else { return nil }
         comps.queryItems = [URLQueryItem(name: "token", value: source.token)]
-        guard let url = comps.url,
-              let (data, resp) = try? await URLSession.shared.data(from: url),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              let key else { return nil }
-        return try? key.decryptBytes(data)
+        guard let url = comps.url, let key else { return nil }
+        let data: Data?
+        if let onProgress {
+            data = await fetchWithProgress(url: url, onProgress: onProgress)
+        } else {
+            data = await plainFetch(url: url)
+        }
+        guard let plain = data.flatMap({ try? key.decryptBytes($0) }) else { return nil }
+        BlobDataCache.shared.put(att.id, plain)
+        return plain
+    }
+
+    private func plainFetch(url: URL) async -> Data? {
+        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        return data
+    }
+
+    // A delegate-based fetch, because the one-shot async API can't observe
+    // download progress. The session retains its delegate until invalidated.
+    private func fetchWithProgress(url: URL,
+                                   onProgress: @escaping @MainActor (Double) -> Void) async -> Data? {
+        await withCheckedContinuation { cont in
+            let delegate = ProgressFetch(onProgress: onProgress) { cont.resume(returning: $0) }
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            session.dataTask(with: url).resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    private final class ProgressFetch: NSObject, URLSessionDataDelegate {
+        private let onProgress: @MainActor (Double) -> Void
+        private let done: (Data?) -> Void
+        private var buffer = Data()
+        private var expected: Int64 = 0
+        private var ok = false
+
+        init(onProgress: @escaping @MainActor (Double) -> Void, done: @escaping (Data?) -> Void) {
+            self.onProgress = onProgress
+            self.done = done
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            ok = (response as? HTTPURLResponse)?.statusCode == 200
+            expected = response.expectedContentLength
+            if expected > 0 { buffer.reserveCapacity(Int(expected)) }
+            completionHandler(ok ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            buffer.append(data)
+            guard expected > 0 else { return }
+            let p = min(1, Double(buffer.count) / Double(expected))
+            Task { @MainActor in self.onProgress(p) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            done(error == nil && ok ? buffer : nil)
+        }
     }
 
     public func start() {

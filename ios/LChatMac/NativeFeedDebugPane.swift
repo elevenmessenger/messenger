@@ -1,5 +1,6 @@
 import LChatCore
 import SwiftUI
+import AVFoundation
 
 // The commit-4 debug surface (docs/native-chat.md): the native pipeline —
 // native identity → thread-key unwrap → history fetch + WebSocket → on-device
@@ -89,6 +90,13 @@ private struct FeedList: View {
 
     // The lightbox lives on MacAppState (RootView overlays it window-wide).
     @EnvironmentObject private var app: MacAppState
+    // Transient status-bar line while a video/file fetches ("nothing happened"
+    // is worse than a quiet caption; the web shows a radial ring here).
+    @State private var busyText: String?
+    // The clip currently downloading + its 0…1 progress; drives the radial
+    // ring on its card. Shown only once the fetch outlives the web's 150ms
+    // grace, so a cached/fast load never flashes an empty ring.
+    @State private var videoDownload: (id: String, progress: Double)?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -129,7 +137,7 @@ private struct FeedList: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Text(model.status)
+            Text(busyText ?? model.status)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
@@ -156,7 +164,9 @@ private struct FeedList: View {
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                           image: image, sourceFrame: frame)
                           },
-                          onFileTap: { att in download(att) })
+                          onFileTap: { att in download(att) },
+                          onVideoTap: { att, frame in playVideo(att, from: frame) },
+                          downloading: videoDownload)
             if !m.mine { Spacer(minLength: 48) }
         }
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
@@ -221,11 +231,53 @@ private struct FeedList: View {
     private func download(_ att: Attachment) {
         Task {
             guard let data = await model.blobData(att) else { return }
-            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            let dest = uniqueDestination(in: dir, filename: att.name ?? "file")
-            guard (try? data.write(to: dest, options: .atomic)) != nil else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([dest])
+            save(data, name: att.name ?? "file")
+        }
+    }
+
+    private func save(_ data: Data, name: String) {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dest = uniqueDestination(in: dir, filename: name)
+        guard (try? data.write(to: dest, options: .atomic)) != nil else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([dest])
+    }
+
+    // Play a video in the lightbox: decrypt into memory, serve it to AVPlayer
+    // through MemoryVideoAsset (never touching disk). The web's canPlayType
+    // probe becomes AVAsset's isPlayable — an unplayable codec falls back to
+    // a plain download, like the web's download-only card.
+    private func playVideo(_ att: Attachment, from frame: CGRect) {
+        Task {
+            busyText = "downloading \(att.name ?? "video")…"
+            // The web's 150ms grace: only a fetch that outlives it grows a ring.
+            let started = Date()
+            defer {
+                busyText = nil
+                videoDownload = nil
+            }
+            let data = await model.blobData(att) { progress in
+                guard Date().timeIntervalSince(started) > 0.15 else { return }
+                videoDownload = (att.id, progress)
+            }
+            guard let data else {
+                busyText = "couldn't fetch that video"
+                try? await Task.sleep(for: .seconds(2))
+                return
+            }
+            let loader = MemoryVideoAsset(data: data, mimeType: att.type)
+            let asset = loader.makeAsset()
+            let playable = (try? await asset.load(.isPlayable)) ?? false
+            guard playable else {
+                save(data, name: att.name ?? "video")
+                return
+            }
+            app.videoLightbox = VideoLightboxItem(
+                id: att.id, name: att.name,
+                player: AVPlayer(playerItem: AVPlayerItem(asset: asset)),
+                loader: loader,
+                videoSize: CGSize(width: att.w ?? 0, height: att.h ?? 0),
+                sourceFrame: frame)
         }
     }
 
