@@ -18,14 +18,19 @@ struct ServerDrawer: View {
                 .padding(.top, 18)
                 .padding(.bottom, 10)
 
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(app.instances) { inst in
-                        row(inst)
-                    }
+            // A List (not a ScrollView) so rows can be reordered: .onMove gives the
+            // standard long-press-and-drag, and the new order persists via AppState.
+            List {
+                ForEach(app.instances) { inst in
+                    row(inst)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
                 }
-                .padding(.horizontal, 10)
+                .onMove { app.move(from: $0, to: $1) }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
 
             Divider()
 

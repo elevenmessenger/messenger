@@ -61,6 +61,13 @@ final class AppState: ObservableObject {
         InstancesStore.save(instances)
     }
 
+    /// Reorder the server list (drag in the drawer). The array order IS the
+    /// display order, so persisting it is all there is to it.
+    func move(from source: IndexSet, to destination: Int) {
+        instances.move(fromOffsets: source, toOffset: destination)
+        InstancesStore.save(instances)
+    }
+
     /// Persist resolved fields discovered after first load (our user id, group name).
     func note(id: String, myUserId: String? = nil, groupName: String? = nil) {
         guard let i = instances.firstIndex(where: { $0.id == id }) else { return }
