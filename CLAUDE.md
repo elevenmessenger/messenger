@@ -224,7 +224,12 @@ open with the note itself) carry the 🤖 on their first line.
   `changelog/<date>-<slug>.md` (one file per change — parallel PRs never
   conflict). Entries are embedded in the binary and served at `/api/changelog`;
   the deploy announcer bot posts new ones to its groups after a deploy, so write
-  them for members, not developers.
+  them for members, not developers. **Native Mac/iOS changes: hold the entry
+  until the release is minted.** The changelog announces on the next *server*
+  deploy, but a Mac/iOS change only reaches members once a build is actually
+  downloadable (TestFlight for iOS; GitHub Releases/Sparkle for Mac) — so a
+  native feature PR ships *without* an entry, and the PR that mints the release
+  adds one covering everything in that build.
 - **Refresh Eleven's stats periodically.** `agent/knowledge.mjs` §16 has a *"By
   the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members. The
   figures are hand-measured and drift every release, so re-measure and update
