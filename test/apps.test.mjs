@@ -31,6 +31,7 @@ import {
   DONE_GRACE_MS,
   keyedList,
   appWantsChatView,
+  appChatOnly,
   noticeParts,
   noticeIsCompact,
   noticeCalmsDown,
@@ -1115,8 +1116,10 @@ await test("setup: steps fold idempotently and hostile events are no-ops", () =>
   assert.equal(two.steps.keys.value, "skipped");
 });
 
-await test("setup: companion projection — completed steps become action lines", () => {
+await test("setup: chat-only projection — completed steps become action lines", () => {
   assert.equal(appWantsChatView("setup"), true, "chatMessage → the chat view is the surface");
+  assert.equal(appChatOnly("setup"), true, "no Interface view or toggle — the conversation is the thread");
+  assert.equal(setupApp.render, undefined, "the progress card is gone (the Admin panel superseded it)");
   const line = setupApp.chatMessage({ type: "setup.step", step: "name", label: "noted: you're Paul" });
   assert.deepEqual(line, { text: "noted: you're Paul", action: true });
   assert.equal(setupApp.chatMessage({ type: "setup.step", step: "x" }), null, "no label → silent");

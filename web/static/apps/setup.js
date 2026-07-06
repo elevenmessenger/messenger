@@ -15,10 +15,6 @@
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
 import { startTour } from "./tutorial.js";
 
-// Step keys, in conversation order. `steps` in folded state marks what's done —
-// the resume point after a reload or the passkey round-trip to the home server.
-const ORDER = ["name", "group", "email", "photo", "invites", "keys"];
-
 export const app = defineApp({
   name: "setup",
   title: "Eleven",
@@ -26,13 +22,16 @@ export const app = defineApp({
   // The sidebar badges this thread BOT, not APP — it presents as a conversation
   // with Eleven, and the app machinery underneath is an implementation detail.
   senderKind: "bot",
+  // Chat-only: the conversation IS the thread — no Interface view, no toggle.
+  // (The old setup progress card was superseded by the Admin panel.)
+  chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for the
   // admin on first run (maybeStartSetup in shell.js), and only for them.
   scope: "system",
   initialState: () => ({ steps: {} }),
   events: {
     // A completed step. `label` is the human line the chat view shows; `value`
-    // (optional) remembers the answer for the Interface card.
+    // (optional) remembers the answer, for steps that resume on it.
     "setup.step": (s, e) => (e.step ? { steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
   },
   // Completed steps project into the chat view as /me-style action lines, so the
@@ -40,46 +39,6 @@ export const app = defineApp({
   chatMessage(e) {
     if (e.type !== "setup.step" || !e.label) return null;
     return { text: e.label, action: true };
-  },
-  styles: `
-.setup-card { max-width: 520px; margin: 24px auto; padding: 20px; }
-.setup-card h2 { margin: 0 0 12px; font-size: 1.05rem; }
-.setup-row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); }
-.setup-row:last-child { border-bottom: 0; }
-.setup-mark { width: 1.4em; }
-.setup-what { color: var(--muted); }
-`,
-  // The Interface view: a quiet progress card (the conversation is the real UI).
-  render(state, el) {
-    const card = document.createElement("div");
-    card.className = "setup-card";
-    const h = document.createElement("h2");
-    h.textContent = "Setting up this space";
-    card.appendChild(h);
-    const labels = {
-      name: "Your name",
-      group: "Space name",
-      email: "Contact email",
-      photo: "Server photo",
-      invites: "Member invites",
-      keys: "Key backed up",
-    };
-    for (const step of ORDER) {
-      const row = document.createElement("div");
-      row.className = "setup-row";
-      const mark = document.createElement("span");
-      mark.className = "setup-mark";
-      const done = state.steps && state.steps[step] && state.steps[step].done;
-      mark.textContent = done ? "✅" : "◻️";
-      const what = document.createElement("span");
-      what.className = "setup-what";
-      what.textContent = labels[step];
-      const val = document.createElement("span");
-      val.textContent = done && state.steps[step].value ? state.steps[step].value : "";
-      row.append(mark, what, val);
-      card.appendChild(row);
-    }
-    el.appendChild(card);
   },
 });
 

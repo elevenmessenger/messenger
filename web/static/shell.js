@@ -72,6 +72,7 @@ import {
   renderApp as renderMiniApp,
   appByName,
   appWantsChatView,
+  appChatOnly,
   personalApps,
   messageActionsFor,
   renderInline as renderAppLine,
@@ -1676,8 +1677,9 @@ function paintViewToggle(id) {
   let toggle = document.getElementById("view-toggle");
   const owner = threadApp[id];
   // Only a companion app-thread has more than one view to switch between; a
-  // takeover app (no chatMessage) owns the whole surface, so it gets no toggle.
-  if (!owner || !head || !appWantsChatView(owner)) {
+  // takeover app (no chatMessage) owns the whole surface, and a chat-only app
+  // (the setup conversation) has just its chat — neither gets a toggle.
+  if (!owner || !head || !appWantsChatView(owner) || appChatOnly(owner)) {
     if (toggle) toggle.remove();
     return;
   }
@@ -2744,7 +2746,7 @@ setAppThreadResolver(resolveAppThread);
 // Interface in view. On desktop the default split already shows it beside the chat;
 // on a narrow/mobile layout, switch to the Interface pane so the list is what shows.
 setThreadOpener((id) => {
-  if (threadApp[id] && appWantsChatView(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]) && matchMedia("(max-width: 720px)").matches) appThreadView[id] = "interface";
   if (id === activeId) {
     applyAppThreadView(id);
     paintViewToggle(id);
@@ -2815,8 +2817,10 @@ function renderAppFor(id) {
   const owner = threadApp[id];
   if (owner) {
     // Takeover (no chatMessage): the app's own interface IS the thread, always.
-    // Companion: the chat view by default, its interface in the "interface" view.
+    // Chat-only: the conversation IS the thread, always. Companion: the chat
+    // view by default, its interface in the "interface" view.
     if (!appWantsChatView(owner)) return owner;
+    if (appChatOnly(owner)) return "chat";
     return appThreadView[id] === "interface" ? owner : "chat";
   }
   return chatAppFor(id);
@@ -2985,7 +2989,7 @@ function applyAppThreadView(id) {
   // interface). A COMPANION app-thread defaults to split; a normal chat OR a
   // takeover app-thread has NO view attribute (→ the single pane fills, the empty
   // interface pane hides), so neither can inherit a stale one.
-  if (threadApp[id] && appWantsChatView(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
   else delete tv.dataset.appView;
 }
 
@@ -2995,7 +2999,10 @@ function applyAppThreadView(id) {
 function renderActiveSurfaces() {
   const owner = threadApp[activeId];
   if (owner) {
-    if (appWantsChatView(owner)) {
+    if (appChatOnly(owner)) {
+      // Chat-only: the conversation is the whole surface.
+      renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
+    } else if (appWantsChatView(owner)) {
       // Companion: both Views live off the same folded log — redraw each pane.
       renderMiniApp(activeId, "chat", document.getElementById("app-pane"));
       const iface = document.getElementById("interface-pane");

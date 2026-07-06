@@ -267,6 +267,15 @@ export function appWantsChatView(name) {
   return !!(app && typeof app.chatMessage === "function");
 }
 
+// appChatOnly is the third presentation: a companion that is ONLY its chat view
+// (chatMessage projections, no Interface, no view toggle). For app-threads that
+// are purely a conversation — the setup thread, whose old progress card the
+// Admin panel superseded.
+export function appChatOnly(name) {
+  const app = appByName(name);
+  return !!(app && typeof app.chatMessage === "function" && app.chatOnly);
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
