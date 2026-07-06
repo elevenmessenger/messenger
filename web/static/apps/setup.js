@@ -112,8 +112,23 @@ export function startSetup(env) {
     .finally(() => stepName(env, !resumed));
 }
 
-function say(env, text, actions) {
-  env.respond({ sender: env.sender, text, actions });
+// Replies play through a queue with a brief "Eleven is typing…" beat first —
+// instant answers read as canned, a beat reads as conversation. The beat scales
+// with the reply's length (capped) and the host provides the indicator hook.
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+let sayQueue = Promise.resolve();
+function say(env, text, actions, extra) {
+  sayQueue = sayQueue.then(async () => {
+    if (env.typing) {
+      env.typing(true);
+      await sleep(Math.min(1500, 400 + text.length * 3));
+      env.typing(false);
+    }
+    env.respond({ sender: env.sender, text, actions, ...(extra || {}) });
+  });
+  return sayQueue;
 }
 
 // The same per-step tap guard as the tour: first advancing tap wins.
@@ -160,13 +175,15 @@ function stepName(env, greet) {
 function stepGroup(env) {
   if (env.done("group")) return stepEmail(env);
   const go = onceStep();
-  const current = (env.space && env.space.name) || "";
+  // Offer "keep the current name" only when an admin explicitly chose one (a
+  // re-run) — a fresh instance's compiled-in default is not worth keeping.
+  const current = env.space && env.space.nameSet ? env.space.name || "" : "";
   const chips = [];
   if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
   say(
     env,
     `What's this space called? It's the name everyone sees — on the sign-in page, in invites, on the app icon.` +
-      (current ? `\n\nIt's currently “${current}” — keep that, or type a new name below.` : `\n\nType a name below.`),
+      (current ? `\n\nIt's currently “${current}” — keep that, or type a new name below.` : `\n\nType a name below and press send.`),
     chips.length ? chips : undefined,
   );
   ask(env, go, async (name) => {
@@ -213,15 +230,36 @@ function stepPhoto(env) {
         run: async () => {
           const ok = await setupBridge().pickServerPhoto();
           if (!ok) return; // cancelled / failed — the chips stay live
-          go(async () => {
-            await env.record("photo", "set the space photo");
-            say(env, "Looking good! 🖼️");
-            stepInvites(env);
-          });
+          go(() => stepPhotoPreview(env));
         },
       },
       advance(go, "Skip for now", () => stepInvites(env)),
     ],
+  );
+}
+
+// Show the just-uploaded photo back and let them swap it until it's right.
+// Recorded (and moved past) only on an explicit keep.
+function stepPhotoPreview(env) {
+  const go = onceStep();
+  say(
+    env,
+    "Here's how it looks. Happy with it, or want to try another?",
+    [
+      advance(go, "Keep this photo", async () => {
+        await env.record("photo", "set the space photo");
+        stepInvites(env);
+      }),
+      {
+        label: "Use a different photo…",
+        run: async () => {
+          const ok = await setupBridge().pickServerPhoto();
+          if (!ok) return;
+          go(() => stepPhotoPreview(env));
+        },
+      },
+    ],
+    { img: "/api/server-avatar?t=" + Date.now() },
   );
 }
 
@@ -249,7 +287,10 @@ function stepInvites(env) {
 function stepKeys(env) {
   const bridge = setupBridge();
   if (bridge.enrolled()) {
-    if (!env.done("keys")) env.record("keys", "backed up the key with a passkey", "passkey");
+    if (!env.done("keys")) {
+      env.record("keys", "backed up the key with a passkey", "passkey");
+      say(env, "Your key is safely backed up behind your passkey. ✅");
+    }
     return stepFinish(env, true);
   }
   const go = onceStep();
@@ -262,11 +303,41 @@ function stepKeys(env) {
     [
       {
         label: "Save a passkey (recommended)",
-        run: () => bridge.savePasskey(), // navigates away; on return, setup resumes right here
+        run: () => {
+          // On the web this navigates away and setup RESUMES here on return.
+          // In the native app the ceremony opens in the system browser and this
+          // page stays put — so if we're still here in a moment, offer the way
+          // to continue once they're done over there.
+          bridge.savePasskey();
+          setTimeout(() => {
+            if (!setupBridge().enrolled()) go(() => stepKeysWaiting(env));
+          }, 1500);
+        },
       },
       advance(go, "Not now", () => stepKeysConfirm(env)),
     ],
   );
+}
+
+// The stayed-in-place passkey path (native / system browser): wait for them to
+// finish elsewhere, then continue on their say-so. When the ceremony happened in
+// THIS browser we can verify; when it happened in another, we can't — take their
+// word, and the sidebar reminder stays honest either way (it reads real state).
+function stepKeysWaiting(env) {
+  const go = onceStep();
+  say(env, "I'll wait here while you finish saving the passkey. When you're done, tap Continue.", [
+    advance(go, "Continue", async () => {
+      const label = setupBridge().enrolled()
+        ? "backed up the key with a passkey"
+        : "saved a passkey (finished outside this app)";
+      await env.record("keys", label, "passkey");
+      stepFinish(env, true);
+    }),
+    advance(go, "It didn't work — skip for now", async () => {
+      await env.record("keys", "skipped the key backup for now", "skipped");
+      stepFinish(env, false);
+    }),
+  ]);
 }
 
 function stepKeysConfirm(env) {
@@ -277,7 +348,12 @@ function stepKeysConfirm(env) {
     [
       {
         label: "Go back and save it",
-        run: () => setupBridge().savePasskey(),
+        run: () => {
+          setupBridge().savePasskey();
+          setTimeout(() => {
+            if (!setupBridge().enrolled()) go(() => stepKeysWaiting(env));
+          }, 1500);
+        },
       },
       advance(go, "I understand the risk", async () => {
         await env.record("keys", "skipped the key backup for now", "skipped");

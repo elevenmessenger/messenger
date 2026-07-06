@@ -2144,7 +2144,9 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
 	_, _, _, hasAvatar := s.db.getInstanceAvatar()
-	out := map[string]any{"name": s.db.getGroupName(), "avatar": hasAvatar}
+	// name_set distinguishes an admin-chosen name from the compiled-in default,
+	// so first-run setup asks for a name instead of offering "keep the default".
+	out := map[string]any{"name": s.db.getGroupName(), "name_set": s.db.groupNameSet(), "avatar": hasAvatar}
 	// The administrator identity is member-only, not public branding: this
 	// endpoint is also the unauthenticated onboarding read, so only add the
 	// admin's name + contact email when a valid member token is presented.

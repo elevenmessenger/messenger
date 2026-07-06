@@ -32,6 +32,14 @@ func (db *DB) setGroupName(name string) error {
 	return db.setConfig("group_name", name)
 }
 
+// groupNameSet reports whether an admin explicitly named the instance (vs the
+// compiled-in default) — the setup conversation asks fresh instead of offering
+// a default to keep.
+func (db *DB) groupNameSet() bool {
+	v, ok, _ := db.getConfig("group_name")
+	return ok && strings.TrimSpace(v) != ""
+}
+
 // getAdminName / getAdminEmail return the optional administrator identity an
 // admin may publish to members (who runs this space + how to reach them). Shown
 // by Eleven's guided tour and answers. Plaintext branding like the group name —

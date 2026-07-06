@@ -923,6 +923,15 @@ function fillFullNotice(row, spec = {}) {
   body.className = "local-notice-body";
   renderNoticeBody(text || "", body);
   bubble.appendChild(body);
+  // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
+  // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
+  if (spec.img) {
+    const img = document.createElement("img");
+    img.className = "local-notice-img";
+    img.src = spec.img;
+    img.alt = "";
+    bubble.appendChild(img);
+  }
   row.appendChild(bubble);
 
   if (Array.isArray(actions) && actions.length) {

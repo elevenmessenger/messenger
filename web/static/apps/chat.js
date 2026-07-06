@@ -89,6 +89,19 @@ export function appendNotice(threadId, spec) {
   pendingNotices.set(threadId, q);
 }
 
+// setNoticeTyping shows/clears a typing row for a SCRIPTED speaker (the setup
+// conversation's "Eleven is typing…" beat before each reply). Local-only — it
+// rides the same transient typing state as real members' beats, never the wire.
+// The until-cap self-expires a beat whose clear got lost.
+export function setNoticeTyping(threadId, name, on) {
+  let m = typing.get(threadId);
+  if (!m) typing.set(threadId, (m = new Map()));
+  if (on) m.set(name, Date.now() + 10000);
+  else m.delete(name);
+  const refresh = refreshTyping.get(threadId);
+  if (refresh) refresh();
+}
+
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
 // sits where you typed it and never jumps around as the conversation continues.
@@ -102,7 +115,7 @@ function addLocalNotice(ctx, spec) {
   // `at` (creation time) drives the loud→compact collapse in buildLocalNotice: a
   // fresh reply shows the full card then calms down; one rebuilt long after it
   // landed (thread reopened) starts compact. `short` is the terse one-liner text.
-  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, at: Date.now() });
+  list.push({ id: "ln" + noticeSeq, seq: maxSid + noticeSeq * 1e-6, sender: spec.sender || null, text: spec.text || "", short: spec.short || "", actions: spec.actions || null, img: spec.img || "", at: Date.now() });
   localNotices.set(ctx.threadId, list);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();

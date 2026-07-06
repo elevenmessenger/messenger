@@ -88,7 +88,7 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled } from "/static/backup.js";
@@ -2471,7 +2471,7 @@ setThreadHasBot((id) => threadHasBot(id));
 setSpaceInfo(async () => {
   try {
     const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-    return { name: g.name || "", adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
+    return { name: g.name || "", nameSet: !!g.name_set, adminName: g.admin_name || "", adminEmail: g.admin_email || "" };
   } catch {
     return {};
   }
@@ -2589,16 +2589,22 @@ async function maybeStartSetup() {
     if (!id) return;
     appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
     await openThread(id);
+    // Keep the conversation pinned to its newest content — questions and the
+    // typing beat append things the reader must see to continue.
+    const pinFeed = () =>
+      requestAnimationFrame(() => {
+        const feed = document.querySelector(".chatapp-feed");
+        if (feed) feed.scrollTop = feed.scrollHeight;
+      });
     startSetup({
       threadId: id,
+      typing: (on) => {
+        setNoticeTyping(id, "Eleven", on);
+        if (on) pinFeed();
+      },
       respond: (spec) => {
         appendNotice(id, spec);
-        // Keep the conversation pinned to its newest question — chips/answers
-        // append content the reader must see to continue.
-        requestAnimationFrame(() => {
-          const feed = document.querySelector(".chatapp-feed");
-          if (feed) feed.scrollTop = feed.scrollHeight;
-        });
+        pinFeed();
       },
     });
   } catch {}
