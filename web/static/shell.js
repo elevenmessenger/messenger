@@ -493,6 +493,12 @@ function route() {
 async function boot() {
   try {
     await ensurePubkey();
+    // Role + first-run state, fetched in parallel with the heavy loads:
+    // maybeStartSetup awaits it at the end, and on first run the loading cover
+    // holds until Eleven's conversation is open (no flash of an empty home).
+    const mePromise = fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+      .then((r) => r.json())
+      .catch(() => null);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
     // Names are encrypted under the instance key, which is only ready now — decrypt
@@ -517,8 +523,9 @@ async function boot() {
     // Reveal only once the initial feed is loaded + scrolled — so the first paint
     // is the finished layout, not an empty feed that then jumps to the bottom.
     await opened;
-    // First-run: open the admin's setup conversation (no-op for everyone else).
-    maybeStartSetup();
+    // First-run: open the admin's setup conversation before the reveal, so the
+    // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
+    await maybeStartSetup(mePromise);
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -2658,11 +2665,8 @@ setSetupBridge({
 // setup (name, space name, email, photo, invites, the key backup) — chat-first,
 // no /admin. Gated server-side by role + the setup_complete flag, so it appears
 // for exactly one person, until finished.
-async function maybeStartSetup() {
-  let me = null;
-  try {
-    me = await (await fetch(`/api/me?token=${encodeURIComponent(session.token)}`)).json();
-  } catch {}
+async function maybeStartSetup(mePromise) {
+  const me = await mePromise;
   const setupActive = !!me && me.role === "admin" && !me.setup_complete;
   // The sidebar backup nudge defers to the setup conversation entirely; once
   // setup is done (or for everyone else) it renders on its normal rules — which
