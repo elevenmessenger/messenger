@@ -8,6 +8,19 @@ import { parseInviteFragment } from "/static/invite.js";
 
 const SESSION_KEY = "lchat_session";
 const card = document.getElementById("card");
+const loader = document.getElementById("app-loading");
+
+// The ONE loading state: the same full-screen loader the app uses. It covers
+// the page until a card has real content, and again while a claim is in
+// flight — the card and the loader are never shown together.
+function showLoader() {
+  if (loader) loader.classList.remove("hidden");
+  card.classList.add("hidden");
+}
+function showCard() {
+  if (loader) loader.classList.add("hidden");
+  card.classList.remove("hidden");
+}
 const isStandalone =
   window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 
@@ -128,6 +141,7 @@ function showWelcome(kind, onContinue) {
   card.classList.add("onboard");
   card.classList.remove("status");
   card.innerHTML = "";
+  showCard();
   const tpl = document.getElementById("welcome-tpl");
   card.appendChild(tpl.content.cloneNode(true));
   applyServerPhoto(card);
@@ -263,6 +277,7 @@ function showForm(defaultName, onSubmit) {
   card.classList.remove("onboard", "status");
   card.innerHTML = "";
   card.appendChild(document.getElementById("form-tpl").content.cloneNode(true));
+  showCard();
   applyServerPhoto(card);
   const input = card.querySelector("#name");
   if (defaultName) input.value = defaultName;
@@ -275,17 +290,11 @@ function showForm(defaultName, onSubmit) {
   };
 }
 
-function showStatus(msg) {
-  card.classList.remove("onboard");
-  card.classList.add("status"); // centers the spinner + message in the card
-  card.innerHTML = "";
-  const spinner = document.createElement("div");
-  spinner.className = "status-spinner";
-  const p = document.createElement("p");
-  p.className = "status-msg";
-  p.textContent = msg;
-  card.appendChild(spinner);
-  card.appendChild(p);
+// In-flight states ("Setting up…", "Signing you in…") all render as the one
+// full-screen loader — the message argument is accepted for call-site clarity
+// but the loader speaks for itself.
+function showStatus(_msg) {
+  showLoader();
 }
 
 function showError(msg) {
@@ -293,5 +302,6 @@ function showError(msg) {
   card.innerHTML = "";
   card.appendChild(document.getElementById("error-tpl").content.cloneNode(true));
   card.querySelector("#error-msg").textContent = msg;
+  showCard();
 }
 

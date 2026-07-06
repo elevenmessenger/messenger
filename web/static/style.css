@@ -150,6 +150,9 @@ html, body {
   transition: opacity 0.25s ease;
 }
 .app-loading.hidden { opacity: 0; pointer-events: none; }
+/* The join page's card yields entirely to the full-screen loader while a claim
+   is in flight (see showLoader/showCard in join.js). */
+.card.hidden { display: none; }
 .spinner {
   width: 32px;
   height: 32px;
