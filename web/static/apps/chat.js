@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, parseMeCommand } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -266,6 +266,7 @@ export const app = defineApp({
       if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
       if (e.replyTo) raw.replyTo = { ...e.replyTo };
       if (Array.isArray(e.actions) && e.actions.length) raw.actions = e.actions; // helper chips (host-whitelisted at render)
+      if (e.action) raw.action = true; // keeps a /me line rendering as an action line if you edit it
       const msgs = [
         ...s.msgs,
         {
@@ -2735,6 +2736,21 @@ function buildSkeleton(el, ctx) {
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
     };
+    // /me is the one command that BROADCASTS a real message — an action-style
+    // line ("Alice waves"), not a bubble — instead of answering privately, so
+    // it's handled here rather than through runCommand (see parseMeCommand).
+    if (!editing) {
+      const action = parseMeCommand(text);
+      if (action !== null) {
+        if (!action) return resetInput(); // bare "/me" — nothing to say
+        ctx.emit({ text: `${ctx.meName || "Someone"} ${action}`, action: true }).then((sent) => {
+          if (!sent) return;
+          pinNext.add(ctx.threadId);
+          resetInput();
+        });
+        return;
+      }
+    }
     // A slash command (mini-app command, /help, or an unknown "/foo") is handled
     // instead of sending — it answers in place with a private "only visible to you"
     // reply that stacks in the feed and persists (addLocalNotice). Skipped while
