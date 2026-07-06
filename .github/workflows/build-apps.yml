@@ -36,6 +36,14 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Cache Swift Package Manager checkouts
+        uses: actions/cache@v4
+        with:
+          path: ios/build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
       - name: Build macOS (native)
         working-directory: ios
         run: |
