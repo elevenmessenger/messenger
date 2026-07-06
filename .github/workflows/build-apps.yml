@@ -2,17 +2,26 @@ name: Build Native macOS App
 
 on:
   push:
+    branches: [ main ]
     paths:
       - 'ios/**'
+      - '!ios/**/*.md'
       - '.github/workflows/build-apps.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ios/**'
+      - '!ios/**/*.md'
   workflow_dispatch:
+
+concurrency:
+  group: build-apps-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: macos-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: write
 
@@ -26,6 +35,14 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
+
+      - name: Cache Swift Package Manager checkouts
+        uses: actions/cache@v4
+        with:
+          path: ios/build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
 
       - name: Build macOS (native)
         working-directory: ios
