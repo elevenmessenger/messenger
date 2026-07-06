@@ -191,9 +191,6 @@ struct ChatView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { bridge.didAttach(force: consumeNotificationScroll()) }
         }
-        #if targetEnvironment(macCatalyst)
-        .background(MacWindowTitle(title: thread.title))
-        #endif
         .alert("Couldn’t attach that",
                isPresented: Binding(get: { attachError != nil }, set: { if !$0 { attachError = nil } })) {
             Button("OK", role: .cancel) {}
