@@ -232,28 +232,29 @@ private struct FeedList: View {
     // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
     // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+        HStack(alignment: .bottom, spacing: 8) {
             TextField("Message", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(.system(size: 16)) // the feed's reading size, like the web composer
                 .lineLimit(1...5)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
                 // The web composer: a bordered pill on the panel background,
                 // not a filled grey field.
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .strokeBorder(.quaternary, lineWidth: 1))
                 .onSubmit(sendDraft)
             Button(action: sendDraft) {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 22))
+                    .font(.system(size: 28))
                     .foregroundStyle(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Color.accentColor))
             }
             .buttonStyle(.plain)
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .padding(.bottom, 4)
         }
         .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
     }
