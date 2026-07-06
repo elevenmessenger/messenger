@@ -341,6 +341,14 @@ await test("membershipLine renders joins from the viewer's point of view", () =>
   assert.equal(membershipLine({ uid: "u1", join: ["u2", "u3"] }, "u1", label), "You added Alice and Bob");
 });
 
+await test("membershipLine renders removals from the viewer's point of view", () => {
+  const names = { u1: "Paul", u2: "Alice", u3: "Bob" };
+  const label = (id) => names[id] || "Someone";
+  assert.equal(membershipLine({ uid: "u1", removed: ["u3"] }, "u9", label), "Paul removed Bob");
+  assert.equal(membershipLine({ uid: "u1", removed: ["u2", "u3"] }, "u1", label), "You removed Alice and Bob");
+  assert.equal(membershipLine({ uid: "u1", removed: ["u3"] }, "u3", label), "Paul removed you");
+});
+
 await test("membershipLine renders leaves and ignores non-membership payloads", () => {
   const label = (id) => ({ u1: "Paul" })[id] || "Someone";
   assert.equal(membershipLine({ uid: "u1", left: true }, "u9", label), "Paul left");
@@ -350,6 +358,7 @@ await test("membershipLine renders leaves and ignores non-membership payloads", 
   // Not a membership event.
   assert.equal(membershipLine({ uid: "u1", text: "hello" }, "u9", label), null);
   assert.equal(membershipLine({ uid: "u1", join: [] }, "u9", label), null);
+  assert.equal(membershipLine({ uid: "u1", removed: [] }, "u9", label), null);
   assert.equal(membershipLine(null, "u9", label), null);
 });
 

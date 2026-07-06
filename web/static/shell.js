@@ -2526,8 +2526,12 @@ function sendAndConfirm(threadId, blob) {
       resolve();
     };
     pendingSends.set(blob, finish);
-    ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
     setTimeout(finish, 2000);
+    try {
+      ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+    } catch {
+      finish(); // socket died mid-send — resolve now, don't leak the pending entry
+    }
   });
 }
 
@@ -2561,6 +2565,20 @@ function announceLeave(threadId) {
   const payload = { name: session.name, text: `${session.name} left`, left: true, ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
+}
+
+// Announce that someone (a person or a bot) was removed from a group ("Paul
+// removed Bob"). Like announceJoin, sent as a normal thread-key-encrypted message
+// carrying the removed members' ids so each recipient renders it locally. No
+// leave-style echo race: the remover stays a member. The removed member is no
+// longer in the thread, so the server won't deliver it to them.
+async function announceRemove(threadId, uids) {
+  const key = threadKeys[threadId];
+  if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = { name: session.name, text: `${session.name} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  if (myUserId) payload.uid = myUserId;
+  const blob = await encrypt(key, payload);
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
 }
 
 // Build the chat.msg fold event for a plain message. Membership announcements
@@ -4259,6 +4277,10 @@ async function removeMember(uid, name, backdrop) {
     alert("Couldn't remove them. Try again.");
     return;
   }
+  // Announce the removal as a centered action line ("Paul removed Bob"). We stay a
+  // member, so no echo race — but send before loadThreads so it goes out while the
+  // thread state is still intact.
+  await announceRemove(id, [uid]);
   if (backdrop) backdrop.remove();
   await loadThreads(); // refresh members + the (possibly member-derived) name
   renderThreadList();
@@ -4407,14 +4429,19 @@ function addPeople() {
 // Set a group photo: downscaled, encrypted with the THREAD key (so only members
 // can see it), uploaded, and pointed at via the thread's avatar_blob.
 async function leaveGroup() {
-  const t = threads.find((x) => x.id === activeId);
+  // Capture the thread up front: announceLeave awaits, and activeId is mutable
+  // module state — the user could navigate away mid-leave, so every step below
+  // must target this id, not whatever's active by the time the await resolves.
+  const id = activeId;
+  const t = threads.find((x) => x.id === id);
   if (!t || t.kind !== "group") return;
-  if (!confirm(`Leave "${threadName[activeId] || "this group"}"? You won't get new messages.`)) return;
+  if (!confirm(`Leave "${threadName[id] || "this group"}"? You won't get new messages.`)) return;
   // Leave a parting "Paul left" action line — sent (and confirmed stored) while
   // we're still a member, since the server drops our posts the moment we leave.
-  await announceLeave(activeId);
+  // Best-effort: a cosmetic line must never block or abort the actual leave.
+  await announceLeave(id).catch(() => {});
   try {
-    const r = await fetch(`/api/threads/${encodeURIComponent(activeId)}/leave`, {
+    const r = await fetch(`/api/threads/${encodeURIComponent(id)}/leave`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: session.token }),
@@ -4423,14 +4450,16 @@ async function leaveGroup() {
   } catch {
     return alert("Couldn't leave the group. Try again.");
   }
-  threads = threads.filter((x) => x.id !== activeId);
-  delete threadKeys[activeId];
-  activeId = null;
-  localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
+  threads = threads.filter((x) => x.id !== id);
+  delete threadKeys[id];
+  if (activeId === id) {
+    activeId = null;
+    localStorage.removeItem(ACTIVE_KEY); // the thread we were in is gone
+    document.getElementById("thread-view").classList.add("hidden");
+    document.getElementById("thread-empty").classList.remove("hidden");
+    showList();
+  }
   renderThreadList();
-  document.getElementById("thread-view").classList.add("hidden");
-  document.getElementById("thread-empty").classList.remove("hidden");
-  showList();
 }
 
 // ---- new chat (roster picker) -------------------------------------------
