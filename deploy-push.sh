@@ -5,7 +5,7 @@
 # per-instance tokens — never delete the app to update it).
 #
 # The Apple .p8 signing key lives ONLY on this app. It is read from the caller's
-# env (LCHAT_APNS_KEY + _KEY_ID / _TEAM_ID / _TOPIC — same names deploy-instance.sh
+# env (LCHAT_APNS_KEY + _KEY_ID / _TEAM_ID / _TOPIC — same names deploy/miren.sh
 # uses) and passed with `-e` (Miren doesn't inject `-s` sensitive vars into the
 # container). Pass LCHAT_APNS_KEY base64-packed; the relay decodes it.
 #

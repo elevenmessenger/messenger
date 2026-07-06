@@ -7,7 +7,7 @@ the design note; the code is the source of truth.
 
 Native iOS push (`apns.go`) needs Apple's `.p8` signing key. Every lchat
 instance pushes to the **same** Apple app (`com.elevenmessenger.messenger`) via
-the **same** team's key, so `deploy-instance.sh` used to copy that `.p8` into
+the **same** team's key, so `deploy/miren.sh` used to copy that `.p8` into
 **every** instance's env. Two consequences:
 
 - **Wide blast radius.** The Apple signing key sat on every box. Leak one

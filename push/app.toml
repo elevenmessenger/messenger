@@ -1,6 +1,6 @@
 # Miren deployment config template for the push relay (see deploy-push.sh, which
 # copies this to .miren/app.toml with the instance name substituted — mirrors
-# how deploy-home.sh / deploy-instance.sh template their app.toml).
+# how deploy-home.sh / deploy/miren.sh template their app.toml).
 
 name = "push"
 

@@ -8,11 +8,11 @@
 # deterministic-only (no ANTHROPIC_API_KEY) unless you pass one in — so Eleven
 # always welcomes new members and answers slash commands out of the box.
 #
-# Usage: ./deploy/deploy-to-box.sh [host]
-#   ./deploy/deploy-to-box.sh                       # host defaults to team.elevenmessenger.com
-#   ./deploy/deploy-to-box.sh test.luan.chat
-#   SKIP_BOT=1 ./deploy/deploy-to-box.sh            # skip the bot-ensure step
-#   ANTHROPIC_API_KEY=sk-ant-... ./deploy/deploy-to-box.sh   # AI-enabled instead
+# Usage: ./deploy/go-router.sh [host]
+#   ./deploy/go-router.sh                       # host defaults to team.elevenmessenger.com
+#   ./deploy/go-router.sh test.luan.chat
+#   SKIP_BOT=1 ./deploy/go-router.sh            # skip the bot-ensure step
+#   ANTHROPIC_API_KEY=sk-ant-... ./deploy/go-router.sh   # AI-enabled instead
 #
 # Never deploys the whole fleet (`--all`) — always one explicit host, so this
 # script can never affect an instance other than the one you asked for.
@@ -47,7 +47,7 @@ STAGE_OUT="$(ssh "$BOX" '/opt/lchat/lchat stage -file /opt/lchat/incoming')"
 echo "  $STAGE_OUT"
 STAGED_VER="$(echo "$STAGE_OUT" | awk '{print $2}')"
 if [ "$STAGED_VER" != "$VER" ]; then
-  echo "deploy-to-box: staged version '$STAGED_VER' doesn't match built version '$VER' — aborting" >&2
+  echo "go-router: staged version '$STAGED_VER' doesn't match built version '$VER' — aborting" >&2
   exit 1
 fi
 

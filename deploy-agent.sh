@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the bot sidecar as its own Miren app, alongside (but separate from) an
-# lchat instance. Mirrors deploy-instance.sh: templates a throwaway app.toml so
+# lchat instance. Mirrors deploy/miren.sh: templates a throwaway app.toml so
 # git stays clean.
 #
 # Usage:

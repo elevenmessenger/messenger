@@ -1,6 +1,6 @@
 # Miren deployment config template for the home server (see deploy-home.sh,
 # which copies this to .miren/app.toml with the instance name substituted —
-# mirrors how deploy-instance.sh templates the messenger's app.toml).
+# mirrors how deploy/miren.sh templates the messenger's app.toml).
 
 name = "home"
 

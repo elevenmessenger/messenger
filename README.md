@@ -248,7 +248,7 @@ DNS resolves, Miren provisions TLS automatically.
 keys, group name) all survive. **Do not `miren app delete` to update** — that
 deletes the disk and wipes everything; use it only to intentionally reset.
 
-**More instances from one repo:** `./deploy-instance.sh <name> <name>.luan.chat`
+**More instances from one repo:** `./deploy/miren.sh <name> <name>.luan.chat`
 gives each its own app + disk + token + route (re-run it to update an instance;
 it preserves that instance's data too).
 
