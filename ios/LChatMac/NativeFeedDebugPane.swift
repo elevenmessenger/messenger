@@ -22,7 +22,8 @@ struct NativeFeedDebugPane: View {
             header
             Divider()
             if let thread = store.threads.first(where: { $0.id == selectedID }) {
-                FeedList(instance: instance, thread: thread, myUserId: store.myUserId)
+                FeedList(instance: instance, thread: thread, myUserId: store.myUserId,
+                         isGroup: thread.kind == "group")
                     // Key on the thread AND its key: a re-wrapped thread must
                     // rebuild the model, same rule as FeedWebCache's seedKey.
                     .id(thread.id + "|" + thread.threadKeyB64)
@@ -60,20 +61,24 @@ struct NativeFeedDebugPane: View {
     }
 }
 
-// One thread's natively-folded feed. Own view so the ChatFeedModel's lifetime
-// is tied (via .id above) to the picked thread.
+// One thread's natively-folded feed, rendered with the shared MessageBubble
+// leaf view (LChatCore). Own view so the ChatFeedModel's lifetime is tied
+// (via .id above) to the picked thread.
 private struct FeedList: View {
     @StateObject private var model: ChatFeedModel
+    private let isGroup: Bool
 
-    init(instance: SavedInstance, thread: ChatThread, myUserId: String) {
+    init(instance: SavedInstance, thread: ChatThread, myUserId: String, isGroup: Bool) {
         _model = StateObject(wrappedValue: ChatFeedModel(instance: instance, thread: thread,
                                                          myUserId: myUserId))
+        self.isGroup = isGroup
     }
 
     var body: some View {
         ScrollViewReader { proxy in
-            List(model.messages) { m in
-                row(m).id(m.id)
+            List(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                row(m, previous: i > 0 ? model.messages[i - 1] : nil)
+                    .id(m.id)
                     .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
@@ -97,27 +102,18 @@ private struct FeedList: View {
         .onDisappear { model.stop() }
     }
 
+    // Bubble row with run-grouping, mirroring the web feed: the sender name
+    // shows once per run (groups only), and bubbles inside a run sit tighter
+    // than bubbles that start one.
     @ViewBuilder
-    private func row(_ m: ChatFeedModel.Message) -> some View {
-        VStack(alignment: m.mine ? .trailing : .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(m.name.isEmpty ? "?" : m.name)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(m.mine ? Color.accentColor : .secondary)
-                Text(Date(timeIntervalSince1970: TimeInterval(m.at)), style: .time)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                if m.edited {
-                    Text("edited").font(.caption2).foregroundStyle(.tertiary)
-                }
-            }
-            if let reply = m.replyName {
-                Text("↩︎ \(reply)").font(.caption2).foregroundStyle(.secondary)
-            }
-            Text(m.text)
-                .font(.callout)
-                .textSelection(.enabled)
+    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?) -> some View {
+        let startsRun = previous.map { $0.name != m.name || m.at - $0.at > 300 } ?? true
+        HStack(spacing: 0) {
+            if m.mine { Spacer(minLength: 48) }
+            MessageBubble(message: m, showSender: isGroup && startsRun)
+            if !m.mine { Spacer(minLength: 48) }
         }
-        .frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
+        .listRowInsets(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
+                                  bottom: 2, trailing: 10))
     }
 }
