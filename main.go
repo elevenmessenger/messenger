@@ -299,6 +299,10 @@ func (s *Server) handler() http.Handler {
 	// same imports as a compiled-in app. See customapps.go for the trust model.
 	mux.Handle("GET /static/apps-custom/{name}", noCache(http.HandlerFunc(s.serveCustomApp)))
 	mux.HandleFunc("GET /api/apps", s.getCustomApps)
+	// Installing/removing custom apps is admin-only, like the rest of /api/admin.
+	mux.HandleFunc("GET /api/admin/apps", s.listCustomAppsHandler)
+	mux.HandleFunc("PUT /api/admin/apps/{name}", s.putCustomAppHandler)
+	mux.HandleFunc("DELETE /api/admin/apps/{name}", s.deleteCustomAppHandler)
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
