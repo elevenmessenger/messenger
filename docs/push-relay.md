@@ -108,7 +108,7 @@ boot silently disabled. An empty token table is fine (mint after first deploy).
 
 ## Deploy
 
-`./deploy-push.sh push push.elevenmessenger.com` (mirrors `deploy-home.sh`;
+`./deploy/miren/push.sh push push.elevenmessenger.com` (mirrors `deploy/miren/home.sh`;
 data-safe redeploys preserve the disk — never delete the app to update it). The
 `.p8` + admin token are read from the caller's env and passed with `-e`. DNS
 needs an explicit `push.elevenmessenger.com` A record (no wildcard on that zone,

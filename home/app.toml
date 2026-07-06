@@ -1,11 +1,11 @@
-# Miren deployment config template for the home server (see deploy-home.sh,
+# Miren deployment config template for the home server (see deploy/miren/home.sh,
 # which copies this to .miren/app.toml with the instance name substituted —
 # mirrors how deploy/miren.sh templates the messenger's app.toml).
 
 name = "home"
 
 [build]
-# deploy-home.sh places home/Dockerfile at the context root under this name.
+# deploy/miren/home.sh places home/Dockerfile at the context root under this name.
 dockerfile = "Dockerfile.home"
 
 [services.web]
@@ -29,6 +29,6 @@ key = "LCHAT_HOME_DB"
 value = "/data/home.db"
 
 # LCHAT_HOME_ORIGIN (the public https origin — the WebAuthn RP identity) is set
-# at deploy time by deploy-home.sh via `miren deploy -e`, since it depends on
+# at deploy time by deploy/miren/home.sh via `miren deploy -e`, since it depends on
 # the hostname being routed. There is deliberately NO admin token: the server
 # has no admin surface, and no key material to protect.

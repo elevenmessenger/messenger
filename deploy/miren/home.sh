@@ -4,8 +4,8 @@
 # in a temp dir so git stays clean; a plain redeploy PRESERVES the disk (never
 # delete the app to update it — that wipes users' backups).
 #
-# Usage: ./deploy-home.sh <instance> <hostname>
-#   ./deploy-home.sh home home.elevenmessenger.com
+# Usage: ./deploy/miren/home.sh <instance> <hostname>
+#   ./deploy/miren/home.sh home home.elevenmessenger.com
 #
 # There is no admin token: the home server has no admin surface. The only
 # per-instance knob is LCHAT_HOME_ORIGIN (the WebAuthn Relying Party origin) —
@@ -13,11 +13,11 @@
 # existing passkeys (they're bound to the RP ID), so pick it once.
 set -euo pipefail
 
-INSTANCE="${1:?usage: deploy-home.sh <instance> <hostname>}"
-HOST="${2:?usage: deploy-home.sh <instance> <hostname>}"
+INSTANCE="${1:?usage: deploy/miren/home.sh <instance> <hostname>}"
+HOST="${2:?usage: deploy/miren/home.sh <instance> <hostname>}"
 CLUSTER="${MIREN_CLUSTER:-luanchat}"
 
-REPO="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

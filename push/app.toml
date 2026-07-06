@@ -1,11 +1,11 @@
-# Miren deployment config template for the push relay (see deploy-push.sh, which
+# Miren deployment config template for the push relay (see deploy/miren/push.sh, which
 # copies this to .miren/app.toml with the instance name substituted — mirrors
-# how deploy-home.sh / deploy/miren.sh template their app.toml).
+# how deploy/miren/home.sh / deploy/miren.sh template their app.toml).
 
 name = "push"
 
 [build]
-# deploy-push.sh places push/Dockerfile at the context root under this name.
+# deploy/miren/push.sh places push/Dockerfile at the context root under this name.
 dockerfile = "Dockerfile.push"
 
 [services.web]
@@ -31,4 +31,4 @@ key = "LCHAT_PUSH_DB"
 value = "/data/push.db"
 
 # LCHAT_ADMIN_TOKEN and the LCHAT_APNS_* signing key are secrets set at deploy
-# time by deploy-push.sh via `miren deploy -e` (the .p8 lives ONLY on this app).
+# time by deploy/miren/push.sh via `miren deploy -e` (the .p8 lives ONLY on this app).
