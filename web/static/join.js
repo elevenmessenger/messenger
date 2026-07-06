@@ -102,16 +102,27 @@ async function start() {
         adoptExisting(id, payload.threadKey, existing);
       });
     }
-    // New person: pick a screen name (pre-filled with the inviter's suggestion),
-    // generate a keypair, join into the DM.
-    return showWelcome("join", () =>
-      showForm(fragName, async (name) => {
-        showStatus("Setting up…");
-        const kp = await generateUserKeypair();
-        const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-        finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
-      }),
-    );
+    // New person: chat-first — claim nameless and let Eleven's welcome
+    // conversation ask the name in-chat (the inviter's suggestion rides along
+    // in the pending marker). The native add-chat webview keeps the form: it
+    // hands a NAMED identity straight back to the shell.
+    if (window.__lchatEmbed) {
+      return showWelcome("join", () =>
+        showForm(fragName, async (name) => {
+          showStatus("Setting up…");
+          const kp = await generateUserKeypair();
+          const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+          finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
+        }),
+      );
+    }
+    return showWelcome("join", async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+      markWelcomePending(fragName);
+      finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
+    });
   }
 
   // Setup invite (a fresh instance's first user, who becomes its admin): no name
@@ -125,15 +136,32 @@ async function start() {
     });
   }
 
-  // New person (or unknown payload shape): pick a screen name (pre-filled if the
-  // inviter suggested one), then generate a fresh keypair.
-  showWelcome("join", () =>
-    showForm(fragName, async (name) => {
-      showStatus("Setting up…");
-      const kp = await generateUserKeypair();
-      finish(id, name, kp.publicKey, kp.privateKey);
-    }),
-  );
+  // New person (or unknown payload shape): same chat-first dance — the name is
+  // Eleven's first question, not a form (native add-chat keeps its form).
+  if (window.__lchatEmbed) {
+    return showWelcome("join", () =>
+      showForm(fragName, async (name) => {
+        showStatus("Setting up…");
+        const kp = await generateUserKeypair();
+        finish(id, name, kp.publicKey, kp.privateKey);
+      }),
+    );
+  }
+  showWelcome("join", async () => {
+    showStatus("Setting up…");
+    const kp = await generateUserKeypair();
+    markWelcomePending(fragName);
+    finish(id, "", kp.publicKey, kp.privateKey);
+  });
+}
+
+// The pending marker hands the joiner to Eleven's welcome conversation on the
+// app's first load (shell.js maybeStartWelcome), carrying the inviter's
+// suggested name. Local-only — the name suggestion never touches the server.
+function markWelcomePending(suggested) {
+  try {
+    localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: suggested || "" }));
+  } catch {}
 }
 
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is

@@ -89,6 +89,7 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
+import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
@@ -464,6 +465,7 @@ const hidden = {}; // thread id -> bool: closed (hidden from the list), synced f
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
+let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let ws = null;
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
 let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
@@ -559,6 +561,9 @@ async function boot() {
     // First-run: open the admin's setup conversation before the reveal, so the
     // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
     await maybeStartSetup(mePromise);
+    // A freshly-joined member gets Eleven's welcome instead (mutually exclusive
+    // with admin setup — a setup claim never sets the welcome marker).
+    await maybeStartWelcome();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -589,7 +594,7 @@ async function bootEmbed() {
     // embed path needs registration complete before its render too.
     await loadCustomApps();
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId, session.name || "Admin");
+    setCurrentUser(myUserId, session.name || "New member");
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -722,10 +727,10 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  // The "Admin" fallback (here and on every outbound payload): a setup-invite
-  // claimer is signed in nameless until Eleven's first question — if they send
-  // anything before answering, recipients see "Admin", never a blank sender.
-  setCurrentUser(myUserId, session.name || "Admin"); // let apps do per-user logic (e.g. poll "your vote")
+  // The "New member" fallback (here and on every outbound payload): setup and
+  // welcome claimers are signed in nameless until Eleven's first question — if
+  // they send anything before answering, recipients never see a blank sender.
+  setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -1346,6 +1351,7 @@ function renderApp() {
   // A fresh join (set by the join flow) wins — land straight in that new chat.
   const justJoined = localStorage.getItem("lchat_open_thread");
   if (justJoined) localStorage.removeItem("lchat_open_thread");
+  pendingJoinThread = justJoined || pendingJoinThread; // the welcome conversation's "Say hi" chip needs it later
   if (justJoined && threads.some((t) => t.id === justJoined)) {
     target = justJoined;
   } else if (deep && threads.some((t) => t.id === deep)) {
@@ -2659,7 +2665,7 @@ setSetupBridge({
   setMyName: async (name) => {
     session.name = name.slice(0, 32);
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    setCurrentUser(myUserId, session.name || "Admin"); // emitted events carry the new name
+    setCurrentUser(myUserId, session.name || "New member"); // emitted events carry the new name
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
@@ -2735,6 +2741,22 @@ setSetupBridge({
   // Skipping the key ceremony starts the banner's escalating reminder schedule
   // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
   deferBackupReminders: () => deferBackupNudges(),
+  // A joiner's profile photo, sent through the chat (an ordinary E2E
+  // attachment): decrypt, then re-encrypt under the INSTANCE key as their
+  // avatar — unlike the server photo, it never leaves the encryption.
+  adoptProfilePhoto: async (threadId, att) => {
+    try {
+      const plain = await loadBlobBytes(att.id, threadId);
+      if (!plain) return false;
+      await uploadAvatar(new Blob([plain], { type: att.type || "image/jpeg" }));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  // The welcome conversation finished (or was completed enough) — stop
+  // re-opening it on every load.
+  markWelcomeDone: () => localStorage.removeItem("lchat_welcome_pending"),
   // ---- the Admin app's reads/writes (role-gated server-side either way) ----
   isAdmin: async () => {
     try {
@@ -2779,10 +2801,10 @@ setSetupBridge({
 async function maybeStartSetup(mePromise) {
   const me = await mePromise;
   const setupActive = !!me && me.role === "admin" && !me.setup_complete;
-  // The sidebar backup nudge defers to the setup conversation entirely; once
-  // setup is done (or for everyone else) it renders on its normal rules — which
-  // include the escalating 24h/72h/1w schedule a setup-time skip starts.
-  initBackupBanner(session, { suppress: setupActive });
+  // The sidebar backup nudge defers to Eleven's conversations entirely (setup
+  // AND the joiner welcome — one voice); afterwards it renders on its normal
+  // rules, which include the escalating 24h/72h/1w schedule a skip starts.
+  initBackupBanner(session, { suppress: setupActive || !!welcomePending() });
   if (!setupActive) return;
   try {
     const id = await resolveAppThread("setup");
@@ -2807,13 +2829,65 @@ async function maybeStartSetup(mePromise) {
   } catch {}
 }
 
+// The joiner's marker, written by the join page when a fresh person claims an
+// invite (chat-first, nameless — Eleven asks). Carries the inviter's suggested
+// name; cleared by markWelcomeDone when the conversation completes.
+function welcomePending() {
+  try {
+    return JSON.parse(localStorage.getItem("lchat_welcome_pending") || "null");
+  } catch {
+    return null;
+  }
+}
+
+// A freshly-joined member's first load: open Eleven's welcome conversation
+// before the reveal (the joiner mirror of maybeStartSetup). Runs until the
+// conversation completes; each load resumes past the answered steps.
+async function maybeStartWelcome() {
+  const pending = welcomePending();
+  if (!pending) return;
+  try {
+    const id = await resolveAppThread("welcome");
+    if (!id) return;
+    await openThread(id);
+    // The DM the invite created (captured before renderApp consumed its
+    // marker): its other member is the inviter, for the "Say hi" chip.
+    let inviterName = "";
+    let openPendingThread = null;
+    const dm = pendingJoinThread && threads.find((t) => t.id === pendingJoinThread);
+    if (dm) {
+      const other = (dm.members || []).find((uid) => uid !== myUserId);
+      const entry = other && roster.find((x) => x.user_id === other);
+      inviterName = (entry && entry.label) || "";
+      const dmId = dm.id;
+      openPendingThread = () => openThreadById(dmId);
+    }
+    const pinFeed = () =>
+      requestAnimationFrame(() => {
+        const feed = document.querySelector(".chatapp-feed");
+        if (feed) feed.scrollTop = feed.scrollHeight;
+      });
+    startWelcome({
+      threadId: id,
+      suggested: (pending.suggested || "").slice(0, 32),
+      inviterName,
+      openPendingThread,
+      typing: (on) => {
+        setNoticeTyping(id, "Eleven", on);
+        if (on) pinFeed();
+      },
+      respond: (spec) => appendNotice(id, spec),
+    });
+  } catch {}
+}
+
 // Send a normal chat message (name + text) into a thread, as if typed. Same
 // envelope + encryption as the composer and the app-event transport; used by the
 // tour to ask Eleven a question on the member's behalf.
 async function sendChatText(threadId, text) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const payload = { name: session.name || "Admin", text, ts: Date.now() };
+  const payload = { name: session.name || "New member", text, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2859,7 +2933,7 @@ function sendAndConfirm(threadId, blob) {
 async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2874,7 +2948,7 @@ async function announceJoin(threadId, uids) {
 function announceLeave(threadId) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} left`, left: true, ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} left`, left: true, ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
 }
@@ -2887,7 +2961,7 @@ function announceLeave(threadId) {
 async function announceRemove(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
