@@ -78,14 +78,23 @@ private struct FeedList: View {
         self.isGroup = isGroup
     }
 
+    // The lightbox lives on MacAppState (RootView overlays it window-wide).
+    @EnvironmentObject private var app: MacAppState
+
     var body: some View {
         ScrollViewReader { proxy in
-            List(Array(model.messages.enumerated()), id: \.element.id) { i, m in
-                row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
-                    .id(m.id)
-                    .listRowSeparator(.hidden)
+            // A ScrollView + LazyVStack, NOT a List: List's NSTableView-backed
+            // rows clip their bounds, which beheaded the wave animation — stack
+            // children can overdraw their row freely.
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                            .id(m.id)
+                    }
+                }
+                .padding(.vertical, 6)
             }
-            .listStyle(.plain)
             // Follow the newest message, like the web feed's pin-to-bottom.
             .onChange(of: model.messages.last?.id) { _, id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
@@ -117,11 +126,15 @@ private struct FeedList: View {
             if m.mine { Spacer(minLength: 48) }
             MessageBubble(message: m, showSender: isGroup && startsRun,
                           onJump: { target in jump(to: target, proxy: proxy) },
-                          blobSource: { att in model.blobSource(att) })
+                          blobSource: { att in model.blobSource(att) },
+                          onImageTap: { att, image, frame in
+                              app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                                          image: image, sourceFrame: frame)
+                          })
             if !m.mine { Spacer(minLength: 48) }
         }
-        .listRowInsets(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
-                                  bottom: 2, trailing: 10))
+        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
+                            bottom: 2, trailing: 10))
         // The jumped-to bubble waves for attention — feet planted, up on its
         // tiptoes, an eager side-to-side wag held for a few beats before it
         // settles (a Minion in a sea of minions, not a jump). Every row runs
@@ -166,3 +179,4 @@ private struct FeedList: View {
         }
     }
 }
+

@@ -18,17 +18,23 @@ public struct MessageBubble: View {
     /// Resolve an attachment to its encrypted-blob location + key (the feed
     /// model owns the thread key; the leaf just renders what it's given).
     public let blobSource: ((Attachment) -> AvatarSource?)?
+    /// A loaded photo was clicked — the container presents the lightbox. The
+    /// CGRect is the thumbnail's frame in .global (window) coordinates, so the
+    /// lightbox can animate out from the image the way the web's does.
+    public let onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)?
 
     @Environment(\.colorScheme) private var scheme
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
-                blobSource: ((Attachment) -> AvatarSource?)? = nil) {
+                blobSource: ((Attachment) -> AvatarSource?)? = nil,
+                onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
         self.onJump = onJump
         self.blobSource = blobSource
+        self.onImageTap = onImageTap
     }
 
     public var body: some View {
@@ -43,7 +49,8 @@ public struct MessageBubble: View {
                 replyQuote(reply)
             }
             ForEach(message.attachments.filter(\.isImage), id: \.id) { att in
-                AttachmentImage(attachment: att, source: blobSource?(att), theme: theme)
+                AttachmentImage(attachment: att, source: blobSource?(att), theme: theme,
+                                onTap: onImageTap)
             }
             if !message.text.isEmpty {
                 bubble
@@ -154,9 +161,12 @@ public struct MessageBubble: View {
         let attachment: Attachment
         let source: AvatarSource?
         let theme: ChatTheme
+        let onTap: ((Attachment, PlatformImage, CGRect) -> Void)?
 
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
+        // The thumbnail's live window frame — the lightbox zooms out from here.
+        @State private var globalFrame = CGRect.zero
 
         var body: some View {
             let box = displaySize()
@@ -172,6 +182,15 @@ public struct MessageBubble: View {
                 }
             }
             .frame(width: box.width, height: box.height)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture {
+                if let image { onTap?(attachment, image, globalFrame) } // the web's zoom-in click
+            }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
                 if let hit = BlobImageLoader.shared.cached(source.blobID) {

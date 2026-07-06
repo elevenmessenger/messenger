@@ -146,6 +146,9 @@ final class MacAppState: ObservableObject {
     // the prerequisite for the native feed (docs/native-chat.md commit 4 —
     // native WebSocket + decrypt needs the private key natively).
     @Published private(set) var instances: [SavedInstance]
+    // The photo the lightbox is showing (nil = closed). App-level state because
+    // the overlay must cover the whole window, not the pane that spawned it.
+    @Published var lightbox: LightboxItem?
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {

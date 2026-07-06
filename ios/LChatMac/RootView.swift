@@ -44,6 +44,12 @@ struct RootView: View {
         .sheet(isPresented: $app.showAdd) { AddChatView() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
+        // The photo lightbox, zooming out of its bubble over a black scrim.
+        .overlay {
+            if let item = app.lightbox {
+                LightboxOverlay(item: item) { app.lightbox = nil }
+            }
+        }
     }
 
     // The native-feed debug pane for the selected server — needs its extracted

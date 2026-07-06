@@ -1,0 +1,88 @@
+import LChatCore
+import SwiftUI
+
+// The native lightbox. A clicked photo zooms OUT FROM ITS BUBBLE to the middle
+// of the window over a fade-to-black scrim (the web lightbox's feel), shown at
+// actual size and only scaled down when it would exceed the viewport (with a
+// margin). Held in memory — deliberately NOT QuickLook, which would silently
+// write the decrypted bytes to disk.
+struct LightboxItem: Identifiable {
+    let id: String          // blob id
+    let name: String?
+    let image: NSImage
+    let sourceFrame: CGRect // the thumbnail's window frame — where the zoom starts
+}
+
+struct LightboxOverlay: View {
+    let item: LightboxItem
+    let onClose: () -> Void
+
+    // Drives both the scrim fade and the zoom; flipped on with a spring in
+    // onAppear, off + delayed teardown on close (so the zoom-back is visible).
+    @State private var shown = false
+
+    private let margin: CGFloat = 40
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(shown ? 0.82 : 0)
+                    .onTapGesture { close() }
+
+                let target = targetRect(in: geo.size)
+                let src = item.sourceFrame
+                Image(nsImage: item.image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: shown ? target.width : src.width,
+                           height: shown ? target.height : src.height)
+                    .clipShape(RoundedRectangle(cornerRadius: shown ? 6 : 18, style: .continuous))
+                    .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
+                    .position(x: shown ? target.midX : src.midX,
+                              y: shown ? target.midY : src.midY)
+                    .onTapGesture { close() }
+
+                if shown {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 12) {
+                            Text(item.name ?? "Photo")
+                                .font(.callout)
+                                .foregroundStyle(.white.opacity(0.85))
+                                .lineLimit(1)
+                            Button("Done") { close() }
+                                .keyboardShortcut(.cancelAction)
+                        }
+                        .padding(.bottom, 14)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
+        }
+    }
+
+    // Actual size, scaled down only when it exceeds the viewport minus a
+    // margin (never scaled UP past 1:1 — a small photo shows small), centred.
+    private func targetRect(in viewport: CGSize) -> CGRect {
+        let size = item.image.size
+        guard size.width > 0, size.height > 0 else {
+            return CGRect(x: viewport.width / 2, y: viewport.height / 2, width: 0, height: 0)
+        }
+        let scale = min(1,
+                        (viewport.width - margin * 2) / size.width,
+                        (viewport.height - margin * 2) / size.height)
+        let w = size.width * scale
+        let h = size.height * scale
+        return CGRect(x: (viewport.width - w) / 2, y: (viewport.height - h) / 2, width: w, height: h)
+    }
+
+    private func close() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
+        // Tear down once the zoom-back has played.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
+    }
+}
