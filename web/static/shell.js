@@ -1040,7 +1040,9 @@ function previewText(t, data) {
       body = n > 1 ? `📎 ${n} files` : "📎 " + ((atts[0] && atts[0].name) || "File");
     }
   }
-  return t.kind === "group" && data.name ? `${data.name}: ${body}` : body;
+  // An action line ("Alice waves") already names the actor — skip the group
+  // prefix so it doesn't double up ("Alice: Alice waves").
+  return t.kind === "group" && data.name && !data.action ? `${data.name}: ${body}` : body;
 }
 
 // Native (Eleven) local notification: inside the Mac wrapper, hand a decrypted

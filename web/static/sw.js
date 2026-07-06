@@ -103,7 +103,9 @@ async function handlePush(event) {
           }
           title = t.name || sender || "New message";
           // In groups, prefix the sender; a DM's title is already the person.
-          body = t.kind === "group" && sender ? `${sender}: ${text}` : text;
+          // An action line ("Alice waves") already names the actor — skip the
+          // prefix so it doesn't double up ("Alice: Alice waves").
+          body = t.kind === "group" && sender && !msg.action ? `${sender}: ${text}` : text;
         }
       }
     } catch (e) {

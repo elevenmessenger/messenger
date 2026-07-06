@@ -689,6 +689,17 @@ export function parseCommand(text) {
   return { name, args: text.slice(name.length).trim(), app: commandOwner.get(name) || null };
 }
 
+// /me is unlike every other command: it BROADCASTS a real message (an
+// action-style line, `{text, action:true}`) rather than answering privately,
+// so the composer (chat.js) handles it directly, before runCommand ever sees
+// the text. parseMeCommand pulls the action out of "/me waves" → "waves" (or
+// "" for a bare "/me"), or null when the text isn't a /me line at all — kept
+// pure + exported so it's unit-tested without a DOM.
+export function parseMeCommand(text) {
+  const m = /^\/me(?:\s+([\s\S]*))?$/i.exec((text || "").trim());
+  return m ? (m[1] || "").trim() : null;
+}
+
 // runCommand executes a slash command, answering IN PLACE via respond(response)
 // — a private "only visible to you" reply the caller renders in the CURRENT
 // thread's feed (see buildLocalNotice). Returns true synchronously whenever the
@@ -758,6 +769,9 @@ export function commandCatalog() {
   }));
   // Floor commands (e.g. /tutorial) are client-answered → shown in every thread.
   for (const [name, c] of floorCommands) out.push({ name, desc: c.desc, args: c.args, bot: false });
+  // /me is handled by the composer itself (see parseMeCommand) — listed here only
+  // so the "/" typeahead and /help surface it, like the client-answered set.
+  out.push({ name: "/me", desc: "post an action line, e.g. /me waves", args: "<action>", bot: false });
   // bot:false for the ones the client answers itself (/help) → the typeahead lists
   // them in every thread, not only where a bot is present.
   for (const [name, desc] of Object.entries(BOT_COMMANDS)) out.push({ name, desc, args: "", bot: !CLIENT_ANSWERED.has(name) });
