@@ -103,6 +103,7 @@ private struct FeedList: View {
         let id = UUID()
         let name: String
         let isImage: Bool
+        var progress = 0.0          // request-body bytes sent, 0…1
         var attachment: Attachment? // nil while the encrypt+upload is in flight
     }
     @State private var staged: [Staged] = []
@@ -276,7 +277,17 @@ private struct FeedList: View {
             ForEach(staged) { s in
                 HStack(spacing: 5) {
                     if s.attachment == nil {
-                        ProgressView().controlSize(.small)
+                        // Determinate upload ring (the web's chip progress).
+                        ZStack {
+                            Circle().stroke(.quaternary, lineWidth: 2.5)
+                            Circle()
+                                .trim(from: 0, to: max(0.03, s.progress))
+                                .stroke(Color.accentColor,
+                                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(.linear(duration: 0.1), value: s.progress)
+                        }
+                        .frame(width: 13, height: 13)
                     } else {
                         Text(s.isImage ? "🖼️" : fileIcon(s.name)).font(.system(size: 13))
                     }
@@ -324,6 +335,9 @@ private struct FeedList: View {
                 .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .strokeBorder(.quaternary, lineWidth: 1))
                 .onSubmit(sendDraft)
+                // Queued behind an upload = the message is committed; editing
+                // what's about to auto-send would race it.
+                .disabled(sendQueued)
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
                 // same courtesy the webview shell extends (focusComposer).
@@ -423,14 +437,21 @@ private struct FeedList: View {
         }
         let entry = Staged(name: name, isImage: isImage)
         staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].progress = p
+            }
+        }
         Task {
             let att: Attachment?
             if isImage {
-                att = await model.uploadImage(data, name: name)
+                att = await model.uploadImage(data, name: name, onProgress: onProgress)
             } else if isVideo {
-                att = await model.uploadVideo(data, name: name, mimeType: type?.preferredMIMEType)
+                att = await model.uploadVideo(data, name: name, mimeType: type?.preferredMIMEType,
+                                              onProgress: onProgress)
             } else {
-                att = await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType)
+                att = await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType,
+                                             onProgress: onProgress)
             }
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att

@@ -95,9 +95,10 @@ public final class ChatFeedModel: ObservableObject {
     /// Stage an image: downscale + re-encode (EXIF gone), encrypt, upload.
     /// Returns the attachment metadata that rides INSIDE the encrypted payload
     /// — the server only ever sees ciphertext tagged with the thread for GC.
-    public func uploadImage(_ data: Data, name: String) async -> Attachment? {
+    public func uploadImage(_ data: Data, name: String,
+                            onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
         guard let processed = processImage(data), processed.bytes.count <= maxUploadBytes,
-              let id = await upload(processed.bytes) else { return nil }
+              let id = await upload(processed.bytes, onProgress: onProgress) else { return nil }
         let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
         return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
                           w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
@@ -108,8 +109,10 @@ public final class ChatFeedModel: ObservableObject {
     /// one, it only holds ciphertext. Dims (rotation applied), duration and
     /// the poster's blob id ride inside the encrypted payload; a failed poster
     /// is tolerated, exactly like the web.
-    public func uploadVideo(_ data: Data, name: String, mimeType: String?) async -> Attachment? {
-        guard data.count <= maxVideoUploadBytes, let id = await upload(data) else { return nil }
+    public func uploadVideo(_ data: Data, name: String, mimeType: String?,
+                            onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
+        guard data.count <= maxVideoUploadBytes,
+              let id = await upload(data, onProgress: onProgress) else { return nil }
         var att = Attachment(id: id, name: name, type: mimeType ?? "video/mp4",
                              size: Int64(data.count))
         // Metadata + poster via the same in-memory loader the player uses —
@@ -137,15 +140,19 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     /// Stage an allowlisted document (fileAllowed) verbatim: encrypt + upload.
-    public func uploadFile(_ data: Data, name: String, mimeType: String?) async -> Attachment? {
+    public func uploadFile(_ data: Data, name: String, mimeType: String?,
+                           onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
         guard fileAllowed(name), data.count <= maxUploadBytes,
-              let id = await upload(data) else { return nil }
+              let id = await upload(data, onProgress: onProgress) else { return nil }
         return Attachment(id: id, name: name, type: mimeType ?? "application/octet-stream",
                           size: Int64(data.count))
     }
 
     // Encrypt + POST /api/upload?token&thread (raw bytes body) → the blob id.
-    private func upload(_ plain: Data) async -> String? {
+    // onProgress (0…1, main thread) reports request-body bytes sent — the
+    // upload twin of fetchWithProgress, via a per-task delegate.
+    private func upload(_ plain: Data,
+                        onProgress: (@MainActor (Double) -> Void)? = nil) async -> String? {
         guard let key, let base = instance.baseURL,
               var comps = URLComponents(url: base.appending(path: "api/upload"),
                                         resolvingAgainstBaseURL: false) else { return nil }
@@ -157,10 +164,24 @@ public final class ChatFeedModel: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         struct Resp: Decodable { let id: String? }
-        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: enc),
+        let delegate = onProgress.map(UploadProgress.init)
+        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: enc,
+                                                                     delegate: delegate),
               let http = resp as? HTTPURLResponse, http.statusCode < 300,
               let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
         return r.id
+    }
+
+    private final class UploadProgress: NSObject, URLSessionTaskDelegate {
+        private let onProgress: @MainActor (Double) -> Void
+        init(onProgress: @escaping @MainActor (Double) -> Void) { self.onProgress = onProgress }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            guard totalBytesExpectedToSend > 0 else { return }
+            let p = min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+            Task { @MainActor in self.onProgress(p) }
+        }
     }
 
     private func plainFetch(url: URL) async -> Data? {
