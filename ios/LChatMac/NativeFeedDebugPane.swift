@@ -134,6 +134,10 @@ private struct FeedList: View {
     // Deliberately NOT persisted — it's a peek, not a mode; a fresh open
     // always starts with clean bubbles.
     @State private var showTimes = false
+    // Pane 480 − row padding 20 − run spacer 48 − the gutter: bubbles wrap to
+    // this whether or not the gutter is on screen.
+    static let timeGutter: CGFloat = 44
+    static let bubbleMaxWidth: CGFloat = 480 - 20 - 48 - 44
     // The clip currently downloading + its 0…1 progress; drives the radial
     // ring on its card. Shown only once the fetch outlives the web's 150ms
     // grace, so a cached/fast load never flashes an empty ring.
@@ -277,14 +281,21 @@ private struct FeedList: View {
                               onToggleTimes: {
                                   withAnimation(.easeOut(duration: 0.25)) { showTimes.toggle() }
                               }))
+                // Sized as if the gutter were present even when it isn't, so
+                // Show Times translates rows without a single rewrap.
+                .frame(maxWidth: Self.bubbleMaxWidth,
+                       alignment: m.mine ? .trailing : .leading)
             if !m.mine { Spacer(minLength: 48) }
-            // Messages' revealed time gutter: bubbles slide left, times appear.
+            // Messages' time gutter, sliding in on Show Times. Bubbles never
+            // resize during the slide because their max width is capped as if
+            // the gutter were always there (see bubbleMaxWidth) — the rows
+            // just translate.
             if showTimes {
                 Text(chatTime(m.at))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize()
-                    .frame(width: 44, alignment: .trailing)
+                    .frame(width: Self.timeGutter, alignment: .trailing)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
