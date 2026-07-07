@@ -30,10 +30,29 @@ export function toggleStar(servers, url) {
   });
 }
 
+// orderServers returns a NEW servers array reordered to match `orderedUrls` (the
+// full top-to-bottom display order across both lists — what a drag leaves behind).
+// Entries whose url isn't listed keep their relative order at the end (defensive);
+// unknown urls are ignored. Entry objects (with their `starred`) are preserved.
+export function orderServers(servers, orderedUrls) {
+  const byUrl = new Map((servers || []).map((s) => [s.url, s]));
+  const out = [];
+  for (const url of orderedUrls) {
+    const s = byUrl.get(url);
+    if (s) {
+      out.push(s);
+      byUrl.delete(url);
+    }
+  }
+  for (const s of servers || []) if (byUrl.has(s.url)) out.push(s);
+  return out;
+}
+
 // moveInGroup returns a NEW servers array with the entry at `url` swapped with its
 // nearest **same-group** (same starred-ness) neighbour in direction `dir`
 // (-1 = up, +1 = down), skipping over entries from the other group. Returns the
 // array unchanged if there's no such neighbour (already at an end of its list).
+// Used by the keyboard reorder fallback (↑/↓ on a focused drag handle).
 export function moveInGroup(servers, url, dir) {
   const arr = (servers || []).slice();
   const i = arr.findIndex((s) => s.url === url);

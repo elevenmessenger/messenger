@@ -6,6 +6,7 @@ import {
   partitionServers,
   toggleStar,
   moveInGroup,
+  orderServers,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -83,6 +84,25 @@ await test("moveInGroup at a group boundary is a no-op", () => {
   const servers = [{ url: "a", starred: true }, { url: "b" }];
   assert.deepEqual(moveInGroup(servers, "a", -1), servers, "top of its group can't move up");
   assert.deepEqual(moveInGroup(servers, "b", +1), servers, "bottom of its group can't move down");
+});
+
+await test("orderServers reorders to match the given full order, preserving entries", () => {
+  const servers = [
+    { url: "a", starred: true },
+    { url: "b" },
+    { url: "c", starred: true },
+  ];
+  // A drag result: starred list became [c, a], others [b].
+  const next = orderServers(servers, ["c", "a", "b"]);
+  assert.deepEqual(urls(next), ["c", "a", "b"]);
+  assert.equal(next[0].starred, true, "entry objects (with starred) are preserved");
+  assert.equal(servers[0].url, "a", "input is not mutated");
+});
+
+await test("orderServers ignores unknown urls and keeps unlisted entries at the end", () => {
+  const servers = [{ url: "a" }, { url: "b" }, { url: "c" }];
+  const next = orderServers(servers, ["c", "zzz"]); // 'zzz' unknown; a,b unlisted
+  assert.deepEqual(urls(next), ["c", "a", "b"]);
 });
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

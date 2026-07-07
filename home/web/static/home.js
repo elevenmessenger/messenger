@@ -17,7 +17,7 @@ import {
   apiJSON, beginLogin, runLogin, fetchBlob, putBlob,
 } from "/static/backup-core.js";
 import {
-  partitionServers, toggleStar, moveInGroup,
+  partitionServers, toggleStar, moveInGroup, orderServers,
 } from "/static/serverlist.js";
 
 // ---- session state ----------------------------------------------------------
@@ -187,18 +187,27 @@ function sectionHeading(text) {
 function serverList(group) {
   const ul = document.createElement("ul");
   ul.className = "servers";
-  group.forEach((s, i) => ul.append(serverRow(s, i, group.length)));
+  for (const s of group) ul.append(serverRow(s));
   return ul;
 }
 
-function serverRow(s, idxInGroup, groupLen) {
+// A quiet 6-dot grip (static, in-code SVG — safe for innerHTML). iOS-style, it
+// lives on the right so the star stays the left anchor; it surfaces on hover.
+const GRIP_SVG =
+  '<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true">' +
+  '<circle cx="2" cy="3" r="1.25"/><circle cx="8" cy="3" r="1.25"/>' +
+  '<circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>' +
+  '<circle cx="2" cy="13" r="1.25"/><circle cx="8" cy="13" r="1.25"/></svg>';
+
+function serverRow(s) {
   const li = document.createElement("li");
+  li.dataset.url = s.url;
 
   const star = document.createElement("button");
   star.type = "button";
   star.className = "star" + (s.starred ? " on" : "");
   star.textContent = s.starred ? "★" : "☆";
-  star.setAttribute("aria-label", s.starred ? "Unstar " + (s.name || s.url) : "Star " + (s.name || s.url));
+  star.setAttribute("aria-label", (s.starred ? "Unstar " : "Star ") + (s.name || s.url));
   star.addEventListener("click", () => { applyServers(toggleStar(vault.obj.servers, s.url)); });
 
   const main = document.createElement("div");
@@ -212,30 +221,129 @@ function serverRow(s, idxInGroup, groupLen) {
   url.textContent = s.url;
   main.append(name, url);
 
-  const moves = document.createElement("div");
-  moves.className = "moves";
-  const up = moveButton("↑", "Move up", idxInGroup === 0, () => applyServers(moveInGroup(vault.obj.servers, s.url, -1)));
-  const down = moveButton("↓", "Move down", idxInGroup === groupLen - 1, () => applyServers(moveInGroup(vault.obj.servers, s.url, +1)));
-  moves.append(up, down);
+  // The drag handle: grab to reorder (pointer), or ↑/↓ when focused (keyboard) —
+  // the a11y fallback that replaces the old visible up/down buttons.
+  const handle = document.createElement("button");
+  handle.type = "button";
+  handle.className = "drag-handle";
+  handle.setAttribute("aria-label", "Reorder " + (s.name || s.url));
+  handle.innerHTML = GRIP_SVG;
+  handle.addEventListener("pointerdown", (e) => startDrag(e, li));
+  handle.addEventListener("keydown", (e) => {
+    const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    if (!dir) return;
+    e.preventDefault();
+    applyServers(moveInGroup(vault.obj.servers, s.url, dir));
+    focusHandle(s.url); // re-render dropped focus; put it back on the moved row
+  });
 
-  li.append(star, main, moves);
+  li.append(star, main, handle);
   return li;
 }
 
-function moveButton(glyph, label, disabled, onClick) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "move";
-  b.textContent = glyph;
-  b.setAttribute("aria-label", label);
-  b.disabled = disabled;
-  if (!disabled) b.addEventListener("click", onClick);
-  return b;
+function focusHandle(url) {
+  for (const li of $("spaces").querySelectorAll("li")) {
+    if (li.dataset.url === url) { li.querySelector(".drag-handle")?.focus(); return; }
+  }
 }
 
-// applyServers swaps in a new servers array (star/reorder returns a fresh one),
-// re-renders immediately (optimistic), then persists to the backup in the
-// background with inline feedback.
+// ---- drag to reorder ----------------------------------------------------------
+// Pointer-based (mouse + touch): the grabbed row lifts and follows the pointer
+// while its siblings slide aside (FLIP). Drag is confined to its own list, so the
+// Starred and other lists sort independently; the star toggle moves rows between
+// them. prefers-reduced-motion drops the slide + settle animations.
+
+let drag = null;
+
+function startDrag(e, li) {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  e.preventDefault();
+  const handle = e.currentTarget;
+  const rect = li.getBoundingClientRect();
+  drag = { li, ul: li.parentElement, handle, pointerId: e.pointerId, grab: e.clientY - rect.top, moved: false };
+  handle.setPointerCapture(e.pointerId);
+  li.classList.add("dragging");
+  handle.addEventListener("pointermove", onDragMove);
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+}
+
+function onDragMove(e) {
+  if (!drag) return;
+  drag.moved = true;
+  const { li, ul } = drag;
+  // Which sibling should we sit above? The first whose midpoint is below us.
+  let ref = null;
+  for (const r of ul.children) {
+    if (r === li || r.tagName !== "LI") continue;
+    const rc = r.getBoundingClientRect();
+    if (e.clientY < rc.top + rc.height / 2) { ref = r; break; }
+  }
+  const changes = ref ? li.nextElementSibling !== ref : ul.lastElementChild !== li;
+  if (changes) flipReorder(ul, li, () => (ref ? ul.insertBefore(li, ref) : ul.append(li)));
+  // Glue the lifted row under the pointer (clear transform first to read its
+  // natural post-reorder position).
+  li.style.transition = "none";
+  li.style.transform = "";
+  const top = li.getBoundingClientRect().top;
+  li.style.transform = "translateY(" + (e.clientY - drag.grab - top) + "px)";
+}
+
+function endDrag() {
+  if (!drag) return;
+  const { li, handle, pointerId, moved } = drag;
+  handle.releasePointerCapture?.(pointerId);
+  handle.removeEventListener("pointermove", onDragMove);
+  handle.removeEventListener("pointerup", endDrag);
+  handle.removeEventListener("pointercancel", endDrag);
+  li.style.transition = reducedMotion() ? "none" : "transform 160ms ease";
+  li.style.transform = ""; // settle back into the slot the finger left it in
+  li.classList.remove("dragging");
+  drag = null;
+  if (moved) commitOrder();
+}
+
+// flipReorder runs `mutate` (the DOM reorder) and animates every row it displaced
+// from its old position to its new one — the "slide aside" that makes the reorder
+// read as physical rather than a jump. The dragged row is excluded (it's glued to
+// the pointer separately).
+function flipReorder(ul, exclude, mutate) {
+  if (reducedMotion()) { mutate(); return; }
+  const rows = [...ul.children].filter((el) => el.tagName === "LI" && el !== exclude);
+  const before = new Map(rows.map((el) => [el, el.getBoundingClientRect().top]));
+  mutate();
+  for (const el of rows) {
+    const dy = before.get(el) - el.getBoundingClientRect().top;
+    if (!dy) continue;
+    el.style.transition = "none";
+    el.style.transform = "translateY(" + dy + "px)";
+    requestAnimationFrame(() => {
+      el.style.transition = "transform 160ms ease";
+      el.style.transform = "";
+    });
+  }
+}
+
+// commitOrder reads the on-screen order back into the vault and saves — only if it
+// actually changed (a grab-without-move shouldn't write).
+function commitOrder() {
+  const order = [];
+  for (const ul of $("spaces").querySelectorAll("ul.servers")) {
+    for (const li of ul.querySelectorAll("li")) order.push(li.dataset.url);
+  }
+  const cur = vault.obj.servers || [];
+  const next = orderServers(cur, order);
+  if (next.length === cur.length && next.every((s, i) => s.url === cur[i].url)) return;
+  vault.obj.servers = next;
+  persistVault();
+}
+
+function reducedMotion() {
+  return matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// applyServers swaps in a new servers array (star/keyboard-move returns a fresh
+// one), re-renders immediately (optimistic), then persists in the background.
 function applyServers(next) {
   vault.obj.servers = next;
   showVault();
