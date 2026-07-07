@@ -91,7 +91,31 @@ struct NativeChatView: View {
             RenameGroupSheet(store: store, thread: t)
         }
         .onChange(of: app.nativeOpenThread) { _, id in
-            guard isActive, let id, let thread = store.threads.first(where: { $0.id == id }) else { return }
+            guard isActive, let id else { return }
+            // "user:"/"app:" rows have no thread yet — create (the server
+            // dedupes DMs) and land in it.
+            if id.hasPrefix("user:") {
+                app.nativeOpenThread = nil
+                let uid = String(id.dropFirst(5))
+                Task {
+                    if let tid = await store.createChat(memberIDs: [uid], groupName: nil) {
+                        selectedID = tid
+                    }
+                }
+                return
+            }
+            if id.hasPrefix("app:") {
+                app.nativeOpenThread = nil
+                let appID = String(id.dropFirst(4))
+                let title = ThreadStore.personalApps.first { $0.id == appID }?.title ?? appID
+                Task {
+                    if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
+                        selectedID = tid
+                    }
+                }
+                return
+            }
+            guard let thread = store.threads.first(where: { $0.id == id }) else { return }
             app.nativeOpenThread = nil
             selectedID = id
             store.markRead(thread)
@@ -104,9 +128,23 @@ struct NativeChatView: View {
     private func publishPaletteChats() {
         guard isActive else { return }
         app.nativeChatsOwner = instance.id
-        app.nativeChats = store.threads.filter { !$0.hidden }.map {
+        // Every thread — hidden included, so ⌘K reopens closed chats — then
+        // people/bots with no DM yet ("user:" rows create one on pick) and
+        // personal apps not yet started ("app:" rows likewise).
+        var items: [MacAppState.NativePaletteChat] = store.threads.map {
             .init(id: $0.id, title: $0.title, glyph: $0.glyph, avatar: $0.avatar)
         }
+        let dmPartners = Set(store.threads.filter { $0.kind == "dm" }.flatMap(\.members))
+        items += store.roster
+            .filter { $0.user_id != store.myUserId && !$0.label.isEmpty
+                      && !dmPartners.contains($0.user_id) }
+            .map { .init(id: "user:" + $0.user_id, title: $0.label,
+                         glyph: nil, avatar: store.avatarSource(for: $0)) }
+        let openApps = Set(store.threads.compactMap(\.appId))
+        items += ThreadStore.personalApps
+            .filter { !openApps.contains($0.id) }
+            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil) }
+        app.nativeChats = items
     }
 
     private var selectedThread: ChatThread? {
