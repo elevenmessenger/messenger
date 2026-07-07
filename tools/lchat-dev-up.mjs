@@ -102,24 +102,28 @@ async function waitForServer(base, server) {
   throw new Error("server didn't become ready in time");
 }
 
-// Provisions a brand-new "you" account for onboarding mode (fresh instance,
-// no buddies or chats). Returns the invite link.
+// Provisions an admin-granting setup invite for onboarding mode (fresh instance,
+// no buddies or chats). The first person to claim it becomes admin and lands in
+// the setup conversation with Eleven.
 async function seedOnboarding(base, adminToken) {
   const admin = { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` };
 
-  const youKp = await generateUserKeypair();
-  const youT = randomSecret();
-  const youDerived = await deriveInvite(youT);
-  const youWrapped = await encrypt(youDerived.wrapKey, { pub: youKp.publicKey, priv: youKp.privateKey });
+  const T = randomSecret();
+  const derived = await deriveInvite(T);
   await postJSON(
     `${base}/api/admin/key-invites`,
-    { id: youDerived.id, wrapped: youWrapped, claim_hash: youDerived.claimHash },
+    {
+      id: derived.id,
+      wrapped: "",
+      claim_hash: derived.claimHash,
+      grants_admin: true,
+    },
     admin,
   );
 
   return {
-    youInviteId: youDerived.id,
-    inviteURL: `${base}/join/join#${buildInviteFragment(youT, "You")}`,
+    inviteId: derived.id,
+    inviteURL: `${base}/join/join#${buildInviteFragment(T, "")}`,
   };
 }
 
@@ -239,7 +243,7 @@ async function main() {
 
   let seeded;
   if (isOnboarding) {
-    log("seeding fresh onboarding instance (no buddies or chats)...");
+    log("seeding fresh onboarding instance (setup invite, no buddies or chats)...");
     seeded = await seedOnboarding(base, adminToken);
   } else {
     log("seeding a second member + group chat...");
@@ -253,7 +257,7 @@ async function main() {
   console.log(`Invite:  ${seeded.inviteURL}`);
   console.log("");
   if (isOnboarding) {
-    console.log("Open the invite link to start onboarding. Ctrl-C to stop and clean up.");
+    console.log("Open the invite link to become admin and start onboarding. Ctrl-C to stop and clean up.");
   } else {
     console.log("Open the invite link to land straight in the group chat. Ctrl-C to stop and clean up.");
   }
