@@ -181,6 +181,12 @@
 <template id="noinvite-tpl">
   <div class="center">
     <div class="card">
+      <!-- Instance branding (plaintext by design — see CLAUDE.md): the photo is
+           revealed by showNoInvite once /api/group confirms one is set. -->
+      <div class="join-brand">
+        <img id="join-brand-photo" class="join-brand-photo hidden" alt="" />
+        <div class="join-brand-name">__GROUP_NAME__</div>
+      </div>
       <h1>Join the chat</h1>
       <p id="join-intro">Paste your secret invite link to join.</p>
       <form id="paste-join" autocomplete="off">
@@ -190,7 +196,7 @@
       </form>
       <p id="join-err" class="banner warn hidden" style="text-align:left;padding:0;margin-top:10px"></p>
       <div class="row" id="restore-row" style="display:none;margin-top:14px">
-        <button type="button" id="restore-btn" class="secondary">Already a member? Restore with a passkey</button>
+        <button type="button" id="restore-btn" class="signin-link">Sign in</button>
       </div>
     </div>
   </div>
