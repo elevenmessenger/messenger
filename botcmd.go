@@ -127,7 +127,9 @@ func runBotRun(args []string) {
 			die("bot run: %v", err)
 		}
 		if recipe == nil {
-			recipe = bot.DefaultRecipe()
+			// No recipe file → the built-in for this identity, so the standard
+			// trio (Claude / Eleven / Announcer) deploys with zero config.
+			recipe = bot.DefaultRecipeFor(sess.Name)
 		} else {
 			log.Printf("bot run: %s follows %s%s", sess.Name, bot.RecipePathFor(path),
 				map[bool]string{true: " (watches every message)", false: ""}[recipe.Watches()])
@@ -154,7 +156,7 @@ func runBotRun(args []string) {
 
 func runBotProvision(args []string) {
 	fs := flag.NewFlagSet("bot provision", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://test.example.com (env: LCHAT_BASE)")
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://chat.example.com (env: LCHAT_BASE)")
 	session := fs.String("session", envOr("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
 	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Claude"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
