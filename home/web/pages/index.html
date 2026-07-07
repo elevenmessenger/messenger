@@ -50,28 +50,48 @@
   #spaces > p.empty { color: var(--muted); font-size: .9rem; margin: 6px 0 0; }
   ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
-    display: flex; flex-direction: row; align-items: center; gap: 10px;
-    padding: .5rem 0; border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 6px; border-radius: 10px;
+    /* No separator lines: the hover wash (below) is the interactive cue, and the
+       lifted row + the gap it leaves carry the structure while dragging. */
   }
-  ul.servers li:first-child { border-top: none; }
   .srv-main { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   ul.servers li a.name { font-weight: 600; color: var(--ink); text-decoration: none; }
   ul.servers li a.name:hover { text-decoration: underline; }
   ul.servers li .url { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
   /* Star toggle: a quiet outline star that fills gold when on. */
   .star {
-    background: none; border: none; padding: 2px; cursor: pointer;
+    flex: none; background: none; border: none; padding: 2px; cursor: pointer;
     font-size: 18px; line-height: 1; color: var(--muted);
   }
   .star.on { color: #f2b705; }
   .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-  /* Up/down reorder within a list. */
-  .moves { display: flex; gap: 3px; }
-  .move {
-    background: var(--quiet); border: none; border-radius: 7px;
-    width: 26px; height: 26px; font-size: 13px; line-height: 1; cursor: pointer; color: var(--ink);
+
+  /* Drag-to-reorder. Idle rows are calm; hover reveals the affordance — a soft
+     brand-tinted wash on the row, and a grip that fades in on the right. Grabbing
+     lifts the row off the card (shadow) while the others slide aside. */
+  .drag-handle {
+    flex: none; display: grid; place-items: center; width: 22px; height: 30px;
+    padding: 0; border: none; background: none; color: var(--muted);
+    border-radius: 7px; cursor: grab; touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+    opacity: 0; transition: opacity .12s ease, background .12s ease, color .12s ease;
   }
-  .move:disabled { opacity: .35; cursor: default; }
+  .drag-handle svg { fill: currentColor; display: block; }
+  .drag-handle:hover { background: var(--quiet); color: var(--ink); }
+  .drag-handle:active { cursor: grabbing; }
+  .drag-handle:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (hover: hover) {
+    ul.servers li:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+    ul.servers li:hover .drag-handle { opacity: .5; }
+  }
+  @media (hover: none) { .drag-handle { opacity: .4; } }  /* touch: no hover to reveal it */
+  ul.servers li.dragging {
+    background: var(--panel); box-shadow: 0 10px 28px var(--shadow);
+    position: relative; z-index: 3; cursor: grabbing;
+  }
+  ul.servers li.dragging .drag-handle { opacity: 1; color: var(--ink); }
+  @media (prefers-reduced-motion: reduce) { .drag-handle { transition: none; } }
   #space-section { margin-top: 16px; }
   #space-section p.lead { color: var(--muted); font-size: .85rem; margin: 0 0 8px; }
   #new-space { width: 100%; }
