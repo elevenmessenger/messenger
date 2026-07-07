@@ -87,7 +87,7 @@ targets:
   LChatMac:
     type: application
     platform: macOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "14.0"
     sources:
       - path: LChatMac
     dependencies:

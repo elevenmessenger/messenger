@@ -7,11 +7,5 @@
 	     team-scoped keychain-access-group entitlement we can't mint ad-hoc). A ship
 	     build should re-enable the sandbox with a real signing identity, at which
 	     point the data-protection keychain works and this can go back on. -->
-	<!-- "Sign in with Eleven": native passkeys bind to home.elevenmessenger.com,
-	     which serves the matching apple-app-site-association (webcredentials). -->
-	<key>com.apple.developer.associated-domains</key>
-	<array>
-		<string>webcredentials:home.elevenmessenger.com</string>
-	</array>
 </dict>
 </plist>

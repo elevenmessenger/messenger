@@ -1,0 +1,169 @@
+import AuthenticationServices
+import LChatCore
+import SwiftUI
+import UIKit
+
+// 🤖 "Sign in with Eleven" — the first-run hero path. A passkey to
+// home.elevenmessenger.com restores your saved server list onto this device
+// (the web's backup store, now reachable natively). The ceremony + crypto live
+// in LChatCore (HomeAuth / HomeVault / HomeCrypto); this file is the iOS
+// presentation plus the orchestration that turns a restored vault into
+// SavedInstances. The whole app targets iOS 18, so HomeAuth's @available is
+// always satisfied — no runtime gating needed here.
+//
+// The PRF output never leaves the device: HomeAuth returns it, HomeVault derives
+// the unwrap key from it in memory, and it's dropped when this model deallocates.
+
+@MainActor
+final class HomeSignInModel: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case working
+        case restored(Int)     // servers added to this device
+        case emptyBackup       // signed in, but no servers backed up yet
+        case noPasskey         // no Eleven passkey on this device / account
+        case failed(String)
+    }
+    @Published private(set) var phase: Phase = .idle
+
+    init() {}
+
+    /// Run the discoverable passkey ceremony and restore whatever servers the
+    /// backup holds onto this device (adding them to `app`).
+    func signIn(into app: AppState) async {
+        guard let anchor = Self.keyWindow() else {
+            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            return
+        }
+        phase = .working
+        do {
+            let result = try await HomeAuth(anchor: anchor).signIn()
+            phase = try await restore(result, into: app)
+        } catch let e as ASAuthorizationError {
+            // The user backed out of the system sheet — quietly return to the
+            // first-run choices rather than showing an error.
+            phase = e.code == .canceled ? .idle : .noPasskey
+        } catch {
+            phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
+        }
+    }
+
+    /// Fetch + open the backup, fold its servers into SavedInstances (skipping
+    /// any this device already has). Returns the resulting phase.
+    private func restore(_ result: HomeAuth.Result, into app: AppState) async throws -> Phase {
+        guard let fetch = try await HomeClient().fetchBlob(token: result.token) else {
+            return .emptyBackup   // authenticated, but nothing stored yet
+        }
+        guard let opened = try HomeVault.open(fetch.bytes,
+                                              credentialID: result.credentialID,
+                                              prf: result.prf) else {
+            return .failed("This passkey isn't part of your Eleven backup.")
+        }
+        var added = 0
+        for server in HomeVault.ordered(opened.contents) {
+            guard !app.instances.contains(where: { $0.origin == server.url }) else { continue }
+            app.add(SavedInstance(
+                origin: server.url,
+                deviceToken: server.credentials.token,
+                screenName: server.credentials.name ?? server.name ?? "",
+                userPub: server.credentials.userPub,
+                userPriv: server.credentials.userPriv,
+                groupName: server.name ?? ""
+            ))
+            added += 1
+        }
+        return added > 0 ? .restored(added) : .emptyBackup
+    }
+
+    private static func message(_ e: HomeClientError) -> String {
+        switch e {
+        case .network: return "Couldn't reach Eleven. Check your connection and try again."
+        case .http(let code, _): return "Eleven turned that down (\(code)). Try again in a moment."
+        }
+    }
+
+    // The key window backs the ASAuthorizationController's presentation anchor.
+    private static func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+    }
+}
+
+// The first-run screen: "Sign in with Eleven" is the hero; joining a specific
+// chat by invite link (paste / QR) is demoted to a quiet secondary action.
+struct SignInFirstRun: View {
+    @EnvironmentObject var app: AppState
+    @ObservedObject var model: HomeSignInModel
+    /// Opens the existing invite-link / QR add sheet.
+    var onAddLink: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer()
+            VStack(spacing: 16) {
+                Image("ElevenMark") // the real Eleven brand mark (purple "11" tile)
+                    .resizable()
+                    .frame(width: 76, height: 76)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("Welcome to Eleven")
+                    .font(.title2.weight(.semibold))
+                Text("Sign in to bring your spaces to this device. You're the only one with the key — Eleven only ever holds a sealed copy.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
+            }
+
+            // Status / result folds in under the pitch, occupying layout space
+            // (no floating toast — the project's inline-feedback rule).
+            statusLine
+                .frame(minHeight: 22)
+                .padding(.top, 14)
+
+            Spacer()
+
+            VStack(spacing: 12) {
+                Button(action: { Task { await model.signIn(into: app) } }) {
+                    HStack(spacing: 8) {
+                        if model.phase == .working { ProgressView().controlSize(.small) }
+                        Text(model.phase == .working ? "Signing in…" : "Sign in with Eleven")
+                            .fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.phase == .working)
+
+                Button("Add with an invite link", action: onAddLink)
+                    .font(.callout)
+                    .disabled(model.phase == .working)
+            }
+            .padding(.horizontal, 32)
+            .padding(.bottom, 8)
+        }
+        .padding()
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        switch model.phase {
+        case .restored(let n):
+            Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
+        case .emptyBackup:
+            Text("Signed in — no spaces backed up yet. Add one with an invite link.")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .noPasskey:
+            Text("No Eleven passkey on this device yet. Join a space with an invite link, and you can back it up to Eleven from there.")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .failed(let msg):
+            Label(msg, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .idle, .working:
+            EmptyView()
+        }
+    }
+}

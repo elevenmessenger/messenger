@@ -113,6 +113,8 @@ struct RootView: View {
     @EnvironmentObject private var push: PushManager
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var nav = NavModel()
+    // Drives the first-run "Sign in with Eleven" ceremony + restore state.
+    @StateObject private var signIn = HomeSignInModel()
     @State private var path: [String] = [] // pushed thread ids
     // Logical open state: drives hit-testing, accessibility, and external opens
     // (the server button, a chat select, an invite link). Kept in step with
@@ -334,16 +336,10 @@ struct RootView: View {
         return showServers || v.startLocation.x < 44
     }
 
+    // First run leads with "Sign in with Eleven" (restore your spaces from a
+    // passkey backup); joining a specific chat by invite link is the secondary
+    // path (opens the existing paste/QR sheet).
     private var noServers: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("No chats yet").font(.headline)
-            Text("Add one with an invite link you were sent.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-        }
-        .padding()
+        SignInFirstRun(model: signIn, onAddLink: { showAdd = true })
     }
 }
