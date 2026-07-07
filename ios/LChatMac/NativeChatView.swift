@@ -54,6 +54,36 @@ struct NativeChatView: View {
                                              myUserId: store.myUserId)
         }
         .onDisappear { liveSocket?.stop() }
+        // ⌘K: the active native surface is the palette's chat source (the
+        // webview's lchatPaletteItems equivalent), and openThread requests
+        // from the palette land here.
+        .onAppear { publishPaletteChats() }
+        .onChange(of: isActive) { _, active in
+            if active {
+                publishPaletteChats()
+            } else if app.nativeChatsOwner == instance.id {
+                app.nativeChats = []
+                app.nativeChatsOwner = nil
+            }
+        }
+        .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .onChange(of: app.nativeOpenThread) { _, id in
+            guard isActive, let id, let thread = store.threads.first(where: { $0.id == id }) else { return }
+            app.nativeOpenThread = nil
+            selectedID = id
+            store.markRead(thread)
+            store.reopenIfHidden(thread)
+        }
+    }
+
+    @EnvironmentObject private var app: MacAppState
+
+    private func publishPaletteChats() {
+        guard isActive else { return }
+        app.nativeChatsOwner = instance.id
+        app.nativeChats = store.threads.filter { !$0.hidden }.map {
+            .init(id: $0.id, title: $0.title, glyph: nil)
+        }
     }
 
     private var selectedThread: ChatThread? {

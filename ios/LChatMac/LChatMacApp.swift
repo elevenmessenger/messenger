@@ -161,6 +161,20 @@ final class MacAppState: ObservableObject {
     @Published var videoLightbox: VideoLightboxItem?
     @Published var youtubeLightbox: YouTubeLightboxItem?
 
+    // The ⌘K bridge for the NATIVE surface: the active NativeChatView publishes
+    // its thread list here (the webview's lchatPaletteItems equivalent), and
+    // the palette requests a thread by writing nativeOpenThread, which the
+    // active NativeChatView consumes.
+    @Published var nativeChats: [NativePaletteChat] = []
+    var nativeChatsOwner: String? // instance id, so a deactivating view only clears its own rows
+    @Published var nativeOpenThread: String?
+
+    struct NativePaletteChat {
+        let id: String
+        let title: String
+        let glyph: String?
+    }
+
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {
         didSet {

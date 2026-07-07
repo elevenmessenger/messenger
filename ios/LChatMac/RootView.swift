@@ -371,10 +371,18 @@ struct CommandPalette: View {
         .onExitCommand { close() }
     }
 
-    // Ask the selected instance's web layer what it can offer. Fails soft: with
-    // no webview (or a pre-join page, which answers null) the palette still
-    // switches servers and connects new ones — just no chat/action rows.
+    // Ask the selected instance's surface what it can offer. The native
+    // takeover publishes its threads on MacAppState (no webview to ask); the
+    // webview path asks lchatPaletteItems. Fails soft either way: the palette
+    // still switches servers and connects new ones — just no chat rows.
     private func loadWebItems() {
+        if !app.nativeChats.isEmpty {
+            web = PaletteWebItems(chats: app.nativeChats.map {
+                PaletteChat(id: $0.id, name: $0.title, glyph: $0.glyph, active: false)
+            }, actions: [])
+            return
+        }
+        web = PaletteWebItems(chats: [], actions: []) // never show a stale instance's rows
         guard let webView = app.activeWebView else { return }
         webView.evaluateJavaScript(
             "JSON.stringify(window.lchatPaletteItems ? window.lchatPaletteItems() : null)"
@@ -406,7 +414,11 @@ struct CommandPalette: View {
     private func pick(_ row: PaletteRow) {
         switch row {
         case .chat(let c):
-            runWeb("chat", c.id)
+            if app.nativeChats.isEmpty {
+                runWeb("chat", c.id)
+            } else {
+                app.nativeOpenThread = c.id // consumed by the active NativeChatView
+            }
             close()
         case .server(let s):
             app.selection = s.id
