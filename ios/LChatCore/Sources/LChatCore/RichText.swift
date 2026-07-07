@@ -215,6 +215,47 @@ public func firstLink(_ text: String) -> URL? {
     return nil
 }
 
+/// format.js youtubeId: parse a YouTube URL into (id, start seconds), or nil
+/// for anything else. Covers the shapes people paste: watch?v=, youtu.be/,
+/// /shorts/, /live/, /embed/, /v/, with t= / start= offsets (90, 90s, 1h2m3s).
+public func youtubeId(_ url: URL) -> (id: String, start: Int)? {
+    guard let scheme = url.scheme, scheme == "http" || scheme == "https",
+          var host = url.host()?.lowercased() else { return nil }
+    if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
+    if host.hasPrefix("m.") { host = String(host.dropFirst(2)) }
+    let segments = url.path().split(separator: "/").map(String.init)
+    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    func param(_ name: String) -> String? { query.first { $0.name == name }?.value }
+    var id = ""
+    if host == "youtu.be" {
+        id = segments.first ?? ""
+    } else if host == "youtube.com" || host == "youtube-nocookie.com" || host == "music.youtube.com" {
+        if url.path() == "/watch" {
+            id = param("v") ?? ""
+        } else if let first = segments.first, ["shorts", "live", "embed", "v"].contains(first) {
+            id = segments.count > 1 ? segments[1] : ""
+        }
+    } else {
+        return nil
+    }
+    guard id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+    let t = param("t") ?? param("start") ?? ""
+    var start = 0
+    if t.range(of: "^\\d+s?$", options: .regularExpression) != nil {
+        start = Int(t.hasSuffix("s") ? String(t.dropLast()) : t) ?? 0
+    } else if let m = try? NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?$")
+        .firstMatch(in: t, range: NSRange(location: 0, length: (t as NSString).length)) {
+        let ns = t as NSString
+        func group(_ i: Int) -> Int {
+            m.range(at: i).location == NSNotFound ? 0 : Int(ns.substring(with: m.range(at: i))) ?? 0
+        }
+        if (1...3).contains(where: { m.range(at: $0).location != NSNotFound }) {
+            start = group(1) * 3600 + group(2) * 60 + group(3)
+        }
+    }
+    return (id, start)
+}
+
 /// format.js emojiOnlyCount: 1–3 emoji (and nothing else) → their count, else 0.
 /// Drives the web's jumbo-emoji treatment (large, bubble-less).
 public func emojiOnlyCount(_ text: String) -> Int {

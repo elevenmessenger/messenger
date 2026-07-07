@@ -139,8 +139,14 @@ public struct MessageBubble: View {
             if !message.text.isEmpty {
                 bubble
             }
-            if let unfurl, let link = firstLink(message.text) {
-                LinkPreviewCard(link: link, theme: theme, unfurl: unfurl)
+            // The web's precedence (chat.js): a YouTube link gets the
+            // click-to-play card; any other link gets the unfurl preview.
+            if let link = firstLink(message.text) {
+                if let yt = youtubeId(link) {
+                    YouTubeCard(id: yt.id, start: yt.start)
+                } else if let unfurl {
+                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl)
+                }
             }
             if !message.reactions.isEmpty {
                 reactionChips
@@ -421,11 +427,24 @@ public struct MessageBubble: View {
         @State private var preview: LinkPreview?
 
         var body: some View {
+            // The task must hang off a view that EXISTS pre-fetch — lifecycle
+            // modifiers never fire on an empty view, so a bare `if let` here
+            // silently never unfurled anything. The 1×1 clear placeholder is
+            // the fetch's anchor.
             Group {
                 if let preview {
-                    Button {
-                        openURL(preview.url)
-                    } label: {
+                    card(preview)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+            }
+            .task(id: link) { preview = await unfurl(link) }
+        }
+
+        private func card(_ preview: LinkPreview) -> some View {
+            Button {
+                openURL(preview.url)
+            } label: {
                         VStack(alignment: .leading, spacing: 0) {
                             if let imageURL = preview.imageURL {
                                 AsyncImage(url: imageURL) { image in
@@ -459,11 +478,8 @@ public struct MessageBubble: View {
                         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(.quaternary, lineWidth: 1))
                         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
             }
-            .task(id: link) { preview = await unfurl(link) }
+            .buttonStyle(.plain)
         }
     }
 

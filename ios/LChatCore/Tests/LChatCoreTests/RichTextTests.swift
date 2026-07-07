@@ -116,6 +116,23 @@ final class RichTextTests: XCTestCase {
         ])
     }
 
+    // ---- youtubeId — the shapes from test/format.test.mjs ------------------
+
+    func testYouTubeIdParsesCommonShapes() {
+        func yt(_ s: String) -> (String, Int)? {
+            youtubeId(URL(string: s)!).map { ($0.id, $0.start) }
+        }
+        XCTAssertEqual(yt("https://www.youtube.com/watch?v=dQw4w9WgXcQ")?.0, "dQw4w9WgXcQ")
+        XCTAssertEqual(yt("https://youtu.be/dQw4w9WgXcQ")?.0, "dQw4w9WgXcQ")
+        XCTAssertEqual(yt("https://m.youtube.com/watch?v=dQw4w9WgXcQ&pp=xyz")?.0, "dQw4w9WgXcQ")
+        XCTAssertEqual(yt("https://www.youtube.com/shorts/dQw4w9WgXcQ")?.0, "dQw4w9WgXcQ")
+        XCTAssertEqual(yt("https://www.youtube.com/embed/dQw4w9WgXcQ")?.0, "dQw4w9WgXcQ")
+        XCTAssertEqual(yt("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90")?.1, 90)
+        XCTAssertEqual(yt("https://youtu.be/dQw4w9WgXcQ?t=1h2m3s")?.1, 3723)
+        XCTAssertNil(yt("https://example.com/watch?v=dQw4w9WgXcQ"))
+        XCTAssertNil(yt("https://www.youtube.com/watch?v=short"))
+    }
+
     func testEmojiOnlyCount() {
         XCTAssertEqual(emojiOnlyCount("👍"), 1)
         XCTAssertEqual(emojiOnlyCount("😀😂"), 2)
