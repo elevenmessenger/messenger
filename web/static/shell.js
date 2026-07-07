@@ -50,6 +50,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadHasBot,
+  setThreadOwner,
   setThreadOpener,
   setHostBridge,
   setSpaceInfo,
@@ -2840,6 +2841,7 @@ setDefaultBot(() => {
 // Lets /help list the bot's commands only where a bot can answer them (same gate
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
+setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
 // Space info for Eleven's guided tour: the group name plus the optional
 // administrator identity. The admin fields are member-gated, so read /api/group
 // with our token; the tour degrades to just the name if it's unset or fails.
@@ -6263,7 +6265,9 @@ function typeaheadItems(tok) {
   if (tok.kind === "command") {
     const q = tok.query.toLowerCase();
     const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
-    return commandCatalog()
+    // Contextual: inside an app-thread its local commands lead and its global
+    // aliases drop out (commandCatalog handles both when given the thread).
+    return commandCatalog(activeId)
       .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));

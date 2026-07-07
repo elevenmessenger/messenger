@@ -92,7 +92,15 @@ injectStyles(
 //   initialState  — () => the empty state (seeded on the first event)
 //   commands     — slash commands the app owns, as
 //          { "/todo": (args, ctx) => {…} } or, to feed the "/" typeahead,
-//          { "/todo": { run, desc: "Add a to-do", args: "<task>" } }
+//          { "/todo": { run, desc: "Add a to-do", args: "<task>" } }.
+//          `local: true` scopes a command to the app's OWN thread: it resolves
+//          (and shows in the typeahead) only there, never globally — the
+//          in-thread verb (/add) next to the global routing verb (/todo).
+//   defaultCommand — the name of a local command that plain, non-slash text
+//          typed into the app's thread runs (e.g. todo's "/add", so typing
+//          "buy milk" just adds it). Only honoured while NO bot member is in
+//          the thread — with an LLM present, plain text stays a real message
+//          for it to answer (see defaultCommandFor).
 //   render, styles (styles injected once → self-contained)
 //   snapshot: false — opt out of state snapshots (for an app whose state IS the
 //          log, like chat, where snapshotting would duplicate the whole thread)
@@ -117,7 +125,10 @@ export function defineApp(spec) {
   app.reduce = makeReducer({ ...(app.hostEvents || {}), ...(app.events || {}) }, app.initialState);
   apps.push(app);
   for (const t of app.types) typeOwner.set(t, app);
-  for (const name of Object.keys(app.commands)) commandOwner.set(name, app);
+  // Local commands stay off the global registry — they resolve per-thread, via
+  // the owning app (see parseCommand), so "/add" can mean different things in
+  // different app-threads and never collides across apps.
+  for (const [name, c] of Object.entries(app.commands)) if (!c.local) commandOwner.set(name, app);
   injectStyles(app.name, app.styles);
   return app;
 }
@@ -125,7 +136,10 @@ export function defineApp(spec) {
 function normalizeCommands(cmds) {
   const out = {};
   for (const [name, v] of Object.entries(cmds || {})) {
-    out[name] = typeof v === "function" ? { run: v, desc: "", args: "" } : { run: v.run, desc: v.desc || "", args: v.args || "" };
+    out[name] =
+      typeof v === "function"
+        ? { run: v, desc: "", args: "", local: false }
+        : { run: v.run, desc: v.desc || "", args: v.args || "", local: !!v.local };
   }
   return out;
 }
@@ -552,6 +566,18 @@ let threadHasBotFn = null;
 export function setThreadHasBot(fn) {
   threadHasBotFn = fn;
 }
+// Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
+// shell.js injects its threadApp lookup. This is what scopes local commands and
+// the default command to the app's own thread. Absent → no thread is app-owned.
+let threadOwnerFn = null;
+export function setThreadOwner(fn) {
+  threadOwnerFn = fn;
+}
+// The app object owning `threadId`, or null (not an app-thread / no injection).
+function threadOwnerApp(threadId) {
+  const name = threadOwnerFn ? threadOwnerFn(threadId) : null;
+  return name ? appByName(name) : null;
+}
 // Open a thread — used ONLY by an action chip a command offers, never by the
 // command itself (a command answers in place; leaving the context is the user's
 // tap — see CLAUDE.md). shell.js injects openThread.
@@ -726,7 +752,7 @@ export function registerFloorCommand(name, spec) {
 // them, so /help never advertises a command that would do nothing here.
 function helpNotice(threadId) {
   const hasBot = threadHasBotFn ? !!threadHasBotFn(threadId) : false;
-  const lines = commandCatalog()
+  const lines = commandCatalog(threadId)
     .filter((c) => !c.bot || hasBot)
     .map((c) => `${c.name}${c.args ? " " + c.args : ""} — ${c.desc}`);
   const text = lines.length ? "Commands you can use:\n" + lines.join("\n") : "No commands are available here yet.";
@@ -734,17 +760,39 @@ function helpNotice(threadId) {
 }
 
 // parseCommand pulls the command out of "/todo buy milk" → {name:"/todo",
-// args:"buy milk", app}. `app` is the owning app, or null when the text is
-// "/word" but no app owns it (a FAILED command — the caller answers with an
+// args:"buy milk", app, local}. `app` is the owning app, or null when the text
+// is "/word" but no app owns it (a FAILED command — the caller answers with an
 // "unknown command" reply rather than broadcasting it). Returns null only when
 // the text isn't a command attempt at all: no leading "/", or a bare "/" / "/ …"
-// (a lone slash is punctuation, sent as normal text).
-export function parseCommand(text) {
+// (a lone slash is punctuation, sent as normal text). Pass the thread the text
+// was typed in as `threadId` and the owning app's LOCAL commands resolve there
+// first ("/add" in the To-do thread) — without it, only global commands match.
+export function parseCommand(text, threadId) {
   if (!text || text[0] !== "/") return null;
   const m = /^\/(\S+)/.exec(text);
   if (!m) return null; // "/" alone or "/ …" → literal text, not a command
   const name = "/" + m[1];
-  return { name, args: text.slice(name.length).trim(), app: commandOwner.get(name) || null };
+  const args = text.slice(name.length).trim();
+  const owner = threadId !== undefined ? threadOwnerApp(threadId) : null;
+  if (owner && owner.commands[name] && owner.commands[name].local) {
+    return { name, args, app: owner, local: true };
+  }
+  return { name, args, app: commandOwner.get(name) || null, local: false };
+}
+
+// defaultCommandFor: the local command that plain (non-slash) text typed into
+// `threadId` should run — { app, name, spec } — or null when the thread isn't
+// an app-thread, the app declares no defaultCommand, or a bot member is present
+// (an LLM answering the thread makes plain text a real message again, so the
+// implicit routing steps aside). This is the whole "typing into To-do adds a
+// to-do" decision, kept pure so web, tests, and native mirror one rule.
+export function defaultCommandFor(threadId) {
+  const app = threadOwnerApp(threadId);
+  if (!app || !app.defaultCommand) return null;
+  const spec = app.commands[app.defaultCommand];
+  if (!spec || !spec.run) return null;
+  if (threadHasBotFn && threadHasBotFn(threadId)) return null;
+  return { app, name: app.defaultCommand, spec };
 }
 
 // /me is unlike every other command: it BROADCASTS a real message (an
@@ -768,7 +816,7 @@ export function parseMeCommand(text) {
 // handler answers with ctx.reply(...); it never navigates — moving out of
 // context is only ever an action chip the user taps (see CLAUDE.md).
 export function runCommand(text, activeThreadId, respond) {
-  const cmd = parseCommand(text);
+  const cmd = parseCommand(text, activeThreadId);
   if (!cmd) return false; // not a command attempt → let the composer send it
   const reply = (r) => {
     try {
@@ -793,13 +841,19 @@ export function runCommand(text, activeThreadId, respond) {
     // Any other bot command (/theme, …) is SENT so the bot answers it: return false
     // to let the composer post it. Only a truly unknown "/word" is caught + answered.
     if (BOT_COMMANDS[cmd.name]) return false;
-    reply({ sender: defaultBotFn ? defaultBotFn() : null, text: `${cmd.name} isn't a command. Type / to see what's available.` });
+    // In an app's own thread the app answers for itself; elsewhere Eleven does.
+    const owner = threadOwnerApp(activeThreadId);
+    const sender = owner ? { name: owner.title || owner.name, glyph: owner.glyph, kind: "app" } : defaultBotFn ? defaultBotFn() : null;
+    reply({ sender, text: `${cmd.name} isn't a command. Type / to see what's available.` });
     return true; // swallow — a failed command is answered, not broadcast
   }
   const app = cmd.app;
   (async () => {
     let target = activeThreadId;
-    if (app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    // A LOCAL command only exists in the thread it was typed in — it targets that
+    // thread directly, no routing. A global personal command routes to its own
+    // app-thread from anywhere.
+    if (!cmd.local && app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
     if (!target) return;
     const ctx = makeCtx(target, app);
     // ctx.reply is the private "only visible to you" confirmation, rendered where
@@ -815,16 +869,30 @@ export function runCommand(text, activeThreadId, respond) {
   return true;
 }
 
-// The registered commands as { name, desc, args, bot } — feeds the "/" typeahead.
-// App commands (client-run) come first, then bot commands (sent to the bot). The
-// caller may hide `bot` ones in threads with no bot (see shell.js typeaheadItems).
-export function commandCatalog() {
-  const out = [...commandOwner.entries()].map(([name, app]) => ({
-    name,
-    desc: (app.commands[name] && app.commands[name].desc) || "",
-    args: (app.commands[name] && app.commands[name].args) || "",
-    bot: false,
-  }));
+// The registered commands as { name, desc, args, bot } — feeds the "/" typeahead
+// and /help. Pass the thread being typed in as `threadId` and the list becomes
+// contextual: inside an app's own thread its LOCAL commands lead (they're the
+// verbs that act right here), and the app's global routing aliases (/todo in the
+// To-do thread) are dropped as redundant. Other apps' global commands stay — they
+// work from anywhere by design. The caller may hide `bot` ones in threads with no
+// bot (see shell.js typeaheadItems).
+export function commandCatalog(threadId) {
+  const owner = threadId !== undefined ? threadOwnerApp(threadId) : null;
+  const out = [];
+  if (owner) {
+    for (const [name, c] of Object.entries(owner.commands)) {
+      if (c.local) out.push({ name, desc: c.desc, args: c.args, bot: false });
+    }
+  }
+  for (const [name, app] of commandOwner.entries()) {
+    if (owner && app === owner) continue; // its global aliases are noise in its own thread
+    out.push({
+      name,
+      desc: (app.commands[name] && app.commands[name].desc) || "",
+      args: (app.commands[name] && app.commands[name].args) || "",
+      bot: false,
+    });
+  }
   // Floor commands (e.g. /tutorial) are client-answered → shown in every thread.
   for (const [name, c] of floorCommands) out.push({ name, desc: c.desc, args: c.args, bot: false });
   // /me is handled by the composer itself (see parseMeCommand) — listed here only

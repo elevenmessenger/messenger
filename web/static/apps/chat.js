@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand } from "../apps.js";
+import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -2273,10 +2273,18 @@ function buildSkeleton(el, ctx) {
   const field = document.createElement("div");
   field.className = "composer-field";
   const input = document.createElement("textarea");
-  input.placeholder = composerHints.get(ctx.threadId) || "Message";
+  // When plain text runs the app's default command (typing into To-do adds a
+  // to-do — see defaultCommandFor), the placeholder must SAY so: the implicit
+  // routing is only honest if the composer advertises it before the first send.
+  const defaultCmd = () => defaultCommandFor(ctx.threadId);
+  const basePlaceholder = () => {
+    const dc = defaultCmd();
+    return (dc && dc.app.composerPlaceholder) || "Message";
+  };
+  input.placeholder = composerHints.get(ctx.threadId) || basePlaceholder();
   refreshComposerHint.set(ctx.threadId, () => {
     const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
-    input.placeholder = attach || composerHints.get(ctx.threadId) || "Message";
+    input.placeholder = attach || composerHints.get(ctx.threadId) || basePlaceholder();
   });
   input.rows = 1;
   input.autocomplete = "off";
@@ -2289,6 +2297,10 @@ function buildSkeleton(el, ctx) {
     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="6 11 12 5 18 11"></polyline></svg>';
   field.append(input, send);
   compose.append(attach, fileInput, field);
+  // A default-command thread takes text only — with no one to read a file, an
+  // attachment is a dead end, so the affordance goes (stageFiles gates paste and
+  // drop the same way).
+  attach.hidden = !!defaultCmd();
 
 
   root.append(surface, feed, float, replyBanner, editBanner, compose);
@@ -2534,6 +2546,7 @@ function buildSkeleton(el, ctx) {
   // firing early would send the message without them.
   const stageFiles = async (files) => {
     if (!host || !host.upload) return;
+    if (defaultCmd()) return; // text-only surface — see the hidden attach button
     staging++;
     try {
       await stageFilesBatch(files);
@@ -2925,6 +2938,18 @@ function buildSkeleton(el, ctx) {
     if (!editing && runCommand(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
       resetInput();
       return;
+    }
+    // Plain text in a default-command thread runs the app's default command
+    // instead of sending a message nobody reads — typing "buy milk" into To-do
+    // just adds it (defaultCommandFor gates this to app-threads with no bot;
+    // slash text never falls through here, a "/" always means command).
+    if (!editing && !replyTo && text && text[0] !== "/" && !pending.length) {
+      const dc = defaultCmd();
+      if (dc) {
+        runCommand(dc.name + " " + text, ctx.threadId, (r) => addLocalNotice(ctx, r));
+        resetInput();
+        return;
+      }
     }
     if (editing) {
       // An empty edit just cancels; otherwise only clear once the edit actually

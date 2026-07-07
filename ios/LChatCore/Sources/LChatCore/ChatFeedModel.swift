@@ -332,6 +332,37 @@ public final class ChatFeedModel: ObservableObject {
         var replyTo: ReplyRef?
     }
 
+    // A typed mini-app event (todo.add, …) — the web's ctx.emit envelope: the
+    // event fields plus the transport-stamped name/ts/uid. The id is the app
+    // entity's stable identity (test/event-vectors/todo.json pins the shape).
+    private struct AppEventOut: Encodable {
+        let type: String
+        let id: String
+        let text: String
+        let name: String
+        let ts: Int64
+        var uid: String?
+    }
+
+    /// Emit a mini-app event into this thread (the default-command path: plain
+    /// text typed into To-do becomes todo.add). Encrypted + sent like any
+    /// message; the echo folds back through the app projection, so the action
+    /// line appears exactly as it would from the web.
+    @discardableResult
+    public func sendAppEvent(type: String, text: String) -> Bool {
+        guard !text.isEmpty, let key, let socket else { return false }
+        var payload = AppEventOut(type: type, id: UUID().uuidString, text: text,
+                                  name: instance.screenName,
+                                  ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        guard let blob = try? key.encryptJSON(payload),
+              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
+              let json = String(data: frame, encoding: .utf8) else { return false }
+        let sent = socket.send(json)
+        if sent { typingBeat(active: false) }
+        return sent
+    }
+
     /// Broadcast a /me-style action line ("Paul waves") — the composer builds
     /// the full text; here it rides with action:true, like the web's ctx.emit.
     @discardableResult
