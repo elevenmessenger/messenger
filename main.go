@@ -788,6 +788,7 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	// DIFFERENT key — that would orphan every thread wrapped to the old key (e.g. an
 	// admin "device link" that made a new device generate its own keypair). Adding a
 	// device ships the SAME keypair, so re-registering the identical key is fine.
+	firstKey := s.db.userPublicKey(uid) == ""
 	if cur := s.db.userPublicKey(uid); cur != "" && cur != body.PublicKey {
 		httpError(w, http.StatusConflict, "public key already registered")
 		return
@@ -795,6 +796,13 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	// A fresh joiner is only NOW a keyed member — tell open tabs so the inviter's
+	// pending-invite card swaps to the live DM (pendingInvitee needs a public key
+	// to clear). Firing at claim time raced this POST and left the card stuck.
+	if firstKey {
+		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
+		s.hub.broadcast <- outbound{data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1752,11 +1760,6 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
-	// Tell open tabs someone just joined, so the inviter's view swaps the
-	// pending-invite card for the live DM without a reload. members:nil →
-	// broadcast (join visibility equals roster visibility).
-	out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": ki.UserID})
-	s.hub.broadcast <- outbound{data: out}
 	resp := map[string]any{"ok": true, "token": tok}
 	if ki.ThreadID != "" {
 		resp["thread_id"] = ki.ThreadID

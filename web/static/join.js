@@ -248,9 +248,11 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
       })
     ).json();
   } catch {
+    localStorage.removeItem("lchat_welcome_pending"); // the claim didn't take — drop the marker
     return showError("Couldn't reach the server. Try again.");
   }
   if (!claim.ok || !claim.token) {
+    localStorage.removeItem("lchat_welcome_pending");
     return showError("This invite was just used. Ask for a new one.");
   }
   try {

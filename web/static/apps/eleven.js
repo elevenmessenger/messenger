@@ -76,14 +76,18 @@ export function makeSay(appName, sayType) {
       }
       if (!said(env, key)) {
         await beat();
-        // The transport drops emits while the socket is still connecting (a
-        // boot-time race the very first line always runs into) — keep retrying
-        // until the fold confirms the bubble landed, then let the chips row
-        // below render under the question it belongs to.
-        for (let attempt = 0; attempt < 8 && !said(env, key); attempt++) {
-          await emitAppEvent(env.threadId, { type: sayType, key, text, ts: Date.now() });
-          for (let i = 0; i < 15 && !said(env, key); i++) await sleep(100);
+        // Emit ONCE it actually sends. The transport returns false while the
+        // socket is still connecting (the boot-time race the first line hits),
+        // so retry only until it reports the frame went out — never re-emit a
+        // frame that already sent, or a slow echo would persist the line twice.
+        let sent = false;
+        for (let attempt = 0; attempt < 12 && !sent && !said(env, key); attempt++) {
+          sent = await emitAppEvent(env.threadId, { type: sayType, key, text, ts: Date.now() });
+          if (!sent) await sleep(150);
         }
+        // Then wait (passively) for the echo to fold into the transcript so the
+        // chips row below renders under the question it belongs to.
+        for (let i = 0; i < 30 && !said(env, key); i++) await sleep(100);
         beatOff(); // the bubble is in the feed (or we're falling back) — indicator off AFTER it lands
         if (!said(env, key)) {
           // Persistence failed outright (offline?) — the member still sees the

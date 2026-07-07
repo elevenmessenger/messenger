@@ -936,8 +936,8 @@ type RosterEntry struct {
 	// admin | moderator | member — lets clients say who runs the space (the
 	// welcome conversation's "run by <admin>"). Server-known metadata, not
 	// content; it already gates the admin API.
-	Role string `json:"role,omitempty"`
-	IsAgent       bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
+	Role    string `json:"role,omitempty"`
+	IsAgent bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
 	// One-line admin-authored blurb for agents (the Helpers catalog entry —
 	// doubles as the consent hint). Always "" for people.
 	Description string `json:"description,omitempty"`

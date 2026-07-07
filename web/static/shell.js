@@ -485,6 +485,7 @@ const CUSTOM_APPS_TIMEOUT_MS = 4000;
 // fast load), holds a beat, snaps to eleven, and lets it glow.
 // (All declared above route()'s synchronous boot() call — the TDZ rule.)
 let clockRaf = 0;
+let dialStarted = false; // did this boot show the amp knob? (embed/no-invite/A2HS don't)
 let dialT0 = 0;
 let dialSweep = 0;
 const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 10
@@ -563,6 +564,7 @@ function startLoadingDial() {
   const fill = document.getElementById("amp-fill");
   const body = knob && knob.querySelector(".amp-body");
   if (!knob || !fill || !body) return;
+  dialStarted = true;
   for (let n = 1; n <= 11; n++) {
     const num = document.createElement("span");
     num.className = "amp-num";
@@ -586,6 +588,7 @@ function startLoadingDial() {
   clockRaf = requestAnimationFrame(tick);
 }
 function clickDialToEleven() {
+  if (!dialStarted) return 0; // boot paths that never showed the knob just fade
   const knob = document.getElementById("amp-knob");
   const fill = document.getElementById("amp-fill");
   const body = knob && knob.querySelector(".amp-body");
@@ -2950,6 +2953,7 @@ setSetupBridge({
   // attachment): decrypt, then re-encrypt under the INSTANCE key as their
   // avatar — unlike the server photo, it never leaves the encryption.
   adoptProfilePhoto: async (threadId, att, alt) => {
+    if (!instanceKey) return "nokey"; // still waiting on the space key — not a bad photo
     try {
       const plain = await loadBlobBytes(att.id, threadId);
       if (!plain) return false;
@@ -3056,7 +3060,9 @@ function welcomePending() {
 // conversation completes; each load resumes past the answered steps.
 async function maybeStartWelcome() {
   const pending = welcomePending();
-  if (!pending) return;
+  if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
+  // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
+  // one can't hijack an add-device sign-in (that path never sets it).
   try {
     const id = await resolveAppThread("welcome");
     if (!id) return;
@@ -4350,19 +4356,26 @@ function connectWS() {
       return;
     }
     if (msg.type === "instance_key_nudge") {
-      // A member lacks the instance key. The nudge carries their id + public
-      // key, so wrap straight to THEM — our own roster view (connections) may
-      // not include a fresh joiner we share no thread with yet, which used to
-      // silently skip the very person asking.
-      if (instanceKeyB64 && msg.user_id && msg.public_key) {
+      // A member lacks the instance key. The nudge names WHO needs it, but we
+      // never wrap to a key handed to us in a raw frame — a compromised server
+      // could forge one and harvest members' names/photos. Reload the roster and
+      // wrap only to the public key the server has PUBLISHED for that user (a
+      // claimed member). The inviter shares the joiner's pending DM, so their
+      // roster includes the joiner and the grant flows; an unseen/forged nudge
+      // is simply ignored (the joiner re-nudges until a holder who sees them is
+      // online).
+      if (instanceKeyB64 && msg.user_id) {
         try {
-          const wrapped = await wrapThreadKey(instanceKeyB64, msg.public_key);
-          await fetch("/api/instance-key", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: session.token, grants: [{ user_id: msg.user_id, wrapped }] }),
-          });
           await loadRoster();
+          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
+          if (target) {
+            const wrapped = await wrapThreadKey(instanceKeyB64, target.public_key);
+            await fetch("/api/instance-key", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
+            });
+          }
           await refreshNamesUI(); // the joiner may be new to our roster too
         } catch {}
       }
@@ -5916,13 +5929,17 @@ async function uploadAvatar(file, alt = "") {
   if (!res.ok) throw new Error("upload");
   const { id } = await res.json();
   // The alt text is user content: it ships encrypted under the instance key,
-  // like the display name — the server stores an opaque blob.
+  // like the display name — the server stores an opaque blob. Cap the plaintext
+  // so the base64 blob stays well under the server's 4096-char limit (else the
+  // avatar POST 400s and — before this — failed silently).
+  alt = (alt || "").slice(0, 280);
   const altBlob = alt ? await encrypt(instanceKey, alt) : "";
-  await fetch("/api/avatar", {
+  const av = await fetch("/api/avatar", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token: session.token, blob_id: id, alt_blob: altBlob }),
   });
+  if (!av.ok) throw new Error("avatar save failed"); // don't let the UI show it as kept
   const me = roster.find((e) => e.user_id === myUserId);
   if (me) {
     me.avatar = id; // so avatarFor() picks it up immediately

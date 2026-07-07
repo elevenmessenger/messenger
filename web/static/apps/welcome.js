@@ -222,7 +222,7 @@ function askPhoto(env, prompt) {
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
-        say(env, "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.");
+        say(env, "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.", null, { local: true });
         return arm();
       }
       go(async () => {
@@ -230,9 +230,15 @@ function askPhoto(env, prompt) {
         // encrypted like everything else here, unlike the admin setup's public
         // branding photo, so no consent warning is needed.
         const ok = await setupBridge().adoptProfilePhoto(env.threadId, img, (text || "").trim());
+        if (ok === "nokey") {
+          // The instance key hasn't reached us yet — the photo is fine, we just
+          // can't encrypt it. Say so honestly and let them try again shortly.
+          say(env, "One sec — I'm still finishing your secure setup. Try sending it again in a moment, or skip for now.", null, { local: true });
+          return askPhoto(env, "Ready when you are — send that photo again, or skip it.");
+        }
         if (!ok) {
-          say(env, "Hmm, I couldn't use that one — try another?");
-          return askPhoto(env, "Send another photo when you're ready, or skip it.");
+          say(env, "Hmm, I couldn't use that one — try another?", null, { local: true });
+          return askPhoto(env, "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like a description. 📷");
         }
         stepPhotoPreview(env);
       });

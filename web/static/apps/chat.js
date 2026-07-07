@@ -150,8 +150,16 @@ export function feedGlideToBottom(feed, jump) {
   }
   if (feedGlides.has(feed)) return; // the running glide chases new growth itself
   feedGlides.add(feed);
+  // Also detect intervention we DON'T get events for (scrollbar drag, PageUp,
+  // arrow keys): if scrollTop is meaningfully below where we last placed it, the
+  // user moved it — bail so we never fight them back down.
+  let lastSet = feed.scrollTop;
   const step = () => {
-    if (!feedGlides.has(feed)) return; // cancelled by the user
+    if (!feedGlides.has(feed)) return; // cancelled by the user (wheel/touch)
+    if (feed.scrollTop < lastSet - 12) {
+      feedGlides.delete(feed);
+      return;
+    }
     const target = feed.scrollHeight - feed.clientHeight;
     const d = target - feed.scrollTop;
     if (Math.abs(d) < 2) {
@@ -160,6 +168,7 @@ export function feedGlideToBottom(feed, jump) {
       return;
     }
     feed.scrollTop += d * 0.16;
+    lastSet = feed.scrollTop;
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
