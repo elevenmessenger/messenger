@@ -2866,7 +2866,11 @@ async function maybeStartSetup(mePromise) {
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
-        if (feed) feed.scrollTop = feed.scrollHeight;
+        if (!feed) return;
+        // Glide, don't jump — an instant scrollTop snap on every typing beat
+        // reads as the page lurching under Eleven's messages.
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) feed.scrollTop = feed.scrollHeight;
+        else feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
       });
     startSetup({
       threadId: id,
@@ -2903,7 +2907,11 @@ async function maybeStartWelcome() {
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
-        if (feed) feed.scrollTop = feed.scrollHeight;
+        if (!feed) return;
+        // Glide, don't jump — an instant scrollTop snap on every typing beat
+        // reads as the page lurching under Eleven's messages.
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) feed.scrollTop = feed.scrollHeight;
+        else feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
       });
     // The greeting names who runs the space AND who invited them — both are
     // encrypted labels, so they need the instance key: a fresh joiner's key

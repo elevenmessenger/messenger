@@ -145,7 +145,10 @@ function addLocalNotice(ctx, spec) {
   // A notice is always a response to something the reader just did (a command,
   // an action chip, a scripted step) — snap to it like a local send, even if
   // they'd scrolled up.
-  pinNext.add(ctx.threadId);
+  // A full notice snaps the feed like a local send (pinNext → instant); a
+  // chips-only row rides the smooth glide of the bubble it belongs to — the
+  // extra instant jump right after a glide is what reads as jank.
+  if (spec.text || spec.img) pinNext.add(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }
