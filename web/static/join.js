@@ -26,6 +26,17 @@ const isStandalone =
 
 const { T, name: fragName } = parseInviteFragment(location.hash.slice(1));
 
+// Single-fire guard for the claim: whatever path calls it (button, double tap,
+// Enter), only the first attempt proceeds; the rest are ignored.
+let claimStarted = false;
+function onceOnly(fn) {
+  return (...a) => {
+    if (claimStarted) return;
+    claimStarted = true;
+    return fn(...a);
+  };
+}
+
 init();
 
 function init() {
@@ -102,16 +113,27 @@ async function start() {
         adoptExisting(id, payload.threadKey, existing);
       });
     }
-    // New person: pick a screen name (pre-filled with the inviter's suggestion),
-    // generate a keypair, join into the DM.
-    return showWelcome("join", () =>
-      showForm(fragName, async (name) => {
-        showStatus("Setting up…");
-        const kp = await generateUserKeypair();
-        const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-        finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
-      }),
-    );
+    // New person: chat-first — claim nameless and let Eleven's welcome
+    // conversation ask the name in-chat (the inviter's suggestion rides along
+    // in the pending marker). The native add-chat webview keeps the form: it
+    // hands a NAMED identity straight back to the shell.
+    if (window.__lchatEmbed) {
+      return showWelcome("join", () =>
+        showForm(fragName, async (name) => {
+          showStatus("Setting up…");
+          const kp = await generateUserKeypair();
+          const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+          finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
+        }),
+      );
+    }
+    return showWelcome("join", async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+      markWelcomePending(fragName);
+      finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
+    });
   }
 
   // Setup invite (a fresh instance's first user, who becomes its admin): no name
@@ -125,15 +147,37 @@ async function start() {
     });
   }
 
-  // New person (or unknown payload shape): pick a screen name (pre-filled if the
-  // inviter suggested one), then generate a fresh keypair.
-  showWelcome("join", () =>
-    showForm(fragName, async (name) => {
-      showStatus("Setting up…");
-      const kp = await generateUserKeypair();
-      finish(id, name, kp.publicKey, kp.privateKey);
-    }),
-  );
+  // New person (or unknown payload shape): same chat-first dance — the name is
+  // Eleven's first question, not a form (native add-chat keeps its form).
+  if (window.__lchatEmbed) {
+    return showWelcome("join", () =>
+      showForm(fragName, async (name) => {
+        showStatus("Setting up…");
+        const kp = await generateUserKeypair();
+        finish(id, name, kp.publicKey, kp.privateKey);
+      }),
+    );
+  }
+  showWelcome("join", async () => {
+    showStatus("Setting up…");
+    const kp = await generateUserKeypair();
+    markWelcomePending(fragName);
+    finish(id, "", kp.publicKey, kp.privateKey);
+  });
+}
+
+// The pending marker hands the joiner to Eleven's welcome conversation on the
+// app's first load (shell.js maybeStartWelcome), carrying the inviter's
+// suggested name. Local-only — the name suggestion never touches the server.
+// A new invite pasted into an already-open join tab changes only the URL
+// fragment — a same-document navigation, so nothing re-runs and the old
+// card (or error) just sits there. Reload to process the new link.
+addEventListener("hashchange", () => location.reload());
+
+function markWelcomePending(suggested) {
+  try {
+    localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: suggested || "" }));
+  } catch {}
 }
 
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
@@ -183,7 +227,12 @@ function showWelcome(kind, onContinue) {
   const storeBtn = card.querySelector("#welcome-store");
   if (storeURL) storeBtn.onclick = () => window.open(storeURL, "_blank", "noopener");
   else storeBtn.closest(".row").remove();
-  card.querySelector("#welcome-web").onclick = () => onContinue();
+  const webBtn = card.querySelector("#welcome-web");
+  const go = onceOnly(onContinue);
+  webBtn.onclick = () => {
+    webBtn.disabled = true; // instant feedback — no dead-feeling first tap
+    go();
+  };
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
@@ -199,9 +248,11 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
       })
     ).json();
   } catch {
+    localStorage.removeItem("lchat_welcome_pending"); // the claim didn't take — drop the marker
     return showError("Couldn't reach the server. Try again.");
   }
   if (!claim.ok || !claim.token) {
+    localStorage.removeItem("lchat_welcome_pending");
     return showError("This invite was just used. Ask for a new one.");
   }
   try {
@@ -227,6 +278,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     } catch {}
     return;
   }
+  await plugIn();
   location.href = "/"; // drop the fragment from the URL bar
 }
 
@@ -247,6 +299,7 @@ async function adoptExisting(id, threadKeyB64, existing) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
     if (r.thread_id) localStorage.setItem("lchat_open_thread", r.thread_id);
+    await plugIn();
     location.href = "/";
   } catch {
     showError("Couldn't reach the server. Try again.");
@@ -299,6 +352,20 @@ function showForm(defaultName, onSubmit) {
 // but the loader speaks for itself.
 function showStatus(_msg) {
   showLoader();
+}
+
+// The beat between "claimed" and the app: flash "Plugging in…" under the
+// spinner, fade it out, then navigate — the amp knob fades in on the far side.
+async function plugIn() {
+  if (!loader) return;
+  const msg = document.createElement("div");
+  msg.className = "plugging-in";
+  msg.textContent = "Plugging in…";
+  loader.appendChild(msg);
+  requestAnimationFrame(() => msg.classList.add("show"));
+  await new Promise((r) => setTimeout(r, 1000));
+  msg.classList.remove("show");
+  await new Promise((r) => setTimeout(r, 300));
 }
 
 function showError(msg) {

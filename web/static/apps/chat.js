@@ -105,7 +105,82 @@ export function setNoticeTyping(threadId, name, on) {
 // addLocalNotice records a command reply for `threadId` and re-renders the pane so
 // it appears immediately. Anchored just above the current newest message so it
 // sits where you typed it and never jumps around as the conversation continues.
+// The composer placeholder follows the conversation: a scripted question can
+// carry a `hint` ("Type your name") that replaces "Message" the moment the
+// question renders, or an `attachHint` ("Optional: describe your photo") that
+// applies only while attachments are staged — a photo question shouldn't
+// relabel the box before there's a photo. Sending resets to "Message"
+// immediately; the next question sets its own. Keyed like refreshFeed.
+const composerHints = new Map();
+const composerAttachHints = new Map();
+const refreshComposerHint = new Map();
+function applyComposerHint(threadId) {
+  const fn = refreshComposerHint.get(threadId);
+  if (fn) fn();
+}
+function clearComposerHint(threadId) {
+  composerHints.set(threadId, "");
+  composerAttachHints.set(threadId, "");
+  applyComposerHint(threadId);
+}
+
+// Feed-follow with intent: feedGlideToBottom eases towards the (still
+// growing) bottom, and while it's in flight feedNearBottom stays true — an
+// instantaneous scrollTop read mid-glide looks "scrolled away" and used to make
+// the typing row skip its pin. A user wheel/touch cancels the chase.
+const feedGlides = new WeakSet();
+const feedGlideCancels = new WeakSet();
+export function feedNearBottom(feed, slack = 80) {
+  return feedGlides.has(feed) || feed.scrollHeight - feed.scrollTop - feed.clientHeight < slack;
+}
+export function feedGlideToBottom(feed, jump) {
+  if (!feedGlideCancels.has(feed)) {
+    feedGlideCancels.add(feed);
+    const cancel = () => feedGlides.delete(feed);
+    // Cancel on SCROLL INTENT only — wheel, or an actual touch DRAG. A bare
+    // touchstart is any tap in the feed (action chips included), and cancelling
+    // on those broke the follow for every chip-tapped step on touch devices.
+    feed.addEventListener("wheel", cancel, { passive: true });
+    feed.addEventListener("touchmove", cancel, { passive: true });
+  }
+  if (jump || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    feedGlides.delete(feed);
+    feed.scrollTop = feed.scrollHeight;
+    return;
+  }
+  if (feedGlides.has(feed)) return; // the running glide chases new growth itself
+  feedGlides.add(feed);
+  // Also detect intervention we DON'T get events for (scrollbar drag, PageUp,
+  // arrow keys): if scrollTop is meaningfully below where we last placed it, the
+  // user moved it — bail so we never fight them back down.
+  let lastSet = feed.scrollTop;
+  const step = () => {
+    if (!feedGlides.has(feed)) return; // cancelled by the user (wheel/touch)
+    if (feed.scrollTop < lastSet - 12) {
+      feedGlides.delete(feed);
+      return;
+    }
+    const target = feed.scrollHeight - feed.clientHeight;
+    const d = target - feed.scrollTop;
+    if (Math.abs(d) < 2) {
+      feed.scrollTop = target;
+      feedGlides.delete(feed);
+      return;
+    }
+    feed.scrollTop += d * 0.16;
+    lastSet = feed.scrollTop;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function addLocalNotice(ctx, spec) {
+  composerHints.set(ctx.threadId, spec.hint || "");
+  composerAttachHints.set(ctx.threadId, spec.attachHint || "");
+  applyComposerHint(ctx.threadId);
+  // Hint-only (a persisted question with no chips): the placeholder was the
+  // whole point — don't add an empty row to the feed.
+  if (!spec.text && !spec.img && !(spec.actions && spec.actions.length)) return;
   const msgs = (ctx.getState() && ctx.getState().msgs) || [];
   const maxSid = msgs.length ? msgs[msgs.length - 1].sid : 0;
   const list = localNotices.get(ctx.threadId) || [];
@@ -120,7 +195,10 @@ function addLocalNotice(ctx, spec) {
   // A notice is always a response to something the reader just did (a command,
   // an action chip, a scripted step) — snap to it like a local send, even if
   // they'd scrolled up.
-  pinNext.add(ctx.threadId);
+  // A full notice snaps the feed like a local send (pinNext → instant); a
+  // chips-only row rides the smooth glide of the bubble it belongs to — the
+  // extra instant jump right after a glide is what reads as jank.
+  if (spec.text || spec.img) pinNext.add(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }
@@ -428,7 +506,7 @@ export const app = defineApp({
     // A local send arms pinNext: snap to the newest even if we'd scrolled up.
     // Set.delete both reads and clears it, so it only forces this one render.
     const forcePin = pinNext.delete(ctx.threadId);
-    const wasAtBottom = forcePin || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
+    const wasAtBottom = forcePin || feedNearBottom(feed, 60) || !feed.childElementCount;
 
     const msgs = (state && state.msgs) || [];
     // A sender's message arriving means they've stopped typing — clear their
@@ -457,7 +535,11 @@ export const app = defineApp({
       for (const it of items) {
         if (it.notice) {
           it.cont = !!(prevNotice && prevNotice.sender && it.notice.sender && prevNotice.sender.name === it.notice.sender.name);
-          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}`;
+          // Spent chips (their step resolved — a.stale()) fold into the vrev so
+          // the keyed renderer rebuilds the row when a later render pass finds
+          // them newly stale; without this a resolved chip stays looking live.
+          const spent = (it.notice.actions || []).reduce((n, a) => n + (a && a.stale && a.stale() ? 1 : 0), 0);
+          it.vrev = `notice|${it.cont ? 1 : 0}|${it.solo ? 1 : 0}|${spent}`;
           prevNotice = it.notice;
         } else {
           prevNotice = null;
@@ -482,11 +564,7 @@ export const app = defineApp({
       // straight to the newest; a plain live append glides (the original ease),
       // respecting reduced-motion. A send jumps rather than gliding the whole
       // history so it lands instantly on your message, not after a long scroll.
-      if (firstBuild || forcePin || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        feed.scrollTop = feed.scrollHeight;
-      } else {
-        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
-      }
+      feedGlideToBottom(feed, firstBuild || forcePin);
     }
 
     // The in-feed typing row, exactly like the original feed: a .typing element
@@ -530,9 +608,9 @@ export const app = defineApp({
           row.textContent = label;
         }
       }
-      const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      const atBottom = feedNearBottom(feed);
       feed.appendChild(row); // (re-)appending keeps it below the newest message
-      if (atBottom) feed.scrollTop = feed.scrollHeight;
+      if (atBottom) feedGlideToBottom(feed);
     };
     refreshTyping.set(ctx.threadId, drawTyping);
     drawTyping();
@@ -2195,7 +2273,11 @@ function buildSkeleton(el, ctx) {
   const field = document.createElement("div");
   field.className = "composer-field";
   const input = document.createElement("textarea");
-  input.placeholder = "Message";
+  input.placeholder = composerHints.get(ctx.threadId) || "Message";
+  refreshComposerHint.set(ctx.threadId, () => {
+    const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
+    input.placeholder = attach || composerHints.get(ctx.threadId) || "Message";
+  });
   input.rows = 1;
   input.autocomplete = "off";
   const send = document.createElement("button");
@@ -2312,6 +2394,10 @@ function buildSkeleton(el, ctx) {
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
+    applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
+    // The strip takes real layout space, so the feed shrinks when it appears —
+    // keep the newest messages (and any action chips) in view, not under the fold.
+    if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {
@@ -2815,6 +2901,7 @@ function buildSkeleton(el, ctx) {
       input.style.height = "auto";
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
+      clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
     };
     // /me is the one command that BROADCASTS a real message — an action-style
     // line ("Alice waves"), not a bubble — instead of answering privately, so

@@ -189,6 +189,9 @@ func main() {
 		}
 		printAdminLink(*addr, tok)
 	}
+	if err := applySkipSetup(db); err != nil {
+		log.Fatalf("skip-setup defaults: %v", err)
+	}
 
 	pages, err := loadPages()
 	if err != nil {
@@ -785,6 +788,7 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	// DIFFERENT key — that would orphan every thread wrapped to the old key (e.g. an
 	// admin "device link" that made a new device generate its own keypair). Adding a
 	// device ships the SAME keypair, so re-registering the identical key is fine.
+	firstKey := s.db.userPublicKey(uid) == ""
 	if cur := s.db.userPublicKey(uid); cur != "" && cur != body.PublicKey {
 		httpError(w, http.StatusConflict, "public key already registered")
 		return
@@ -792,6 +796,13 @@ func (s *Server) setPubkey(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.setUserPublicKey(uid, body.PublicKey); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	// A fresh joiner is only NOW a keyed member — tell open tabs so the inviter's
+	// pending-invite card swaps to the live DM (pendingInvitee needs a public key
+	// to clear). Firing at claim time raced this POST and left the card stuck.
+	if firstKey {
+		out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": uid})
+		s.hub.broadcast <- outbound{data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1132,7 +1143,17 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	out, _ := json.Marshal(map[string]any{"type": "instance_key_nudge"})
+	// Carry who's asking and their public key: a holder's own roster view
+	// (connections) may not include the nudger at all — a fresh joiner shares
+	// no thread with most members — so holders wrap to this key directly.
+	msg := map[string]any{"type": "instance_key_nudge"}
+	if uid, ok := s.db.deviceTokenUser(token); ok {
+		if pub := s.db.userPublicKey(uid); pub != "" {
+			msg["user_id"] = uid
+			msg["public_key"] = pub
+		}
+	}
+	out, _ := json.Marshal(msg)
 	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1172,6 +1193,9 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Token  string `json:"token"`
 		BlobID string `json:"blob_id"`
+		// The photo's alt text, encrypted under the instance key by the client
+		// (opaque here, like the label blob).
+		AltBlob string `json:"alt_blob"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -1182,17 +1206,17 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid, ok := s.db.deviceTokenUser(body.Token)
-	if !ok || len(body.BlobID) > 200 {
+	if !ok || len(body.BlobID) > 200 || len(body.AltBlob) > 4096 {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if err := s.db.setAvatar(uid, body.BlobID); err != nil {
+	if err := s.db.setAvatar(uid, body.BlobID, body.AltBlob); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	// Tell every connected client to refresh this user's avatar (profile photos
 	// are instance-wide). members:nil → broadcast to everyone.
-	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID})
+	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID, "alt_blob": body.AltBlob})
 	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2340,6 +2364,38 @@ func (s *Server) setGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "admin_name": adminName, "admin_email": adminEmail})
+}
+
+// applySkipSetup is a TEST/DEV convenience (LCHAT_SKIP_SETUP=1): mark the
+// first-run setup conversation complete and seed workable defaults, so a
+// scratch instance is usable the moment its setup link is claimed — the
+// claimer still becomes the admin, they just skip the conversation. Values an
+// admin can change are seeded only when unset, so restarts never clobber
+// in-test edits. Never set this on a real instance: it forfeits onboarding.
+func applySkipSetup(db *DB) error {
+	if strings.TrimSpace(os.Getenv("LCHAT_SKIP_SETUP")) == "" {
+		return nil
+	}
+	log.Printf("LCHAT_SKIP_SETUP set: first-run setup conversation disabled (test/dev)")
+	if err := db.setSetupComplete(true); err != nil {
+		return err
+	}
+	if !db.groupNameSet() {
+		name := strings.TrimSpace(os.Getenv("LCHAT_GROUP_NAME"))
+		if name == "" {
+			name = "Test Space"
+		}
+		if err := db.setGroupName(name); err != nil {
+			return err
+		}
+	}
+	// Members can invite — the joiner flow is usually what a test instance is for.
+	if _, ok, _ := db.getConfig("user_invites_enabled"); !ok {
+		if err := db.setUsersCanInvite(true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trimAltText caps the photo's alt text at a RUNE boundary — a plain byte slice

@@ -89,8 +89,9 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
+import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -464,11 +465,167 @@ const hidden = {}; // thread id -> bool: closed (hidden from the list), synced f
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
 let activeId = null;
+let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let ws = null;
 let everConnected = false; // has the socket ever opened? (distinguishes reconnect from first connect)
 let wsConnected = false; // is the socket open right now? (gates the send button while reconnecting)
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
+
+// Custom-app import race: this const must initialize BEFORE route() below runs
+// boot() synchronously, or loadCustomApps hits its own const in the temporal
+// dead zone and every custom app silently skips on a same-tick boot.
+const CUSTOM_APPS_TIMEOUT_MS = 4000;
+
+// The boot amp knob (see index.html): labels 1–11 around a 300° pot (1 at 7
+// o'clock, 11 at 5 o'clock, 30° apart). While loading, the fill + pointer ease
+// from 1 towards 10 — and the knob starts to SHAKE as the volume climbs. The
+// finish is choreographed to feel like a human turning it, never instant:
+// hideLoading eases the rest of the way to 10 (a minimum total turn even on a
+// fast load), holds a beat, snaps to eleven, and lets it glow.
+// (All declared above route()'s synchronous boot() call — the TDZ rule.)
+let clockRaf = 0;
+let dialStarted = false; // did this boot show the amp knob? (embed/no-invite/A2HS don't)
+let dialT0 = 0;
+let dialSweep = 0;
+const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 10
+// Stage dust: particles resting along the loader's bottom edge that the volume
+// bounces around — still at 1, hopping by 7, popcorn at eleven.
+let dust = null;
+function initDust() {
+  const canvas = document.getElementById("amp-dust");
+  if (!canvas || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = window.innerWidth;
+  const h = 140;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const g = canvas.getContext("2d");
+  if (!g) return;
+  g.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement);
+  const ink = (css.getPropertyValue("--muted") || "#888").trim();
+  const accent = (css.getPropertyValue("--accent") || "#7c7cf4").trim();
+  const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
+    x: Math.random() * w,
+    y: h - 2 - Math.random() * 2,
+    vx: 0,
+    vy: 0,
+    r: 0.8 + Math.random() * 2.1,
+    c: Math.random() < 0.18 ? accent : ink,
+    a: 0.3 + Math.random() * 0.5,
+  }));
+  dust = { g, w, h, parts };
+}
+function stepDust(level) {
+  if (!dust) return;
+  const { g, w, h, parts } = dust;
+  g.clearRect(0, 0, w, h);
+  for (const p of parts) {
+    // Volume kicks: both the odds and the violence grow with the level. Sharp
+    // impulses + heavy gravity = a BOUNCE, not a float.
+    if (level > 0 && p.vy === 0 && Math.random() < 0.02 + level * 0.2) {
+      p.vy = -(2.2 + Math.random() * 5.5) * level;
+      p.vx += (Math.random() - 0.5) * 2.2 * level;
+    }
+    p.vy += 0.62; // gravity — heavy, so hops are snappy
+    p.y += p.vy;
+    p.x += p.vx;
+    p.vx *= 0.97;
+    if (p.y >= h - 2) {
+      p.y = h - 2;
+      p.vy = p.vy > 1.2 ? p.vy * -0.42 : 0; // crisp rebound, quick rest
+    }
+    if (p.x < -4) p.x += w + 8;
+    else if (p.x > w + 4) p.x -= w + 8;
+    g.globalAlpha = p.a;
+    g.fillStyle = p.c;
+    g.beginPath();
+    g.arc(p.x, p.y, p.r, 0, 7);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+function dialPaint(knob, fill, body, sweep, shakeScale) {
+  fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
+  body.style.transform = `rotate(${(-150 + sweep).toFixed(1)}deg)`;
+  // Loudness shake: nothing below ~5, building to a visible tremble by 10–11.
+  const level = Math.max(0, (sweep - 120) / 180) * (shakeScale == null ? 1 : shakeScale);
+  stepDust(level); // the stage dust dances to the same level
+  if (level > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const a = 1.7 * level;
+    knob.style.transform = `translate(${((Math.random() - 0.5) * 2 * a).toFixed(2)}px, ${((Math.random() - 0.5) * 2 * a).toFixed(2)}px) rotate(${((Math.random() - 0.5) * 1.6 * level).toFixed(2)}deg)`;
+  } else {
+    knob.style.transform = "";
+  }
+}
+function startLoadingDial() {
+  const knob = document.getElementById("amp-knob");
+  const fill = document.getElementById("amp-fill");
+  const body = knob && knob.querySelector(".amp-body");
+  if (!knob || !fill || !body) return;
+  dialStarted = true;
+  for (let n = 1; n <= 11; n++) {
+    const num = document.createElement("span");
+    num.className = "amp-num";
+    num.dataset.n = String(n);
+    num.textContent = String(n);
+    num.style.setProperty("--a", -150 + (n - 1) * 30 + "deg");
+    knob.appendChild(num);
+  }
+  initDust();
+  // Pose at 1 BEFORE revealing: paint the first frame, then fade the knob in
+  // on the next frame so it never shows unposed.
+  dialPaint(knob, fill, body, 0);
+  requestAnimationFrame(() => knob.classList.add("ready"));
+  dialT0 = Date.now();
+  const tick = () => {
+    const t = (Date.now() - dialT0) / 1000;
+    dialSweep = 270 * (1 - Math.exp(-t / 2.5)); // 0° = volume 1 … 270° = volume 10, never arriving
+    dialPaint(knob, fill, body, dialSweep);
+    clockRaf = requestAnimationFrame(tick);
+  };
+  clockRaf = requestAnimationFrame(tick);
+}
+function clickDialToEleven() {
+  if (!dialStarted) return 0; // boot paths that never showed the knob just fade
+  const knob = document.getElementById("amp-knob");
+  const fill = document.getElementById("amp-fill");
+  const body = knob && knob.querySelector(".amp-body");
+  if (!knob || !fill || !body) return 0;
+  cancelAnimationFrame(clockRaf);
+  // Choreography: finish the turn to 10 at human speed (topping the total turn
+  // up to the minimum), hold a beat, SNAP to eleven, then glow — shaking harder
+  // all the way, easing off as the glow fades.
+  const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
+  const beat = 850; // sit at 10, trembling — let the anticipation really build
+  const eleven = 620; // AT eleven the shake goes wild (this IS the loudest it goes)
+  const bow = 330; // …and it fades out still rattling, before the chat appears
+  const CRANKED = 2.3; // shake multiplier at 11 — well past the 10 tremble
+  const from = dialSweep;
+  const t0 = Date.now();
+  const run = () => {
+    const t = Date.now() - t0;
+    if (t < toTen) {
+      const k = t / toTen;
+      dialPaint(knob, fill, body, from + (270 - from) * (1 - (1 - k) * (1 - k)));
+    } else if (t < toTen + beat) {
+      dialPaint(knob, fill, body, 270);
+    } else if (t < toTen + beat + eleven + bow) {
+      // The SNAP: no travel, no ease — one frame it's at 10, the next it's AT
+      // eleven, lit, shaking uncontrollably (and fading, during the bow).
+      dialPaint(knob, fill, body, 300, CRANKED);
+      knob.classList.add("pop");
+      if (t >= toTen + beat + eleven) knob.classList.add("out");
+    } else {
+      knob.classList.add("out");
+      return;
+    }
+    requestAnimationFrame(run);
+  };
+  requestAnimationFrame(run);
+  return toTen + beat + eleven + bow;
+}
 
 // If we've just returned from the home server's /restore page, adopt the
 // recovered session before routing (checkRestoreReturn writes it to storage).
@@ -497,8 +654,8 @@ function route() {
 // registration (typeOwner, personalApps) is complete when folding starts. A
 // broken or slow custom app must never block or white-screen boot: every
 // import failure is contained to a console.error, and the whole phase races a
-// short timeout so boot proceeds regardless.
-const CUSTOM_APPS_TIMEOUT_MS = 4000;
+// short timeout so boot proceeds regardless. (Its timeout const is declared up
+// by route()'s invocation — see the TDZ note there.)
 async function loadCustomApps() {
   try {
     const load = (async () => {
@@ -519,6 +676,7 @@ async function loadCustomApps() {
 
 async function boot() {
   try {
+    startLoadingDial();
     await loadCustomApps();
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
@@ -559,6 +717,9 @@ async function boot() {
     // First-run: open the admin's setup conversation before the reveal, so the
     // first thing an admin ever sees IS the chat with Eleven (no-op otherwise).
     await maybeStartSetup(mePromise);
+    // A freshly-joined member gets Eleven's welcome instead (mutually exclusive
+    // with admin setup — a setup claim never sets the welcome marker).
+    await maybeStartWelcome();
   } catch (e) {
     console.error(e);
     app.innerHTML =
@@ -570,12 +731,16 @@ async function boot() {
 }
 
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path.
+// meaningful paint). Idempotent — safe to call from any entry path. If a loading
+// line is mid-display, the reveal waits until it's been readable (≥1.1s).
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  el.classList.add("hidden");
-  setTimeout(() => el.remove(), 250); // after the CSS fade
+  const clicked = clickDialToEleven(); // the dial clicks to 11 — let it land
+  setTimeout(() => {
+    el.classList.add("hidden");
+    setTimeout(() => el.remove(), 250); // after the CSS fade
+  }, clicked);
 }
 
 // Embed bootstrap: render a single thread's feed for the native shell. Skips the
@@ -589,7 +754,7 @@ async function bootEmbed() {
     // embed path needs registration complete before its render too.
     await loadCustomApps();
     myUserId = embed.myUserId || "";
-    setCurrentUser(myUserId, session.name || "Admin");
+    setCurrentUser(myUserId, session.name || "New member");
     await loadRoster(); // token-only; gives sender labels + profile photos
     if (embed.instanceKey) {
       try {
@@ -722,10 +887,10 @@ async function loadRoster() {
     const me = roster.find((e) => e.public_key === session.userPub);
     myUserId = me ? me.user_id : "";
   }
-  // The "Admin" fallback (here and on every outbound payload): a setup-invite
-  // claimer is signed in nameless until Eleven's first question — if they send
-  // anything before answering, recipients see "Admin", never a blank sender.
-  setCurrentUser(myUserId, session.name || "Admin"); // let apps do per-user logic (e.g. poll "your vote")
+  // The "New member" fallback (here and on every outbound payload): setup and
+  // welcome claimers are signed in nameless until Eleven's first question — if
+  // they send anything before answering, recipients never see a blank sender.
+  setCurrentUser(myUserId, session.name || "New member"); // let apps do per-user logic (e.g. poll "your vote")
   if (instanceKey) await decryptRosterLabels();
 }
 
@@ -740,6 +905,11 @@ async function decryptRosterLabels() {
       if (e.label_blob) {
         try {
           e.label = await decrypt(instanceKey, e.label_blob);
+        } catch {}
+      }
+      if (e.avatar_alt_blob) {
+        try {
+          e.avatarAlt = await decrypt(instanceKey, e.avatar_alt_blob);
         } catch {}
       }
     }),
@@ -847,17 +1017,30 @@ async function setupInstanceKey() {
     instanceKeyB64 = k.b64;
     await grantInstanceKeyTo([]);
   } else {
-    // It exists but we don't hold a copy yet. Nudge any online holder to wrap it to
-    // us, then poll briefly to pick up the grant — otherwise we'd be stuck on
-    // "Photo syncing…" until a holder next reboots.
+    // It exists but we don't hold a copy yet. Nudge any online holder to wrap it
+    // to us, then poll to pick up the grant — and KEEP re-nudging (on focus, and
+    // on a slow timer) until it lands: the first holder to see a nudge may come
+    // online long after the first poll would have expired, and a keyless member
+    // renders everyone as "Someone" until this succeeds.
+    const nudge = () => {
+      fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+      pollForInstanceKey(4);
+    };
+    const onFocus = () => (instanceKey ? stopRetry() : nudge());
+    const timer = setInterval(() => (instanceKey ? stopRetry() : nudge()), 60000);
+    const stopRetry = () => {
+      clearInterval(timer);
+      removeEventListener("focus", onFocus);
+    };
+    addEventListener("focus", onFocus);
     fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
-    pollForInstanceKey();
+    pollForInstanceKey(24);
   }
 }
 
 // After nudging holders, poll for a wrapped instance key; once granted, unwrap it
 // and re-render avatars. (The open Edit-profile sheet picks it up on next open.)
-async function pollForInstanceKey(tries = 6) {
+async function pollForInstanceKey(tries = 24) {
   for (let i = 0; i < tries && !instanceKey; i++) {
     await new Promise((res) => setTimeout(res, 2500));
     if (instanceKey) return;
@@ -1355,6 +1538,7 @@ function renderApp() {
   // A fresh join (set by the join flow) wins — land straight in that new chat.
   const justJoined = localStorage.getItem("lchat_open_thread");
   if (justJoined) localStorage.removeItem("lchat_open_thread");
+  pendingJoinThread = justJoined || pendingJoinThread; // the welcome conversation's "Say hi" chip needs it later
   if (justJoined && threads.some((t) => t.id === justJoined)) {
     target = justJoined;
   } else if (deep && threads.some((t) => t.id === deep)) {
@@ -1429,7 +1613,16 @@ function renderThreadList() {
       const app = appByName(appName);
       const av = document.createElement("span");
       av.className = "avatar app-avatar";
-      av.textContent = (app && app.glyph) || "▦";
+      // An app can ship an avatar image (Eleven wears the app icon); the glyph
+      // stays the fallback. In-code URLs only — never user content.
+      if (app && app.avatar) {
+        av.style.backgroundImage = `url(${app.avatar})`;
+        av.style.backgroundSize = "cover";
+        av.setAttribute("role", "img");
+        av.setAttribute("aria-label", (app && app.title) || appName);
+      } else {
+        av.textContent = (app && app.glyph) || "▦";
+      }
       row.appendChild(av);
     } else {
       let loader = null;
@@ -1636,8 +1829,10 @@ function paintHeaderAvatar(id) {
   const el = document.getElementById("thread-avatar");
   if (!el) return;
   const t = threads.find((x) => x.id === id);
+  const ownerApp = threadApp[id] && appByName(threadApp[id]);
   let loader;
-  if (t && t.kind === "group") loader = () => threadAvatarFor(id);
+  if (ownerApp && ownerApp.avatar) loader = () => Promise.resolve(ownerApp.avatar); // e.g. Eleven's app icon
+  else if (t && t.kind === "group") loader = () => threadAvatarFor(id);
   else {
     const u = t && t.kind === "self" ? myUserId : t && (t.members || []).find((x) => x !== myUserId);
     loader = () => avatarFor(u);
@@ -2353,9 +2548,19 @@ setChatAppHost({
   // chat (no intro).
   chatIntro: (threadId) => {
     const owner = threadApp[threadId];
-    if (!owner) return null;
-    const a = appByName(owner);
-    return (a && a.chatIntro) || null;
+    if (owner) {
+      const a = appByName(owner);
+      return (a && a.chatIntro) || null;
+    }
+    // A person-to-person DM gets one too, so a brand-new chat isn't a blank
+    // void before the first message (or while a typing indicator runs).
+    const t = threads.find((x) => x.id === threadId);
+    if (t && t.kind === "dm") {
+      const other = (t.members || []).find((uid) => uid !== myUserId);
+      const name = other && rosterLabel(other);
+      if (name) return `This is the start of your chat with ${name}.`;
+    }
+    return null;
   },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,
@@ -2668,7 +2873,7 @@ setSetupBridge({
   setMyName: async (name) => {
     session.name = name.slice(0, 32);
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    setCurrentUser(myUserId, session.name || "Admin"); // emitted events carry the new name
+    setCurrentUser(myUserId, session.name || "New member"); // emitted events carry the new name
     const me = document.getElementById("me-avatar");
     if (me) paintAvatar(me, session.name, () => avatarFor(myUserId));
     await publishMyLabel();
@@ -2744,6 +2949,29 @@ setSetupBridge({
   // Skipping the key ceremony starts the banner's escalating reminder schedule
   // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
   deferBackupReminders: () => deferBackupNudges(),
+  // A joiner's profile photo, sent through the chat (an ordinary E2E
+  // attachment): decrypt, then re-encrypt under the INSTANCE key as their
+  // avatar — unlike the server photo, it never leaves the encryption.
+  adoptProfilePhoto: async (threadId, att, alt) => {
+    if (!instanceKey) return "nokey"; // still waiting on the space key — not a bad photo
+    try {
+      const plain = await loadBlobBytes(att.id, threadId);
+      if (!plain) return false;
+      await uploadAvatar(new Blob([plain], { type: att.type || "image/jpeg" }), (alt || "").trim());
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  // The freshly-adopted profile photo, decrypted, for the welcome preview
+  // (cache-busted: it was uploaded moments ago).
+  myAvatarURL: async () => {
+    delete avatarURLs[myUserId];
+    return avatarFor(myUserId);
+  },
+  // The welcome conversation finished (or was completed enough) — stop
+  // re-opening it on every load.
+  markWelcomeDone: () => localStorage.removeItem("lchat_welcome_pending"),
   // ---- the Admin app's reads/writes (role-gated server-side either way) ----
   isAdmin: async () => {
     try {
@@ -2788,10 +3016,10 @@ setSetupBridge({
 async function maybeStartSetup(mePromise) {
   const me = await mePromise;
   const setupActive = !!me && me.role === "admin" && !me.setup_complete;
-  // The sidebar backup nudge defers to the setup conversation entirely; once
-  // setup is done (or for everyone else) it renders on its normal rules — which
-  // include the escalating 24h/72h/1w schedule a setup-time skip starts.
-  initBackupBanner(session, { suppress: setupActive });
+  // The sidebar backup nudge defers to Eleven's conversations entirely (setup
+  // AND the joiner welcome — one voice); afterwards it renders on its normal
+  // rules, which include the escalating 24h/72h/1w schedule a skip starts.
+  initBackupBanner(session, { suppress: setupActive || !!welcomePending() });
   if (!setupActive) return;
   try {
     const id = await resolveAppThread("setup");
@@ -2803,10 +3031,85 @@ async function maybeStartSetup(mePromise) {
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
-        if (feed) feed.scrollTop = feed.scrollHeight;
+        if (feed) feedGlideToBottom(feed); // intent-aware: follow checks stay true mid-glide
       });
     startSetup({
       threadId: id,
+      typing: (on) => {
+        setNoticeTyping(id, "Eleven", on);
+        if (on) pinFeed();
+      },
+      respond: (spec) => appendNotice(id, spec),
+    });
+  } catch {}
+}
+
+// The joiner's marker, written by the join page when a fresh person claims an
+// invite (chat-first, nameless — Eleven asks). Carries the inviter's suggested
+// name; cleared by markWelcomeDone when the conversation completes.
+function welcomePending() {
+  try {
+    return JSON.parse(localStorage.getItem("lchat_welcome_pending") || "null");
+  } catch {
+    return null;
+  }
+}
+
+// A freshly-joined member's first load: open Eleven's welcome conversation
+// before the reveal (the joiner mirror of maybeStartSetup). Runs until the
+// conversation completes; each load resumes past the answered steps.
+async function maybeStartWelcome() {
+  const pending = welcomePending();
+  if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
+  // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
+  // one can't hijack an add-device sign-in (that path never sets it).
+  try {
+    const id = await resolveAppThread("welcome");
+    if (!id) return;
+    await openThread(id);
+    const pinFeed = () =>
+      requestAnimationFrame(() => {
+        const feed = document.querySelector(".chatapp-feed");
+        if (feed) feedGlideToBottom(feed); // intent-aware: follow checks stay true mid-glide
+      });
+    // The greeting names who runs the space AND who invited them — both are
+    // encrypted labels, so they need the instance key: a fresh joiner's key
+    // grant usually lands within a couple of seconds of the boot-time nudge.
+    // Wait briefly rather than open with "one of its members" when we're
+    // about to know better. (Everything label-derived reads AFTER this.)
+    for (let i = 0; i < 12 && !instanceKey; i++) await new Promise((r) => setTimeout(r, 250));
+    if (instanceKey) await decryptRosterLabels();
+    // The DM the invite created (captured before renderApp consumed its
+    // marker): its other member is the inviter, for the greeting and the
+    // "Say hi" chip.
+    let inviterName = "";
+    let openPendingThread = null;
+    // The captured marker survives one load only — on a mid-welcome reload,
+    // fall back to the joiner's (sole) person-DM, which is the same thread.
+    const dm =
+      (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
+      threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
+    if (dm) {
+      const other = (dm.members || []).find((uid) => uid !== myUserId);
+      const entry = other && roster.find((x) => x.user_id === other);
+      inviterName = (entry && entry.label) || "";
+      const dmId = dm.id;
+      openPendingThread = async () => {
+        await openThreadById(dmId);
+        // They tapped "Say hi" — put the cursor where the hi goes.
+        requestAnimationFrame(() => {
+          const ta = document.querySelector(".chatapp-root .composer textarea");
+          if (ta) ta.focus();
+        });
+      };
+    }
+    const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
+    startWelcome({
+      threadId: id,
+      suggested: (pending.suggested || "").slice(0, 32),
+      inviterName,
+      adminName: (adminEntry && adminEntry.label) || "",
+      openPendingThread,
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -2822,7 +3125,7 @@ async function maybeStartSetup(mePromise) {
 async function sendChatText(threadId, text) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
-  const payload = { name: session.name || "Admin", text, ts: Date.now() };
+  const payload = { name: session.name || "New member", text, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2868,7 +3171,7 @@ function sendAndConfirm(threadId, blob) {
 async function announceJoin(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} added ${nameList(uids.map(rosterLabel))}`, join: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -2883,7 +3186,7 @@ async function announceJoin(threadId, uids) {
 function announceLeave(threadId) {
   const key = threadKeys[threadId];
   if (!key || !ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve();
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} left`, left: true, ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} left`, left: true, ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   return encrypt(key, payload).then((blob) => sendAndConfirm(threadId, blob));
 }
@@ -2896,7 +3199,7 @@ function announceLeave(threadId) {
 async function announceRemove(threadId, uids) {
   const key = threadKeys[threadId];
   if (!key || !uids.length || !ws || ws.readyState !== WebSocket.OPEN) return;
-  const payload = { name: session.name || "Admin", text: `${session.name || "Admin"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
+  const payload = { name: session.name || "New member", text: `${session.name || "New member"} removed ${nameList(uids.map(rosterLabel))}`, removed: uids.slice(), ts: Date.now(), action: true };
   if (myUserId) payload.uid = myUserId;
   const blob = await encrypt(key, payload);
   ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
@@ -4038,17 +4341,42 @@ function connectWS() {
     } catch {
       return;
     }
+    if (msg.type === "joined") {
+      // Someone claimed an invite: swap any pending-invite card for the live
+      // DM and pick up the new roster entry — no reload needed on this side.
+      await loadRoster();
+      await loadThreads();
+      await refreshNamesUI();
+      renderThreadList();
+      const t = activeId && threads.find((x) => x.id === activeId);
+      // openThread(activeId) would no-op (the already-open guard), so refresh
+      // the pending card directly: the joiner now has a key, so it clears and
+      // the feed + composer come back.
+      if (t && (t.members || []).includes(msg.user_id)) updatePendingBanner(t);
+      return;
+    }
     if (msg.type === "instance_key_nudge") {
-      // A member lacks the instance key. If we hold it, (re-)wrap it to whoever's
-      // missing it so they can decrypt names + photos (and publish their own).
-      // Reload the roster first: the nudger is often a brand-new joiner who isn't
-      // in our cached roster yet, so without this we'd skip the very person asking.
-      if (instanceKeyB64) {
+      // A member lacks the instance key. The nudge names WHO needs it, but we
+      // never wrap to a key handed to us in a raw frame — a compromised server
+      // could forge one and harvest members' names/photos. Reload the roster and
+      // wrap only to the public key the server has PUBLISHED for that user (a
+      // claimed member). The inviter shares the joiner's pending DM, so their
+      // roster includes the joiner and the grant flows; an unseen/forged nudge
+      // is simply ignored (the joiner re-nudges until a holder who sees them is
+      // online).
+      if (instanceKeyB64 && msg.user_id) {
         try {
           await loadRoster();
-          const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
-          await grantInstanceKeyTo(ik.have || []);
-          await refreshNamesUI(); // the reload may have added the new joiner to our roster
+          const target = roster.find((e) => e.user_id === msg.user_id && e.public_key);
+          if (target) {
+            const wrapped = await wrapThreadKey(instanceKeyB64, target.public_key);
+            await fetch("/api/instance-key", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ token: session.token, grants: [{ user_id: target.user_id, wrapped }] }),
+            });
+          }
+          await refreshNamesUI(); // the joiner may be new to our roster too
         } catch {}
       }
       return;
@@ -4078,7 +4406,17 @@ function connectWS() {
     }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
-      if (e) e.avatar = msg.blob_id;
+      if (e) {
+        e.avatar = msg.blob_id;
+        e.avatarAlt = "";
+        if (msg.alt_blob && instanceKey) {
+          decrypt(instanceKey, msg.alt_blob)
+            .then((alt) => {
+              e.avatarAlt = alt;
+            })
+            .catch(() => {});
+        }
+      }
       delete avatarURLs[msg.user_id];
       refreshAvatars();
       return;
@@ -5461,7 +5799,11 @@ function avatarColor(name) {
 // Paints initials immediately, then the photo (if any) when its loader resolves.
 // Returns a promise of the photo URL (or null), so callers can react to it —
 // e.g. the header avatar wires a tap-to-zoom only when there's a real photo.
-function paintAvatar(el, name, loader) {
+function paintAvatar(el, name, loader, alt) {
+  // Avatars are background-image spans, invisible to screen readers without
+  // this: the member's own (encrypted) photo description wins over their name.
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", alt || name || "");
   el.style.backgroundImage = "";
   el.textContent = ((name || "?").trim().charAt(0) || "?").toUpperCase();
   el.style.background = avatarColor(name);
@@ -5492,6 +5834,10 @@ function editProfile() {
   card.appendChild(h);
 
   const meAvatar = () => avatarFor(myUserId);
+  const meAlt = () => {
+    const e = roster.find((x) => x.user_id === myUserId);
+    return (e && e.avatarAlt) || "";
+  };
   const av = avatarEl(session.name, meAvatar);
   av.classList.add("avatar-lg");
   const photoBtn = document.createElement("button");
@@ -5518,7 +5864,7 @@ function editProfile() {
     photoBtn.disabled = true;
     photoBtn.textContent = "Uploading…";
     try {
-      await uploadAvatar(f);
+      await uploadAvatar(f, meAlt()); // keep the existing description on a photo swap
       delete avatarURLs[myUserId];
       paintAvatar(av, session.name, meAvatar);
       const me = document.getElementById("me-avatar");
@@ -5546,6 +5892,12 @@ function editProfile() {
   input.value = session.name;
   input.maxLength = 32;
   input.addEventListener("input", () => paintAvatar(av, input.value || "?", meAvatar));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      save.click(); // Enter saves, like any single-field form
+    }
+  });
   card.appendChild(label);
   card.appendChild(input);
 
@@ -5562,8 +5914,13 @@ function editProfile() {
     if (next && next !== session.name) {
       session.name = next.slice(0, 32);
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      setCurrentUser(myUserId, session.name); // emitted events carry the new name
       const me = document.getElementById("me-avatar");
       if (me) paintAvatar(me, session.name, meAvatar);
+      // Publish the (encrypted) label NOW — without this, everyone else keeps
+      // seeing "Someone" until this browser's next full reload happens to
+      // republish it. The welcome/setup bridge already does the same.
+      publishMyLabel();
     }
     backdrop.remove();
   };
@@ -5575,7 +5932,7 @@ function editProfile() {
 
 // Encrypt a profile photo with the instance key, upload it, and point the user's
 // avatar at the blob. Downscaled small; readable by every member, never the server.
-async function uploadAvatar(file) {
+async function uploadAvatar(file, alt = "") {
   if (!instanceKey) throw new Error("no instance key");
   const { bytes } = await processImage(file, 400);
   if (bytes.length > MAX_UPLOAD) throw new Error("too big");
@@ -5583,13 +5940,23 @@ async function uploadAvatar(file) {
   const res = await fetch(`/api/upload?token=${encodeURIComponent(session.token)}`, { method: "POST", body: enc });
   if (!res.ok) throw new Error("upload");
   const { id } = await res.json();
-  await fetch("/api/avatar", {
+  // The alt text is user content: it ships encrypted under the instance key,
+  // like the display name — the server stores an opaque blob. Cap the plaintext
+  // so the base64 blob stays well under the server's 4096-char limit (else the
+  // avatar POST 400s and — before this — failed silently).
+  alt = (alt || "").slice(0, 280);
+  const altBlob = alt ? await encrypt(instanceKey, alt) : "";
+  const av = await fetch("/api/avatar", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob_id: id }),
+    body: JSON.stringify({ token: session.token, blob_id: id, alt_blob: altBlob }),
   });
+  if (!av.ok) throw new Error("avatar save failed"); // don't let the UI show it as kept
   const me = roster.find((e) => e.user_id === myUserId);
-  if (me) me.avatar = id; // so avatarFor() picks it up immediately
+  if (me) {
+    me.avatar = id; // so avatarFor() picks it up immediately
+    me.avatarAlt = alt;
+  }
 }
 
 async function leave() {

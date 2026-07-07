@@ -13,30 +13,36 @@
 // events make completed steps part of the encrypted transcript (the ✓ action
 // lines you see after a reload), and whose Interface view is a progress card.
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { onceStep, advance, ask, makeSay, sayEvents, sayBubble } from "./eleven.js";
 import { startTour } from "./tutorial.js";
 
 export const app = defineApp({
   name: "setup",
   title: "Eleven",
   glyph: "🕚",
+  avatar: "/static/icon-192.png", // Eleven wears the app icon, not a clock glyph
   // The sidebar badges this thread BOT, not APP — it presents as a conversation
   // with Eleven, and the app machinery underneath is an implementation detail.
   senderKind: "bot",
+  chatIntro: "This is the start of your chat with Eleven.",
   // Chat-only: the conversation IS the thread — no Interface view, no toggle.
   // (The old setup progress card was superseded by the Admin panel.)
   chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for the
   // admin on first run (maybeStartSetup in shell.js), and only for them.
   scope: "system",
-  initialState: () => ({ steps: {} }),
+  initialState: () => ({ steps: {}, said: {} }),
   events: {
     // A completed step. `label` is the human line the chat view shows; `value`
     // (optional) remembers the answer, for steps that resume on it.
-    "setup.step": (s, e) => (e.step ? { steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    "setup.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    // Eleven's own lines persist too (via makeSay), so the conversation is
+    // real history after a reload, not just the ✓ action lines.
+    ...sayEvents("setup.say"),
   },
-  // Completed steps project into the chat view as /me-style action lines, so the
-  // transcript survives reloads even though the questions (local notices) don't.
   chatMessage(e) {
+    const line = sayBubble(e, "setup.say");
+    if (line) return line;
     if (e.type !== "setup.step" || !e.label) return null;
     return { text: e.label, action: true };
   },
@@ -63,7 +69,7 @@ export function startSetup(env) {
   // A resumed run (reload, or the round-trip to the passkey page) gets a brief
   // re-greeting instead of the full hello; the steps then skip what's done.
   const resumed = !!bridge.myName();
-  if (resumed) say(env, "Welcome back — let's pick up where we left off.");
+  if (resumed) say(env, "Welcome back — let's pick up where we left off.", null, { local: true });
   spaceInfo()
     .then((info) => {
       env.space = info || {};
@@ -74,49 +80,10 @@ export function startSetup(env) {
     .finally(() => stepName(env, !resumed));
 }
 
-// Replies play through a queue with a brief "Eleven is typing…" beat first —
-// instant answers read as canned, a beat reads as conversation. The beat scales
-// with the reply's length (capped) and the host provides the indicator hook.
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-let sayQueue = Promise.resolve();
-let firstSay = true; // the opener greets faster — you just arrived, Eleven was expecting you
-function say(env, text, actions, extra) {
-  const opener = firstSay;
-  firstSay = false;
-  sayQueue = sayQueue.then(async () => {
-    if (env.typing) {
-      // A beat of "thinking" before the indicator, then typing scaled to the
-      // reply's length, with a little jitter — quick enough not to drag, uneven
-      // enough to read as natural rather than mechanical.
-      await sleep(opener ? 150 : 300 + Math.random() * 250);
-      env.typing(true);
-      const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
-      await sleep(ms * (0.85 + Math.random() * 0.3));
-      env.typing(false);
-    }
-    env.respond({ sender: env.sender, text, actions, ...(extra || {}) });
-  });
-  return sayQueue;
-}
-
-// The same per-step tap guard as the tour: first advancing tap wins.
-function onceStep() {
-  let done = false;
-  return (fn) => {
-    if (done) return;
-    done = true;
-    fn();
-  };
-}
-const advance = (go, label, fn) => ({ label, run: () => go(fn) });
-
-// Ask a typed question: the next composer message in this thread is the answer.
-// Chips stay live alongside (Keep / Skip), and whichever wins cancels the other.
-function ask(env, go, onText) {
-  awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
-}
+// The paced reply queue, tap guards, and typed-answer helper are shared with
+// the welcome conversation (eleven.js). say() PERSISTS each line as a
+// setup.say event, so the conversation reads back as real history.
+const say = makeSay("setup", "setup.say");
 
 // ---- steps ------------------------------------------------------------------
 
@@ -133,7 +100,7 @@ function stepName(env, greet) {
         "Let's take two minutes to set things up.",
     );
   }
-  say(env, "First — what should everyone here call you? Reply with your name.");
+  say(env, "First — what should everyone here call you? Reply with your name.", undefined, { hint: "Type your name" });
   ask(env, go, async (name) => {
     if (!name) return stepName(env, false);
     name = name.slice(0, 32); // the same cap the profile rename applies
@@ -153,16 +120,19 @@ function stepGroup(env, ack) {
   // re-run) — a fresh instance's compiled-in default is not worth keeping.
   const current = env.space && env.space.nameSet ? env.space.name || "" : "";
   const chips = [];
-  if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env)));
+  if (current) chips.push(advance(go, `Keep “${current}”`, () => stepEmail(env), "Kept"));
   say(
     env,
     (ack ? ack + "\n\n" : "") +
       "Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.",
+    undefined,
+    { key: "q-group" },
   );
   say(
     env,
     current ? `It's currently “${current}” — keep that, or reply with a new name.` : "What should we call it? Reply with a name.",
     chips.length ? chips : undefined,
+    { hint: "Type a name for this space" },
   );
   ask(env, go, async (name) => {
     if (!name) return stepGroup(env);
@@ -194,7 +164,7 @@ function stepEmail(env) {
 // question again.
 function askEmail(env, text) {
   const go = onceStep();
-  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env))]);
+  say(env, text, [advance(go, "Skip for now", () => stepPhoto(env), "Skipped")], { hint: "Type a contact email" });
   ask(env, go, async (email) => {
     const result = await setupBridge().setContactEmail(email);
     if (result !== "ok") {
@@ -213,7 +183,7 @@ function askEmail(env, text) {
 function stepPhoto(env) {
   if (env.done("photo")) return stepInvites(env);
   say(env, "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.");
-  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. Type a message with it if you want to include alt text.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box, or just drag a picture into the chat, and hit send. Type a message with it if you want to include alt text.");
 }
 
 // The photo arrives THROUGH THE CHAT, like sending any picture: the next
@@ -223,17 +193,27 @@ function askPhoto(env, prompt) {
   const go = onceStep();
   // Skipping must disarm the photo waiter, or the next thing typed (steps from
   // here on are chip-only) would still be treated as a photo attempt.
-  say(env, prompt, [
-    advance(go, "Skip for now", () => {
-      cancelAnswer(env.threadId);
-      stepInvites(env);
-    }),
-  ]);
+  say(
+    env,
+    prompt,
+    [
+      advance(
+        go,
+        "Skip for now",
+        () => {
+          cancelAnswer(env.threadId);
+          stepInvites(env);
+        },
+        "Skipped",
+      ),
+    ],
+    { attachHint: "Optional: type alt text for the photo" },
+  );
   const arm = () =>
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
-        say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
+        say(env, "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.");
         return arm();
       }
       // The adopt runs INSIDE the step guard: if Skip won the race, the sent
@@ -269,13 +249,18 @@ function stepPhotoPreview(env) {
         : "") +
       "\n\nHappy with it, or want to try another?",
     [
-      advance(go, "Keep this photo", async () => {
-        await env.record("photo", "set the space photo", env.photoAlt || "");
-        stepInvites(env);
-      }),
-      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its alt text, if you like.")),
+      advance(
+        go,
+        "Keep this photo",
+        async () => {
+          await env.record("photo", "set the space photo", env.photoAlt || "");
+          stepInvites(env);
+        },
+        "Kept",
+      ),
+      advance(go, "Use a different photo", () => askPhoto(env, "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like alt text. 📷")),
     ],
-    { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo" },
+    { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo", local: true },
   );
 }
 
@@ -322,6 +307,7 @@ function stepKeys(env) {
     [
       {
         label: "Save a passkey (recommended)",
+        stale: () => go.taken,
         run: () => {
           // On the web this navigates away and setup RESUMES here on return.
           // In the native app the ceremony opens in the system browser and this
@@ -333,7 +319,7 @@ function stepKeys(env) {
           }, 1500);
         },
       },
-      advance(go, "Not now", () => stepKeysConfirm(env)),
+      advance(go, "Not now", () => stepKeysConfirm(env), "Skipped"),
     ],
   );
 }
@@ -352,10 +338,15 @@ function stepKeysWaiting(env) {
       await env.record("keys", label, "passkey");
       stepFinish(env, true);
     }),
-    advance(go, "It didn't work — skip for now", async () => {
-      await env.record("keys", "Skipped the credentials backup for now", "skipped");
-      stepFinish(env, false);
-    }),
+    advance(
+      go,
+      "It didn't work — skip for now",
+      async () => {
+        await env.record("keys", "Skipped the credentials backup for now", "skipped");
+        stepFinish(env, false);
+      },
+      "Skipped",
+    ),
   ]);
 }
 
@@ -367,6 +358,7 @@ function stepKeysConfirm(env) {
     [
       {
         label: "Go back and save it",
+        stale: () => go.taken,
         run: () => {
           setupBridge().savePasskey();
           setTimeout(() => {
@@ -374,10 +366,15 @@ function stepKeysConfirm(env) {
           }, 1500);
         },
       },
-      advance(go, "I understand the risk", async () => {
-        await env.record("keys", "Skipped the credentials backup for now", "skipped");
-        stepFinish(env, false);
-      }),
+      advance(
+        go,
+        "I understand the risk",
+        async () => {
+          await env.record("keys", "Skipped the credentials backup for now", "skipped");
+          stepFinish(env, false);
+        },
+        "Understood",
+      ),
     ],
   );
 }
@@ -397,7 +394,7 @@ async function stepFinish(env, backedUp) {
   );
   say(env, "Where would you like to start?", [
     { label: "Open admin", run: () => openAppThread("admin") },
-    { label: "Take the tour", run: () => startTour(env.respond) },
+    { label: "Take the tour", run: () => startTour(env.respond, env.typing) },
   ]);
   running.delete(env.threadId);
 }
