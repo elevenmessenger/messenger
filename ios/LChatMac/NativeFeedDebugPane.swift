@@ -120,6 +120,7 @@ private struct FeedList: View {
         let id = UUID()
         let name: String
         let isImage: Bool
+        var preview: PlatformImage? // image picks show a real thumbnail (web-style)
         var progress = 0.0          // request-body bytes sent, 0…1
         var attachment: Attachment? // nil while the encrypt+upload is in flight
     }
@@ -142,6 +143,8 @@ private struct FeedList: View {
     // True while a horizontal swipe is actively dragging the gutter — the
     // zero-delta release event snaps only when a drag was in flight.
     @State private var draggingTimes = false
+    // A Finder drag is hovering the feed (drop-to-attach highlight).
+    @State private var dropTargeted = false
     // Pane 480 − row padding 20 − run spacer 48 − the gutter: bubbles wrap to
     // this whether or not the gutter is on screen.
     static let timeGutter: CGFloat = 44
@@ -235,6 +238,33 @@ private struct FeedList: View {
             model.stop()
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
+        }
+        // Drop-to-attach: files dragged from the Finder stage exactly like the
+        // + button's picks (downscale/allowlist/encrypt), with the web's
+        // drop-overlay highlight while hovering.
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async { stage(url) }
+                }
+            }
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.06)))
+                    .overlay {
+                        Label("Drop to attach", systemImage: "paperclip")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -346,7 +376,13 @@ private struct FeedList: View {
                                   withAnimation(.easeOut(duration: 0.25)) {
                                       timesReveal = timesShown ? 0 : Self.timeGutter
                                   }
-                              }))
+                              }),
+                          dragItem: { att in
+                              guard att.isImage || att.isVideo else { return nil }
+                              return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
+                                                        mimeType: att.type, isImage: att.isImage,
+                                                        fetch: { await model.blobData(att) })
+                          })
                 // A FIXED-width stage for the bubble (it aligns to its side
                 // within), sized as if the gutter were always present. Only
                 // YOUR bubbles slide (explicit offset) when times reveal —
@@ -420,6 +456,14 @@ private struct FeedList: View {
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
             }
+            if !model.typing.isEmpty {
+                Text(typingSummary(model.typing))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .transition(.opacity)
+            }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
                                detail: replyTo.snippet) { cancelReply() }
@@ -439,6 +483,9 @@ private struct FeedList: View {
                 typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot)
             } ?? []
             taIndex = 0
+            // The typing beats: alive while there's a draft, an immediate
+            // clear when it empties (edits don't announce themselves).
+            model.typingBeat(active: !text.isEmpty && editingID == nil)
         }
     }
 
@@ -452,46 +499,80 @@ private struct FeedList: View {
         composerFocused = true
     }
 
-    // The staged-attachment chips above the field — a spinner while each
-    // encrypt+upload runs, the file's icon once it's ready, ✕ to unstage.
+    // The staged attachments above the field, web-style: images show a real
+    // rounded thumbnail with the ✕ overlapping its corner and the upload ring
+    // over the middle; files keep a pill. Left-aligned with the + button.
     private var stagedChips: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 8) {
             ForEach(staged) { s in
-                HStack(spacing: 5) {
-                    if s.attachment == nil {
-                        // Determinate upload ring (the web's chip progress).
-                        ZStack {
-                            Circle().stroke(.quaternary, lineWidth: 2.5)
-                            Circle()
-                                .trim(from: 0, to: max(0.03, s.progress))
-                                .stroke(Color.accentColor,
-                                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .animation(.linear(duration: 0.1), value: s.progress)
-                        }
-                        .frame(width: 13, height: 13)
-                    } else {
-                        Text(s.isImage ? "🖼️" : fileIcon(s.name)).font(.system(size: 13))
-                    }
-                    Text(s.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                    Button {
-                        staged.removeAll { $0.id == s.id }
-                        fireQueuedSend() // cancels or releases a queued send
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
+                if let preview = s.preview {
+                    imageChip(s, preview: preview)
+                } else {
+                    pillChip(s)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(.primary.opacity(0.06)))
-                .frame(maxWidth: 180)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 10) // flush with the + button's left edge, like the web
+        .padding(.trailing, 12)
         .padding(.top, 8)
+    }
+
+    private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
+        ZStack {
+            Image(platform: preview)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if s.attachment == nil {
+                uploadRing(s.progress)
+                    .frame(width: 26, height: 26)
+            }
+        }
+        .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
+        .padding(.top, 7) // room for the overlapping ✕
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+    }
+
+    private func pillChip(_ s: Staged) -> some View {
+        HStack(spacing: 6) {
+            if s.attachment == nil {
+                uploadRing(s.progress).frame(width: 15, height: 15)
+            } else {
+                Text(fileIcon(s.name)).font(.system(size: 15))
+            }
+            Text(s.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+            unstageButton(s)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.primary.opacity(0.06)))
+        .frame(maxWidth: 200)
+    }
+
+    private func uploadRing(_ progress: Double) -> some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.45), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: max(0.03, progress))
+                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.1), value: progress)
+        }
+        .shadow(color: .black.opacity(0.4), radius: 2)
+    }
+
+    private func unstageButton(_ s: Staged) -> some View {
+        Button {
+            staged.removeAll { $0.id == s.id }
+            fireQueuedSend() // cancels or releases a queued send
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .gray)
+        }
+        .buttonStyle(.plain)
     }
 
     private var composerRow: some View {
@@ -698,7 +779,10 @@ private struct FeedList: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             return
         }
-        let entry = Staged(name: name, isImage: isImage)
+        var entry = Staged(name: name, isImage: isImage)
+        if isImage, let thumb = processImage(data, maxDim: 288) {
+            entry.preview = PlatformImage(data: thumb.bytes)
+        }
         staged.append(entry)
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) {

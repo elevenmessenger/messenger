@@ -44,6 +44,17 @@ public final class ChatFeedModel: ObservableObject {
 
     @Published public private(set) var messages: [Message] = []
     @Published public private(set) var status = "loading…"
+    /// Names currently typing (insertion order), for typingSummary above the
+    /// composer. Fed by ephemeral chat.typing beats; entries expire on their
+    /// own clock.
+    @Published public private(set) var typing: [String] = []
+    private var typingExpiry: [String: Date] = [:]
+    private var typingSweep: Timer?
+    // Outgoing beat throttle (chat.js: a beat every 10s while typing, each
+    // carrying a 15s expiry; an explicit 0 clears on empty/send/idle).
+    private var lastBeatSent = Date.distantPast
+    private var beating = false
+    private var idleTimer: Timer?
     /// True once scroll-back has reached the beginning of the thread.
     @Published public private(set) var exhausted = false
     /// True once the first history page is in — the scroll-back trigger must
@@ -369,7 +380,9 @@ public final class ChatFeedModel: ObservableObject {
               let json = String(data: frame, encoding: .utf8) else { return false }
         // The hub stores + broadcasts to everyone including us; the echo frame
         // folds the message into the list (same as the web — no optimistic row).
-        return socket.send(json)
+        let sent = socket.send(json)
+        if sent { typingBeat(active: false) } // a send clears the indicator now
+        return sent
     }
 
     private func loadHistory(_ api: LChatAPI) async {
@@ -425,9 +438,17 @@ public final class ChatFeedModel: ObservableObject {
         guard frame.thread_id == threadID else { return }
         switch frame.type {
         case "msg":
-            // Ephemeral frames are relay-only presence (typing) — never rendered.
-            guard frame.ephemeral != true, let id = frame.id, let blob = frame.blob else { return }
+            // Ephemeral frames are relay-only presence — fold typing beats,
+            // render nothing.
+            if frame.ephemeral == true {
+                if let blob = frame.blob { foldTyping(blob) }
+                return
+            }
+            guard let id = frame.id, let blob = frame.blob else { return }
             fold(id: id, at: frame.created_at ?? 0, blob: blob)
+        case "typing":
+            // The dedicated relay frame (bots use this path) — same payload.
+            if let blob = frame.blob { foldTyping(blob) }
         case "reaction":
             // The hub rebroadcasts the FULL per-emoji tally after every toggle.
             // The broadcast can't carry `mine` (one frame fans out to the whole
@@ -457,6 +478,97 @@ public final class ChatFeedModel: ObservableObject {
         default:
             break // react/unreact/typing — later message types
         }
+    }
+
+    // ---- typing (the web's chat.typing beats) ------------------------------
+
+    private struct TypingPayload: Decodable {
+        let type: String?
+        let name: String?
+        let uid: String?
+        let expiry: Double?
+    }
+
+    // Fold one beat, mirroring chat.js: skip our own (uid, else name), clamp
+    // expiry to 0…60s, 0 removes; a sweep timer retires stale names.
+    private func foldTyping(_ blob: String) {
+        guard let key, let p = try? key.decryptJSON(TypingPayload.self, blob: blob),
+              p.type == "chat.typing", let name = p.name, !name.isEmpty else { return }
+        if let uid = p.uid, !myUserId.isEmpty {
+            if uid == myUserId { return }
+        } else if name == instance.screenName {
+            return
+        }
+        let secs = min(max(p.expiry ?? 0, 0), 60)
+        if secs == 0 {
+            typingExpiry.removeValue(forKey: name)
+        } else {
+            typingExpiry[name] = Date().addingTimeInterval(secs)
+        }
+        refreshTyping()
+        typingSweep?.invalidate()
+        if !typingExpiry.isEmpty {
+            typingSweep = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshTyping() }
+            }
+        }
+    }
+
+    private func refreshTyping() {
+        let now = Date()
+        typingExpiry = typingExpiry.filter { $0.value > now }
+        let names = typingExpiry.keys.sorted()
+        if names != typing { typing = names }
+        if typingExpiry.isEmpty {
+            typingSweep?.invalidate()
+            typingSweep = nil
+        }
+    }
+
+    private struct TypingOut: Encodable {
+        let type = "chat.typing"
+        let name: String
+        let ts: Int64
+        var uid: String?
+        let expiry: Int
+    }
+
+    /// Composer keystroke plumbing (chat.js's beats): call with `true` on
+    /// every keystroke while there's text — a beat goes out at most every 10s,
+    /// each carrying a 15s expiry — and `false` when the draft empties or a
+    /// message sends, which clears the indicator immediately for everyone.
+    public func typingBeat(active: Bool) {
+        idleTimer?.invalidate()
+        if active {
+            // Dry-up guard: no keystroke for 10s → clear without waiting for expiry.
+            idleTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.typingBeat(active: false) }
+            }
+            guard Date().timeIntervalSince(lastBeatSent) > 10 else { return }
+            sendTypingBeat(expiry: 15)
+            beating = true
+        } else if beating {
+            sendTypingBeat(expiry: 0)
+            beating = false
+            lastBeatSent = .distantPast
+        }
+    }
+
+    private func sendTypingBeat(expiry: Int) {
+        guard let key else { return }
+        var payload = TypingOut(name: instance.screenName,
+                                ts: Int64(Date().timeIntervalSince1970 * 1000), expiry: expiry)
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        guard let blob = try? key.encryptJSON(payload) else { return }
+        lastBeatSent = Date()
+        sendFrame(EphemeralFrame(thread_id: threadID, blob: blob))
+    }
+
+    private struct EphemeralFrame: Encodable {
+        let type = "msg"
+        let thread_id: String
+        let blob: String
+        let ephemeral = true
     }
 
     // A live frame folds one message straight into the published list.

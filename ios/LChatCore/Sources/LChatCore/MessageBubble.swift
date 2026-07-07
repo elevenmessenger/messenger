@@ -7,6 +7,17 @@ import SwiftUI
 // trailing bottom corner tightened to 6pt, 9×13 padding, muted 12pt sender
 // name above. Richer message types (reactions, replies, images, files) grow
 // alongside this one view at a time.
+private extension View {
+    // Conditional drag-out wrapper (the provider path names files correctly).
+    @ViewBuilder func draggableAttachment(_ item: AttachmentDragItem?) -> some View {
+        if let item {
+            onDrag { item.makeProvider() }
+        } else {
+            self
+        }
+    }
+}
+
 // The action catalog a bubble offers — one definition feeding both the hover
 // strip and the right-click menu (the design doc's "consistent actions").
 public struct MessageActions {
@@ -64,6 +75,8 @@ public struct MessageBubble: View {
     /// the right-click menu render from the same catalog (reply / react /
     /// copy / edit / delete), so the two entry points can't drift.
     public let actions: MessageActions?
+    /// Makes a photo/video card draggable out to the Finder (decrypt-on-drop).
+    public let dragItem: ((Attachment) -> AttachmentDragItem?)?
 
     @Environment(\.colorScheme) private var scheme
 
@@ -74,7 +87,8 @@ public struct MessageBubble: View {
                 onFileTap: ((Attachment) -> Void)? = nil,
                 onVideoTap: ((Attachment, CGRect) -> Void)? = nil,
                 downloading: (id: String, progress: Double)? = nil,
-                actions: MessageActions? = nil) {
+                actions: MessageActions? = nil,
+                dragItem: ((Attachment) -> AttachmentDragItem?)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
@@ -85,6 +99,7 @@ public struct MessageBubble: View {
         self.onVideoTap = onVideoTap
         self.downloading = downloading
         self.actions = actions
+        self.dragItem = dragItem
     }
 
 
@@ -103,6 +118,7 @@ public struct MessageBubble: View {
                 if att.isImage {
                     AttachmentImage(attachment: att, source: blobSource?(att), theme: theme,
                                     onTap: onImageTap)
+                        .draggableAttachment(dragItem?(att))
                 } else if att.isVideo {
                     VideoCard(attachment: att, mine: message.mine, theme: theme,
                               posterSource: att.poster.flatMap {
@@ -110,6 +126,7 @@ public struct MessageBubble: View {
                               },
                               ringProgress: downloading?.id == att.id ? downloading?.progress : nil,
                               onTap: onVideoTap)
+                        .draggableAttachment(dragItem?(att))
                 } else {
                     FileChip(attachment: att, mine: message.mine, theme: theme,
                              onTap: onFileTap)

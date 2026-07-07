@@ -61,6 +61,16 @@ public func replySnippet(_ payload: MessagePayload, max: Int = 140) -> String {
     return ""
 }
 
+/// format.js typingSummary: who's typing, as a subtle one-liner that never
+/// grows unbounded past two names.
+public func typingSummary(_ names: [String]) -> String {
+    let list = names.filter { !$0.isEmpty }
+    if list.isEmpty { return "" }
+    if list.count == 1 { return "\(list[0]) is typing…" }
+    if list.count == 2 { return "\(list[0]) and \(list[1]) are typing…" }
+    return "Several people are typing…"
+}
+
 // ---- feed time separators (chat.js viewItems/dayLabel/formatTime) ---------
 
 /// chat.js formatTime: the locale short time ("0:01", "14:32").
