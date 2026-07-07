@@ -106,6 +106,10 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.backgroundColor = .clear
         collectionView.allowsSelection = false
         collectionView.keyboardDismissMode = .interactive
+        // Hosted SwiftUI cells default to ANIMATED self-sizing — every cell
+        // settling from its estimated height played a spring "catch-up",
+        // a cascade of them at open. Size silently instead.
+        collectionView.selfSizingInvalidation = .disabled
         // Insets come from SwiftUI (setInsets) — UIKit must not stack its own
         // safe-area adjustment on top.
         collectionView.contentInsetAdjustmentBehavior = .never
@@ -192,8 +196,12 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
             let delta = collectionView.contentSize.height - beforeHeight
             collectionView.contentOffset.y = beforeOffset + delta
         } else {
-            let animate = !initialScrollPending && view.window != nil
-            dataSource.apply(snap, animatingDifferences: animate)
+            // No diff animation: the web feed doesn't animate arrivals either,
+            // and diffable's insert animation read as bubbles springing into
+            // place. The scroll to the new bottom still animates.
+            UIView.performWithoutAnimation {
+                dataSource.apply(snap, animatingDifferences: false)
+            }
             if stick, !ids.isEmpty {
                 scrollToBottom(animated: !initialScrollPending)
                 if initialScrollPending, !messages.isEmpty { initialScrollPending = false }
@@ -213,15 +221,27 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
 
     func scrollToBottom(animated: Bool) {
         guard let last = orderedIDs.last, let ip = dataSource.indexPath(for: last) else { return }
-        collectionView.scrollToItem(at: ip, at: .bottom, animated: animated)
-        if !animated {
-            // Self-sizing settles estimated heights as cells realise — one
-            // corrective pass next runloop lands exactly flush.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let ip = self.dataSource.indexPath(for: last) else { return }
-                self.collectionView.scrollToItem(at: ip, at: .bottom, animated: false)
-            }
+        if animated {
+            collectionView.scrollToItem(at: ip, at: .bottom, animated: true)
+            return
         }
+        // Unanimated lands by direct offset (cheaper than scrollToItem's
+        // attribute walk), with one corrective pass after cells realise their
+        // true heights.
+        UIView.performWithoutAnimation {
+            collectionView.layoutIfNeeded()
+            setOffsetToBottom()
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            UIView.performWithoutAnimation { self.setOffsetToBottom() }
+        }
+    }
+
+    private func setOffsetToBottom() {
+        let target = collectionView.contentSize.height + collectionView.contentInset.bottom
+            - collectionView.bounds.height
+        collectionView.contentOffset.y = max(-collectionView.contentInset.top, target)
     }
 
     func jump(to id: Int64) {
