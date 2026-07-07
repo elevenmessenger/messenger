@@ -191,11 +191,11 @@ export default {
             "Everything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\n" +
             "But it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back.",
         },
-        { text: "Shall we save a copy behind a passkey now? One tap — you'll be brought straight back." },
+        { text: "Sign in with Eleven and your key stays safe with your passkey — one tap, and you'll be brought straight back." },
       ],
       chips: [
         {
-          label: "Save a passkey (recommended)",
+          label: "Sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
@@ -224,11 +224,11 @@ export default {
             "Last thing — the key. 🔑\n\n" +
             "This space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it.",
         },
-        { text: "Add it to your passkey? One tap — you'll be brought straight back." },
+        { text: "Sign in and it's added to your passkey — one tap, and you'll be brought straight back." },
       ],
       chips: [
         {
-          label: "Add to my passkey",
+          label: "Sign in",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
@@ -238,7 +238,7 @@ export default {
     },
     {
       id: "keys-waiting",
-      bubbles: [{ text: "I'll wait here while you finish saving the passkey. When you're done, tap Continue." }],
+      bubbles: [{ text: "I'll wait here while you finish signing in. When you're done, tap Continue." }],
       chips: [
         {
           label: "Continue",
