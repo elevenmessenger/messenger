@@ -155,8 +155,18 @@ async function start() {
     });
   }
 
-  // New person (or unknown payload shape): same chat-first dance — the name is
-  // Eleven's first question, not a form (native add-chat keeps its form).
+  // New person (or unknown payload shape): if already logged in, adopt this
+  // invite as your existing self. Otherwise, start a new account.
+  const existing = window.__lchatEmbed ? null : loadSession();
+  if (existing && existing.token && existing.userPub && existing.userPriv) {
+    // Already a member: adopt this invite as your existing self (no wrapped key needed).
+    return showWelcome("adopt", () => {
+      showStatus("Opening your chat…");
+      adoptInviteExisting(id, existing);
+    });
+  }
+  // New person: same chat-first dance — the name is Eleven's first question,
+  // not a form (native add-chat keeps its form).
   if (window.__lchatEmbed) {
     return showWelcome("join", () =>
       showForm(fragName, async (name) => {
@@ -334,6 +344,28 @@ async function adoptAdminExisting(id, existing) {
     if (!r.ok) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
+    await plugIn();
+    location.href = "/";
+  } catch {
+    showError("Couldn't reach the server. Try again.");
+  }
+}
+
+// adoptInviteExisting claims a generic invite (no wrapped payload) on an existing
+// account, letting them adopt it as their existing self without creating a new user.
+async function adoptInviteExisting(id, existing) {
+  try {
+    const r = await (
+      await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: existing.token, wrapped: "", claim_secret: inviteClaimSecret }),
+      })
+    ).json();
+    if (!r.ok) {
+      return showError("This invite has been used or is no longer valid. Ask for a new one.");
+    }
+    if (r.thread_id) localStorage.setItem("lchat_open_thread", r.thread_id);
     await plugIn();
     location.href = "/";
   } catch {
