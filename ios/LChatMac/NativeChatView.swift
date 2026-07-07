@@ -419,16 +419,15 @@ struct NativeChatView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    HStack(spacing: 5) {
-                        Text(t.preview)
-                            .font(.system(size: 12, weight: t.unread ? .medium : .regular))
-                            .foregroundStyle(t.unread ? .primary : .secondary)
-                            .lineLimit(2, reservesSpace: true)
-                        Spacer(minLength: 0)
-                        if t.unread {
-                            Circle().fill(Color.accentColor).frame(width: 8, height: 8)
-                        }
-                    }
+                    Text(t.preview)
+                        .font(.system(size: 12, weight: t.unread ? .medium : .regular))
+                        .foregroundStyle(t.unread ? .primary : .secondary)
+                        .lineLimit(2, reservesSpace: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                // Outside the text column so the dot centres on the ROW.
+                if t.unread {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8)
                 }
             }
             .padding(8)
