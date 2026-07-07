@@ -678,7 +678,7 @@ async function showEditBotModal(u) {
 // the FULL join link — including the #k= key fragment — so it's rendered here in
 // the browser (never server-side, which would leak the key) and must be treated
 // like the secret link: anyone who scans it can read the whole chat.
-function showInviteModal(link, title, isAdmin) {
+function showInviteModal(link, title) {
   // Full-screen, opaque takeover — hides the rest of the admin console so only
   // the QR is on screen (easier to scan, nothing sensitive shown behind it).
   const backdrop = document.createElement("div");
@@ -690,21 +690,10 @@ function showInviteModal(link, title, isAdmin) {
   h.textContent = title ? `Invite: ${title}` : "Invite";
   card.appendChild(h);
 
-  // Extra warning for admin invites
-  if (isAdmin) {
-    const warning = document.createElement("div");
-    warning.style.cssText = "background:color-mix(in srgb,#c0392b 15%,transparent);border-left:4px solid #c0392b;padding:10px;border-radius:4px;margin:0 0 12px;font-size:12px;color:var(--ink)";
-    warning.innerHTML = "<strong>⚠️ Admin privileges</strong><br/>Whoever claims this link gets full admin control.";
-    card.appendChild(warning);
-  }
-
   const note = document.createElement("p");
   note.className = "sub";
-  if (isAdmin) {
-    note.textContent = "Keep this link private — share only with someone you absolutely trust to administer this space.";
-  } else {
-    note.textContent = "Scan to join. Anyone who scans it can read the whole chat, so treat it like the secret link.";
-  }
+  note.textContent =
+    "Scan to join. Anyone who scans it can read the whole chat, so treat it like the secret link.";
   card.appendChild(note);
 
   const wrap = document.createElement("div");
