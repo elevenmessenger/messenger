@@ -80,6 +80,11 @@ async function start() {
     return showError("This invite has been used or is no longer valid. Ask for a new one.");
   }
 
+  // The space's description rides on the invite lookup (holders of a valid link
+  // only — it's never on the public read), so the welcome card can say what
+  // this place is before the joiner holds any key.
+  const spaceDesc = typeof info.description === "string" ? info.description : "";
+
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
   try {
@@ -110,9 +115,6 @@ async function start() {
     });
   }
   if (payload && payload.threadKey) {
-    // A snapshot of the space description may ride in the sealed payload — the
-    // one place it can render pre-key without the server ever seeing the text.
-    const spaceDesc = typeof payload.spaceDescription === "string" ? payload.spaceDescription : "";
     // User invite: it drops the joiner into a DM with the person who invited them.
     // In the native embed the shell owns identities (Keychain) — never adopt a
     // stray webview session; always run the fresh-person flow and hand back.
@@ -194,20 +196,27 @@ async function start() {
   // New person: same chat-first dance — the name is Eleven's first question,
   // not a form (native add-chat keeps its form).
   if (window.__lchatEmbed) {
-    return showWelcome("join", () =>
-      showForm(fragName, async (name) => {
-        showStatus("Setting up…");
-        const kp = await generateUserKeypair();
-        finish(id, name, kp.publicKey, kp.privateKey);
-      }),
+    return showWelcome(
+      "join",
+      () =>
+        showForm(fragName, async (name) => {
+          showStatus("Setting up…");
+          const kp = await generateUserKeypair();
+          finish(id, name, kp.publicKey, kp.privateKey);
+        }),
+      spaceDesc,
     );
   }
-  showWelcome("join", async () => {
-    showStatus("Setting up…");
-    const kp = await generateUserKeypair();
-    markWelcomePending(fragName);
-    finish(id, "", kp.publicKey, kp.privateKey);
-  });
+  showWelcome(
+    "join",
+    async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      markWelcomePending(fragName);
+      finish(id, "", kp.publicKey, kp.privateKey);
+    },
+    spaceDesc,
+  );
 }
 
 // The pending marker hands the joiner to Eleven's welcome conversation on the
@@ -227,7 +236,7 @@ function markWelcomePending(suggested) {
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
 // claimed until a button is pressed. In the native add-chat flow (__lchatEmbed)
 // the person already chose explicitly in the app, so continue straight on.
-// `spaceDesc` is the space's description when the invite carried a snapshot.
+// `spaceDesc` is the space's admin-set description (from the invite lookup).
 function showWelcome(kind, onContinue, spaceDesc = "") {
   if (window.__lchatEmbed) return onContinue();
   card.classList.add("onboard");

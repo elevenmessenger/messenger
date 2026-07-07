@@ -52,16 +52,17 @@ func (db *DB) getAdminEmail() string { v, _, _ := db.getConfig("admin_email"); r
 func (db *DB) setAdminName(v string) error  { return db.setConfig("admin_name", v) }
 func (db *DB) setAdminEmail(v string) error { return db.setConfig("admin_email", v) }
 
-// getGroupDescriptionBlob / setGroupDescriptionBlob hold the space's free-text
-// description as an opaque blob encrypted under the instance key — unlike the
-// group name (plaintext branding), this is content: only members can author or
-// read it, and the server never sees the text. "" means none set.
-func (db *DB) getGroupDescriptionBlob() string {
-	v, _, _ := db.getConfig("group_description_blob")
+// getGroupDescription / setGroupDescription hold the space's free-text
+// description. Plaintext like the admin name/email above — admin-authored
+// operator metadata, never user content — so the keyless admin console can
+// edit it and the join card can show an invitee what they're joining. Served
+// to members and to valid invite holders, not on the public onboarding read.
+func (db *DB) getGroupDescription() string {
+	v, _, _ := db.getConfig("group_description")
 	return v
 }
-func (db *DB) setGroupDescriptionBlob(blob string) error {
-	return db.setConfig("group_description_blob", blob)
+func (db *DB) setGroupDescription(v string) error {
+	return db.setConfig("group_description", v)
 }
 
 // setupComplete gates the first-run Eleven setup conversation: false until the

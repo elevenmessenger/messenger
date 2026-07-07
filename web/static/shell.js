@@ -5435,25 +5435,17 @@ function showMembers() {
   card.appendChild(list);
 }
 
-// The group info plus the space description, decrypted. The description blob is
-// member-gated on /api/group and encrypted under the instance key — the server
-// never sees the text; without the key yet, `about` stays "".
+// The group info incl. the space description — plaintext branding-adjacent
+// metadata like the admin name/email, member-gated on /api/group.
 async function fetchSpaceInfo() {
   const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
-  let about = "";
-  if (g.description_blob && instanceKey) {
-    try {
-      about = await decrypt(instanceKey, g.description_blob);
-    } catch {}
-  }
-  return { g, about };
+  return { g, about: g.description || "" };
 }
 
 // "About this space": the group name, its free-text description, and who runs
-// it. Unlike the name (plaintext branding), the description is content — only
-// members can read it. Role-admins edit it here: their device token passes the
-// admin API, and only a member's browser holds the instance key to encrypt with
-// (the admin console deliberately holds no key, so it can't author this).
+// it. The description is admin-authored, plaintext like the group name — it
+// also greets invitees on the join card. Role-admins edit it here (their
+// device token passes the admin API); it's editable from /admin too.
 async function showSpaceInfo() {
   const backdrop = modal();
   const card = backdrop.querySelector(".sheet");
@@ -5467,7 +5459,7 @@ async function showSpaceInfo() {
   } catch {}
 
   const meEntry = roster.find((x) => x.user_id === myUserId);
-  const canEdit = !!(meEntry && meEntry.role === "admin" && instanceKey);
+  const canEdit = !!(meEntry && meEntry.role === "admin");
 
   if (canEdit) {
     const lbl = document.createElement("label");
@@ -5476,7 +5468,7 @@ async function showSpaceInfo() {
     const ta = document.createElement("textarea");
     ta.rows = 4;
     ta.maxLength = 500;
-    ta.placeholder = "What is this space? Everyone here — and anyone a member invites — can read this.";
+    ta.placeholder = "What is this space? Members and the people they invite can read this.";
     ta.value = info.about;
     card.appendChild(lbl);
     card.appendChild(ta);
@@ -5494,12 +5486,10 @@ async function showSpaceInfo() {
     save.onclick = async () => {
       save.disabled = true;
       try {
-        const text = ta.value.trim().slice(0, 500);
-        const blob = text ? await encrypt(instanceKey, text) : "";
         const r = await fetch("/api/group-description", {
           method: "POST",
           headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
-          body: JSON.stringify({ blob }),
+          body: JSON.stringify({ description: ta.value.trim().slice(0, 500) }),
         });
         if (!r.ok) throw new Error("save failed");
         backdrop.remove();
@@ -5515,7 +5505,7 @@ async function showSpaceInfo() {
     const p = document.createElement("p");
     p.className = "sub";
     p.style.whiteSpace = "pre-wrap"; // the description keeps its line breaks
-    p.textContent = info.about || (info.g.description_blob ? "Waiting for keys to sync…" : "No description yet.");
+    p.textContent = info.about || "No description yet.";
     card.appendChild(p);
   }
 
@@ -6173,19 +6163,6 @@ async function createThread(otherIds, opts = {}) {
 
 // ---- inviting a new person straight into a DM ---------------------------
 
-// invitePayload builds what an invite link's sealed blob carries: the DM key,
-// plus a snapshot of the space description so the person invited can read what
-// they're joining on the welcome card — before any key exists — while the
-// server still only ever stores ciphertext. A later edit doesn't reach links
-// already minted; that staleness is the price of keeping the server blind.
-async function invitePayload(threadKeyB64) {
-  let spaceDescription = "";
-  try {
-    spaceDescription = (await fetchSpaceInfo()).about;
-  } catch {}
-  return spaceDescription ? { threadKey: threadKeyB64, spaceDescription } : { threadKey: threadKeyB64 };
-}
-
 // inviteSomeone creates a pending DM with a brand-new person plus a link they use
 // to join. The browser generates the DM key, wraps it to us (so we hold it) and
 // encrypts it to the invite secret (so the joiner recovers it) — the server only
@@ -6198,7 +6175,7 @@ async function inviteSomeone(name) {
   if (!me || !me.public_key) throw new Error("your account isn't loaded yet");
   if (!instanceKey) throw new Error("still setting up — try again in a moment");
   const selfWrapped = await wrapThreadKey(b64, me.public_key);
-  const wrapped = await encrypt(wrapKey, await invitePayload(b64));
+  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
   // The invitee's name is stored encrypted under the instance key (the server never
   // sees it); the plaintext name rides in the invite link's #fragment for pre-fill.
   const labelBlob = await encrypt(instanceKey, name);
@@ -6232,7 +6209,7 @@ async function resendInvite(threadId) {
   const name = rosterLabel(other);
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
-  const wrapped = await encrypt(wrapKey, await invitePayload(b64));
+  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
   const r = await (
     await fetch("/api/invites", {
       method: "POST",
