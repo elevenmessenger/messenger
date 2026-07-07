@@ -187,6 +187,8 @@ struct NativeChatScreen: View {
             }
             .onAppear {
                 model.start()
+                LastOpenedChat.note(origin: instance.origin, thread: thread.id,
+                                    title: thread.title)
                 // Share-sheet handoff: stage each shared file as an upload
                 // (encrypt + upload run exactly like a picked photo), then
                 // burn the inbox copies.

@@ -108,3 +108,24 @@ public enum InstancesStore {
         return try? JSONDecoder().decode([SavedInstance].self, from: data)
     }
 }
+
+// 🤖 The most recent chat the member had open — the share extension's
+// "Suggested" row. Kept in the shared-keychain group (NOT app-group defaults)
+// because the decrypted title is user content: same posture as
+// SharedThreadKeys, which already parks decrypted titles for the NSE.
+public enum LastOpenedChat {
+    public struct Entry: Codable {
+        public let origin: String
+        public let thread: String
+        public let title: String
+    }
+
+    public static func note(origin: String, thread: String, title: String) {
+        Keychain.save(Entry(origin: origin, thread: thread, title: title),
+                      account: "last-opened-chat")
+    }
+
+    public static func load() -> Entry? {
+        Keychain.load(Entry.self, account: "last-opened-chat")
+    }
+}
