@@ -22,14 +22,14 @@
   }
   #signin { width: 100%; }
   .reassure { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 16px 0 0; }
-  /* "New here?" — revealed only if signing in finds no passkey on this device. */
-  .newhere { margin: 14px 0 0; font-size: 14px; }
   .linkish {
     background: none; border: none; padding: 0; font: inherit; font-weight: 600;
     color: var(--accent); cursor: pointer; text-decoration: underline;
   }
   /* Your spaces, revealed after sign-in. */
   #vault { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); text-align: left; }
+  .vault-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+  .vault-head #signout { font-size: .85rem; font-weight: 600; }
   #vault h2 { font-size: 15px; margin: 0 0 4px; font-family: var(--font-display); }
   ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
@@ -56,23 +56,24 @@
     <div class="brand-word">Eleven</div>
   </div>
 
-  <div class="actions">
-    <button id="signin">Sign in with Eleven</button>
+  <!-- The signed-out affordances; hidden once you're in (see showVault). -->
+  <div id="signed-out">
+    <div class="actions">
+      <button id="signin">Sign in with Eleven</button>
+    </div>
+
+    <p class="reassure">No signup required, we don't store any personal details.
+      We can't spam what we don't have.</p>
   </div>
-
-  <p class="reassure">No signup required, we don't store any personal details.
-    We can't spam what we don't have.</p>
-
-  <!-- Only shown if sign-in finds no passkey here (Safari can't distinguish a
-       cancel from a missing credential, so we offer create on any failure). -->
-  <p class="newhere hidden" id="newhere">First time?
-    <button class="linkish" id="create">Create your Eleven passkey</button></p>
 
   <!-- Inline status only — never a floating toast (product-wide rule). -->
   <p class="status" id="status"></p>
 
   <div id="vault" class="hidden">
-    <h2>Your Eleven spaces</h2>
+    <div class="vault-head">
+      <h2>Your Eleven spaces</h2>
+      <button class="linkish" id="signout">Sign out</button>
+    </div>
     <ul class="servers" id="server-list"></ul>
 
     <!-- Create a new space — only where this home server offers provisioning
