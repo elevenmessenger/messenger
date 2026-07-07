@@ -132,8 +132,22 @@ struct NativeChatScreen: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
-            .safeAreaInset(edge: .bottom) { composerCluster }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                chatHeader
+                    .background(GeometryReader { g in
+                        Color.clear
+                            .onAppear { headerHeight = g.size.height }
+                            .onChange(of: g.size.height) { _, h in headerHeight = h }
+                    })
+            }
+            .safeAreaInset(edge: .bottom) {
+                composerCluster
+                    .background(GeometryReader { g in
+                        Color.clear
+                            .onAppear { composerHeight = g.size.height }
+                            .onChange(of: g.size.height) { _, h in composerHeight = h }
+                    })
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -192,6 +206,9 @@ struct NativeChatScreen: View {
     // observe, the controller handle for jumps, and the row closures.
     @StateObject private var feedUI = FeedUIState()
     @State private var feedBox = FeedControllerBox()
+    // Measured chrome heights, fed to the controller as content insets.
+    @State private var headerHeight: CGFloat = 60
+    @State private var composerHeight: CGFloat = 52
 
     private var feedContext: FeedRowContext {
         FeedRowContext(
@@ -212,15 +229,16 @@ struct NativeChatScreen: View {
 
     private var feed: some View {
         // Full-bleed: the feed scrolls behind the glass header and composer.
-        // ignoresSafeArea sits on the READER — a proxy that ignores the safe
-        // area reports the insets being ignored (header + composer +
-        // keyboard); on the child it reported ~zero and content slid under
-        // the composer.
+        // The chrome is MEASURED (header + composer heights via geometry
+        // probes; device insets from the ignoring reader — it reports device
+        // values only) and the controller composes them with the keyboard,
+        // which it tracks itself.
         GeometryReader { geo in
             ChatFeedCollection(messages: model.messages,
                                typingVisible: !model.typing.isEmpty,
-                               topInset: geo.safeAreaInsets.top,
-                               bottomInset: geo.safeAreaInsets.bottom,
+                               topInset: geo.safeAreaInsets.top + headerHeight,
+                               bottomSafe: geo.safeAreaInsets.bottom,
+                               bottomBar: composerHeight,
                                ui: feedUI,
                                context: feedContext,
                                box: feedBox,

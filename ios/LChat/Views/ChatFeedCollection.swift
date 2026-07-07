@@ -53,8 +53,13 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
     // hands the real safe-area insets in (header + composer + keyboard) and
     // the controller applies them as content insets — messages scroll behind
     // the glass but rest clear of it.
+    // Measured chrome, passed separately so the controller can compose them
+    // with the keyboard (which IT tracks — SwiftUI's proxy under-reports):
+    // top = status/header band; bottomSafe = home indicator; bottomBar = the
+    // composer cluster's measured height.
     var topInset: CGFloat
-    var bottomInset: CGFloat
+    var bottomSafe: CGFloat
+    var bottomBar: CGFloat
     let ui: FeedUIState
     let context: FeedRowContext
     let box: FeedControllerBox
@@ -71,7 +76,7 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
 
     func updateUIViewController(_ c: ChatFeedController, context ctx: Context) {
         c.rowContext = context
-        c.setInsets(top: topInset, bottom: bottomInset)
+        c.setChrome(top: topInset, bottomSafe: bottomSafe, bottomBar: bottomBar)
         c.update(messages: messages, typingVisible: typingVisible)
     }
 }
@@ -106,10 +111,9 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.backgroundColor = .clear
         collectionView.allowsSelection = false
         collectionView.keyboardDismissMode = .interactive
-        // Hosted SwiftUI cells default to ANIMATED self-sizing — every cell
-        // settling from its estimated height played a spring "catch-up",
-        // a cascade of them at open. Size silently instead.
-        collectionView.selfSizingInvalidation = .disabled
+        // NB: selfSizingInvalidation stays ENABLED — disabling it left reused
+        // cells with their previous occupant's height (phantom gaps). The
+        // spring "catch-up" came from animated snapshot applies, now gone.
         // Insets come from SwiftUI (setInsets) — UIKit must not stack its own
         // safe-area adjustment on top.
         collectionView.contentInsetAdjustmentBehavior = .never
@@ -138,6 +142,10 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
             cv.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: id)
         }
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardFrameChanged),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        applyInsets()
         if let (messages, typing) = pendingUpdate {
             pendingUpdate = nil
             update(messages: messages, typingVisible: typing)
@@ -249,25 +257,50 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.scrollToItem(at: ip, at: .centeredVertically, animated: true)
     }
 
-    // SwiftUI's safe-area insets (header + composer + KEYBOARD — its avoidance
-    // animates the bottom inset frame by frame). When the reader is at the
-    // tail, the offset shifts by exactly the inset delta each frame, so the
-    // feed stays glued to the composer through the whole keyboard ride.
-    private var currentTop: CGFloat = 0
-    private var currentBottom: CGFloat = 0
+    // Content insets = measured chrome + the keyboard (tracked HERE via
+    // frame notifications — SwiftUI's safe-area proxy under-reported both
+    // the composer and the keyboard). When the reader is at the tail, the
+    // offset shifts by the inset delta so the feed stays glued to the
+    // composer through the keyboard ride.
+    private var chromeTop: CGFloat = 0
+    private var chromeBottomSafe: CGFloat = 0
+    private var chromeBottomBar: CGFloat = 0
+    private var keyboardOverlap: CGFloat = 0
 
-    func setInsets(top: CGFloat, bottom: CGFloat) {
-        guard isViewLoaded, top != currentTop || bottom != currentBottom else { return }
-        let bottomDelta = bottom - currentBottom
+    func setChrome(top: CGFloat, bottomSafe: CGFloat, bottomBar: CGFloat) {
+        guard top != chromeTop || bottomSafe != chromeBottomSafe
+                || bottomBar != chromeBottomBar else { return }
+        chromeTop = top
+        chromeBottomSafe = bottomSafe
+        chromeBottomBar = bottomBar
+        applyInsets()
+    }
+
+    @objc private func keyboardFrameChanged(_ note: Notification) {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              isViewLoaded, view.window != nil else { return }
+        let local = view.convert(end, from: nil)
+        let overlap = max(0, view.bounds.maxY - local.minY)
+        guard overlap != keyboardOverlap else { return }
+        keyboardOverlap = overlap
+        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+        UIView.animate(withDuration: duration) { self.applyInsets() }
+    }
+
+    private func applyInsets() {
+        guard isViewLoaded else { return }
+        // The composer floats above whichever is taller: home indicator or
+        // keyboard.
+        let bottom = chromeBottomBar + max(chromeBottomSafe, keyboardOverlap)
+        let current = collectionView.contentInset.bottom
         let wasNearBottom = isNearBottom
-        currentTop = top
-        currentBottom = bottom
-        collectionView.contentInset = UIEdgeInsets(top: top + 6, left: 0,
+        collectionView.contentInset = UIEdgeInsets(top: chromeTop + 6, left: 0,
                                                    bottom: bottom + 6, right: 0)
-        collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0,
-                                                                    bottom: bottom, right: 0)
-        if wasNearBottom, bottomDelta > 0 {
-            collectionView.contentOffset.y += bottomDelta
+        collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
+            top: chromeTop, left: 0, bottom: bottom, right: 0)
+        let delta = (bottom + 6) - current
+        if wasNearBottom, delta > 0 {
+            collectionView.contentOffset.y += delta
         }
     }
 
