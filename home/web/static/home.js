@@ -188,6 +188,77 @@ async function revokeDevice(id) {
   await showDevices();
 }
 
+// ---- create a new space -------------------------------------------------------
+
+// createSpace asks this home server to provision a brand-new Eleven space for
+// the signed-in user (POST /api/spaces, link-token auth), then folds it into
+// the backup so restore always finds the way back. The vault must be unlocked:
+// that's how we hold the DEK to save the new entry (and the link token to ask).
+async function createSpace() {
+  if (!vault) {
+    setStatus("new-space-status", "Unlock your backup first — your new space is saved into it.", "error");
+    return;
+  }
+  const btn = $("new-space");
+  btn.disabled = true; // one space per click — a double-tap would spend quota twice
+  setStatus("new-space-status", "Building your space…", "busy");
+  try {
+    const res = await fetch("/api/spaces", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + state.token },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // Structured errors carry a member-facing message (quota, at-capacity).
+      setStatus("new-space-status",
+        body.message || body.error || `Couldn't create a space (HTTP ${res.status}).`, "error");
+      return;
+    }
+    // Save it into the backup (last-writer-wins per url, like the add form).
+    const url = body.url;
+    const host = new URL(url).host;
+    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
+    vault.obj.servers.push({ url, name: host });
+    let saved = true;
+    try {
+      await saveVault();
+    } catch {
+      // The space exists even if the backup write raced; say so but still show it.
+      saved = false;
+    }
+    renderVault();
+    showNewSpaceResult(host, body.setup_link || url, saved);
+    setStatus("new-space-status", "");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showNewSpaceResult(host, openLink, saved) {
+  const box = $("new-space-result");
+  box.classList.remove("hidden");
+  box.textContent = "";
+
+  const ready = document.createElement("p");
+  ready.className = "status ok";
+  ready.textContent = "Your space " + host + " is ready.";
+
+  const a = document.createElement("a");
+  a.className = "btn-link";
+  a.href = openLink;
+  a.target = "_blank";
+  a.rel = "noopener";
+  a.textContent = "Open your new space →";
+
+  const note = document.createElement("p");
+  note.className = "sub";
+  note.textContent = saved
+    ? "This one-time link makes you the keyholder. It's saved in your backup below."
+    : "This one-time link makes you the keyholder. Couldn't save it to the backup just now — add it below to be safe.";
+
+  box.append(ready, a, note);
+}
+
 // ---- add-server form ----------------------------------------------------------
 
 async function addServer(e) {
@@ -224,6 +295,13 @@ if (!window.PublicKeyCredential) {
 }
 $("devices").addEventListener("click", () => showDevices().catch(fail("devices-status")));
 $("add-form").addEventListener("submit", (e) => addServer(e).catch(fail("vault-status")));
+$("new-space").addEventListener("click", () => createSpace().catch(fail("new-space-status")));
+
+// Show the "create a space" section only where this home server offers it —
+// other people run their own home servers without a provisioner.
+apiJSON("/api/features")
+  .then((f) => { if (f.spaces) $("space-section").classList.remove("hidden"); })
+  .catch(() => { /* older home server without the endpoint: leave it hidden */ });
 
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
 // sessionStorage, so the vault can reopen without a ceremony.

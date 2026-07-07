@@ -174,6 +174,9 @@ func (s *Server) handler() http.Handler {
 
 	// Space provisioning (optional: 501 unless a cloud provisioner is
 	// configured). Link-token auth + rate limit; the provisioner adds a quota.
+	// /api/features lets the page hide the "create a space" UI when this home
+	// server doesn't offer it (public — it reveals only whether the feature is on).
+	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The

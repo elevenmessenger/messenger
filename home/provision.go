@@ -43,6 +43,13 @@ func newCloudProvisioner(url, token string) *cloudProvisioner {
 	}
 }
 
+// featuresHandler advertises which optional features this home server offers,
+// so the page can hide UI it can't serve. Public: it reveals only a boolean,
+// never a token or endpoint that would work without one.
+func (s *Server) featuresHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"spaces": s.cloud != nil})
+}
+
 // createSpaceHandler: POST /api/spaces — provision a new space for the
 // signed-in user. Auth is the device link token (creating a space is additive,
 // not destructive, so no fresh ceremony is demanded); the provisioner's

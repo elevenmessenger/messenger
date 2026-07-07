@@ -38,6 +38,35 @@ func postSpaces(t *testing.T, ts *httptest.Server, token string) *http.Response 
 	return resp
 }
 
+func TestFeaturesReflectsProvisioner(t *testing.T) {
+	ts, s := newTestServer(t)
+
+	// Unconfigured: spaces off (and the endpoint needs no auth).
+	resp, err := http.Get(ts.URL + "/api/features")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var f map[string]any
+	json.NewDecoder(resp.Body).Decode(&f)
+	if f["spaces"] != false {
+		t.Errorf("unconfigured: spaces = %v, want false", f["spaces"])
+	}
+
+	// Configured: spaces on.
+	s.cloud = newCloudProvisioner("https://cloud.example.com", "tok")
+	resp2, err := http.Get(ts.URL + "/api/features")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var f2 map[string]any
+	json.NewDecoder(resp2.Body).Decode(&f2)
+	if f2["spaces"] != true {
+		t.Errorf("configured: spaces = %v, want true", f2["spaces"])
+	}
+}
+
 func TestCreateSpaceRequiresAuth(t *testing.T) {
 	ts, _ := newTestServer(t)
 	if resp := postSpaces(t, ts, ""); resp.StatusCode != http.StatusUnauthorized {
