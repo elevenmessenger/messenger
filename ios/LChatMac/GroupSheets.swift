@@ -18,7 +18,12 @@ struct MembersSheet: View {
         thread.members.compactMap { id in store.roster.first { $0.user_id == id } }
     }
     private var others: [RosterEntry] {
-        store.roster.filter { !thread.members.contains($0.user_id) && !$0.label.isEmpty }
+        // Only people who have ACCEPTED their invite: adding someone wraps the
+        // thread key to their public key, so an entry without one (invite minted,
+        // not yet redeemed) can't be added — the web applies the same filter.
+        store.roster.filter {
+            !thread.members.contains($0.user_id) && !$0.label.isEmpty && !$0.public_key.isEmpty
+        }
     }
 
     var body: some View {
@@ -49,30 +54,43 @@ struct MembersSheet: View {
                 Text(note).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             if !selected.isEmpty {
-                Button {
-                    busy = true
-                    Task {
-                        let added = await store.addMembers(thread, userIDs: Array(selected))
-                        busy = false
-                        selected = []
-                        note = added.isEmpty ? "Couldn't add anyone — try again."
-                                             : "Added \(added.count)."
+                // Mac-assed action placement: a compact, bold push button at the
+                // sheet's bottom-right (dialog idiom), not an iOS full-width bar.
+                HStack {
+                    Spacer()
+                    Button {
+                        busy = true
+                        Task {
+                            let added = await store.addMembers(thread, userIDs: Array(selected))
+                            busy = false
+                            selected = []
+                            note = added.isEmpty ? "Couldn't add anyone — try again."
+                                                 : "Added \(added.count)."
+                        }
+                    } label: {
+                        if busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text(selected.count == 1 ? "Add to Group" : "Add \(selected.count) to Group")
+                                .fontWeight(.semibold)
+                        }
                     }
-                } label: {
-                    if busy {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                    } else {
-                        Text("Add \(selected.count) to group").frame(maxWidth: .infinity)
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy)
             }
         }
         .padding(14)
         .frame(width: 300)
-        .tint(ChatTheme.classic.accent.light)
+        .tint(accent)
     }
+
+    // The user's chosen theme accent, resolved for light/dark — the hard-coded
+    // classic-light purple read as a random colour in dark mode / other themes.
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { ChatTheme.named(themeName).accent.resolved(scheme) }
 
     private func row(_ person: RosterEntry, selectable: Bool) -> some View {
         Button {
@@ -166,8 +184,13 @@ struct InviteSomeoneSheet: View {
         }
         .padding(14)
         .frame(width: 340)
-        .tint(ChatTheme.classic.accent.light)
+        .tint(accent)
     }
+
+    // Theme accent resolved for light/dark (see MembersSheet.accent).
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { ChatTheme.named(themeName).accent.resolved(scheme) }
 
     private func create() {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
@@ -209,8 +232,13 @@ struct RenameGroupSheet: View {
         .padding(14)
         .frame(width: 300)
         .onAppear { name = thread.title }
-        .tint(ChatTheme.classic.accent.light)
+        .tint(accent)
     }
+
+    // Theme accent resolved for light/dark (see MembersSheet.accent).
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { ChatTheme.named(themeName).accent.resolved(scheme) }
 
     private func save() {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
