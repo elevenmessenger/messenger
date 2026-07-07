@@ -2774,6 +2774,12 @@ setSetupBridge({
       return false;
     }
   },
+  // The freshly-adopted profile photo, decrypted, for the welcome preview
+  // (cache-busted: it was uploaded moments ago).
+  myAvatarURL: async () => {
+    delete avatarURLs[myUserId];
+    return avatarFor(myUserId);
+  },
   // The welcome conversation finished (or was completed enough) — stop
   // re-opening it on every load.
   markWelcomeDone: () => localStorage.removeItem("lchat_welcome_pending"),

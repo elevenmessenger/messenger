@@ -230,11 +230,39 @@ function askPhoto(env, prompt) {
           say(env, "Hmm, I couldn't use that one — try another?");
           return askPhoto(env, "Send another photo when you're ready, or skip it.");
         }
-        await env.record("photo", "set your profile photo");
-        stepFinish(env);
+        stepPhotoPreview(env);
       });
     });
   arm();
+}
+
+// Show the adopted photo back and let them swap it until it's right — recorded
+// (and moved past) only on an explicit keep, like the admin setup's preview.
+// The preview is a client-only notice: the photo is an encrypted blob, so its
+// decrypted object URL can't ride a persisted event.
+async function stepPhotoPreview(env) {
+  const go = onceStep();
+  let url = null;
+  try {
+    url = await setupBridge().myAvatarURL();
+  } catch {}
+  say(
+    env,
+    "Here's how it looks. Happy with it, or want to try another?",
+    [
+      advance(
+        go,
+        "Keep this photo",
+        async () => {
+          await env.record("photo", "set your profile photo");
+          stepFinish(env);
+        },
+        "Kept",
+      ),
+      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its description, if you like.")),
+    ],
+    url ? { img: url, imgAlt: "Your profile photo", local: true } : { local: true },
+  );
 }
 
 async function stepFinish(env, skippedPhoto) {
