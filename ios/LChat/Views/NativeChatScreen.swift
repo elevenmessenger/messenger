@@ -73,6 +73,7 @@ struct NativeChatScreen: View {
     struct StagedUpload: Identifiable {
         let id = UUID()
         let name: String
+        var preview: UIImage? // image picks/pastes show a real thumbnail
         var progress = 0.0
         var attachment: Attachment?
     }
@@ -351,10 +352,12 @@ struct NativeChatScreen: View {
                 // keyboard is up: composing means you're at the conversation's
                 // tail, and the bottom anchor doesn't hold through keyboard
                 // insets, so replies were landing hidden behind the keyboard.
-                if id != nil, model.messages.last?.mine == true || composerFocused,
-                   !bottomVisible {
-                    // (Skipped when already flush — the anchor holds through
-                    // growth by itself, and the pin is a main-thread stall.)
+                // Your OWN send always pins — the reply banner collapsing at
+                // send shifts the inset under the anchor, which left the new
+                // message hiding behind the composer. Arrivals while composing
+                // keep the cheap skip-when-flush gate.
+                let mine = model.messages.last?.mine == true
+                if id != nil, mine || (composerFocused && !bottomVisible) {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                     }
@@ -797,9 +800,16 @@ struct NativeChatScreen: View {
             HStack(spacing: 6) {
                 ForEach(staged) { s in
                     HStack(spacing: 5) {
+                        if let preview = s.preview {
+                            Image(uiImage: preview)
+                                .resizable().scaledToFill()
+                                .frame(width: 26, height: 26)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .opacity(s.attachment == nil ? 0.55 : 1)
+                        }
                         if s.attachment == nil {
                             ProgressView(value: s.progress).frame(width: 40)
-                        } else {
+                        } else if s.preview == nil {
                             Text(fileIcon(s.name)).font(.system(size: 13))
                         }
                         Text(s.name).font(.system(size: 12)).lineLimit(1)
@@ -833,6 +843,10 @@ struct NativeChatScreen: View {
                 staged.removeAll { $0.id == entry.id }
                 return
             }
+            if !isVideo, let thumb = processImage(data, maxDim: 288),
+               let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].preview = UIImage(data: thumb.bytes)
+            }
             let att = isVideo
                 ? await model.uploadVideo(data, name: name, mimeType: "video/mp4", onProgress: onProgress)
                 : await model.uploadImage(data, name: name, onProgress: onProgress)
@@ -846,7 +860,10 @@ struct NativeChatScreen: View {
 
     // Stage raw image bytes (paste / share-sheet handoff) as an upload.
     private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
-        let entry = StagedUpload(name: name)
+        var entry = StagedUpload(name: name)
+        if let thumb = processImage(data, maxDim: 288) {
+            entry.preview = UIImage(data: thumb.bytes)
+        }
         staged.append(entry)
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
