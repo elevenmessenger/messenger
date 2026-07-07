@@ -93,6 +93,14 @@ custom domains) are a possible later feature, deliberately not v1.
 The base domain (`LCHAT_CLOUD_BASE_DOMAIN`) needs **wildcard DNS** pointing at
 the box; certs then issue lazily per host on first hit, as usual.
 
+A wildcard record also means typo'd or retired subdomains resolve to the
+router. Set the router's `LCHAT_FALLBACK_URL` (e.g. the apex marketing site) so
+those redirect somewhere useful instead of 404ing — with the caveat that over
+HTTPS an unknown host fails TLS before any redirect can happen (no cert is ever
+minted for it); the redirect covers `:80` and hosts whose cert outlived their
+route. Browsers that try https first still show a TLS error for garbage
+subdomains until the router grows wildcard-cert (DNS-01) support.
+
 ## API
 
 ### cloud (`lchat cloud`)

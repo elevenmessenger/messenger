@@ -75,6 +75,14 @@ One binary, three roles (subcommands):
   `atomic.Pointer` so reloads and deploys swap it without dropping a connection.
   WebSocket upgrades pass through (Go ≥1.12). A backend is usually one instance —
   see *Backends*, below.
+- **Unknown hosts** — 404 by default; with `--fallback-url` (env
+  `LCHAT_FALLBACK_URL`, e.g. the apex marketing site) they 302 there instead, so
+  under a wildcard DNS record a typo'd or retired subdomain lands somewhere
+  useful. Scope caveat: on `:80` this always works, but over HTTPS it only helps
+  hosts that still *have* a cert (e.g. a removed instance) — a never-served host
+  fails the TLS handshake before any redirect, because `HostPolicy` refuses to
+  mint certs for unknown hosts (anything else would let strangers burn the ACME
+  rate limit). Full coverage needs the wildcard-cert option below.
 - **Control API** — shipped as `lchat controld` (`lchat-control.service`): a
   local-only unix socket (`/run/lchat/control.sock`), gated by a root-only
   bearer token, never exposed on a served hostname. This is the god surface (it

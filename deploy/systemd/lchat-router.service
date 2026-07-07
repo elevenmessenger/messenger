@@ -4,6 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Optional overrides, e.g. LCHAT_FALLBACK_URL (where unknown hosts redirect
+# instead of 404 — pairs with a wildcard DNS record; see cloud-provisioner.md).
+EnvironmentFile=-/data/router.env
 ExecStart=/opt/lchat/lchat router --registry /data/registry.db --acme-cache /data/acme
 # add-instance triggers `systemctl reload lchat-router` to re-read the route table.
 ExecReload=/bin/kill -HUP $MAINPID

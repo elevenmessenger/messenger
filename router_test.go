@@ -273,3 +273,40 @@ func tmpSock(t *testing.T) string {
 	t.Cleanup(func() { os.Remove(s) })
 	return s
 }
+
+func TestRouterUnknownHostFallback(t *testing.T) {
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "registry.db"))
+	if err != nil {
+		t.Fatalf("open registry: %v", err)
+	}
+	rt, err := newRouter(reg)
+	if err != nil {
+		t.Fatalf("new router: %v", err)
+	}
+	rt.fallbackURL = "https://elevenmessenger.com"
+	front := httptest.NewServer(rt)
+	t.Cleanup(front.Close)
+
+	// Unknown host → 302 to the fallback, never a bare 404. 302 (not 301) so a
+	// typo'd host isn't cached as permanently moved.
+	req, _ := http.NewRequest(http.MethodGet, front.URL+"/some/path", nil)
+	req.Host = "typo.elevenmessenger.com"
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want 302", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); loc != "https://elevenmessenger.com" {
+		t.Fatalf("Location = %q, want the fallback", loc)
+	}
+
+	// Without a fallback the classic 404 stands (covered again for regressions).
+	rt.fallbackURL = ""
+	if _, code := proxyGet(t, front.URL, "typo.elevenmessenger.com"); code != http.StatusNotFound {
+		t.Fatalf("no fallback: status = %d, want 404", code)
+	}
+}
