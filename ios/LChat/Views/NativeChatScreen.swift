@@ -482,38 +482,10 @@ struct NativeChatScreen: View {
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
                 // The jump wave, applied AFTER .clipped() so the wag never
-                // beheads at the row edge. Feet planted, tiptoes, eager
-                // side-to-side — the Mac feed's Minion, same keyframes.
-                .keyframeAnimator(initialValue: DancePose(), trigger: danceTick) { view, pose in
-                    let on = m.id == danceID
-                    view
-                        .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
-                        .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
-                } keyframes: { _ in
-                    KeyframeTrack(\.angle) {
-                        CubicKeyframe(0, duration: 0.08)
-                        CubicKeyframe(5, duration: 0.11)
-                        CubicKeyframe(-5, duration: 0.12)
-                        CubicKeyframe(5, duration: 0.12)
-                        CubicKeyframe(-5, duration: 0.12)
-                        CubicKeyframe(4, duration: 0.12)
-                        CubicKeyframe(-3, duration: 0.12)
-                        CubicKeyframe(0, duration: 0.18)
-                    }
-                    KeyframeTrack(\.scale) {
-                        CubicKeyframe(1.04, duration: 0.14)
-                        CubicKeyframe(1.04, duration: 0.63)
-                        CubicKeyframe(1.0, duration: 0.2)
-                    }
-                }
+                // beheads at the row edge (shared keyframes: JumpWave in core).
+                .jumpWave(on: m.id == danceID, tick: danceTick)
             }
         }
-    }
-
-    // The wave's animatable channels (wag + tiptoe stretch).
-    private struct DancePose {
-        var angle = 0.0
-        var scale = 1.0
     }
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
