@@ -297,7 +297,7 @@ struct NativeChatScreen: View {
                             .id(m.id)
                             .transition(.asymmetric(
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .opacity))
+                                removal: .scale(scale: 0.05).combined(with: .opacity)))
                             .onAppear {
                                 // `settled` gate: the opening pin-jump
                                 // transiently materialises top rows, and each
@@ -649,7 +649,12 @@ struct NativeChatScreen: View {
                 // sends (the shouldSend rule).
                 ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
                               placeholder: "Message", sendOnReturn: false, onSend: sendDraft,
-                              onPasteImage: { stageImageData($0) })
+                              onPasteImage: { stageImageData($0) },
+                              onEditLast: {
+                                  if let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                                      startEdit(last)
+                                  }
+                              })
                     .padding(.leading, 14)
                     .padding(.vertical, 8)
                     .onChange(of: draft) { _, _ in

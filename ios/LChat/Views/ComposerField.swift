@@ -22,12 +22,15 @@ struct ComposerField: UIViewRepresentable {
     var onSend: () -> Void
     // A pasted image (the composer's "paste to upload") — data is JPEG.
     var onPasteImage: ((Data) -> Void)? = nil
+    // Hardware-keyboard ↑ with an empty draft: edit your last message.
+    var onEditLast: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> GrowingTextView {
         let tv = GrowingTextView()
         tv.onPasteImage = onPasteImage
+        tv.onEditLast = onEditLast
         tv.delegate = context.coordinator
         tv.font = .preferredFont(forTextStyle: .body)
         tv.backgroundColor = .clear
@@ -107,6 +110,8 @@ final class GrowingTextView: UITextView {
     // Pasting an image stages it as an upload instead of inserting nothing —
     // text pastes are untouched, and a mixed clipboard does both.
     var onPasteImage: ((Data) -> Void)?
+    // Hardware-keyboard ↑ with an empty draft (the desktop edit convention).
+    var onEditLast: (() -> Void)?
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), onPasteImage != nil,
@@ -144,6 +149,10 @@ final class GrowingTextView: UITextView {
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let mods = presses.first?.key?.modifierFlags { shiftHeld = mods.contains(.shift) }
+        if presses.first?.key?.keyCode == .keyboardUpArrow, text.isEmpty, let onEditLast {
+            onEditLast()
+            return
+        }
         super.pressesBegan(presses, with: event)
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
