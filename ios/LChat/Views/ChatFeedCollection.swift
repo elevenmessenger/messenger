@@ -476,10 +476,18 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
     // Scroll-back: nearing the top first WIDENS the render window over
     // already-loaded messages (instant, anchored like any prepend); only once
     // the window covers everything loaded does the model fetch older pages.
+    // THROTTLED: didScroll fires per frame, and unguarded expansion prepended
+    // +60 rows per frame — stacked offset shifts mid-pan that bunched the top
+    // of the feed into overlapping cells.
+    private var lastWindowExpansion = CFAbsoluteTimeGetCurrent()
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !initialScrollPending, !orderedIDs.isEmpty,
               scrollView.contentOffset.y < 700 else { return }
         if windowSize < allMessages.count {
+            let now = CFAbsoluteTimeGetCurrent()
+            guard now - lastWindowExpansion > 0.3 else { return }
+            lastWindowExpansion = now
             windowSize += 60
             update(messages: allMessages, typingVisible: lastTypingVisible)
         } else {
