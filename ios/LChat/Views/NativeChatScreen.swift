@@ -83,6 +83,10 @@ struct NativeChatScreen: View {
 
     // ---- feed --------------------------------------------------------------
 
+    // Once the feed has landed, arriving messages spring up from beneath the
+    // composer; gated so opening a chat never animates the whole history in.
+    @State private var landed = false
+
     private var feed: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -90,6 +94,9 @@ struct NativeChatScreen: View {
                     ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .opacity))
                             .onAppear {
                                 guard i < 8, model.ready, !model.exhausted else { return }
                                 Task { await model.loadOlder() }
@@ -97,6 +104,10 @@ struct NativeChatScreen: View {
                     }
                 }
                 .padding(.vertical, 6)
+                // Keyed on the LAST id: new arrivals animate, history prepends
+                // (which change the first id, not the last) don't.
+                .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
+                           value: model.messages.last?.id)
             }
             // Anchor to the bottom BEFORE first layout — a prewarmed model
             // arrives with its messages already folded, and a scrollTo in
@@ -110,6 +121,11 @@ struct NativeChatScreen: View {
                 guard ready, let id = model.messages.last?.id else { return }
                 proxy.scrollTo(id, anchor: .bottom)
                 DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+            }
+            .onAppear {
+                // Arm the arrival animation only after the opening render has
+                // settled (parked models are ready immediately).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
             }
         }
     }
@@ -462,26 +478,93 @@ struct NativeChatScreen: View {
     }
 }
 
-// A minimal full-screen photo viewer (pinch-zoom comes with the polish pass).
+// The full-screen photo viewer, Photos-style: pinch to zoom (with pan and
+// double-tap toggle), swipe down to dismiss — the photo follows the finger and
+// the backdrop fades with the drag.
 private struct ImageViewer: View {
     let image: PlatformImage
     let onClose: () -> Void
 
+    @State private var scale: CGFloat = 1
+    @State private var pinchBase: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var panBase: CGSize = .zero
+    @State private var dismissOffset: CGFloat = 0
+
+    private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
+            Color.black.opacity(Double(1 - dismissProgress * 0.6))
+                .ignoresSafeArea()
+                .onTapGesture(perform: onClose)
             Image(platform: image)
                 .resizable()
                 .scaledToFit()
+                .scaleEffect(scale * (1 - dismissProgress * 0.15))
+                .offset(x: offset.width, y: offset.height + dismissOffset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding()
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        if scale > 1 {
+                            scale = 1
+                            offset = .zero
+                            panBase = .zero
+                        } else {
+                            scale = 2.5
+                        }
+                    }
+                }
+                .gesture(drag)
+                .simultaneousGesture(pinch)
+            if dismissOffset == 0 {
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding()
+                }
             }
         }
-        .onTapGesture(perform: onClose)
+    }
+
+    // One drag, two meanings: pan while zoomed in, pull-to-dismiss at 1:1.
+    private var drag: some Gesture {
+        DragGesture()
+            .onChanged { v in
+                if scale > 1 {
+                    offset = CGSize(width: panBase.width + v.translation.width,
+                                    height: panBase.height + v.translation.height)
+                } else {
+                    dismissOffset = v.translation.height
+                }
+            }
+            .onEnded { v in
+                if scale > 1 {
+                    panBase = offset
+                } else if abs(dismissOffset) > 120 || abs(v.predictedEndTranslation.height) > 400 {
+                    onClose()
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        dismissOffset = 0
+                    }
+                }
+            }
+    }
+
+    private var pinch: some Gesture {
+        MagnificationGesture()
+            .onChanged { v in scale = min(5, max(0.8, pinchBase * v)) }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    scale = min(4, max(1, scale))
+                    if scale == 1 {
+                        offset = .zero
+                        panBase = .zero
+                    }
+                }
+                pinchBase = scale
+            }
     }
 }
 
