@@ -539,7 +539,8 @@ function clickDialToEleven() {
   const beat = 260;
   const snap = 170;
   const settle = 110;
-  const hold = 240; // eleven, lit, for a breath — then the fast fade
+  const hold = 240; // eleven, lit, for a breath
+  const bow = 330; // …then the knob fades out fully before the chat appears
   const from = dialSweep;
   const t0 = Date.now();
   const run = () => {
@@ -555,15 +556,17 @@ function clickDialToEleven() {
     } else if (t < toTen + beat + snap + settle) {
       const k = (t - toTen - beat - snap) / settle;
       dialPaint(knob, fill, body, 300, 1 - k); // tremble dies fast…
-    } else {
+    } else if (t < toTen + beat + snap + settle + hold) {
       dialPaint(knob, fill, body, 300, 0);
       knob.classList.add("pop"); // eleven: the 11 lights up
+    } else {
+      knob.classList.add("out"); // the bow — fade the knob before the chat shows
       return;
     }
     requestAnimationFrame(run);
   };
   requestAnimationFrame(run);
-  return toTen + beat + snap + settle + hold;
+  return toTen + beat + snap + settle + hold + bow;
 }
 
 // If we've just returned from the home server's /restore page, adopt the

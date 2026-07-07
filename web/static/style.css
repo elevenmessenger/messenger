@@ -176,9 +176,16 @@ html, body {
   opacity: 0;
 }
 .amp-knob.ready { animation: amp-in 0.35s ease both; }
+/* After eleven: the knob takes its bow — fades out on the still-solid cover
+   BEFORE the chat is revealed. (Declared after .ready so it wins.) */
+.amp-knob.out { animation: amp-out 0.32s ease both; }
 @keyframes amp-in {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+@keyframes amp-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 .amp-fill {
   position: absolute;
