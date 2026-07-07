@@ -140,6 +140,7 @@ function signOut() {
   $("new-space-result").classList.add("hidden");
   $("server-list").textContent = "";
   $("signed-out").classList.remove("hidden");
+  $("reassure").classList.remove("hidden");
   $("signin").disabled = false;
   setStatus("Signed out.", "");
   prefetchLogin(); // ready a fresh ceremony for the next sign-in
@@ -149,6 +150,7 @@ function signOut() {
 
 function showVault() {
   $("signed-out").classList.add("hidden");
+  $("reassure").classList.add("hidden");
   $("vault").classList.remove("hidden");
   if (spacesEnabled) $("space-section").classList.remove("hidden");
   const list = $("server-list");
