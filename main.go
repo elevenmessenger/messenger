@@ -724,6 +724,9 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ThreadID string `json:"thread_id"`
 		Blob     string `json:"blob"`
+		// Silent skips push (stored + broadcast as usual) — protocol traffic
+		// that must persist without notifying. Mirrors the WS msg flag.
+		Silent bool `json:"silent"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -751,7 +754,9 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
-	go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	if !body.Silent {
+		go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	}
 	writeJSON(w, http.StatusOK, m)
 }
 

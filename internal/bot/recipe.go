@@ -26,8 +26,9 @@ type Recipe struct {
 // Rule is one trigger→action pair. Rules are evaluated in order; the first
 // rule whose trigger matches acts, and the rest are skipped.
 type Rule struct {
-	// On is the trigger: "message" (an incoming chat message) or "changelog"
-	// (new entries in the instance's embedded changelog — the Announcer).
+	// On is the trigger: "message" (an incoming chat message), "changelog"
+	// (new entries in the instance's embedded changelog — the Announcer), or
+	// "schedule" (the bot's own clock — a server-delivered alarm, schedule.go).
 	On string `json:"on"`
 
 	// Message-trigger refinements. Match is who the rule listens to:
@@ -47,11 +48,21 @@ type Rule struct {
 	Action string `json:"action"`
 	Text   string `json:"text,omitempty"`
 
-	// Every is the changelog poll interval (Go duration, default 5m).
+	// Every is the changelog poll interval (Go duration, default 5m) — or, on a
+	// schedule rule, the firing interval ("2h").
 	Every string `json:"every,omitempty"`
+
+	// Schedule-trigger refinements (schedule.go): At is a daily wall-clock time
+	// ("09:00") in TZ (IANA name, default UTC); Repeat is "daily" (the default
+	// and, today, the only option). A schedule rule takes exactly one of At or
+	// Every.
+	At     string `json:"at,omitempty"`
+	TZ     string `json:"tz,omitempty"`
+	Repeat string `json:"repeat,omitempty"`
 
 	re    *regexp.Regexp
 	every time.Duration
+	loc   *time.Location
 }
 
 // RecipePathFor mirrors the .state.json convention: the recipe rides next to
@@ -157,6 +168,13 @@ func (r *Recipe) validate() error {
 			if rule.Every != "" {
 				return fmt.Errorf("rule %d: every belongs to changelog rules", i)
 			}
+			if rule.At != "" || rule.TZ != "" || rule.Repeat != "" {
+				return fmt.Errorf("rule %d: at/tz/repeat belong to schedule rules", i)
+			}
+		case "schedule":
+			if err := validateScheduleRule(i, rule); err != nil {
+				return err
+			}
 		case "changelog":
 			changelogs++
 			if changelogs > 1 {
@@ -165,7 +183,8 @@ func (r *Recipe) validate() error {
 			if rule.Action != "announce" {
 				return fmt.Errorf("rule %d: unknown changelog action %q", i, rule.Action)
 			}
-			if rule.Match != "" || rule.Keyword != "" || rule.Regex != "" || rule.Text != "" {
+			if rule.Match != "" || rule.Keyword != "" || rule.Regex != "" || rule.Text != "" ||
+				rule.At != "" || rule.TZ != "" || rule.Repeat != "" {
 				return fmt.Errorf("rule %d: changelog rules take only every", i)
 			}
 			rule.every = 5 * time.Minute
@@ -263,6 +282,15 @@ func (e *Engine) Run(ctx context.Context) error {
 		a := &Announcer{Base: e.Base, Session: e.Session, StatePath: StatePathFor(e.SessionPath), Logf: e.Logf}
 		go a.Run(ctx, rule.every)
 	}
+	// Schedule rules ride the runtime's connection: on every connect the
+	// scheduler reconciles pending server-side alarms, and delivered ticks
+	// arrive as frames (runtime.handleTyped → onTick).
+	var schedRules []*Rule
+	for i := range e.Recipe.Rules {
+		if e.Recipe.Rules[i].On == "schedule" {
+			schedRules = append(schedRules, &e.Recipe.Rules[i])
+		}
+	}
 	// The AI brain is live only when the recipe can actually use it: a bot with
 	// a key but no model rule (the Announcer, a template-only watcher) is
 	// deterministic and must badge BOT, not AI.
@@ -277,6 +305,19 @@ func (e *Engine) Run(ctx context.Context) error {
 		AIKey:   aiKey,
 		Ready:   e.Ready,
 		Logf:    e.Logf,
+	}
+	if len(schedRules) > 0 {
+		sched := &scheduler{rt: rt, rules: schedRules}
+		rt.onTick = sched.onTick
+		prevReady := rt.Ready
+		rt.Ready = func() {
+			// Reconcile before signalling ready, so "the bot is live" implies
+			// "its alarms are armed" (tests and supervisors rely on it).
+			sched.onConnected()
+			if prevReady != nil {
+				prevReady()
+			}
+		}
 	}
 	return rt.Run(ctx)
 }

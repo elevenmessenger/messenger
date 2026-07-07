@@ -127,6 +127,11 @@ type wsIn struct {
 	// live cursors). The flag lives on the envelope, not the ciphertext, so the
 	// server can honour it while staying blind to the content.
 	Ephemeral bool `json:"ephemeral,omitempty"`
+	// Silent stores and broadcasts but skips push — for typed protocol traffic
+	// (mini-app events, bot charter revisions, tool calls) that must persist in
+	// the log without buzzing anyone's phone. Like Ephemeral it is one bit of
+	// envelope metadata ("don't notify"), same trust class, content stays opaque.
+	Silent bool `json:"silent,omitempty"`
 }
 
 type wsOut struct {
@@ -303,7 +308,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 			s.broadcastToThread(in.ThreadID, out)
 			// Notify the thread's other members (not the sender), best-effort, async.
-			go s.pushNewMessage(m.Blob, in.ThreadID, token)
+			if !in.Silent {
+				go s.pushNewMessage(m.Blob, in.ThreadID, token)
+			}
 
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||
