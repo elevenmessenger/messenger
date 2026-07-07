@@ -192,6 +192,11 @@ open with the note itself) carry the 🤖 on their first line.
 
 ## Conventions
 
+- 🤖 **Mac and iOS keep feature parity — and iOS comes first.** The two native
+  apps are one product: a feature that lands on one lands on the other in the
+  same change (shared logic in `ios/LChatCore`, thin per-platform UI). When
+  effort must be split or sequenced, build and polish the **iOS** app first —
+  it's the primary surface members live in; the Mac follows.
 - **Never `innerHTML` untrusted content.** Build DOM nodes / use `textContent`.
   `innerHTML` is only acceptable with static, in-code strings (e.g. `ICON_X`).
 - **Never show a toast that floats over UI.** Nudges, warnings, and status

@@ -32,6 +32,18 @@ struct NewChatView: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
+                    // Bring someone new onto the server (if the admin allows
+                    // member invites — the server says no otherwise).
+                    NavigationLink {
+                        InviteSomeoneView(store: store) { _ in dismiss() }
+                    } label: {
+                        Label {
+                            Text("Invite someone").font(.body.weight(.medium))
+                        } icon: {
+                            Image(systemName: "person.badge.plus")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
                 }
 
                 if others.isEmpty {

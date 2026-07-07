@@ -14,6 +14,8 @@ struct Avatar: View {
     // server photo (/api/server-avatar), which isn't an E2E blob so it doesn't go
     // through AvatarSource/AvatarLoader. Wins over the fetched `source`/initials.
     var photo: UIImage? = nil
+    // An app-thread's emoji glyph (⏰, ✓, …) — replaces the initial.
+    var glyph: String? = nil
 
     @State private var image: UIImage?
 
@@ -21,6 +23,9 @@ struct Avatar: View {
         ZStack {
             if let shown = photo ?? image {
                 Image(uiImage: shown).resizable().scaledToFill()
+            } else if let glyph {
+                Circle().fill(.primary.opacity(0.08))
+                Text(glyph).font(.system(size: size * 0.5))
             } else {
                 Circle().fill(color)
                 Text(initial)

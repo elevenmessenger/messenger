@@ -34,27 +34,31 @@ struct ThreadListView: View {
     var body: some View {
         // A UIKit UICollectionView list, not SwiftUI's List — see ThreadListCollection
         // for why (stock UITableView row highlight that SwiftUI's List can't match).
-        ThreadListCollection(
-            threads: visibleThreads,
-            lockScroll: lockScroll,
-            onSelect: { path.append($0) },
-            onClose: { store.setHidden($0, true) },
-            onPin: { store.setPinned($0, !$0.pinned) },
-            onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
-            onRefresh: { await load() }
-        )
-        // Extend under the nav bar (and home indicator) so the list scrolls *behind*
-        // the frosted bar; the collection view's automatic content inset still rests
-        // the first row below the bar, and setContentScrollView frosts it once scrolled.
-        .ignoresSafeArea(edges: [.top, .bottom])
+        Group {
+            if search.trimmingCharacters(in: .whitespaces).isEmpty {
+                ThreadListCollection(
+                    threads: visibleThreads,
+                    lockScroll: lockScroll,
+                    onSelect: { path.append($0) },
+                    onClose: { store.setHidden($0, true) },
+                    onPin: { store.setPinned($0, !$0.pinned) },
+                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
+                    onRefresh: { await load() }
+                )
+                // Extend under the nav bar (and home indicator) so the list scrolls
+                // *behind* the frosted bar; the collection view's automatic content
+                // inset still rests the first row below the bar.
+                .ignoresSafeArea(edges: [.top, .bottom])
+            } else {
+                // Searching swaps in the results view (the Mac typeahead's iOS
+                // shape): conversations by title, then full-text message hits
+                // from the local store.
+                searchResults
+            }
+        }
         .searchable(text: $search, prompt: "Search chats")
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
-        .overlay {
-            if !store.threads.isEmpty && visibleThreads.isEmpty {
-                ContentUnavailableView.search(text: search)
-            }
-        }
         .navigationTitle(serverTitle) // backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -98,6 +102,77 @@ struct ThreadListView: View {
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
         .task(id: store.instance.id) { await load() }
+    }
+
+    // ---- search results (conversations + message full-text) -----------------
+
+    @State private var searchHits: [(thread: String, message: MessageStore.StoredMessage)] = []
+
+    private var messageMatches: [(thread: ChatThread, message: MessageStore.StoredMessage)] {
+        searchHits.compactMap { hit in
+            store.threads.first { $0.id == hit.thread }.map { ($0, hit.message) }
+        }
+    }
+
+    private var searchResults: some View {
+        List {
+            if !visibleThreads.isEmpty {
+                Section("Conversations") {
+                    ForEach(visibleThreads) { t in
+                        Button {
+                            path.append(t.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                                Text(t.title).font(.body.weight(.medium)).lineLimit(1)
+                                if let badge = t.badge { AgentBadge(badge) }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+            }
+            if !messageMatches.isEmpty {
+                Section("Messages") {
+                    ForEach(Array(messageMatches.enumerated()), id: \.offset) { _, hit in
+                        Button {
+                            path.append(hit.thread.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Avatar(name: hit.thread.title, size: 34,
+                                       source: hit.thread.avatar, glyph: hit.thread.glyph)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(hit.thread.title)
+                                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                                    Text((hit.message.payload.name.map { "\($0): " } ?? "")
+                                         + (hit.message.payload.text ?? ""))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                }
+            }
+            if visibleThreads.isEmpty && messageMatches.isEmpty {
+                ContentUnavailableView.search(text: search)
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.insetGrouped)
+        // Debounced FTS against the local store — decrypted once at ingest,
+        // exactly what the SQLite proposal bought us.
+        .task(id: search) {
+            let q = search.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty else { searchHits = []; return }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let escaped = "\"" + q.replacingOccurrences(of: "\"", with: "") + "\"*"
+            searchHits = Array(await MessageStore.shared
+                .search(instance: store.instance.id, query: escaped, limit: 12))
+        }
     }
 
     private var empty: some View {
