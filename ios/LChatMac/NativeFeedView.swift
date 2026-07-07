@@ -1118,7 +1118,8 @@ struct NativeFeedView: View {
     // a plain download, like the web's download-only card.
     private func playVideo(_ att: Attachment, from frame: CGRect) {
         Task {
-            busyText = "downloading \(att.name ?? "video")…"
+            // No filename caption under the composer — the video card grows its
+            // own progress ring (videoDownload below), which is feedback enough.
             // The web's 150ms grace: only a fetch that outlives it grows a ring.
             let started = Date()
             defer {
