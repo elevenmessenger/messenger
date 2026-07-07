@@ -745,7 +745,18 @@ struct NativeFeedView: View {
                     for: NSApplication.didBecomeActiveNotification)) { _ in
                     composerFocused = true
                 }
-                .onAppear { composerFocused = true }
+                // Focus on open — asserted again a beat later AND when the
+                // feed reveals: a FocusState write in onAppear races the
+                // freshly-inserted (still invisible) field and loses.
+                .onAppear {
+                    composerFocused = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        composerFocused = true
+                    }
+                }
+                .onChange(of: settled) { _, isSettled in
+                    if isSettled { composerFocused = true }
+                }
             Button(action: sendDraft) {
                 if sendQueued {
                     // Queued behind an in-flight upload — the web's .send-waiting.
