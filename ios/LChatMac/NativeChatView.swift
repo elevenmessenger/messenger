@@ -56,16 +56,13 @@ struct NativeChatView: View {
             feedColumn
         }
         .background(theme.panel.resolved(scheme))
-        // ⌘F focuses the sidebar search (expanding the rail if collapsed).
-        .background(
-            Button("") {
-                if collapsed { listWidth = 300 }
-                DispatchQueue.main.async { searchFocused = true }
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .opacity(0)
-            .accessibilityHidden(true)
-        )
+        // File ▸ Find Chat (⌘F): focus the sidebar search, expanding the
+        // collapsed rail first so the field exists to focus.
+        .onChange(of: app.focusSearchTick) { _, _ in
+            guard isActive else { return }
+            if collapsed { listWidth = 300 }
+            DispatchQueue.main.async { searchFocused = true }
+        }
         .task {
             await store.refresh()
             if selectedID == nil {
