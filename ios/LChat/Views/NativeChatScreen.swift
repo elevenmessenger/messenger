@@ -207,6 +207,18 @@ struct NativeChatScreen: View {
                                 Task { await model.loadOlder() }
                             }
                     }
+                    // The web's typing bubble: bouncing dots in the feed,
+                    // them-side (the composer-cluster text line clipped the
+                    // bubble beneath it).
+                    if !model.typing.isEmpty {
+                        HStack(spacing: 0) {
+                            TypingBubble(theme: .classic,
+                                         label: isGroup ? typingSummary(model.typing) : nil)
+                            Spacer(minLength: 40)
+                        }
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+                        .transition(.opacity)
+                    }
                     // Fixed-height pin target: scrollTo(lastRow) computes
                     // against the row's ESTIMATED height while unmaterialised,
                     // landing a tall final message one message short.
@@ -415,13 +427,6 @@ struct NativeChatScreen: View {
 
     private var composerCluster: some View {
         VStack(spacing: 6) {
-            if !model.typing.isEmpty {
-                Text(typingSummary(model.typing))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-            }
             if let ta = nativeTypeahead {
                 typeaheadStrip(ta.items)
             }

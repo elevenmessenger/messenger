@@ -39,6 +39,7 @@ struct NativeFeedView: View {
     private let mentionAvatar: (String) -> AvatarSource?
 
     private let isActive: Bool
+    private let theme = ChatTheme.classic
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
@@ -176,6 +177,18 @@ struct NativeFeedView: View {
                                 }
                             }
                     }
+                    // The web's typing bubble: three bouncing dots, them-side,
+                    // living IN the feed (the old composer-inset text line's
+                    // background clipped the bubble beneath it).
+                    if !model.typing.isEmpty {
+                        HStack(spacing: 0) {
+                            TypingBubble(theme: theme,
+                                         label: isGroup ? typingSummary(model.typing) : nil)
+                            Spacer(minLength: 48)
+                        }
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+                        .transition(.opacity)
+                    }
                     // The pin target: a fixed-height sentinel BELOW the last
                     // row. scrollTo(lastRow) computes against the row's
                     // ESTIMATED height while it's unmaterialised — a tall
@@ -211,6 +224,14 @@ struct NativeFeedView: View {
                 let nearBottom = old.flatMap { frames.rows[$0]?.minY }
                     .map { $0 < frames.viewport.height + 150 } ?? true
                 if mine || nearBottom { proxy.scrollTo(Self.bottomSentinel, anchor: .bottom) }
+            }
+            // The typing bubble appearing at the bottom should scroll into
+            // view when the reader is already there.
+            .onChange(of: model.typing.isEmpty) { _, empty in
+                if !empty, let last = model.messages.last?.id,
+                   let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                }
             }
             // Opening a chat lands at the newest message — and STAYS there:
             // one pin isn't enough, because rows materialise with their real
@@ -531,14 +552,6 @@ struct NativeFeedView: View {
                 TypeaheadStrip(items: taItems, selected: taIndex,
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
-            }
-            if !model.typing.isEmpty {
-                Text(typingSummary(model.typing))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .transition(.opacity)
             }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
