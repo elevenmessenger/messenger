@@ -46,6 +46,7 @@ type Runtime struct {
 
 	client  *http.Client
 	ai      *anthropicClient
+	connect *connectConfig // connected-services (docs/connected-services.md)
 	keys    map[string]threadEntry
 	cursors map[string]int64 // threadId -> last message id we've processed
 	agents  map[string]bool  // roster labels of ALL agents — never reply to one
@@ -164,6 +165,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	if r.AIKey != "" {
 		r.ai = newAnthropicClient(r.AIKey)
 	}
+	r.connect = loadConnectConfig()
 	backoff := time.Second
 	for {
 		start := time.Now()
@@ -306,8 +308,23 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if r.agents[p.Name] {
 		return // bots never talk to bots (see loadAgents)
 	}
+	// A direct capability invocation (a sealed connected-services grant), not a
+	// chat trigger — handled here whether or not the bot has a recipe/brain,
+	// exactly as the Node runtime does (connect.go).
+	if p.Type == "connect.op" || p.Type == "connect.oauth" {
+		var cp connectPayload
+		if e2ee.DecryptJSON(entry.key, blob, &cp) != nil {
+			return
+		}
+		if cp.Type == "connect.op" {
+			r.handleConnect(threadID, entry.key, &cp)
+		} else {
+			r.handleOAuthExchange(threadID, entry.key, &cp)
+		}
+		return
+	}
 	if p.Type != "" {
-		return // a typed protocol payload (connect.*, app event), not chat text
+		return // any other typed payload (a mini-app event), not chat text
 	}
 	if r.Handler == nil {
 		return
@@ -344,8 +361,8 @@ func (r *Runtime) triggered(tc *ThreadCtx, text string) bool {
 	return false
 }
 
-// postReply encrypts and sends one reply payload — the same wire shape the Node
-// sidecar posts, so clients can't tell the implementations apart.
+// postReply encrypts and sends one chat reply payload — the same wire shape the
+// Node sidecar posts, so clients can't tell the implementations apart.
 func (r *Runtime) postReply(threadID string, key []byte, rep Reply) {
 	if rep.Text == "" && len(rep.Actions) > 0 {
 		rep.Text = "Tap to apply:"
@@ -357,14 +374,20 @@ func (r *Runtime) postReply(threadID string, key []byte, rep Reply) {
 	if len(rep.Actions) > 0 {
 		payload["actions"] = rep.Actions
 	}
-	blob, err := e2ee.EncryptJSON(key, payload)
-	if err != nil {
-		r.logf("encrypt reply: %v", err)
-		return
-	}
-	if err := r.send(map[string]any{"type": "msg", "thread_id": threadID, "blob": blob}); err != nil {
+	if err := r.sendPayload(threadID, key, payload); err != nil {
 		r.logf("send reply: %v", err)
 	}
+}
+
+// sendPayload encrypts an arbitrary payload under the thread key and sends it as
+// a msg frame. Shared by chat replies (postReply) and the non-rendering
+// connected-services replies (connect.result / connect.token).
+func (r *Runtime) sendPayload(threadID string, key []byte, payload map[string]any) error {
+	blob, err := e2ee.EncryptJSON(key, payload)
+	if err != nil {
+		return err
+	}
+	return r.send(map[string]any{"type": "msg", "thread_id": threadID, "blob": blob})
 }
 
 func (r *Runtime) send(v any) error {

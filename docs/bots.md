@@ -140,12 +140,20 @@ the command floor to conversational replies — same layered system prompt
 (non-overridable safety preamble → console persona → fellow-helpers line →
 docs), cache-marked system block, adaptive thinking, the chip tools
 (drift-pinned to `actions.mjs`), the promised-button forced-retry self-heal,
-and the listen-mode "name" classifier gate — all as in `runtime.mjs`. **The Go
-port now reaches Node parity for the three shipped bots** (Announcer, the
-deterministic floor, and conversational Eleven/Claude); what stays in Node is
-only the connected-services capability ops (`handleConnect`/`handleOAuthExchange`)
-and Eleven's onboarding welcomer, which is deliberately moving client-side as
-data (`docs/conversation-scripts.md`), not into the sidecar.
+and the listen-mode "name" classifier gate — all as in `runtime.mjs`. **And
+connected-services** (`internal/bot/connect.go` + `dnsimple.go`): the capability
+ops `handleConnect` / `handleOAuthExchange` are ported — a member seals a
+time-boxed grant to the bot's key, the bot opens it with its own private key
+(a grant sealed to a different bot won't open, so it stays silent), lists
+DNSimple domains or runs the confidential OAuth exchange via the shared broker,
+and seals the result back to the member. **The Go sidecar is now a full drop-in
+for the Node one**: everything the three shipped bots do — Announcer,
+deterministic floor, conversational Eleven/Claude, and connected-services —
+runs from the single `lchat` binary with no Node. The one thing deliberately
+*not* in the sidecar is Eleven's onboarding welcomer, which is moving
+client-side as data (`docs/conversation-scripts.md`). `agent/` stays as the
+reference implementation; session/state/recipe files are Node-compatible so
+either can take over the other's identity in place.
 
 ## What exists today (`agent/`)
 
