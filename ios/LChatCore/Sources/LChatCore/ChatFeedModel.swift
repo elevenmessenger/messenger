@@ -416,7 +416,7 @@ public final class ChatFeedModel: ObservableObject {
 
     private func loadHistory(_ api: LChatAPI) async {
         let rows = await api.messages(thread: threadID, after: 0)
-        foldPage(rows)
+        await foldPageDetached(rows)
         ready = true
         // Start the scroll-back cooldown NOW: the top row materialises during
         // this very layout pass (before the pin-to-bottom runs), and an
@@ -445,7 +445,7 @@ public final class ChatFeedModel: ObservableObject {
             status = "beginning of chat · \(messages.count) messages"
             return
         }
-        foldPage(rows)
+        await foldPageDetached(rows)
         status = "\(messages.count) messages"
     }
 
@@ -453,9 +453,30 @@ public final class ChatFeedModel: ObservableObject {
     // SwiftUI re-diff the entire list for every folded row (O(n²) as history
     // grew — the freeze that looked like a crash).
     private func foldPage(_ rows: [ServerMessage]) {
+        guard let key else { return }
         var list = messages
         for row in rows {
-            fold(id: row.id, at: row.created_at, blob: row.blob,
+            fold(id: row.id, at: row.created_at,
+                 payload: try? key.decryptJSON(MessagePayload.self, blob: row.blob),
+                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
+                 into: &list)
+        }
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    // The off-main variant: a 200-message page is 200 AES-GCM opens + JSON
+    // decodes — done on the main actor (this class's home) it froze the UI on
+    // open, worst during the 5-chat prewarm burst. Decrypt detached, publish
+    // on main.
+    private func foldPageDetached(_ rows: [ServerMessage]) async {
+        guard let key else { return }
+        let payloads = await Task.detached(priority: .userInitiated) {
+            rows.map { (try? key.decryptJSON(MessagePayload.self, blob: $0.blob)) }
+        }.value
+        var list = messages
+        for (row, payload) in zip(rows, payloads) {
+            fold(id: row.id, at: row.created_at, payload: payload,
                  edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
                  into: &list)
         }
@@ -604,22 +625,24 @@ public final class ChatFeedModel: ObservableObject {
         let ephemeral = true
     }
 
-    // A live frame folds one message straight into the published list.
+    // A live frame folds one message straight into the published list (one
+    // decrypt — fine on main).
     private func fold(id: Int64, at: Int64, blob: String,
                       edited: Bool = false, reactions: [Reaction] = []) {
+        guard let key else { return }
         var list = messages
-        fold(id: id, at: at, blob: blob, edited: edited, reactions: reactions, into: &list)
+        fold(id: id, at: at, payload: try? key.decryptJSON(MessagePayload.self, blob: blob),
+             edited: edited, reactions: reactions, into: &list)
         refreshReplyCounts(&list)
         messages = list
     }
 
-    // Decrypt one stored blob into a working list (upsert by id — history
-    // refetch and the live echo of an already-seen message must not duplicate).
-    // Batch callers (foldPage) fold a whole page before publishing once.
-    private func fold(id: Int64, at: Int64, blob: String,
+    // Fold one already-decrypted payload into a working list (upsert by id —
+    // history refetch and the live echo of an already-seen message must not
+    // duplicate). Batch callers fold a whole page before publishing once.
+    private func fold(id: Int64, at: Int64, payload: MessagePayload?,
                       edited: Bool, reactions: [Reaction], into list: inout [Message]) {
-        guard let key, let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-              p.isRenderableChat else { return }
+        guard let p = payload, p.isRenderableChat else { return }
         let attachments = p.attachments ?? []
         let text = p.text ?? ""
         // Own-message check mirrors the web (ownMessage in ui.js): uid when the
