@@ -59,19 +59,33 @@ final class HomeSignInModel: ObservableObject {
                                               prf: result.prf) else {
             return .failed("This passkey isn't part of your Eleven backup.")
         }
+        // Keep the session (link token + DEK, Keychain) so stars/reorders sync
+        // to home from now on without another Face ID. The PRF output itself is
+        // NOT stored — the DEK is all sync needs.
+        HomeSessionStore.save(HomeSession(token: result.token,
+                                          credentialID: result.credentialID,
+                                          dek: opened.dek))
         var added = 0
         for server in opened.contents.servers {   // array order is the master order
-            guard !app.instances.contains(where: { $0.origin == server.url }) else { continue }
+            // A credential-less entry (a space saved by URL alone on the home
+            // page) can't be signed into from here — skip it; it stays in the
+            // vault untouched.
+            guard let creds = server.credentials,
+                  !app.instances.contains(where: { $0.origin == server.url }) else { continue }
             app.add(SavedInstance(
                 origin: server.url,
-                deviceToken: server.credentials.token,
-                screenName: server.credentials.name ?? server.name ?? "",
-                userPub: server.credentials.userPub,
-                userPriv: server.credentials.userPriv,
-                groupName: server.name ?? ""
+                deviceToken: creds.token,
+                screenName: creds.name ?? server.name ?? "",
+                userPub: creds.userPub,
+                userPriv: creds.userPriv,
+                groupName: server.name ?? "",
+                starred: server.isStarred ? true : nil
             ))
             added += 1
         }
+        // Device-only servers (joined before signing in) flow back up, so home
+        // matches the device from the very first sign-in.
+        HomeSync.pushSoon(instances: app.instances)
         return added > 0 ? .restored(added) : .emptyBackup
     }
 

@@ -61,11 +61,15 @@ final class AppState: ObservableObject {
             instances.append(inst)
         }
         InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
     }
 
     func remove(_ inst: SavedInstance) {
         instances.removeAll { $0.id == inst.id }
         InstancesStore.save(instances)
+        // Sync never deletes from the vault — the removed space just stops being
+        // device-ordered and tails as a vault-only entry (see HomeSync).
+        HomeSync.pushSoon(instances: instances)
     }
 
     /// Reorder the server list (drag in the drawer). The array order IS the
@@ -73,6 +77,7 @@ final class AppState: ObservableObject {
     func move(from source: IndexSet, to destination: Int) {
         instances.move(fromOffsets: source, toOffset: destination)
         InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
     }
 
     /// Star or unstar a space. Starring sends it to the END of the starred group;
@@ -87,6 +92,7 @@ final class AppState: ObservableObject {
         let others = instances.filter { $0.id != inst.id && !$0.isStarred }
         instances = starred + [updated] + others
         InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
     }
 
     /// Persist resolved fields discovered after first load (our user id, group name).
@@ -99,7 +105,10 @@ final class AppState: ObservableObject {
         if let name = groupName, !name.isEmpty, instances[i].groupName != name {
             instances[i].groupName = name; changed = true
         }
-        if changed { InstancesStore.save(instances) }
+        if changed {
+            InstancesStore.save(instances)
+            HomeSync.pushSoon(instances: instances)  // names feed the vault entries
+        }
     }
 }
 

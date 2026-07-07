@@ -15,7 +15,10 @@ public struct HomeVault {
         public var url: String
         public var name: String?
         public var starred: Bool?
-        public var credentials: Credentials
+        // Optional: home can hold a credential-less entry (a space saved by URL
+        // alone — home.js pushes bare {url, name}). Restore skips those; a native
+        // push must preserve them untouched.
+        public var credentials: Credentials?
 
         public struct Credentials: Codable, Equatable {
             public var token: String
@@ -25,6 +28,14 @@ public struct HomeVault {
         }
 
         public var isStarred: Bool { starred ?? false }
+
+        public init(url: String, name: String? = nil, starred: Bool? = nil,
+                    credentials: Credentials? = nil) {
+            self.url = url
+            self.name = name
+            self.starred = starred
+            self.credentials = credentials
+        }
     }
 
     public struct Contents: Codable {
@@ -95,6 +106,13 @@ public struct HomeVault {
         let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
         let contents = try JSONDecoder().decode(Contents.self, from: objJSON)
         return (contents, dek)
+    }
+
+    /// Open a fetched envelope with an already-unwrapped DEK (a persisted home
+    /// session) — no passkey ceremony needed for routine sync reads.
+    public static func open(_ bytes: Data, dek: SymmetricKey) throws -> Contents {
+        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
+        return try JSONDecoder().decode(Contents.self, from: objJSON)
     }
 
     // ---- write back, preserving every other passkey's wrapped DEK -----------

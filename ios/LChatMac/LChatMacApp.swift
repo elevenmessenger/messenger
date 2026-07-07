@@ -295,8 +295,27 @@ final class MacAppState: ObservableObject {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
+            syncHome()
         }
     }
+
+    // ---- home-vault sync ----------------------------------------------------
+
+    /// Instances in RAIL order (`chats` drives the rail; identities without a
+    /// rail entry tail in their stored order) — the order the vault should hold.
+    private func instancesInRailOrder() -> [SavedInstance] {
+        var rest = instances
+        var out: [SavedInstance] = []
+        for chat in chats {
+            guard let origin = chat.origin?.absoluteString,
+                  let i = rest.firstIndex(where: { $0.origin == origin }) else { continue }
+            out.append(rest.remove(at: i))
+        }
+        return out + rest
+    }
+
+    /// Push the rail's order + stars to the home vault (no-op unless signed in).
+    func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
 
     // ---- starring (rail = stars only; the rest fold under "More") ----------
 
@@ -335,6 +354,7 @@ final class MacAppState: ObservableObject {
             chats = starredChats + [moved] + otherChats
             MacChatsStore.save(chats)
         }
+        syncHome()
     }
 
     // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
@@ -347,7 +367,10 @@ final class MacAppState: ObservableObject {
         chats.insert(item, at: to)
     }
 
-    func persistChats() { MacChatsStore.save(chats) }
+    func persistChats() {
+        MacChatsStore.save(chats)
+        syncHome()
+    }
 
     // Native appearance follows the web feed's light/dark: each webview reports its
     // effective mode (setAppearance), and the *selected* instance's mode drives the
