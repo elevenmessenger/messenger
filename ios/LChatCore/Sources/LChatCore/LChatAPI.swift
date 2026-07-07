@@ -150,6 +150,21 @@ public struct LChatAPI {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// Add a member to a thread: their copy of the thread key, wrapped to
+    /// their public key (the server stores a blob it can't open).
+    @discardableResult
+    public func addMember(thread: String, userID: String, wrapped: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/members",
+                       ["token": token, "user_id": userID, "wrapped": wrapped])
+    }
+
+    /// Rename a group: the encrypted {name} blob (thread key), like the web.
+    @discardableResult
+    public func setThreadName(thread: String, nameBlob: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/name",
+                       ["token": token, "name_blob": nameBlob])
+    }
+
     @discardableResult
     private func postJSON(_ path: String, _ body: [String: Any]) async -> Bool {
         guard let url = URL(string: path, relativeTo: baseURL),

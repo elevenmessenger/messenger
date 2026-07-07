@@ -298,6 +298,34 @@ public final class ThreadStore: ObservableObject {
         ("bookmarks", "Bookmarks", "🔖"), ("board", "Whiteboard", "🎨"),
     ]
 
+    /// Add people to a group: wrap the EXISTING thread key to each newcomer's
+    /// public key and register them (mirrors the web's member sheet). Returns
+    /// the ids actually added.
+    public func addMembers(_ thread: ChatThread, userIDs: [String]) async -> [String] {
+        guard let api, let raw = Data(base64urlEncoded: thread.threadKeyB64) else { return [] }
+        var added: [String] = []
+        for id in userIDs {
+            guard let pub = roster.first(where: { $0.user_id == id })?.public_key,
+                  let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: pub),
+                  await api.addMember(thread: thread.id, userID: id, wrapped: wrapped)
+            else { continue }
+            added.append(id)
+        }
+        if !added.isEmpty { await refresh() }
+        return added
+    }
+
+    /// Rename a group (encrypted under its own thread key, like the web).
+    @discardableResult
+    public func renameGroup(_ thread: ChatThread, to name: String) async -> Bool {
+        guard let api, let raw = Data(base64urlEncoded: thread.threadKeyB64),
+              let key = try? GroupKey(rawKey: raw),
+              let blob = try? key.encryptJSON(["name": name]) else { return false }
+        let ok = await api.setThreadName(thread: thread.id, nameBlob: blob)
+        if ok { await refresh() }
+        return ok
+    }
+
     /// The user's personal thread for a mini-app, created on first use —
     /// mirrors shell.js createAppThread: a `self` thread whose name_blob is
     /// the ENCRYPTED {app, title}, key wrapped only to us.

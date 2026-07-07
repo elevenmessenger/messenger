@@ -83,6 +83,12 @@ struct NativeChatView: View {
             }
         }
         .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .sheet(item: $membersSheetThread) { t in
+            MembersSheet(store: store, thread: t)
+        }
+        .sheet(item: $renameSheetThread) { t in
+            RenameGroupSheet(store: store, thread: t)
+        }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id, let thread = store.threads.first(where: { $0.id == id }) else { return }
             app.nativeOpenThread = nil
@@ -337,8 +343,16 @@ struct NativeChatView: View {
         .frame(height: Self.headerHeight - 1)
     }
 
+    @State private var membersSheetThread: ChatThread?
+    @State private var renameSheetThread: ChatThread?
+
     // One menu for every surface a thread shows on: rows, the rail, the header.
     @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
+        if t.kind == "group" {
+            Button("View Members…") { membersSheetThread = t }
+            Button("Rename Group…") { renameSheetThread = t }
+            Divider()
+        }
         Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
         Button(t.unread ? "Mark as Read" : "Mark as Unread") {
             t.unread ? store.markRead(t) : store.markUnread(t)
