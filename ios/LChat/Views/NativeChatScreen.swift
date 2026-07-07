@@ -207,43 +207,56 @@ struct NativeChatScreen: View {
             composerRow
         }
         .padding(.top, 4)
-        .background(.bar)
     }
 
+    // ChatView's proven floating-glass composer, verbatim: the field self-sizes
+    // (GrowingTextView), and it shares one glass capsule with the send button.
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             Menu {
-                Button("Photo or Video…") { showPhotoPicker = true }
-                Button("File…") { showFilePicker = true }
-            } label: {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(.tertiary)
-            }
-            // sendOnReturn: false — touch Enter newlines, the send button
-            // sends (the shouldSend rule).
-            ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
-                          placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
-                .frame(minHeight: 36, maxHeight: 120)
-                .padding(.horizontal, 6)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.quaternary, lineWidth: 1))
-                .onChange(of: draft) { _, _ in
-                    refreshTypeahead()
-                    model.typingBeat(active: !draft.isEmpty && editingID == nil)
+                Button { showPhotoPicker = true } label: {
+                    Label("Photo or Video", systemImage: "photo")
                 }
-                .onChange(of: caret) { _, _ in refreshTypeahead() }
-            Button(action: sendDraft) {
-                Image(systemName: sendQueued ? "circle.dotted" : "arrow.up.circle.fill")
-                    .font(.system(size: 30))
-                    .foregroundStyle(canSend ? AnyShapeStyle(Color.accentColor)
-                                             : AnyShapeStyle(.tertiary))
+                Button { showFilePicker = true } label: {
+                    Label("File", systemImage: "doc")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .floatingGlass(in: Circle())
             }
-            .disabled(!canSend)
+            .buttonStyle(.plain)
+
+            HStack(alignment: .bottom, spacing: 6) {
+                // sendOnReturn: false — touch Enter newlines, the send button
+                // sends (the shouldSend rule).
+                ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
+                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
+                    .padding(.leading, 14)
+                    .padding(.vertical, 8)
+                    .onChange(of: draft) { _, _ in
+                        refreshTypeahead()
+                        model.typingBeat(active: !draft.isEmpty && editingID == nil)
+                    }
+                    .onChange(of: caret) { _, _ in refreshTypeahead() }
+
+                Button(action: sendDraft) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
+                        // 44pt target — a near-miss must send, not close the keyboard.
+                        .frame(width: 44, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+            }
+            .floatingGlass(in: RoundedRectangle(cornerRadius: 22))
         }
-        .padding(EdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .photosPicker(isPresented: $showPhotoPicker, selection: $pickerItem, matching: .any(of: [.images, .videos]))
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
@@ -307,7 +320,10 @@ struct NativeChatScreen: View {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .floatingGlass(in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10)
     }
 
     // ---- typeahead (same native brain as ChatView / the Mac) ---------------
@@ -335,7 +351,7 @@ struct NativeChatScreen: View {
                             .lineLimit(1)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(Capsule().fill(.primary.opacity(0.06)))
+                            .floatingGlass(in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
