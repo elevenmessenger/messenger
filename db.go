@@ -539,6 +539,15 @@ func (db *DB) setConfig(key, value string) error {
 	return err
 }
 
+// setConfigTx sets a config value within a transaction.
+func setConfigTx(tx *sql.Tx, key, value string) error {
+	_, err := tx.Exec(
+		"INSERT INTO config(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+		key, value,
+	)
+	return err
+}
+
 // ---- admin token --------------------------------------------------------
 //
 // The admin token only authorises invite management. It is NOT an encryption
@@ -808,8 +817,9 @@ func (db *DB) setInviteGrantsAdmin(id string) error {
 }
 
 // adoptAdminInvite claims an admin-granting invite on an existing member's
-// account, promoting them to admin without creating a new user. Returns ok=false
-// (no error) if the invite is unknown, used, expired, or has invalid claim secret.
+// account, promoting them to admin without creating a new user. Also marks
+// setup_complete=true since the adopter is not a fresh first-time user.
+// Returns ok=false (no error) if the invite is unknown, used, expired, or has invalid claim secret.
 func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bool, error) {
 	ki, found, err := db.getKeyInvite(inviteID)
 	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin {
@@ -818,7 +828,8 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 	if !validClaimSecret(ki.ClaimHash, claimSecret) {
 		return false, nil
 	}
-	// Mark the invite as used and promote the existing user to admin.
+	// Mark the invite as used, promote the user to admin, and mark setup complete
+	// (since existing members should not see the setup flow).
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return false, err
@@ -832,6 +843,10 @@ func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bo
 		return false, nil // already claimed
 	}
 	if err := setUserRoleTx(tx, existingUserID, "admin"); err != nil {
+		return false, err
+	}
+	// Mark setup as complete so existing members don't see the setup flow.
+	if err := setConfigTx(tx, "setup_complete", "1"); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
