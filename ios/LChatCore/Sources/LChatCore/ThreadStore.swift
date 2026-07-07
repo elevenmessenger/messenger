@@ -148,7 +148,8 @@ public final class ThreadStore: ObservableObject {
                 threadKeyB64: raw.base64urlEncodedString(),
                 avatar: avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
                                      members: t.members ?? [], rosterAvatars: rosterAvatars),
-                isApp: isAppThread(t, key: key)
+                isApp: isAppThread(t, key: key),
+                badge: threadBadge(t, key: key)
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -262,6 +263,17 @@ public final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
     ]
+
+    // The list chip beside a thread's title, mirroring the web's badges: APP
+    // for a mini-app thread, AI/BOT for a DM whose other member is a helper
+    // (shell.js agentTag: kind "ai" = AI, otherwise BOT).
+    private func threadBadge(_ t: ServerThread, key: GroupKey?) -> String? {
+        if isAppThread(t, key: key) { return "APP" }
+        guard t.kind == "dm" else { return nil }
+        let other = (t.members ?? []).first { $0 != myUserId } ?? ""
+        guard let entry = roster.first(where: { $0.user_id == other }), entry.isAgent else { return nil }
+        return entry.isAI ? "AI" : "BOT"
+    }
 
     // A mini-app self-thread: kind "self" whose encrypted name_blob carries an
     // app id. These render as the app's own webview interface ("Apps stay

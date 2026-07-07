@@ -92,13 +92,7 @@ struct NewChatPopover: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 if person.isAgent {
-                    Text("BOT")
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.15),
-                                    in: RoundedRectangle(cornerRadius: 3))
-                        .foregroundStyle(Color.accentColor)
+                    AgentBadge(person.isAI ? "AI" : "BOT")
                 }
                 Spacer()
                 if groupMode {

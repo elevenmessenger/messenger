@@ -13,6 +13,9 @@ struct ThreadRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(thread.title).font(.headline).lineLimit(1)
+                    if let badge = thread.badge {
+                        AgentBadge(badge)
+                    }
                     Spacer()
                     HStack(spacing: 4) {
                         if thread.pinned {

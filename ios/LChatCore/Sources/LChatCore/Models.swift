@@ -67,8 +67,10 @@ public struct RosterEntry: Codable, Equatable {
     public let public_key: String
     public var avatar: String?
     public var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
+    public var kind: String? = nil // "ai" = LLM-backed (AI badge); anything else = deterministic bot
 
     public var isAgent: Bool { is_agent ?? false }
+    public var isAI: Bool { kind == "ai" }
 }
 
 // GET /api/messages row. The blob is opaque to the server; reactions ride
@@ -201,6 +203,7 @@ public struct ChatThread: Identifiable, Equatable {
     public var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
     public var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
     public var isApp = false         // a mini-app self-thread (To-do, …): renders as its webview interface, never a raw native feed
+    public var badge: String?        // list chip: "AI" / "BOT" (a DM with a helper) or "APP" (mini-app thread)
 }
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —

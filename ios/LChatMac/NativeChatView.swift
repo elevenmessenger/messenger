@@ -171,13 +171,38 @@ struct NativeChatView: View {
         }
     }
 
+    // "2 members, 1 bot, 2 AI agents" — the web header's subtitle, from the
+    // roster's helper kinds (shell.js's count + ui.js memberCountLabel).
+    private func memberStats(_ t: ChatThread) -> String? {
+        guard t.kind == "group" else { return nil }
+        var bots = 0, agents = 0
+        for id in t.members {
+            guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
+            if e.isAI { agents += 1 } else { bots += 1 }
+        }
+        return memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+    }
+
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
             ThreadAvatar(title: t.title, source: t.avatar, size: 30,
                          onTap: openAvatarLightbox(named: t.title))
-            Text(t.title)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(t.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    if let badge = t.badge {
+                        AgentBadge(badge)
+                    }
+                }
+                if let stats = memberStats(t) {
+                    Text(stats)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
             Spacer()
             Menu {
                 threadMenu(t)
@@ -226,7 +251,10 @@ struct NativeChatView: View {
                                                           myUserId: store.myUserId)
             NativeFeedView(model: model,
                            thread: thread, myUserId: store.myUserId,
-                           isGroup: thread.kind == "group", isActive: isActive,
+                           // Belt-and-braces: any thread with 3+ members shows
+                           // sender names, whatever kind it reports.
+                           isGroup: thread.kind == "group" || thread.members.count > 2,
+                           isActive: isActive,
                            roster: store.roster,
                            mentionAvatar: { [weak store] uid in
                                store.flatMap { s in
@@ -363,6 +391,9 @@ struct NativeChatView: View {
                         Text(t.title)
                             .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
                             .lineLimit(1)
+                        if let badge = t.badge {
+                            AgentBadge(badge)
+                        }
                         Spacer(minLength: 4)
                         // Pin sits left of the time — same trailing cluster as
                         // the iOS row.

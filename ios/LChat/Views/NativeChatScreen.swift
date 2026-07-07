@@ -61,10 +61,23 @@ struct NativeChatScreen: View {
         let loader: MemoryVideoAsset
     }
 
-    private var isGroup: Bool { thread.kind == "group" }
+    // Belt-and-braces: any thread with 3+ members shows sender names,
+    // whatever kind it reports.
+    private var isGroup: Bool { thread.kind == "group" || thread.members.count > 2 }
     private var hasBot: Bool {
         let members = Set(thread.members)
         return store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+    }
+
+    // "2 members, 1 bot, 2 AI agents" — the web group header's subtitle.
+    private var memberStats: String? {
+        guard isGroup else { return nil }
+        var bots = 0, agents = 0
+        for id in thread.members {
+            guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
+            if e.isAI { agents += 1 } else { bots += 1 }
+        }
+        return memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -85,13 +98,21 @@ struct NativeChatScreen: View {
             Avatar(name: thread.title, size: 54, source: thread.avatar)
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1)
-            Text(thread.title)
-                .font(.headline)
-                .lineLimit(1)
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .floatingGlass(in: Capsule())
+            VStack(spacing: 0) {
+                Text(thread.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                if let stats = memberStats {
+                    Text(stats)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .floatingGlass(in: Capsule())
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 6)
