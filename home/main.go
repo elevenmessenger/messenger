@@ -160,6 +160,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /restore", s.serveRestore)
 	mux.Handle("GET /static/", noCache(http.StripPrefix("/static/", http.FileServer(http.FS(staticFS)))))
 
+	// Apple app-site-association: lets the native Eleven apps run passkey
+	// ceremonies against this RP (the webcredentials service). Content-blind —
+	// it names only the apps' team+bundle ids, nothing user-specific.
+	mux.HandleFunc("GET /.well-known/apple-app-site-association", s.serveAASA)
+
 	// WebAuthn ceremonies. begin endpoints are rate-limited: they're the open,
 	// anonymous surface (finish requires a signed response, which is its own gate).
 	mux.HandleFunc("POST /api/register/begin", s.rateLimited(s.registerBegin))
@@ -218,6 +223,18 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.page)
+}
+
+// serveAASA publishes the Apple app-site-association so the native Eleven apps
+// can bind passkeys to this relying party (the `webcredentials` service). Only
+// team+bundle ids appear — nothing user-identifying, consistent with this
+// server's content-blind posture. Served at the exact well-known path Apple
+// fetches, as application/json with no auth.
+func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"webcredentials":{"apps":[` +
+		`"J5NDF5PCD8.com.elevenmessenger.messenger",` +
+		`"J5NDF5PCD8.com.elevenmessenger.messenger.mac"]}}`))
 }
 
 // serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
