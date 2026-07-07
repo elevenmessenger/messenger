@@ -319,82 +319,34 @@ export const app = defineApp({
 
     // ---- Delegate admin role -------------------------------------------------
     const delegateSec = section("Delegate admin role");
+    const delegateDesc = document.createElement("p");
+    delegateDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    delegateDesc.textContent = "Create a link someone can use to join as admin, or to claim admin role on their existing account.";
+    delegateSec.appendChild(delegateDesc);
     const delegateRow = document.createElement("div");
-    delegateRow.className = "admin-row";
-    const selectLabel = document.createElement("label");
-    selectLabel.textContent = "Member";
-    const userSelect = document.createElement("select");
-    userSelect.style.flex = "1 1 160px";
-    userSelect.style.minWidth = "0";
-    userSelect.style.font = "inherit";
-    userSelect.style.padding = "8px 12px";
-    userSelect.style.border = "1px solid var(--border)";
-    userSelect.style.borderRadius = "10px";
-    userSelect.style.background = "transparent";
-    userSelect.style.color = "var(--ink)";
+    delegateRow.className = "admin-row admin-row-end";
     const delegateBtn = document.createElement("button");
     delegateBtn.textContent = "Create admin invite";
-    delegateRow.append(selectLabel, userSelect, delegateBtn);
+    delegateRow.appendChild(delegateBtn);
     delegateSec.appendChild(delegateRow);
     const delegateStatus = statusLine(delegateSec);
 
-    const refreshUsers = async () => {
-      const users = await bridge.listUsers();
-      if (!users) {
-        flash(delegateStatus, "Couldn't load members — try again.");
-        return;
-      }
-      userSelect.replaceChildren();
-      const noneOpt = document.createElement("option");
-      noneOpt.value = "";
-      noneOpt.textContent = "Select a member…";
-      userSelect.appendChild(noneOpt);
-      for (const u of users.users || []) {
-        if (u.devices > 0 && u.role !== "admin") {
-          const opt = document.createElement("option");
-          opt.value = u.id;
-          opt.textContent = u.label || `Member (${u.devices} device${u.devices === 1 ? "" : "s"})`;
-          userSelect.appendChild(opt);
-        }
-      }
-      if (userSelect.children.length === 1) {
-        noneOpt.textContent = "No members to promote";
-        delegateBtn.disabled = true;
-      } else {
-        delegateBtn.disabled = false;
-      }
-    };
-
     delegateBtn.onclick = async () => {
-      const userId = userSelect.value.trim();
-      if (!userId) {
-        flash(delegateStatus, "Pick a member first.");
-        return;
-      }
       delegateBtn.disabled = true;
       flash(delegateStatus, "Creating invite…");
-      const result = await bridge.createAdminInvite(userId, "");
+      const result = await bridge.createAdminInvite();
+      delegateBtn.disabled = false;
       if (!result) {
         flash(delegateStatus, "Couldn't create invite — try again.");
-        delegateBtn.disabled = false;
         return;
       }
       flash(delegateStatus, "");
-      delegateBtn.disabled = false;
       showInviteModal(result.link, "Admin invite");
     };
 
     // Modal for displaying invite link (QR + link, same as the web admin console)
     const showInviteModal = (link, title) => {
       const { qrCanvas } = ctx.imports || {};
-      if (!qrCanvas) {
-        flash(delegateStatus, "QR unavailable — copy the link instead:");
-        const linkDiv = document.createElement("div");
-        linkDiv.style.cssText = "margin-top:10px;padding:12px;background:var(--panel);border-radius:8px;font-size:12px;word-break:break-all;font-family:monospace;color:var(--muted)";
-        linkDiv.textContent = link;
-        delegateSec.appendChild(linkDiv);
-        return;
-      }
       const backdrop = document.createElement("div");
       backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999";
       const card = document.createElement("div");
@@ -403,14 +355,16 @@ export const app = defineApp({
       h.textContent = title || "Admin invite";
       h.style.cssText = "margin:0 0 12px;font-size:18px;font-weight:700";
       card.appendChild(h);
-      const qrDiv = document.createElement("div");
-      qrDiv.style.cssText = "text-align:center;margin:16px 0";
-      try {
-        qrDiv.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
-      } catch {
-        qrDiv.textContent = "Link too long for QR";
+      if (qrCanvas) {
+        const qrDiv = document.createElement("div");
+        qrDiv.style.cssText = "text-align:center;margin:16px 0";
+        try {
+          qrDiv.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+        } catch {
+          qrDiv.textContent = "Link too long for QR";
+        }
+        card.appendChild(qrDiv);
       }
-      card.appendChild(qrDiv);
       const linkBox = document.createElement("div");
       linkBox.style.cssText = "background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:8px;padding:12px;font-size:11px;font-family:monospace;word-break:break-all;color:var(--muted);margin:12px 0;cursor:pointer";
       linkBox.textContent = link;
@@ -447,8 +401,6 @@ export const app = defineApp({
         if (e.target === backdrop) backdrop.remove();
       });
     };
-
-    refreshUsers();
 
     // Deliberately NOT here: inviting people (part of the main chat experience —
     // the + menu) and the member list (people show up in New chat). The panel is

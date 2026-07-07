@@ -3032,19 +3032,10 @@ setSetupBridge({
       return false;
     }
   },
-  // Fetch all users for admin delegation — returns {users: [{id, label, role, devices, joined_at}]}
-  listUsers: async () => {
-    try {
-      const res = await fetch("/api/admin/users", { headers: adminAuth() });
-      if (!res.ok) return null;
-      return await res.json();
-    } catch {
-      return null;
-    }
-  },
-  // Create an admin-granting add-device invite for an existing member. Returns
-  // {link, userId} or null on failure.
-  createAdminInvite: async (userId, label) => {
+  // Create an admin-granting invite. The claimer can either join as a new
+  // member or claim it on their existing account to get promoted to admin.
+  // Returns {link} or null on failure.
+  createAdminInvite: async () => {
     try {
       const { randomSecret, deriveInvite } = await import("/static/crypto.js");
       const { buildInviteFragment } = await import("/static/invite.js");
@@ -3054,8 +3045,8 @@ setSetupBridge({
         method: "POST",
         headers: adminAuth(),
         body: JSON.stringify({
-          label: label || "",
-          user_id: userId,
+          label: "",
+          user_id: "",
           id,
           wrapped: "",
           claim_hash: claimHash,
@@ -3067,7 +3058,7 @@ setSetupBridge({
       const data = await res.json();
       if (!data.ok) return null;
       const frag = buildInviteFragment(T, "");
-      return { link: `${location.origin}/join/join#${frag}`, userId: data.user_id };
+      return { link: `${location.origin}/join/join#${frag}` };
     } catch {
       return null;
     }
