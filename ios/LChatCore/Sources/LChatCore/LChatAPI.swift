@@ -92,6 +92,28 @@ public struct LChatAPI {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
     }
 
+    /// The OpenGraph card for a posted URL — the ONE deliberate E2E exception
+    /// (unfurl.go): the server fetches the page to build the card, so it sees
+    /// the URL (never message text). Returns nil when the fetch failed or the
+    /// page offered nothing worth showing.
+    public func unfurl(_ url: URL) async -> LinkPreview? {
+        struct Resp: Decodable {
+            let url: String?
+            let title: String?
+            let description: String?
+            let image: String?
+            let ok: Bool?
+        }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "url", value: url.absoluteString),
+        ]
+        guard let r = try? await getJSON("/api/unfurl", Resp.self, query: items),
+              r.ok == true, let title = r.title, !title.isEmpty else { return nil }
+        return LinkPreview(url: URL(string: r.url ?? "") ?? url, title: title,
+                           description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
+    }
+
     /// The instance's display name (public; substituted into pages too).
     public func groupName() async -> String {
         struct Resp: Codable { let name: String? }

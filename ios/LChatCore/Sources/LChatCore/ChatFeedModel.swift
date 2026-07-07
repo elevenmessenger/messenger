@@ -114,6 +114,22 @@ public final class ChatFeedModel: ObservableObject {
         return plain
     }
 
+    // Unfurl results, cached per URL for the model's lifetime — nil entries
+    // remember failures so a dead link isn't re-fetched on every re-render.
+    private var unfurlCache: [URL: LinkPreview?] = [:]
+    private var unfurlInFlight: Set<URL> = []
+
+    /// The link-preview card for a URL (cached; nil = nothing to show).
+    public func unfurl(_ url: URL) async -> LinkPreview? {
+        if let cached = unfurlCache[url] { return cached }
+        guard let api, !unfurlInFlight.contains(url) else { return nil }
+        unfurlInFlight.insert(url)
+        defer { unfurlInFlight.remove(url) }
+        let preview = await api.unfurl(url)
+        unfurlCache[url] = preview
+        return preview
+    }
+
     // ---- uploads (the native chatAppUpload) -------------------------------
 
     /// Stage an image: downscale + re-encode (EXIF gone), encrypt, upload.

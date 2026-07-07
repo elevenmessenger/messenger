@@ -77,6 +77,8 @@ public struct MessageBubble: View {
     public let actions: MessageActions?
     /// Makes a photo/video card draggable out to the Finder (decrypt-on-drop).
     public let dragItem: ((Attachment) -> AttachmentDragItem?)?
+    /// Unfurl a URL into a link-preview card (cached by the feed model).
+    public let unfurl: ((URL) async -> LinkPreview?)?
 
     @Environment(\.colorScheme) private var scheme
 
@@ -88,7 +90,8 @@ public struct MessageBubble: View {
                 onVideoTap: ((Attachment, CGRect) -> Void)? = nil,
                 downloading: (id: String, progress: Double)? = nil,
                 actions: MessageActions? = nil,
-                dragItem: ((Attachment) -> AttachmentDragItem?)? = nil) {
+                dragItem: ((Attachment) -> AttachmentDragItem?)? = nil,
+                unfurl: ((URL) async -> LinkPreview?)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
@@ -100,6 +103,7 @@ public struct MessageBubble: View {
         self.downloading = downloading
         self.actions = actions
         self.dragItem = dragItem
+        self.unfurl = unfurl
     }
 
 
@@ -134,6 +138,9 @@ public struct MessageBubble: View {
             }
             if !message.text.isEmpty {
                 bubble
+            }
+            if let unfurl, let link = firstLink(message.text) {
+                LinkPreviewCard(link: link, theme: theme, unfurl: unfurl)
             }
             if !message.reactions.isEmpty {
                 reactionChips
@@ -384,7 +391,9 @@ public struct MessageBubble: View {
                 a.strikethroughStyle = .single
                 out += a
             case .code(let s):
-                var a = AttributedString(s)
+                // Narrow no-break spaces give the chip its side padding — an
+                // AttributedString background can't pad a run (web: 1px 5px).
+                var a = AttributedString("\u{202F}\(s)\u{202F}")
                 a.font = .system(size: 14.7, design: .monospaced) // 0.92em of 16
                 a.backgroundColor = ink.opacity(message.mine ? 0.22 : 0.08)
                 out += a
@@ -397,6 +406,65 @@ public struct MessageBubble: View {
             }
         }
         return out
+    }
+
+    // The unfurled OpenGraph card under a bubble with a link — style.css
+    // .lp-card: 280 max, image capped at 150 and cover-cropped, title/desc/host
+    // on the them-bubble background. Clicking opens the link in the browser.
+    private struct LinkPreviewCard: View {
+        let link: URL
+        let theme: ChatTheme
+        let unfurl: (URL) async -> LinkPreview?
+
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.openURL) private var openURL
+        @State private var preview: LinkPreview?
+
+        var body: some View {
+            Group {
+                if let preview {
+                    Button {
+                        openURL(preview.url)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let imageURL = preview.imageURL {
+                                AsyncImage(url: imageURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color.clear
+                                }
+                                .frame(maxWidth: 280, maxHeight: 150)
+                                .clipped()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preview.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .lineLimit(2)
+                                if !preview.description.isEmpty {
+                                    Text(preview.description)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Text(preview.url.host() ?? "")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 3)
+                            }
+                            .padding(EdgeInsets(top: 8, leading: 11, bottom: 8, trailing: 11))
+                        }
+                        .frame(maxWidth: 280, alignment: .leading)
+                        .background(theme.bubbleThem.resolved(scheme))
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(.quaternary, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .task(id: link) { preview = await unfurl(link) }
+        }
     }
 
     // A download chip for a non-image, non-video attachment — style.css

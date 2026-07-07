@@ -382,7 +382,8 @@ private struct FeedList: View {
                               return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
                                                         mimeType: att.type, isImage: att.isImage,
                                                         fetch: { await model.blobData(att) })
-                          })
+                          },
+                          unfurl: { url in await model.unfurl(url) })
                 // A FIXED-width stage for the bubble (it aligns to its side
                 // within), sized as if the gutter were always present. Only
                 // YOUR bubbles slide (explicit offset) when times reveal —
@@ -599,7 +600,7 @@ private struct FeedList: View {
             TextField("Message", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
-                .lineLimit(1...5)
+                .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 // The web composer: a bordered pill on the panel background,
@@ -629,10 +630,19 @@ private struct FeedList: View {
                     pick(taItems[taIndex], token: token)
                     return .handled
                 }
-                .onKeyPress(.return) {
-                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
-                    pick(taItems[taIndex], token: token)
-                    return .handled
+                .onKeyPress(phases: .down) { press in
+                    guard press.key == .return else { return .ignored }
+                    // Desktop shouldSend: Shift/Option+Return newlines, plain
+                    // Return accepts the typeahead or sends (via onSubmit).
+                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                        draft += "\n"
+                        return .handled
+                    }
+                    if !taItems.isEmpty, let token = taToken {
+                        pick(taItems[taIndex], token: token)
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .onKeyPress(.escape) {
                     guard !taItems.isEmpty else { return .ignored }

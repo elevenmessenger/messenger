@@ -199,6 +199,22 @@ public func blockTokens(_ text: String) -> [BlockToken] {
     return blocks
 }
 
+/// format.js firstLink: the first URL in a message, skipping code fences —
+/// what the link-preview card unfurls.
+public func firstLink(_ text: String) -> URL? {
+    for block in blockTokens(text) {
+        switch block {
+        case .code:
+            continue
+        case .p(let body), .quote(let body):
+            if let hit = tokenizeText(body).first(where: { $0.href != nil })?.href {
+                return hit
+            }
+        }
+    }
+    return nil
+}
+
 /// format.js emojiOnlyCount: 1–3 emoji (and nothing else) → their count, else 0.
 /// Drives the web's jumbo-emoji treatment (large, bubble-less).
 public func emojiOnlyCount(_ text: String) -> Int {

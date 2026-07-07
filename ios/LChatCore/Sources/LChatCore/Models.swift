@@ -154,6 +154,22 @@ public struct GroupNamePayload: Codable { public var name: String? }
 // no native change to be labelled correctly. (web: createAppThread in shell.js.)
 public struct AppThreadPayload: Codable { public var app: String?; public var title: String? }
 
+// An unfurled OpenGraph card for a posted URL (GET /api/unfurl — the one
+// deliberate E2E exception: the server sees the URL, never message text).
+public struct LinkPreview: Equatable {
+    public let url: URL
+    public let title: String
+    public let description: String
+    public let imageURL: URL?
+
+    public init(url: URL, title: String, description: String, imageURL: URL?) {
+        self.url = url
+        self.title = title
+        self.description = description
+        self.imageURL = imageURL
+    }
+}
+
 // ---- sidebar view model -------------------------------------------------
 
 // Where a native avatar circle fetches its photo: the encrypted blob id plus the
