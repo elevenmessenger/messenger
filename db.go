@@ -317,6 +317,19 @@ CREATE TABLE IF NOT EXISTS connected_services (
   blob       TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, service)
+);
+-- Custom mini-apps installed via the admin console (customapps.go): plain JS
+-- module source served to every member at /static/apps-custom/<name>.js. This
+-- is admin-chosen CODE, not user content — the compiled-in apps ship in the
+-- clear the same way — so, like branding, it lives unencrypted. version bumps
+-- on every update so the admin list can tell revisions apart.
+CREATE TABLE IF NOT EXISTS custom_apps (
+  name       TEXT PRIMARY KEY,
+  source     TEXT NOT NULL,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  version    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -338,6 +351,10 @@ CREATE TABLE IF NOT EXISTS connected_services (
 		// Bots keep their plaintext `label` (admin-authored); people move here so the
 		// server never holds a readable name. Set by the member who holds the key.
 		"ALTER TABLE users ADD COLUMN label_blob TEXT",
+		// The profile photo's alt text, encrypted under the instance key like the
+		// label — unlike the server photo's plaintext alt (branding), a member's
+		// photo description is user content and never readable by the server.
+		"ALTER TABLE users ADD COLUMN avatar_alt_blob TEXT",
 		// Group photo: an encrypted blob id (encrypted with the thread key).
 		"ALTER TABLE threads ADD COLUMN avatar_blob TEXT",
 		// User invites: the pending DM thread an invite bootstraps the joiner into
@@ -914,7 +931,13 @@ type RosterEntry struct {
 	LabelBlob string `json:"label_blob,omitempty"`
 	PublicKey string `json:"public_key"`
 	Avatar    string `json:"avatar,omitempty"`
-	IsAgent   bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
+	// The photo's alt text, encrypted under the instance key (client decrypts).
+	AvatarAltBlob string `json:"avatar_alt_blob,omitempty"`
+	// admin | moderator | member — lets clients say who runs the space (the
+	// welcome conversation's "run by <admin>"). Server-known metadata, not
+	// content; it already gates the admin API.
+	Role    string `json:"role,omitempty"`
+	IsAgent bool   `json:"is_agent,omitempty"` // an agent/bot, not a person
 	// One-line admin-authored blurb for agents (the Helpers catalog entry —
 	// doubles as the consent hint). Always "" for people.
 	Description string `json:"description,omitempty"`
@@ -1177,12 +1200,17 @@ func (db *DB) fullBotConfig(userID string) (FullBotConfig, bool, error) {
 	return c, err == nil, err
 }
 
-func (db *DB) setAvatar(userID, blobID string) error {
-	var b any
+// setAvatar sets the photo and its (encrypted) alt text together — a photo
+// change always re-states the alt, so a swap never keeps a stale description.
+func (db *DB) setAvatar(userID, blobID, altBlob string) error {
+	var b, a any
 	if blobID != "" {
 		b = blobID
+		if altBlob != "" {
+			a = altBlob
+		}
 	}
-	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ? WHERE id = ?", b, userID)
+	_, err := db.sql.Exec("UPDATE users SET avatar_blob = ?, avatar_alt_blob = ? WHERE id = ?", b, a, userID)
 	return err
 }
 
@@ -1191,7 +1219,7 @@ func (db *DB) setAvatar(userID, blobID string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -1214,7 +1242,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1238,7 +1266,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 		var e RosterEntry
 		var isAgent int
 		var kind string
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &isAgent, &e.Description, &kind); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.Role, &isAgent, &e.Description, &kind); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
@@ -2230,6 +2258,81 @@ func (db *DB) listConnectedServices(userID string) ([]string, error) {
 		out = append(out, svc)
 	}
 	return out, rows.Err()
+}
+
+// ---- custom apps (customapps.go) -----------------------------------------
+//
+// Admin-installed mini-app module source, served to members like the compiled-in
+// apps. The DB is the admin console's store and shadows a same-named file in
+// LCHAT_APPS_DIR — the console is authoritative; the disk dir stays a dev tool.
+
+// CustomApp is one installed app's metadata for the admin list (the source is
+// read separately — it can be large and the list never needs it).
+type CustomApp struct {
+	Name      string `json:"name"`
+	Version   int    `json:"version"`
+	Size      int    `json:"size"`
+	UpdatedAt int64  `json:"updated_at"`
+	// OnDisk marks an LCHAT_APPS_DIR sideload in the admin list — never a DB
+	// row; the console shows it read-only (see listCustomAppsHandler).
+	OnDisk bool `json:"on_disk,omitempty"`
+}
+
+// putCustomApp installs an app or replaces its source, bumping version on update
+// so the admin list shows that a revision landed.
+func (db *DB) putCustomApp(name, source string) error {
+	now := time.Now().Unix()
+	_, err := db.sql.Exec(
+		"INSERT INTO custom_apps(name, source, enabled, version, created_at, updated_at) VALUES(?, ?, 1, 1, ?, ?) "+
+			"ON CONFLICT(name) DO UPDATE SET source = excluded.source, enabled = 1, "+
+			"version = custom_apps.version + 1, updated_at = excluded.updated_at",
+		name, source, now, now,
+	)
+	return err
+}
+
+// getCustomApp returns an installed, enabled app's source (ok=false if none).
+func (db *DB) getCustomApp(name string) (string, bool, error) {
+	var source string
+	err := db.sql.QueryRow(
+		"SELECT source FROM custom_apps WHERE name = ? AND enabled = 1", name,
+	).Scan(&source)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return source, true, nil
+}
+
+// listCustomApps returns the installed apps' metadata, sorted by name.
+func (db *DB) listCustomApps() ([]CustomApp, error) {
+	rows, err := db.sql.Query(
+		"SELECT name, version, length(source), updated_at FROM custom_apps ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CustomApp{}
+	for rows.Next() {
+		var a CustomApp
+		if err := rows.Scan(&a.Name, &a.Version, &a.Size, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// deleteCustomApp uninstalls an app; reports whether it existed.
+func (db *DB) deleteCustomApp(name string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM custom_apps WHERE name = ?", name)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ---- reactions ----------------------------------------------------------

@@ -951,33 +951,61 @@ function fillFullNotice(row, spec = {}, opts = {}) {
   }
   if (head.childElementCount) row.appendChild(head);
 
-  const bubble = document.createElement("div");
-  bubble.className = "local-notice-bubble";
-  const body = document.createElement("div");
-  body.className = "local-notice-body";
-  renderNoticeBody(text || "", body);
-  bubble.appendChild(body);
-  // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
-  // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
-  if (spec.img) {
-    const img = document.createElement("img");
-    img.className = "local-notice-img";
-    img.src = spec.img;
-    img.alt = spec.imgAlt || "";
-    bubble.appendChild(img);
+  // A chips-only notice (a persisted bubble's live actions) has no bubble of
+  // its own — the text it belongs to is already in the feed as real history.
+  if (text || spec.img) {
+    const bubble = document.createElement("div");
+    bubble.className = "local-notice-bubble";
+    const body = document.createElement("div");
+    body.className = "local-notice-body";
+    renderNoticeBody(text || "", body);
+    bubble.appendChild(body);
+    // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
+    // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
+    if (spec.img) {
+      const img = document.createElement("img");
+      img.className = "local-notice-img" + (spec.imgRound ? " local-notice-img--round" : "");
+      img.src = spec.img;
+      img.alt = spec.imgAlt || "";
+      // The image arrives after the notice was pinned and grows the feed —
+      // re-pin, or everything after it (the next typing row!) hides below the fold.
+      img.onload = () => {
+        const feed = img.closest(".chatapp-feed");
+        if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 260) feed.scrollTop = feed.scrollHeight;
+      };
+      bubble.appendChild(img);
+    }
+    row.appendChild(bubble);
   }
-  row.appendChild(bubble);
 
   if (Array.isArray(actions) && actions.length) {
+    if (!text && !spec.img) row.classList.add("local-notice--chips"); // hugs the bubble it belongs to
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
+    const paint = (btn, act) => {
+      // A chip whose moment has passed (its step was answered or skipped —
+      // a.stale() is the script's step guard) renders spent: disabled, and the
+      // one that was actually tapped shows its past-tense label ("Skipped").
+      const stale = !!(act.stale && act.stale());
+      btn.className = "action-chip" + (stale ? " action-chip--spent" : "");
+      btn.textContent = stale && act.tapped ? act.done || act.label : act.label;
+      btn.disabled = stale;
+    };
+    const buttons = [];
     for (const a of actions) {
       if (!a || !a.label) continue;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "action-chip";
-      b.textContent = a.label;
-      b.onclick = () => runNoticeAction(a);
+      paint(b, a);
+      b.onclick = () => {
+        if (a.stale && a.stale()) return; // raced a resolution — don't claim the tap did anything
+        a.tapped = true;
+        runNoticeAction(a);
+        // An advancing tap resolves the step SYNCHRONOUSLY (go.taken flips in
+        // run) — reflect it now, not at the next feed render.
+        for (const [btn, act] of buttons) paint(btn, act);
+      };
+      buttons.push([b, a]);
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);
@@ -1010,6 +1038,7 @@ function fillCompactNotice(row, spec = {}) {
   if (Array.isArray(actions)) {
     for (const a of actions) {
       if (!a || !a.label) continue;
+      if (a.stale && a.stale()) continue; // spent chips add nothing to a compact one-liner
       const b = document.createElement("button");
       b.type = "button";
       b.className = "lc-action";

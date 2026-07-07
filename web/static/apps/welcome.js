@@ -1,0 +1,123 @@
+// Joiner onboarding — Eleven welcomes a NEW member the moment they arrive:
+// saving their access behind a passkey FIRST (so the round-trip back from the
+// ceremony lands mid-conversation with steps still to do, not on "all done"),
+// then name, profile photo, and an invitation to take the tour. Chat-first,
+// like the admin setup conversation (docs/conversational-onboarding.md §4):
+// claiming an invite lands straight in this conversation, no name form.
+//
+// The conversation itself is DATA: welcome.flow.js, interpreted by the flow
+// engine (flow.js — docs/conversation-scripts.md). This file is the app shell
+// + the host binding: the bridge-verb table and the io wiring the engine to
+// eleven.js's feel and shell.js's setup bridge. Like setup it must work with
+// no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
+import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { makeSay, sayEvents, sayBubble } from "./eleven.js";
+import { runFlow } from "./flow.js";
+import WELCOME_FLOW from "./welcome.flow.js";
+import { startTour } from "./tutorial.js";
+
+export const app = defineApp({
+  name: "welcome",
+  title: "Eleven",
+  glyph: "🕚",
+  avatar: "/static/icon-192.png", // Eleven wears the app icon, not a clock glyph
+  // Presents as a conversation with Eleven (BOT in the sidebar, chat-only
+  // surface) — the app machinery underneath is an implementation detail.
+  senderKind: "bot",
+  chatIntro: "This is the start of your chat with Eleven.",
+  chatOnly: true,
+  // System scope: never offered in the Apps menu — the host mounts it for a
+  // freshly-joined member (maybeStartWelcome in shell.js), exactly once.
+  scope: "system",
+  initialState: () => ({ steps: {}, said: {} }),
+  events: {
+    "welcome.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    ...sayEvents("welcome.say"),
+  },
+  chatMessage(e) {
+    const line = sayBubble(e, "welcome.say");
+    if (line) return line;
+    if (e.type !== "welcome.step" || !e.label) return null;
+    return { text: e.label, action: true };
+  },
+});
+
+// ---- the host binding -------------------------------------------------------
+
+const running = new Set();
+const say = makeSay("welcome", "welcome.say");
+
+const stepState = (threadId, step) => {
+  const st = appStateFor(threadId, "welcome");
+  return (st && st.steps && st.steps[step]) || null;
+};
+
+// The bridge-verb table: the CLOSED set of side effects the welcome flow may
+// name (docs/conversation-scripts.md § interpreter contract).
+function makeVerb(env) {
+  return function verb(name, args) {
+    const bridge = setupBridge();
+    switch (name) {
+      case "setMyName":
+        // The same cap the profile rename applies — enforced here so the
+        // suggested-name chip and the typed path can't diverge.
+        return bridge.setMyName(String(args[0]).slice(0, 32));
+      case "adoptProfilePhoto":
+        return bridge.adoptProfilePhoto(env.threadId, args[0], args[1]);
+      case "savePasskey":
+        return bridge.savePasskey();
+      case "deferBackupReminders":
+        return bridge.deferBackupReminders && bridge.deferBackupReminders();
+      case "markWelcomeDone":
+        return bridge.markWelcomeDone && bridge.markWelcomeDone();
+      case "openPendingThread":
+        return env.openPendingThread && env.openPendingThread();
+      case "startTour":
+        return startTour(env.respond, env.typing);
+      default:
+        throw new Error(`welcome: unknown verb ${name}`);
+    }
+  };
+}
+
+// startWelcome(env): env = { threadId, respond, typing, suggested, inviterName,
+// adminName, openPendingThread } — the host supplies the notice sink, the
+// typing beat, the inviter's suggested name (from the invite fragment, never
+// the server), who invited them (decrypted roster label, "" if unknown), and a
+// callback opening the DM the invite created (null if none).
+export function startWelcome(env) {
+  const bridge = setupBridge();
+  if (!bridge || running.has(env.threadId)) return;
+  running.add(env.threadId);
+  env.sender = { name: "Eleven", kind: "bot" };
+  env.bridge = { myName: () => setupBridge().myName(), enrolled: () => setupBridge().enrolled() };
+  env.hasPendingThread = !!env.openPendingThread;
+  // Backed-up is real state, not run-local memory: enrolled now, or the access
+  // step recorded a passkey in an earlier session.
+  env.accessBackedUp = () => {
+    const s = stepState(env.threadId, "access");
+    return setupBridge().enrolled() || !!(s && s.value === "passkey");
+  };
+  env.onEnd = () => running.delete(env.threadId);
+  const io = {
+    say,
+    ask: awaitAnswer,
+    cancelAnswer,
+    verb: makeVerb(env),
+    record: (step, label, value) => emitAppEvent(env.threadId, { type: "welcome.step", step, label, value: value || "" }),
+    done: (step) => {
+      const s = stepState(env.threadId, step);
+      return !!(s && s.done);
+    },
+    imgSource: (token) => (token === "$myAvatar" ? setupBridge().myAvatarURL().catch(() => null) : token),
+    delay: (ms, fn) => setTimeout(fn, ms),
+  };
+  spaceInfo()
+    .then((info) => {
+      env.space = info || {};
+    })
+    .catch(() => {
+      env.space = {};
+    })
+    .finally(() => runFlow(WELCOME_FLOW, env, io));
+}

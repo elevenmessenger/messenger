@@ -24,10 +24,26 @@ registerFloorCommand("/tutorial", {
 
 // startTour(respond): respond(spec) appends one Eleven notice to the current feed.
 // Both entry points supply their own respond bound to the thread you're in.
-export function startTour(respond) {
+export function startTour(respond, typing) {
   const bot = defaultBot();
+  // With a typing hook (the setup/welcome conversations pass theirs), each tour
+  // reply gets a short beat first — same voice, same rhythm as Eleven's script.
+  let q = Promise.resolve();
+  const respondWithBeat = !typing
+    ? respond
+    : (spec) => {
+        q = q.then(async () => {
+          if (spec && spec.text) {
+            typing(true);
+            await new Promise((r) => setTimeout(r, Math.min(1400, 550 + (spec.text.length || 0) * 3)));
+            typing(false);
+          }
+          respond(spec);
+        });
+        return q;
+      };
   const env = {
-    respond,
+    respond: respondWithBeat,
     // Speak as Eleven (with its AI/BOT badge) when it's a member here; otherwise
     // still speak as "Eleven" the guide — the tour is a client feature, not a bot.
     sender: bot || { name: "Eleven", kind: "bot" },
@@ -48,17 +64,18 @@ export function startTour(respond) {
 // notice (and its chips) are rebuilt on every feed refresh, so without this a
 // second tap on a stale "Next" would append the same step twice.
 function onceStep() {
-  let done = false;
-  return (fn) => {
-    if (done) return;
-    done = true;
+  const go = (fn) => {
+    if (go.taken) return;
+    go.taken = true;
     fn();
   };
+  go.taken = false;
+  return go;
 }
 
 // advance = a chip that moves the tour on (guarded); side = a chip that does
 // something without advancing (open an app), so it stays tappable if you return.
-const advance = (go, label, fn) => ({ label, run: () => go(fn) });
+const advance = (go, label, fn) => ({ label, stale: () => go.taken, run: () => go(fn) });
 const side = (label, fn) => ({ label, run: fn });
 
 function say(env, text, actions) {
@@ -123,7 +140,7 @@ function stepRemind(env) {
   const go = onceStep();
   say(
     env,
-    "And Reminders — for nudging yourself later. Try typing `/remind call mum in 10 minutes` (or `/remind standup at 9:00`). " +
+    "And Reminders — for nudging yourself later. Try typing `/remind me to call mum in 10 minutes` (or `/remind standup at 9:00`). " +
       "It'll message you at the right moment, on every device — and even the reminder's text and time stay private to you.\n\n" +
       "Same as before: give it a go, then pop back to this chat with me whenever you're ready, or tap “Next”.",
     [side("Open Reminders", () => openAppThread("remind")), advance(go, "Next →", () => stepPrivacy(env))],

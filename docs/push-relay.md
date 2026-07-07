@@ -7,7 +7,7 @@ the design note; the code is the source of truth.
 
 Native iOS push (`apns.go`) needs Apple's `.p8` signing key. Every lchat
 instance pushes to the **same** Apple app (`com.elevenmessenger.messenger`) via
-the **same** team's key, so `deploy-instance.sh` used to copy that `.p8` into
+the **same** team's key, so `deploy/miren.sh` used to copy that `.p8` into
 **every** instance's env. Two consequences:
 
 - **Wide blast radius.** The Apple signing key sat on every box. Leak one
@@ -108,7 +108,7 @@ boot silently disabled. An empty token table is fine (mint after first deploy).
 
 ## Deploy
 
-`./deploy-push.sh push push.elevenmessenger.com` (mirrors `deploy-home.sh`;
+`./deploy/miren/push.sh push push.elevenmessenger.com` (mirrors `deploy/miren/home.sh`;
 data-safe redeploys preserve the disk — never delete the app to update it). The
 `.p8` + admin token are read from the caller's env and passed with `-e`. DNS
 needs an explicit `push.elevenmessenger.com` A record (no wildcard on that zone,

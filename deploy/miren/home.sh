@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Deploy the home server (home/ — the anonymous passkey-gated backup store) as
-# its own Miren app. Mirrors deploy-instance.sh: templates a throwaway app.toml
+# its own Miren app. Mirrors deploy/miren.sh: templates a throwaway app.toml
 # in a temp dir so git stays clean; a plain redeploy PRESERVES the disk (never
 # delete the app to update it — that wipes users' backups).
 #
-# Usage: ./deploy-home.sh <instance> <hostname>
-#   ./deploy-home.sh home home.elevenmessenger.com
+# Usage: ./deploy/miren/home.sh <instance> <hostname>
+#   ./deploy/miren/home.sh home home.elevenmessenger.com
 #
 # There is no admin token: the home server has no admin surface. The only
 # per-instance knob is LCHAT_HOME_ORIGIN (the WebAuthn Relying Party origin) —
@@ -13,11 +13,11 @@
 # existing passkeys (they're bound to the RP ID), so pick it once.
 set -euo pipefail
 
-INSTANCE="${1:?usage: deploy-home.sh <instance> <hostname>}"
-HOST="${2:?usage: deploy-home.sh <instance> <hostname>}"
+INSTANCE="${1:?usage: deploy/miren/home.sh <instance> <hostname>}"
+HOST="${2:?usage: deploy/miren/home.sh <instance> <hostname>}"
 CLUSTER="${MIREN_CLUSTER:-luanchat}"
 
-REPO="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -25,7 +25,7 @@ trap 'rm -rf "$TMP"' EXIT
 # The Dockerfile and app.toml live under home/ (keeping the messenger's
 # defaults untouched); stage them where Miren expects them.
 cp -R "$REPO"/. "$TMP"/
-# Trim the context before Miren uploads it (same reasoning as deploy-instance.sh:
+# Trim the context before Miren uploads it (same reasoning as deploy/miren.sh:
 # Miren uploads this dir FIRST, so a fat working tree makes every deploy slow).
 # Drop what the home image never needs: the native ios/ build output (~700MB),
 # node_modules, VCS/editor/agent dirs, the local binary, and *.db — the local

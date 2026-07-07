@@ -481,7 +481,7 @@ touching anything real.
   real router.
 - Deploy: a socket swap drains without dropping an in-flight request (integration).
 
-## Deploy tooling (replaces deploy-instance.sh)
+## Deploy tooling (replaces deploy/miren.sh)
 
 - `lchat bootstrap` — one-time box setup: write systemd units, make dirs, start
   the router (no toolchain needed — just the copied binary).

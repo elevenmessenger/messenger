@@ -1,5 +1,5 @@
 # Miren config for a bot sidecar app (one per lchat instance). Templated by
-# deploy-agent.sh (__APP__ -> "<instance>-bot"). This is a worker, not a public
+# deploy/miren/agent.sh (__APP__ -> "<instance>-bot"). This is a worker, not a public
 # site: it has a service+port only so Miren can health-check it (see the health
 # endpoint in agent.mjs); no route is set, so it has no public hostname.
 name = "__APP__"
@@ -37,7 +37,7 @@ value = "/data/announcer-session.json"
 key = "LCHAT_ELEVEN_SESSION"
 value = "/data/eleven-session.json"
 
-# Set at deploy time via `-e` (see deploy-agent.sh), NOT declared here:
+# Set at deploy time via `-e` (see deploy/miren/agent.sh), NOT declared here:
 #   LCHAT_BASE              the instance to connect to, e.g. https://test-bots.luan.chat
 #   ANTHROPIC_API_KEY       billing credential — lives only in this app's env
 #   LCHAT_INVITE            one-time invite #fragment; used only on first boot

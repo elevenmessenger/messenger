@@ -18,7 +18,7 @@ import { provision } from "./provision.mjs";
 import { runBot } from "./runtime.mjs";
 import { startAnnouncer } from "./announcer.mjs";
 import { CHIP_TOOLS } from "./actions.mjs";
-import { ELEVEN_NAME, ELEVEN_PERSONA, ELEVEN_DOCS, loadElevenSession, startWelcomer } from "./eleven.mjs";
+import { ELEVEN_NAME, ELEVEN_PERSONA, ELEVEN_DOCS, loadElevenSession } from "./eleven.mjs";
 
 // Synchronous logging: async stdout to a pipe is buffered and lost if the
 // container is killed (e.g. a failed health check), so write key lines with
@@ -89,7 +89,10 @@ if (elevenSession) {
     tools: CHIP_TOOLS,
     commands: true,
   });
-  startWelcomer();
+  // The welcomer is STOOD DOWN: the client-side welcome conversation
+  // (web/static/apps/welcome.js) greets every joiner now — one voice, not two
+  // Elevens saying hello. startWelcomer() in eleven.mjs stays for standalone
+  // runs; re-wire it here only if the client welcome ever retires.
 }
 
 // --- Announcer: write-only deploy notes -------------------------------------

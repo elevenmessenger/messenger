@@ -156,6 +156,49 @@ func TestSetupCompleteBackfill(t *testing.T) {
 	}
 }
 
+// LCHAT_SKIP_SETUP seeds a usable test instance: setup marked complete, a
+// group name and member invites defaulted — but only where nothing was set,
+// so restarts don't clobber in-test edits.
+func TestApplySkipSetup(t *testing.T) {
+	db, err := openDB(t.TempDir() + "/skip.db")
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	t.Setenv("LCHAT_SKIP_SETUP", "1")
+	t.Setenv("LCHAT_GROUP_NAME", "Canary Nest")
+	if err := applySkipSetup(db); err != nil {
+		t.Fatalf("applySkipSetup: %v", err)
+	}
+	if !db.setupComplete() {
+		t.Fatal("setup should be marked complete")
+	}
+	if got := db.getGroupName(); got != "Canary Nest" {
+		t.Fatalf("group name: got %q", got)
+	}
+	if !db.usersCanInvite() {
+		t.Fatal("member invites should default on")
+	}
+	// A restart must not clobber values changed during the test session.
+	db.setGroupName("Renamed")
+	db.setUsersCanInvite(false)
+	if err := applySkipSetup(db); err != nil {
+		t.Fatalf("re-apply: %v", err)
+	}
+	if got := db.getGroupName(); got != "Renamed" {
+		t.Fatalf("restart clobbered the group name: %q", got)
+	}
+	if db.usersCanInvite() {
+		t.Fatal("restart clobbered the invites toggle")
+	}
+	// Unset → no-op.
+	t.Setenv("LCHAT_SKIP_SETUP", "")
+	db2, _ := openDB(t.TempDir() + "/plain.db")
+	applySkipSetup(db2)
+	if db2.setupComplete() {
+		t.Fatal("without the env var, setup must stay pending")
+	}
+}
+
 // /api/me tells a member their role and whether first-run setup is done — the
 // client-side gate for the setup conversation.
 func TestMeExposesRoleAndSetupState(t *testing.T) {
@@ -181,5 +224,42 @@ func TestMeExposesRoleAndSetupState(t *testing.T) {
 	srv.db.setSetupComplete(true)
 	if _, setup = me(); !setup {
 		t.Fatalf("want setup_complete true after set")
+	}
+}
+
+// A profile photo's alt text rides as an opaque encrypted blob, set with the
+// photo and cleared with it — the server never sees a readable description.
+func TestAvatarAltBlob(t *testing.T) {
+	ts, srv := newTestServer(t)
+	uid, _ := srv.db.createUser("")
+	srv.db.createKeyInvite("av", uid, "", testClaimHash, 0)
+	tok, _, _ := srv.db.claimKeyInvite("av", "", "", testClaimSecret)
+	srv.db.sql.Exec("UPDATE users SET public_key = 'pk' WHERE id = ?", uid) // roster lists joined (keyed) members only
+
+	body := `{"token":"` + tok + `","blob_id":"blob1","alt_blob":"enc-alt"}`
+	resp, err := http.Post(ts.URL+"/api/avatar", "application/json", strings.NewReader(body))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("post avatar: %v %d", err, resp.StatusCode)
+	}
+	roster, _ := srv.db.roster()
+	var e *RosterEntry
+	for i := range roster {
+		if roster[i].UserID == uid {
+			e = &roster[i]
+		}
+	}
+	if e == nil || e.Avatar != "blob1" || e.AvatarAltBlob != "enc-alt" {
+		t.Fatalf("roster entry: %+v", e)
+	}
+
+	// Removing the photo removes its description with it.
+	if err := srv.db.setAvatar(uid, "", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	roster, _ = srv.db.roster()
+	for i := range roster {
+		if roster[i].UserID == uid && (roster[i].Avatar != "" || roster[i].AvatarAltBlob != "") {
+			t.Fatalf("clear left residue: %+v", roster[i])
+		}
 	}
 }

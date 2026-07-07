@@ -1,6 +1,7 @@
 import { randomSecret, deriveInvite } from "/static/crypto.js";
 import { buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
+import { formatBytes } from "/static/format.js";
 
 const ADMIN_KEY = "lchat_admin_token";
 
@@ -38,6 +39,7 @@ async function init() {
   wireGroupName();
   wireServerAvatar();
   wireUserInvites();
+  wireCustomApps();
   wireTestPush();
   wireCreate();
   wireCreateAgent();
@@ -176,6 +178,126 @@ async function downscaleImage(file, maxDim) {
   canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
   const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
   return await blob.arrayBuffer();
+}
+
+// ---- custom apps ---------------------------------------------------------
+
+// Install / remove custom mini-apps (customapps.go). The DB copy this console
+// manages shadows any same-named LCHAT_APPS_DIR file — the console is
+// authoritative; the disk dir is a dev tool. Feedback is inline (appsStatus),
+// never a floating toast, and every server-provided string renders via
+// textContent — app names and metadata are never innerHTML'd.
+function wireCustomApps() {
+  const list = document.getElementById("appsList");
+  const pick = document.getElementById("appPick");
+  const file = document.getElementById("appFile");
+  const nameInput = document.getElementById("appName");
+  const source = document.getElementById("appSource");
+  const installBtn = document.getElementById("appInstall");
+  const status = document.getElementById("appsStatus");
+
+  const setStatus = (msg, isError = false) => {
+    status.textContent = msg || "";
+    status.style.color = isError ? "#c0392b" : "";
+  };
+
+  // Mirrors the server's rule (customAppName in customapps.go) so a bad name
+  // gets a helpful message instead of a bare 400.
+  const NAME_RE = /^[a-z0-9-]+$/;
+
+  async function refresh() {
+    let apps = [];
+    try {
+      const res = await api("GET", "/api/admin/apps");
+      if (res.ok) apps = (await res.json()).apps || [];
+    } catch {}
+    list.replaceChildren();
+    if (!apps.length) {
+      const p = document.createElement("p");
+      p.className = "sub";
+      p.textContent = "No custom apps installed.";
+      list.appendChild(p);
+      return;
+    }
+    // Same row shape as the People list (.invite/.meta/.label/.status), so the
+    // two lists read as one console.
+    for (const a of apps) {
+      const row = document.createElement("div");
+      row.className = "invite";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const label = document.createElement("div");
+      label.className = "label mono";
+      label.textContent = a.name;
+      if (a.on_disk) {
+        // Sideloaded from LCHAT_APPS_DIR — the console can't manage the file,
+        // so the row is read-only (no Delete) with a provenance tag.
+        const tag = document.createElement("span");
+        tag.textContent = "ON DISK";
+        tag.className = "bot-tag";
+        label.appendChild(tag);
+      }
+      const status = document.createElement("div");
+      status.className = "status";
+      const updated = `${formatBytes(a.size)} · updated ${new Date(a.updated_at * 1000).toLocaleDateString()}`;
+      status.textContent = a.on_disk ? updated : `v${a.version} · ${updated}`;
+      meta.append(label, status);
+      // The module route serves the stored source as text/javascript, so a plain
+      // link is a source viewer.
+      const view = document.createElement("a");
+      view.className = "linkish";
+      view.textContent = "View source";
+      view.href = `/static/apps-custom/${encodeURIComponent(a.name)}.js`;
+      view.target = "_blank";
+      view.rel = "noopener";
+      row.append(meta, view);
+      if (!a.on_disk) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "linkish danger";
+        del.textContent = "Delete";
+        del.onclick = async () => {
+          if (!confirm(`Delete the app “${a.name}” for everyone?`)) return;
+          const res = await api("DELETE", `/api/admin/apps/${encodeURIComponent(a.name)}`);
+          setStatus(res.ok ? `Deleted ${a.name}.` : "Couldn't delete that app.", !res.ok);
+          refresh();
+        };
+        row.append(del);
+      }
+      list.appendChild(row);
+    }
+  }
+
+  async function install(name, src) {
+    if (!NAME_RE.test(name)) {
+      return setStatus("App names are lowercase letters, digits, and dashes only.", true);
+    }
+    if (!src.trim()) return setStatus("The app source is empty.", true);
+    setStatus("Installing…");
+    const res = await api("PUT", `/api/admin/apps/${encodeURIComponent(name)}`, { source: src });
+    if (!res.ok) return setStatus("Couldn't install that app.", true);
+    setStatus(`Installed ${name}. Members' open apps refresh to pick it up.`);
+    nameInput.value = "";
+    source.value = "";
+    refresh();
+  }
+
+  pick.onclick = () => file.click();
+  file.onchange = () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    // The app name comes from the file name (kanban.js → kanban); install()
+    // rejects anything that doesn't survive as a valid name.
+    const name = f.name.replace(/\.js$/i, "").toLowerCase();
+    const reader = new FileReader();
+    reader.onload = () => install(name, String(reader.result || ""));
+    reader.onerror = () => setStatus("Couldn't read that file.", true);
+    reader.readAsText(f);
+  };
+  installBtn.onclick = () => install(nameInput.value.trim(), source.value);
+
+  refresh();
 }
 
 // ---- notifications ------------------------------------------------------

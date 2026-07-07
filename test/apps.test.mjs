@@ -48,6 +48,7 @@ import { app as bookmarksApp } from "../web/static/apps/bookmarks.js"; // regist
 import { app as boardApp, sanitizePoints } from "../web/static/apps/board.js";
 import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // registers the DNSimple companion app
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
+import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
 
@@ -1161,6 +1162,19 @@ await test("admin: system-scope takeover, badged as an app-persona's opposite", 
   assert.equal(appWantsChatView("admin"), false, "no chatMessage → takeover (the panel IS the thread)");
   assert.equal(adminApp.senderKind, undefined, "Admin reads as an APP; only setup overrides to BOT");
   assert.equal(setupApp.senderKind, "bot", "the setup thread presents as Eleven (BOT), not APP");
+});
+
+await test("welcome: the joiner conversation mirrors setup's shape", () => {
+  const r = welcomeApp.reduce;
+  const s = r(undefined, { type: "welcome.step", step: "name", label: "noted: you're Ada", value: "Ada" });
+  assert.equal(s.steps.name.done, true);
+  assert.equal(r(s, { type: "welcome.step" }), s, "missing step → unchanged");
+  assert.equal(appWantsChatView("welcome"), true);
+  assert.equal(appChatOnly("welcome"), true, "conversation-only, no Interface");
+  assert.equal(welcomeApp.senderKind, "bot", "presents as Eleven (BOT) in the sidebar");
+  assert.equal(welcomeApp.scope, "system", "never offered in the Apps menu");
+  const line = welcomeApp.chatMessage({ type: "welcome.step", step: "name", label: "noted: you're Ada" });
+  assert.deepEqual(line, { text: "noted: you're Ada", action: true });
 });
 
 await test("conversational answers: one waiter per thread, consumed on delivery", () => {

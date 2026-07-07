@@ -111,6 +111,30 @@
     </section>
 
     <section>
+      <h2>Apps</h2>
+      <p class="sub" style="margin:0 0 8px">
+        Install custom mini-apps for this space — each is a single JavaScript
+        module file, just like the built-in To-do or Polls. Members' open apps
+        refresh automatically when you install or remove one.
+      </p>
+      <p class="sub" style="margin:0 0 8px">
+        <strong>Install only code you trust.</strong> An installed app runs its
+        code on every member's device, with access to everything that device can
+        decrypt — messages, names, and photos included.
+      </p>
+      <div id="appsList" style="margin:0 0 10px"><p class="sub">Loading…</p></div>
+      <div class="row" style="margin:0 0 8px">
+        <button type="button" id="appPick">Install from file…</button>
+      </div>
+      <input type="file" id="appFile" accept=".js,text/javascript" style="display:none" />
+      <label class="field-label" for="appName">Or paste the source</label>
+      <input id="appName" placeholder="App name (lowercase letters, digits, dashes)" maxlength="60" style="display:block;width:100%;margin:0 0 8px" />
+      <textarea id="appSource" rows="6" placeholder="// paste the app module's JavaScript here" class="mono" style="display:block;width:100%;margin:0 0 8px"></textarea>
+      <button type="button" id="appInstall">Install</button>
+      <p id="appsStatus" class="sub" style="margin:8px 0 0" aria-live="polite"></p>
+    </section>
+
+    <section>
       <h2>Notifications</h2>
       <p class="sub" style="margin:0 0 8px">Send a test notification to everyone who has them enabled — a quick way to check delivery.</p>
       <div class="row"><button class="secondary" id="testPush">Send test notification</button></div>

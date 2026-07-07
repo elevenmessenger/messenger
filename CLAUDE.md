@@ -224,7 +224,12 @@ open with the note itself) carry the 🤖 on their first line.
   `changelog/<date>-<slug>.md` (one file per change — parallel PRs never
   conflict). Entries are embedded in the binary and served at `/api/changelog`;
   the deploy announcer bot posts new ones to its groups after a deploy, so write
-  them for members, not developers.
+  them for members, not developers. **Native Mac/iOS changes: hold the entry
+  until the release is minted.** The changelog announces on the next *server*
+  deploy, but a Mac/iOS change only reaches members once a build is actually
+  downloadable (TestFlight for iOS; GitHub Releases/Sparkle for Mac) — so a
+  native feature PR ships *without* an entry, and the PR that mints the release
+  adds one covering everything in that build.
 - **Refresh Eleven's stats periodically.** `agent/knowledge.mjs` §16 has a *"By
   the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members. The
   figures are hand-measured and drift every release, so re-measure and update
@@ -248,7 +253,7 @@ Add tests as you go. Go handler tests use `newTestServer(t)` which returns
 
 Deployed as a single binary on a container platform. Each chat is a
 **fully-isolated instance** — its own app, disk, admin token, and subdomain.
-`deploy-instance.sh` is the committed deploy script: it templates a per-instance
+`deploy/miren.sh` is the committed deploy script: it templates a per-instance
 config with a unique app + disk name and sets the route.
 
 > Environment specifics — server, platform/cluster name, the instance↔subdomain
@@ -257,11 +262,11 @@ config with a unique app + disk name and sets the route.
 
 Principles that hold regardless of environment:
 
-- **Deploys are data-safe.** A plain redeploy (what `deploy-instance.sh` runs)
+- **Deploys are data-safe.** A plain redeploy (what `deploy/miren.sh` runs)
   **preserves the disk**. **Never delete the app to update it** — that wipes the
   disk; delete only to intentionally reset an instance. DB migrations are additive
   (`CREATE TABLE IF NOT EXISTS`), so new code over old data is safe.
-- **Reuse an existing instance's admin token on redeploy** — `deploy-instance.sh`
+- **Reuse an existing instance's admin token on redeploy** — `deploy/miren.sh`
   mints a new one if the token arg is omitted, which would invalidate saved links.
 - **Env contract:** the app reads `LCHAT_ADMIN_TOKEN`, `LCHAT_DB`, `ADDR`. Use the
   `LCHAT_`-prefix deliberately (a bare `ADMIN_TOKEN` can be auto-provisioned/
