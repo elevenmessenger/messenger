@@ -69,7 +69,20 @@ struct ServerDrawer: View {
             }
             .buttonStyle(.plain)
 
-            if !homeSignedIn {
+            if homeSignedIn {
+                Button {
+                    signIn.signOut()
+                    homeSignedIn = false
+                } label: {
+                    Label("Sign out", systemImage: "person.badge.key")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
                 Button {
                     Task {
                         await signIn.signIn(into: app)
@@ -82,7 +95,7 @@ struct ServerDrawer: View {
                         } else {
                             Image(systemName: "person.badge.key")
                         }
-                        Text(signIn.phase == .working ? "Signing in…" : "Sign in with Eleven")
+                        Text(signIn.phase == .working ? "Signing in…" : "Sign in")
                             .font(.body.weight(.medium))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -92,10 +105,10 @@ struct ServerDrawer: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(signIn.phase == .working)
-                // Ceremony/restore failures render inline under the row —
-                // success needs no banner (the restored servers just appear).
-                if case .failed(let msg) = signIn.phase {
-                    Text(msg)
+                // EVERY terminal state renders inline — a silent reset cost us a
+                // debugging round on the first device run.
+                if let status = statusLine {
+                    Text(status)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 20)
@@ -108,6 +121,17 @@ struct ServerDrawer: View {
         // The panel paints to the screen edge, but the content (the Add row) stays
         // inside the safe area so it clears the home indicator.
         .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    // The sign-in row's inline status — every terminal phase says something.
+    private var statusLine: String? {
+        switch signIn.phase {
+        case .failed(let msg): return msg
+        case .noPasskey: return "No Eleven passkey on this device yet."
+        case .emptyBackup: return "Signed in — no spaces backed up yet."
+        case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
+        case .idle, .working: return nil
+        }
     }
 
     // A server row plus the common list-row chrome (used in every section).

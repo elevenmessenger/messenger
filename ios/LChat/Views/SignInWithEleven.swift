@@ -41,11 +41,21 @@ final class HomeSignInModel: ObservableObject {
             phase = try await restore(result, into: app)
         } catch let e as ASAuthorizationError {
             // The user backed out of the system sheet — quietly return to the
-            // first-run choices rather than showing an error.
-            phase = e.code == .canceled ? .idle : .noPasskey
+            // first-run choices rather than showing an error. Everything else
+            // surfaces VERBATIM (code included): "failed silently" cost us a
+            // debugging round on the very first device run.
+            phase = e.code == .canceled ? .idle
+                : .failed("\(e.localizedDescription) (AS \(e.code.rawValue))")
         } catch {
             phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
         }
+    }
+
+    /// Forget the home session — the device keeps its servers, it just stops
+    /// syncing them until the next sign-in. (The passkey itself is untouched.)
+    func signOut() {
+        HomeSessionStore.clear()
+        phase = .idle
     }
 
     /// Fetch + open the backup, fold its servers into SavedInstances (skipping
