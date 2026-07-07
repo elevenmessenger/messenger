@@ -170,11 +170,13 @@ struct VideoLightboxOverlay: View {
 
 extension View {
     // Buttons over the lightbox scrim inherit the I-beam from the text system
-    // beneath; pin the arrow while hovering (SwiftUI's pointerStyle needs
-    // macOS 15 — this is the 14-compatible spelling).
+    // (or the embed webview) beneath — and WebKit re-asserts its cursor on
+    // every mouse move, so a push/pop loses the fight. Continuous set() wins
+    // every tick while hovering. (SwiftUI's pointerStyle needs macOS 15; this
+    // is the 14-compatible spelling.)
     func arrowCursor() -> some View {
-        onHover { inside in
-            if inside { NSCursor.arrow.push() } else { NSCursor.pop() }
+        onContinuousHover { phase in
+            if case .active = phase { NSCursor.arrow.set() }
         }
     }
 }
@@ -194,6 +196,10 @@ struct YouTubeLightboxOverlay: View {
     let onClose: () -> Void
 
     @State private var shown = false
+    // Done kills the PLAYER first (the embed webview is swapped for a black
+    // stand-in, so audio stops instantly), then the stand-in animates back to
+    // the bubble — a video still talking through its own exit is wrong.
+    @State private var stopped = false
     private let margin: CGFloat = 48
 
     var body: some View {
@@ -204,13 +210,19 @@ struct YouTubeLightboxOverlay: View {
 
                 let target = targetRect(in: geo.size)
                 let src = item.sourceFrame
-                YouTubeEmbedView(id: item.videoID, start: item.start)
-                    .frame(width: shown ? target.width : src.width,
-                           height: shown ? target.height : src.height)
-                    .clipShape(RoundedRectangle(cornerRadius: shown ? 8 : 18, style: .continuous))
-                    .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
-                    .position(x: shown ? target.midX : src.midX,
-                              y: shown ? target.midY : src.midY)
+                Group {
+                    if stopped {
+                        Color.black
+                    } else {
+                        YouTubeEmbedView(id: item.videoID, start: item.start)
+                    }
+                }
+                .frame(width: shown ? target.width : src.width,
+                       height: shown ? target.height : src.height)
+                .clipShape(RoundedRectangle(cornerRadius: shown ? 8 : 18, style: .continuous))
+                .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
+                .position(x: shown ? target.midX : src.midX,
+                          y: shown ? target.midY : src.midY)
 
                 if shown {
                     VStack {
@@ -239,8 +251,9 @@ struct YouTubeLightboxOverlay: View {
     }
 
     private func close() {
+        stopped = true // tear the webview down NOW — sound stops before the zoom-back
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() } // webview tears down with the view
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
     }
 }
 
