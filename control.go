@@ -22,11 +22,12 @@ import (
 // docs/instance-router.md.
 
 // Instance paths are fixed by the systemd units (deploy/systemd/lchat@.service),
-// so the control commands use these constants rather than per-invocation flags
-// that would silently diverge from where the instance actually listens + stores.
-const (
-	instanceDataDir   = "/data"      // <host>.db + <host>.env live here
-	instanceSocketDir = "/run/lchat" // <host>.sock lives here
+// so the control commands use these rather than per-invocation flags that would
+// silently diverge from where the instance actually listens + stores. Vars with
+// env overrides (cf. optDir) so tests can point them at temp dirs.
+var (
+	instanceDataDir   = envOr("LCHAT_DATA_DIR", "/data")        // <host>.db + <host>.env live here
+	instanceSocketDir = envOr("LCHAT_SOCKET_DIR", "/run/lchat") // <host>.sock lives here
 )
 
 var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -89,6 +90,143 @@ func reorderFlagsFirst(fs *flag.FlagSet, args []string) []string {
 	return append(flags, positional...)
 }
 
+// Sentinel errors so callers (the CLI, controld) can map failures to stable
+// outcomes without parsing message strings.
+var (
+	errHostExists  = fmt.Errorf("host already exists")
+	errInvalidHost = fmt.Errorf("invalid host")
+)
+
+// addInstanceOpts parameterizes one instance creation. Host is required; an
+// empty AdminToken mints a fresh one (a non-empty one imports an existing token,
+// the migration path).
+type addInstanceOpts struct {
+	Host           string
+	AdminToken     string
+	AppStoreURL    string
+	HomeOrigin     string
+	PushRelayURL   string
+	PushRelayToken string
+	UnitTmpl       string // default "lchat@"
+	RouterUnit     string // default "lchat-router"
+}
+
+// addInstanceResult is what a successful creation yields. SetupLink may be empty
+// with SetupErr set: the invite mint is best-effort (the admin link still
+// bootstraps the instance), matching the CLI's long-standing behaviour.
+type addInstanceResult struct {
+	Host       string
+	AdminToken string
+	SetupLink  string
+	SetupErr   error
+}
+
+// addInstance is the shared creation core behind `lchat add-instance` and the
+// control daemon (controld.go): mint token + env file, register the route, stage
+// + link the binary, start the unit, health-check, reload the router.
+func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error) {
+	host := strings.ToLower(strings.TrimSpace(opts.Host))
+	if !validHost(host) {
+		return nil, fmt.Errorf("%w: %q (want a hostname like chat.example.com)", errInvalidHost, host)
+	}
+	socket := filepath.Join(instanceSocketDir, host+".sock")
+	if err := checkSocketLen(socket); err != nil {
+		return nil, fmt.Errorf("%w: %v", errInvalidHost, err)
+	}
+	unitTmpl := opts.UnitTmpl
+	if unitTmpl == "" {
+		unitTmpl = "lchat@"
+	}
+	routerUnit := opts.RouterUnit
+	if routerUnit == "" {
+		routerUnit = "lchat-router"
+	}
+
+	if existing, err := reg.get(host); err != nil {
+		return nil, err
+	} else if existing != nil && existing.Status == "ready" {
+		return nil, fmt.Errorf("%w: %q", errHostExists, host)
+	}
+	// A prior failed/creating attempt is overwritten on retry.
+
+	// The instance stores only the token's hash, so this is the one chance to
+	// capture the plaintext. Persist it (and per-instance config) to an
+	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
+	// An imported AdminToken (migration): the instance's boot rewrites
+	// admin_token_hash from the env, so passing the old token over a pre-placed
+	// migrated DB leaves the hash — and every saved admin link — intact.
+	token := opts.AdminToken
+	if token == "" {
+		var err error
+		if token, err = randToken(); err != nil {
+			return nil, fmt.Errorf("token: %v", err)
+		}
+	}
+	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
+	for k, v := range map[string]string{
+		"LCHAT_APP_STORE_URL":    opts.AppStoreURL,
+		"LCHAT_HOME_ORIGIN":      opts.HomeOrigin,
+		"LCHAT_PUSH_RELAY_URL":   opts.PushRelayURL,
+		"LCHAT_PUSH_RELAY_TOKEN": opts.PushRelayToken,
+	} {
+		if v != "" {
+			env[k] = v
+		}
+	}
+	envPath := filepath.Join(instanceDataDir, host+".env")
+	if err := writeEnvFile(envPath, env); err != nil {
+		return nil, fmt.Errorf("write env file: %v", err)
+	}
+
+	dbPath := filepath.Join(instanceDataDir, host+".db")
+	route := Route{Host: host, Kind: "instance", Socket: socket, DBPath: dbPath, Status: "creating",
+		AppStoreURL: opts.AppStoreURL, HomeOrigin: opts.HomeOrigin, PushRelayURL: opts.PushRelayURL}
+	if err := reg.upsert(route); err != nil {
+		return nil, fmt.Errorf("register: %v", err)
+	}
+
+	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
+	// binary and point that symlink at it, so ExecStart resolves on first start.
+	// A fresh instance therefore runs whatever build the operator's `lchat` is.
+	ver, err := ensureSelfStaged()
+	if err != nil {
+		return nil, fmt.Errorf("stage binary: %v", err)
+	}
+	if err := pointLive(host, ver); err != nil {
+		return nil, fmt.Errorf("point live symlink: %v", err)
+	}
+	route.Version = ver
+
+	unit := unitTmpl + host
+	if err := systemctl("enable", "--now", unit); err != nil {
+		markInstanceFailed(reg, host, unit, "start: "+err.Error())
+		return nil, fmt.Errorf("start %s: %v", unit, err)
+	}
+	if err := waitHealthy(socket, 15*time.Second); err != nil {
+		markInstanceFailed(reg, host, unit, "health: "+err.Error())
+		return nil, err
+	}
+
+	route.Status = "ready"
+	if err := reg.upsert(route); err != nil {
+		return nil, fmt.Errorf("mark ready: %v", err)
+	}
+	if err := systemctl("reload", routerUnit); err != nil {
+		return nil, fmt.Errorf("reload %s: %v (route added; run: systemctl reload %s)", routerUnit, err, routerUnit)
+	}
+
+	// The first-user setup link: claiming it makes you the instance's admin and
+	// lands you in the chat view, where the Eleven setup conversation takes over.
+	// Minting can only fail against an unhealthy instance (we just health-checked),
+	// but if it does the admin link still bootstraps the old way.
+	res := &addInstanceResult{Host: host, AdminToken: token}
+	res.SetupLink, res.SetupErr = mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token)
+	if res.SetupErr != nil {
+		res.SetupLink = ""
+	}
+	return res, nil
+}
+
 // runAddInstance: `lchat add-instance <host>` — mint token + env file, start the
 // instance unit, register the route, reload the router.
 func runAddInstance(args []string) {
@@ -103,103 +241,31 @@ func runAddInstance(args []string) {
 	pushRelayToken := fs.String("push-relay-token", "", "per-instance LCHAT_PUSH_RELAY_TOKEN")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
-	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-	if !validHost(host) {
-		die("add-instance: invalid host %q (want a hostname like chat.example.com)", host)
-	}
-	socket := filepath.Join(instanceSocketDir, host+".sock")
-	if err := checkSocketLen(socket); err != nil {
-		die("add-instance: %v", err)
-	}
-
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
 		die("add-instance: open registry: %v", err)
 	}
-	if existing, err := reg.get(host); err != nil {
-		die("add-instance: %v", err)
-	} else if existing != nil && existing.Status == "ready" {
-		die("add-instance: host %q already exists", host)
-	}
-	// A prior failed/creating attempt is overwritten on retry.
-
-	// The instance stores only the token's hash, so this is the one chance to
-	// capture the plaintext. Persist it (and per-instance config) to an
-	// EnvironmentFile the unit reads — that keeps it recoverable via `admin-link`.
-	// --admin-token imports an existing token (migration): the instance's boot
-	// rewrites admin_token_hash from the env, so passing the old token over a
-	// pre-placed migrated DB leaves the hash — and every saved admin link — intact.
-	token := *adminToken
-	if token == "" {
-		var err error
-		if token, err = randToken(); err != nil {
-			die("add-instance: token: %v", err)
-		}
-	}
-	env := map[string]string{"LCHAT_ADMIN_TOKEN": token}
-	for k, v := range map[string]string{
-		"LCHAT_APP_STORE_URL":    *appStoreURL,
-		"LCHAT_HOME_ORIGIN":      *homeOrigin,
-		"LCHAT_PUSH_RELAY_URL":   *pushRelayURL,
-		"LCHAT_PUSH_RELAY_TOKEN": *pushRelayToken,
-	} {
-		if v != "" {
-			env[k] = v
-		}
-	}
-	envPath := filepath.Join(instanceDataDir, host+".env")
-	if err := writeEnvFile(envPath, env); err != nil {
-		die("add-instance: write env file: %v", err)
-	}
-
-	dbPath := filepath.Join(instanceDataDir, host+".db")
-	route := Route{Host: host, Kind: "instance", Socket: socket, DBPath: dbPath, Status: "creating",
-		AppStoreURL: *appStoreURL, HomeOrigin: *homeOrigin, PushRelayURL: *pushRelayURL}
-	if err := reg.upsert(route); err != nil {
-		die("add-instance: register: %v", err)
-	}
-
-	// The instance's unit execs /opt/lchat/live/<host>; stage the running control
-	// binary and point that symlink at it, so ExecStart resolves on first start.
-	// A fresh instance therefore runs whatever build the operator's `lchat` is.
-	ver, err := ensureSelfStaged()
+	res, err := addInstance(reg, addInstanceOpts{
+		Host:           fs.Arg(0),
+		AdminToken:     *adminToken,
+		AppStoreURL:    *appStoreURL,
+		HomeOrigin:     *homeOrigin,
+		PushRelayURL:   *pushRelayURL,
+		PushRelayToken: *pushRelayToken,
+		UnitTmpl:       *unitTmpl,
+		RouterUnit:     *routerUnit,
+	})
 	if err != nil {
-		die("add-instance: stage binary: %v", err)
-	}
-	if err := pointLive(host, ver); err != nil {
-		die("add-instance: point live symlink: %v", err)
-	}
-	route.Version = ver
-
-	unit := *unitTmpl + host
-	if err := systemctl("enable", "--now", unit); err != nil {
-		markInstanceFailed(reg, host, unit, "start: "+err.Error())
-		die("add-instance: start %s: %v", unit, err)
-	}
-	if err := waitHealthy(socket, 15*time.Second); err != nil {
-		markInstanceFailed(reg, host, unit, "health: "+err.Error())
 		die("add-instance: %v", err)
 	}
 
-	route.Status = "ready"
-	if err := reg.upsert(route); err != nil {
-		die("add-instance: mark ready: %v", err)
-	}
-	if err := systemctl("reload", *routerUnit); err != nil {
-		die("add-instance: reload %s: %v (route added; run: systemctl reload %s)", *routerUnit, err, *routerUnit)
-	}
-
-	fmt.Printf("added %s\n", host)
-	// The first-user setup link: claiming it makes you the instance's admin and
-	// lands you in the chat view, where the Eleven setup conversation takes over.
-	// Minting can only fail against an unhealthy instance (we just health-checked),
-	// but if it does the admin link below still bootstraps the old way.
-	if link, err := mintSetupInvite(socketClient(socket), "http://lchat", "https://"+host, token); err != nil {
-		fmt.Printf("  (setup link unavailable: %v — mint later: lchat setup-invite %s)\n", err, host)
+	fmt.Printf("added %s\n", res.Host)
+	if res.SetupErr != nil {
+		fmt.Printf("  (setup link unavailable: %v — mint later: lchat setup-invite %s)\n", res.SetupErr, res.Host)
 	} else {
-		fmt.Printf("  get started (one-time link, makes you the admin):\n  %s\n", link)
+		fmt.Printf("  get started (one-time link, makes you the admin):\n  %s\n", res.SetupLink)
 	}
-	fmt.Printf("  admin token link: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s / lchat setup-invite %s)\n", host, token, host, host)
+	fmt.Printf("  admin token link: https://%s/admin#token=%s\n  (recover later: lchat admin-link %s / lchat setup-invite %s)\n", res.Host, res.AdminToken, res.Host, res.Host)
 }
 
 // runAddService: `lchat add-service <host> --socket <path>` — front an
@@ -519,7 +585,10 @@ func waitReachable(socket string, timeout time.Duration) error {
 
 // --- helpers ---------------------------------------------------------------
 
-func systemctl(args ...string) error {
+// systemctl is a var so tests can stand in for systemd (e.g. bind the instance
+// socket themselves when they see "enable --now"); everything else in the
+// creation path — env files, registry, symlinks, health checks — runs for real.
+var systemctl = func(args ...string) error {
 	out, err := exec.Command("systemctl", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

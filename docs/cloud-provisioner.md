@@ -1,0 +1,176 @@
+# 🤖 The cloud provisioner — self-serve space creation
+
+Status: **shipped** (server side). The app UI ("+ → Sign in → new space") is
+deliberately not built yet; this doc covers everything behind it.
+
+## The idea
+
+Creating an instance used to be an operator SSHing to the box and running
+`lchat add-instance`. The end state we want: a member signed in to their home
+server taps **+** in the app and gets a fresh, fully-isolated Eleven space —
+address, TLS, admin-granting setup link — in a few seconds. Two pieces make
+that possible:
+
+- **The cloud provisioner** (`lchat cloud`, e.g. at `cloud.elevenmessenger.com`)
+  can create instances on its box, gated by caller tokens, per-user quotas, and
+  a box capacity limit. It's a subcommand of the same binary that runs the
+  router, so **any host running Eleven can enable it** and get multi-instance
+  auto-provisioning — it isn't infrastructure only we can run.
+- **The home server** gains one endpoint (`POST /api/spaces`): a signed-in user
+  asks *their* home server for a space; home forwards the request to the cloud
+  provisioner it's paired with and relays the result.
+
+```
+app ── link token ──▶ home ── caller token ──▶ lchat cloud ── control token ──▶ lchat controld ──▶ systemctl…
+                      (lchat-home unit)        (lchat user, sandboxed,          (root; local unix socket
+                                                public via the router)           /run/lchat/control.sock)
+```
+
+The client then opens the returned **setup link** (`/join/setup#<T>`), claims
+it, becomes the space's admin, and runs the normal setup conversation. Adding
+the new space to the user's encrypted backup is the client's move, exactly like
+any other server — the blob stays content-blind.
+
+## The privilege split
+
+Creating an instance needs root (systemctl, writes to `/opt/lchat`), but
+everything network-facing on the box runs as the unprivileged `lchat` user
+under a strict systemd sandbox. So provisioning is two processes:
+
+- **`lchat controld`** (`lchat-control.service`, **root**) — the god surface
+  `instance-router.md` reserved: `POST /instances` on a local unix socket,
+  never routed publicly. It executes the same creation core as
+  `lchat add-instance` (`addInstance` in `control.go`), serialized, and is the
+  single authority on **capacity** (below).
+- **`lchat cloud`** (`lchat-cloud.service`, `lchat` user, sandboxed) — the
+  public policy layer: caller tokens, per-user quotas, friendly slug
+  generation. It holds no root powers; everything it can do to the box, it does
+  by asking controld.
+
+### Who holds which token
+
+| Token | Lives | Grants |
+|---|---|---|
+| control token | `/etc/lchat/control.token`, **root-only 0600**; handed to the cloud unit alone via systemd `LoadCredential` | create instances on the box |
+| cloud admin token (`LCHAT_ADMIN_TOKEN`) | `/data/cloud.env` | mint/list/revoke caller tokens |
+| caller token | the paired home server's env (`LCHAT_CLOUD_TOKEN`) | provision spaces, bounded by quota |
+| device link token | the user's device | ask *their* home server for a space |
+
+The root-only control token matters because **every service on the box shares
+the `lchat` uid** — socket permissions can't distinguish the cloud service from
+a compromised instance. A compromised instance can read `/data` (a known,
+accepted box-level exposure), but it cannot read the control token, so it
+cannot mint instances or reach the creation path. `lchat bootstrap` mints the
+token idempotently.
+
+## Capacity: the box says no before it falls over
+
+controld enforces two limits, checked atomically with each create
+(`LCHAT_MAX_INSTANCES`, default **40**; `LCHAT_MIN_FREE_GB`, default **5**):
+
+- **Instance ceiling.** The educated guess for a 4 GB box: the OS, router,
+  push, home, and the existing fleet use ~1 GB; an idle instance is ~25–40 MB
+  (no server-side crypto or media work, by design), so 40 spaces ≈ 1.4 GB with
+  ~1.5 GB headroom for spikes. When Go bot sidecars land (~25 MB each, vs
+  ~120 MB for today's Node sidecar), 40 spaces *with* bots still fits.
+- **Disk floor.** Disk, not RAM, is the long-run binding resource (attachments
+  are blobs in SQLite), so creation also refuses when `/data` has less than the
+  floor free.
+
+Past either limit the API answers `503 {error: "at_capacity"}` and the cloud
+layer relays the member-facing message: *"We can't create a new Eleven space
+right now — please try again later."* Clients show it verbatim and stay calm.
+
+## Addresses
+
+Spaces get generated friendly slugs — `amber-fox-42.<base-domain>` — from small
+embedded wordlists (collisions re-roll; a reserved blocklist keeps sibling
+names like `home`/`push`/`cloud` unmintable). The display name of the group is
+set in the setup conversation; the hostname is just an address, and hostnames
+are public in certificate-transparency logs regardless. User-chosen slugs (or
+custom domains) are a possible later feature, deliberately not v1.
+
+The base domain (`LCHAT_CLOUD_BASE_DOMAIN`) needs **wildcard DNS** pointing at
+the box; certs then issue lazily per host on first hit, as usual.
+
+A wildcard record also means typo'd or retired subdomains resolve to the
+router. Set the router's `LCHAT_FALLBACK_URL` (e.g. the apex marketing site) so
+those redirect somewhere useful instead of 404ing — with the caveat that over
+HTTPS an unknown host fails TLS before any redirect can happen (no cert is ever
+minted for it); the redirect covers `:80` and hosts whose cert outlived their
+route. Browsers that try https first still show a TLS error for garbage
+subdomains until the router grows wildcard-cert (DNS-01) support.
+
+## API
+
+### cloud (`lchat cloud`)
+
+```
+POST /api/instances          bearer: caller token   {requester: <opaque id>}
+  201 {host, url, setup_link}
+  409 {error: quota_exceeded}          per (caller, requester) quota, default 3
+  503 {error: at_capacity, message}    the box is full
+GET  /api/instances?requester=…        this requester's spaces
+POST /api/admin/tokens       bearer: admin token    {label} → {id, token}   (shown once)
+GET  /api/admin/tokens                               list (never the token values)
+DELETE /api/admin/tokens/{id}                        revoke
+```
+
+### controld (`lchat controld`, local socket only)
+
+```
+POST /instances   bearer: control token   {host, admin_token?, …env fields}
+  201 {host, url, setup_link, admin_link}
+  400 invalid_host | 409 host_exists | 503 at_capacity | 500 create_failed
+```
+
+### home
+
+```
+POST /api/spaces   bearer: device link token
+  → relays the cloud response (201 / 409 / 503 shapes above)
+  501 {error: unavailable}   this home server has no provisioner configured
+```
+
+Home's endpoint is link-token-authed (creating a space is additive, not
+destructive, so no fresh passkey ceremony) and rate-limited per IP; the real
+abuse bound is the provisioner's quota.
+
+## What this changes about who-sees-what
+
+Provisioning is the one place the home server (and the provisioner's ledger)
+learns a relationship between a user and an instance hostname — `user X
+provisioned host Y`. That's **operational metadata, held outside the blob**,
+and it's deliberate: quotas need a ledger. The requester id is the home
+server's random opaque uid (no email, no name), the blob stays content-blind,
+and a user who never provisions never appears in the ledger. Members who join
+by invite are invisible here, unchanged.
+
+## Enabling it on a box
+
+```sh
+lchat bootstrap                                  # installs units, mints /etc/lchat/control.token
+systemctl enable --now lchat-control
+cat > /data/cloud.env <<EOF                      # then: chown lchat:lchat, chmod 600
+LCHAT_ADMIN_TOKEN=<mint one>
+LCHAT_CLOUD_BASE_DOMAIN=<domain with wildcard DNS at this box>
+EOF
+systemctl enable --now lchat-cloud
+lchat add-service cloud.<domain> --socket /run/lchat/cloud.sock
+# mint the home server's caller token:
+curl -sX POST https://cloud.<domain>/api/admin/tokens \
+  -H "Authorization: Bearer $ADMIN" -d '{"label":"home.<domain>"}'
+# hand it to home: LCHAT_CLOUD_URL + LCHAT_CLOUD_TOKEN in /data/home.env, restart lchat-home
+```
+
+## Phase 2 (designed for, not built)
+
+- **App UI** — "+ → Sign in (home.elevenmessenger.com) → new space", and the
+  server list syncing/sorting through the existing encrypted blob.
+- **Bot sidecars on provisioned spaces** — once the Go bot runtime
+  (`lchat bot`) lands; controld grows an attach-bot step.
+- **Reaper for never-claimed spaces** — setup invites already expire after 7
+  days; a zero-member space older than N days could be reclaimed so abandoned
+  creates don't eat the cap.
+- **Delete/deactivate via the API; multi-box placement** — a cloud front
+  choosing among several router boxes.

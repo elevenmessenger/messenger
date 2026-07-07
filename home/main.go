@@ -44,7 +44,10 @@ type Server struct {
 	sessions *sessionStore
 	// limiter rate-limits the ceremony begin endpoints per IP — the abuse
 	// surface of an open, anonymous registration endpoint.
-	limiter     *rateLimiter
+	limiter *rateLimiter
+	// cloud is the optional space provisioner client (see provision.go); nil
+	// means this home server doesn't offer space creation.
+	cloud       *cloudProvisioner
 	page        []byte
 	enrollPage  []byte
 	restorePage []byte
@@ -55,6 +58,10 @@ func main() {
 	dbPath := flag.String("db", envOr("LCHAT_HOME_DB", "home.db"), "path to SQLite database file (env: LCHAT_HOME_DB)")
 	origin := flag.String("origin", envOr("LCHAT_HOME_ORIGIN", "http://localhost:1748"),
 		"public origin, e.g. https://home.elevenmessenger.com (env: LCHAT_HOME_ORIGIN) — WebAuthn RP identity")
+	cloudURL := flag.String("cloud-url", os.Getenv("LCHAT_CLOUD_URL"),
+		"space provisioner base URL, e.g. https://cloud.elevenmessenger.com (env: LCHAT_CLOUD_URL); empty disables space creation")
+	cloudToken := flag.String("cloud-token", os.Getenv("LCHAT_CLOUD_TOKEN"),
+		"caller token for the space provisioner (env: LCHAT_CLOUD_TOKEN)")
 	flag.Parse()
 
 	db, err := openDB(*dbPath)
@@ -64,6 +71,9 @@ func main() {
 	s, err := newServer(db, *origin)
 	if err != nil {
 		log.Fatalf("server: %v", err)
+	}
+	if s.cloud = newCloudProvisioner(*cloudURL, *cloudToken); s.cloud != nil {
+		log.Printf("space provisioning via %s", s.cloud.url)
 	}
 	log.Printf("home listening on %s (db: %s, origin: %s)", *addr, *dbPath, *origin)
 	if err := serve(*addr, s.handler()); err != nil {
@@ -161,6 +171,13 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/blob", s.getBlobHandler)
 	mux.HandleFunc("PUT /api/blob", s.putBlobHandler)
 	mux.HandleFunc("DELETE /api/blob", s.deleteBlobHandler)
+
+	// Space provisioning (optional: 501 unless a cloud provisioner is
+	// configured). Link-token auth + rate limit; the provisioner adds a quota.
+	// /api/features lets the page hide the "create a space" UI when this home
+	// server doesn't offer it (public — it reveals only whether the feature is on).
+	mux.HandleFunc("GET /api/features", s.featuresHandler)
+	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The
 	// asymmetry is deliberate — a stolen link token must never reduce access.

@@ -153,6 +153,12 @@ func main() {
 		case "init-versions":
 			runInitVersions(os.Args[2:])
 			return
+		case "controld":
+			runControld(os.Args[2:])
+			return
+		case "cloud":
+			runCloud(os.Args[2:])
+			return
 		}
 	}
 

@@ -25,6 +25,14 @@ import (
 type router struct {
 	reg       *Registry
 	upstreams atomic.Pointer[map[string]*httputil.ReverseProxy]
+	// fallbackURL, when set, is where requests for unknown hosts are redirected
+	// (e.g. the apex marketing site) instead of a bare 404 — a wildcard DNS
+	// record then makes typo'd or retired subdomains land somewhere useful. Note
+	// the limit: over HTTPS this only helps hosts that still HAVE a cert (e.g. a
+	// removed instance); a never-served host fails the TLS handshake first,
+	// because HostPolicy refuses to mint certs for unknown hosts (anything else
+	// would let strangers burn the ACME rate limit). The :80 path always works.
+	fallbackURL string
 }
 
 func newRouter(reg *Registry) (*router, error) {
@@ -76,10 +84,21 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy, ok := rt.current()[host]
 	if !ok {
-		http.Error(w, "unknown host", http.StatusNotFound)
+		rt.unknownHost(w, r)
 		return
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// unknownHost answers a request for a host we don't serve: a redirect to the
+// fallback (302 — a typo'd host must not be cached as permanently moved), or
+// the classic 404 when no fallback is configured.
+func (rt *router) unknownHost(w http.ResponseWriter, r *http.Request) {
+	if rt.fallbackURL != "" {
+		http.Redirect(w, r, rt.fallbackURL, http.StatusFound)
+		return
+	}
+	http.Error(w, "unknown host", http.StatusNotFound)
 }
 
 // unixProxy reverse-proxies to a backend listening on a unix socket, preserving
@@ -145,6 +164,8 @@ func runRouter(args []string) {
 	acmeCache := fs.String("acme-cache", envOr("LCHAT_ACME_CACHE", "/data/acme"), "autocert certificate cache dir (env: LCHAT_ACME_CACHE)")
 	httpsAddr := fs.String("https", envOr("LCHAT_HTTPS_ADDR", ":443"), "HTTPS listen address")
 	httpAddr := fs.String("http", envOr("LCHAT_HTTP_ADDR", ":80"), "HTTP listen address (ACME HTTP-01 challenge + redirect to https)")
+	fallbackURL := fs.String("fallback-url", os.Getenv("LCHAT_FALLBACK_URL"),
+		"redirect requests for unknown hosts here, e.g. https://elevenmessenger.com (env: LCHAT_FALLBACK_URL); empty keeps the plain 404")
 	_ = fs.Parse(args)
 
 	reg, err := openRegistry(*registryPath)
@@ -155,6 +176,7 @@ func runRouter(args []string) {
 	if err != nil {
 		log.Fatalf("router: load routes: %v", err)
 	}
+	rt.fallbackURL = *fallbackURL
 
 	m := &autocert.Manager{
 		Prompt: autocert.AcceptTOS,
@@ -181,10 +203,30 @@ func runRouter(args []string) {
 		}
 	}()
 
+	// The non-ACME :80 handler. Known hosts get autocert's classic redirect to
+	// https (GET/HEAD only, 302 — mirrored here since supplying any fallback
+	// replaces it); unknown hosts go to the fallback URL instead of a redirect
+	// into a doomed TLS handshake (no cert will ever exist for them).
+	httpFallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !rt.allowed(host) {
+			rt.unknownHost(w, r)
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			http.Error(w, "Use HTTPS", http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusFound)
+	})
+
 	// ReadHeaderTimeout guards the public front door against Slowloris-style slow-
 	// header connection exhaustion. No ReadTimeout/WriteTimeout — those would break
 	// long-lived proxied WebSockets.
-	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second}
+	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(httpFallback), ReadHeaderTimeout: 10 * time.Second}
 	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: m.TLSConfig(), ReadHeaderTimeout: 10 * time.Second}
 
 	// :80 serves the ACME HTTP-01 challenge and redirects everything else to https.
