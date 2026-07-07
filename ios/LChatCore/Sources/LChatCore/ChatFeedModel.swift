@@ -513,7 +513,7 @@ public final class ChatFeedModel: ObservableObject {
             var out: [Message] = []
             var toStore: [MessageStore.StoredMessage] = []
             for row in rows {
-                guard let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob) else { continue }
+                guard let p = Self.renderable(row.blob, key: key) else { continue }
                 toStore.append(.init(id: row.id, at: row.created_at,
                                      edited: (row.edited_at ?? 0) > 0,
                                      reactions: row.reactions ?? [], payload: p))
@@ -711,7 +711,7 @@ public final class ChatFeedModel: ObservableObject {
     private func fold(id: Int64, at: Int64, blob: String,
                       edited: Bool = false, reactions: [Reaction] = []) {
         guard let key else { return }
-        let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
+        let payload = Self.renderable(blob, key: key)
         var list = messages
         fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)
@@ -736,6 +736,26 @@ public final class ChatFeedModel: ObservableObject {
     // Fold one already-decrypted payload into a working list (upsert by id —
     // history refetch and the live echo of an already-seen message must not
     // duplicate). Batch callers fold a whole page before publishing once.
+
+    // App-thread events (todo.add, remind.fire, …) aren't type:"chat" — the
+    // companion apps' Chat view projects them into chat lines on the web, and
+    // this is that projection natively: decode the richer event and synthesize
+    // a renderable payload (bot bubble or action line).
+    nonisolated static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
+        guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
+        if p.isRenderableChat { return p }
+        guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
+              let proj = AppChatProjection.project(ev) else { return nil }
+        return MessagePayload(type: "chat",
+                              uid: proj.action ? p.uid : nil,
+                              name: proj.action ? p.name : AppChatProjection.title(proj.appID),
+                              text: proj.text,
+                              ts: p.ts,
+                              action: proj.action,
+                              attachments: nil,
+                              replyTo: nil)
+    }
+
     private func fold(id: Int64, at: Int64, payload: MessagePayload?,
                       edited: Bool, reactions: [Reaction], into list: inout [Message]) {
         guard let p = payload, p.isRenderableChat else { return }
