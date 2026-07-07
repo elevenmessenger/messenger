@@ -1,8 +1,11 @@
 # 🤖 Bots (agents) — design
 
-Status: **the sidecar exists and runs** (`agent/`, deployed to the `test` instance);
-everything past "What exists today" is proposed direction captured from design
-discussion, not built. This doc is the single place for where we landed.
+Status: **the sidecar exists and runs.** The default is the **Go** sidecar
+(`lchat bot run`, part of the single binary — see *Direction: a Go sidecar*
+below, now shipped); the **Node** sidecar (`agent/`) is kept as the runnable
+reference. Beyond the "Direction" and "What exists today" sections, the rest is
+proposed direction captured from design discussion, not built. This doc is the
+single place for where we landed.
 
 ## What a bot is
 
@@ -73,14 +76,22 @@ is a server**, and adding one to a thread extends that thread's E2E envelope to
 the machine the operator chose. Where that machine lives is the single biggest
 security decision the operator makes about bots.
 
-## Direction: a Go sidecar (decided 2026-07-06)
+## Direction: a Go sidecar (decided 2026-07-06, shipped 2026-07-07)
 
-The sidecar will be ported to **Go** — ideally a subcommand of the single
-binary (`lchat bot`), still run as its **own process** with its own env (never
-inside the server process: the bot holds private keys + the Anthropic key, and
-folding it into the server would collapse the trust boundary above). The Node
-sidecar (`agent/`) stays in-repo as the **functional reference implementation**
-for self-hosters who prefer it.
+The sidecar was ported to **Go** — a subcommand of the single binary (`lchat
+bot run`), run as its **own process** with its own env (never inside the server
+process: the bot holds private keys + the Anthropic key, and folding it into
+the server would collapse the trust boundary above). It is now the **default**;
+the full status is below.
+
+**The Node sidecar (`agent/`) is kept in-repo on purpose** — a supported,
+runnable **reference implementation**, not deprecated and not scheduled for
+removal. It's the worked example of how to run a bot in Node if you'd rather,
+and (because it imports `web/static/crypto.js` verbatim) the clearest
+illustration of the exact E2EE wire format a client speaks. Keep it working
+alongside the Go port; the Go tests pin themselves to these JS sources
+(`bot-commands.js`, `actions.mjs`, `eleven.mjs`, the shared `knowledge.md`), so
+the reference actively guards the port against drift.
 
 Why:
 

@@ -51,8 +51,10 @@ holds a usable key. Two invariants follow: **bot code never runs inside the
 server process** (compromising the server must not yield bot keys or the
 Anthropic key), and the sidecar stays a **pure outbound client** (no inbound
 ports), so operators can move it to a better-defended machine — off-box, behind
-NAT, or in a no-inbound private network. Trust model + the planned Go port (a
-`lchat bot` subcommand; `agent/` remains the Node reference): `docs/bots.md`.
+NAT, or in a no-inbound private network. Trust model + the Go sidecar (the
+default now — `lchat bot run`, a subcommand of the single binary, no Node;
+`agent/` is kept **on purpose** as the runnable Node reference, not deprecated):
+`docs/bots.md`.
 
 Native iOS push goes through a central APNs relay (`push.elevenmessenger.com`,
 `push/`) so the Apple `.p8` signing key lives in exactly one place instead of on
@@ -83,11 +85,13 @@ in, so deploy is one file (no cgo).
   **Authoring guide: `web/static/apps/README.md`** — read it before writing or
   changing a mini-app.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
-- `agent/` — the bot sidecar (Claude / Eleven / Announcer): a separate headless
-  Node process that is just another E2EE member; holds bot private keys + the
+- The **bot sidecar** (Claude / Eleven / Announcer): a separate headless process
+  that is just another E2EE member; holds bot private keys + the
   `ANTHROPIC_API_KEY`, outbound-only, runs on any machine (see `docs/bots.md`).
-  A Go port (`lchat bot` subcommand) is the planned default; the Node version
-  stays as the reference implementation.
+  The default is **Go** — `lchat bot run`, a subcommand of the single binary
+  (`botcmd.go`, `internal/bot/`), no Node runtime. `agent/` is the **Node
+  reference implementation, kept on purpose** (a runnable example + the wire-format
+  illustration the Go tests pin against) — don't delete it or let it rot.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
 - `controld.go` / `cloud.go` — self-serve space creation on a router box: a
   root-only local control daemon that executes `add-instance` (with a capacity

@@ -6,10 +6,18 @@ ever sees ciphertext** — private keys and your `ANTHROPIC_API_KEY` live only o
 this host. It shares `web/static/crypto.js` verbatim (imported directly), so
 its wire format is guaranteed to match the app.
 
-> This Node sidecar is the **reference implementation**. A Go port (a `lchat
-> bot` subcommand — one static binary, no Node runtime) is the planned default;
-> see `docs/bots.md § Direction: a Go sidecar`. The Node version stays supported
-> as a working example for self-hosters.
+> **The default sidecar is now Go** — `lchat bot run`, a subcommand of the same
+> single static `lchat` binary, no Node runtime (`internal/bot/`, see
+> `docs/bots.md`). It's a full drop-in: same wire format, and session/state/
+> recipe files are byte-compatible, so it can take over a Node bot's identity in
+> place.
+>
+> **This Node sidecar is kept on purpose** as a runnable **reference
+> implementation** — a worked example of how to run a bot in Node if you'd
+> rather (it imports `web/static/crypto.js` verbatim, so it's also the clearest
+> illustration of the exact E2EE wire format a client speaks). It is not
+> deprecated and not scheduled for removal; keep it working alongside the Go
+> port.
 
 | agent | what it does |
 |---|---|
