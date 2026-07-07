@@ -82,10 +82,17 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
 }
 
 // Self-sizing must stay ENABLED (disabled = reused cells keep stale heights)
-// but its resizes must not ANIMATE — the spring "catch-up" on bubbles was
-// cells animating from estimated to real height. Laying out inside
-// performWithoutAnimation kills the implicit animations wholesale.
+// but its resizes must not ANIMATE — the spring "catch-up" was sibling rows
+// sliding as a cell settles from estimated to real height. The cell subclass
+// alone can't stop the SIBLINGS' slide, so the collection view itself lays
+// out without implicit animations (scrolling is offset-driven, unaffected).
 final class FeedCell: UICollectionViewListCell {
+    override func layoutSubviews() {
+        UIView.performWithoutAnimation { super.layoutSubviews() }
+    }
+}
+
+final class FeedCollectionView: UICollectionView {
     override func layoutSubviews() {
         UIView.performWithoutAnimation { super.layoutSubviews() }
     }
@@ -115,7 +122,7 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         var config = UICollectionLayoutListConfiguration(appearance: .plain)
         config.showsSeparators = false
         config.backgroundColor = .clear
-        collectionView = UICollectionView(
+        collectionView = FeedCollectionView(
             frame: view.bounds,
             collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -315,6 +322,11 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         // The composer floats above whichever is taller: home indicator or
         // keyboard.
         let bottom = chromeBottomBar + max(chromeBottomSafe, keyboardOverlap)
+        #if DEBUG
+        HitchLogger.shared.note("insets top=\(Int(chromeTop)) safe=\(Int(chromeBottomSafe)) "
+            + "bar=\(Int(chromeBottomBar)) kb=\(Int(keyboardOverlap)) "
+            + "frameH=\(Int(view.bounds.height)) winH=\(Int(view.window?.bounds.height ?? -1))")
+        #endif
         let current = collectionView.contentInset.bottom
         let wasNearBottom = isNearBottom
         collectionView.contentInset = UIEdgeInsets(top: chromeTop + 6, left: 0,
