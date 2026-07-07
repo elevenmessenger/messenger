@@ -26,6 +26,7 @@ const TUCK_AFTER_MS = 25; // beat between the ring finishing and the fold-up sta
 export const app = defineApp({
   name: "todo",
   title: "To-do",
+  blurb: "Create a to-do list", // sidebar subtitle before first use (sync w/ native)
   glyph: "✓",
   scope: "personal",
   initialState: () => ({ items: [] }),

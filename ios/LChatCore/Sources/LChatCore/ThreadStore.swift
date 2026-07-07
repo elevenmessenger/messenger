@@ -144,6 +144,12 @@ public final class ThreadStore: ObservableObject {
                     lastMine = n == rosterLabels[myUserId]
                 }
             }
+            // An app thread with no activity yet shows its blurb instead of a
+            // blank, vertically-centred title (the row layout top-aligns the
+            // moment there's a subtitle) — same intent as the web sidebar.
+            if preview.isEmpty, let app = appId(t, key: key), let blurb = Self.appDescriptions[app] {
+                preview = blurb
+            }
             let lastAt = t.last_at ?? 0
             // Park the key + decrypted title for the notification extension: a
             // push's ciphertext is decrypted on-device against this store.
@@ -282,13 +288,25 @@ public final class ThreadStore: ObservableObject {
     private static let appTitles: [String: String] = [
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
+        "connect": "Integrations", "dnsimple": "DNSimple", "admin": "Admin",
     ]
 
     // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
-    // in web/static/apps/*.js (keep in sync like appTitles).
+    // in web/static/apps/*.js (keep in sync like appTitles). The web and native
+    // faces must match, so a service looks the same on every surface.
     private static let appGlyphs: [String: String] = [
         "todo": "✓", "remind": "⏰", "poll": "📊",
         "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
+        "connect": "🔌", "dnsimple": "🌐",
+    ]
+
+    // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an
+    // app thread with no activity yet — instead of a lonely, vertically-centred
+    // title. Mirrors each app's `blurb` in web/static/apps/*.js (keep in sync).
+    private static let appDescriptions: [String: String] = [
+        "todo": "Create a to-do list", "remind": "Set a reminder",
+        "poll": "Start a poll", "bookmarks": "Save a bookmark",
+        "board": "Sketch on a whiteboard", "connect": "Connect third-party services",
     ]
 
     /// The personal apps a picker can offer (New chat's APPS section) —
@@ -422,7 +440,11 @@ public final class ThreadStore: ObservableObject {
             if let nb = t.name_blob, !nb.isEmpty, let key,
                let p = try? key.decryptJSON(AppThreadPayload.self, blob: nb),
                let app = p.app, !app.isEmpty {
-                return p.title ?? Self.appTitles[app] ?? app.capitalized
+                // Built-in apps take their name from the catalog, so renaming an
+                // app (e.g. Connected services → Integrations) reaches existing
+                // threads too — matching the web, where displayName() also reads
+                // the catalog title. Unknown/custom apps keep the stored title.
+                return Self.appTitles[app] ?? p.title ?? app.capitalized
             }
             return "Notes"
         case "dm":

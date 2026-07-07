@@ -45,6 +45,7 @@ function linkText(url) {
 export const app = defineApp({
   name: "bookmarks",
   title: "Bookmarks",
+  blurb: "Save a bookmark", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔖",
   scope: "personal",
   initialState: () => ({ items: [] }),

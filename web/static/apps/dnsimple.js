@@ -1,5 +1,5 @@
 // The DNSimple companion app (docs/connected-services.md § companion apps). Once
-// you've linked DNSimple (the "Connected services" surface), this app "installs":
+// you've linked DNSimple (via the Integrations surface), this app "installs":
 // it appears in New chat and opens as its own thread, where the Interface view
 // lists your domains and the Chat view reads back as a conversation with it.
 //

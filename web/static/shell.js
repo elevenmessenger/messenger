@@ -1686,10 +1686,14 @@ function renderThreadList() {
         name.appendChild(badge);
       }
     }
-    if (threadPreview[t.id]) {
+    // An app thread with no activity yet falls back to its one-line blurb, so
+    // the name doesn't sit alone, vertically centred (matches the native rows).
+    const blurb = appName ? (appByName(appName) || {}).blurb : "";
+    const previewLine = threadPreview[t.id] || blurb;
+    if (previewLine) {
       const prev = document.createElement("span");
       prev.className = "thread-row-preview";
-      prev.textContent = threadPreview[t.id];
+      prev.textContent = previewLine;
       body.appendChild(prev);
     }
     row.appendChild(body);
