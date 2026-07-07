@@ -26,6 +26,17 @@ const isStandalone =
 
 const { T, name: fragName } = parseInviteFragment(location.hash.slice(1));
 
+// Single-fire guard for the claim: whatever path calls it (button, double tap,
+// Enter), only the first attempt proceeds; the rest are ignored.
+let claimStarted = false;
+function onceOnly(fn) {
+  return (...a) => {
+    if (claimStarted) return;
+    claimStarted = true;
+    return fn(...a);
+  };
+}
+
 init();
 
 function init() {
@@ -216,7 +227,12 @@ function showWelcome(kind, onContinue) {
   const storeBtn = card.querySelector("#welcome-store");
   if (storeURL) storeBtn.onclick = () => window.open(storeURL, "_blank", "noopener");
   else storeBtn.closest(".row").remove();
-  card.querySelector("#welcome-web").onclick = () => onContinue();
+  const webBtn = card.querySelector("#welcome-web");
+  const go = onceOnly(onContinue);
+  webBtn.onclick = () => {
+    webBtn.disabled = true; // instant feedback — no dead-feeling first tap
+    go();
+  };
 }
 
 async function finish(id, name, pub, priv, wrappedSelf = "") {
