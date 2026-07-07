@@ -48,6 +48,14 @@ for (const v of vectors) {
   check(`idempotent: ${v.name}`, canon(normalizeCard(once)) === canon(once));
 }
 
+// The Swift test fixture must be a byte-identical copy of the canonical
+// vectors — the bundled copy exists only because SwiftPM tests can't reach
+// outside the package. Drift here means the native suite is pinning a stale
+// contract: re-copy test/event-vectors/cards.json over the fixture.
+const canonical = readFileSync(new URL("./event-vectors/cards.json", import.meta.url), "utf8");
+const fixture = readFileSync(new URL("../ios/LChatCore/Tests/LChatCoreTests/Fixtures/cards-vector.json", import.meta.url), "utf8");
+check("Swift fixture matches canonical vectors byte-for-byte", canonical === fixture);
+
 if (failures) {
   console.error(`\n${failures} failure(s)`);
   process.exit(1);
