@@ -179,6 +179,10 @@ export default {
           sayIfNew: "Your key is safely backed up behind your passkey. ✅",
           goto: "finish",
         },
+        // Someone who created this space from their Eleven sign-in page already
+        // holds a passkey — don't pitch passkeys from scratch, offer to add
+        // this space's key to theirs (keys-home).
+        { if: "bridge.fromHome", goto: "keys-home" },
       ],
       bubbles: [
         {
@@ -192,6 +196,39 @@ export default {
       chips: [
         {
           label: "Save a passkey (recommended)",
+          advancing: false,
+          effect: { verb: "savePasskey" },
+          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },
+        },
+        { label: "Not now", spent: "Skipped", goto: "keys-confirm" },
+      ],
+    },
+    {
+      // The from-home variant of "keys": they signed in with Eleven to create
+      // this space, so the ask is one addition, not a new concept. Mechanics
+      // are identical (the enrol popup signs into their existing passkey and
+      // merges this space's key + name over the address-only stub).
+      id: "keys-home",
+      entries: [
+        {
+          if: "bridge.enrolled",
+          set: { "vars.backedUp": true },
+          recordIfNew: { label: "Saved your credentials securely with a passkey", value: "passkey" },
+          sayIfNew: "Your key is safely backed up behind your passkey. ✅",
+          goto: "finish",
+        },
+      ],
+      bubbles: [
+        {
+          text:
+            "Last thing — the key. 🔑\n\n" +
+            "This space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it.",
+        },
+        { text: "Add it to your passkey? One tap — you'll be brought straight back." },
+      ],
+      chips: [
+        {
+          label: "Add to my passkey",
           advancing: false,
           effect: { verb: "savePasskey" },
           probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "keys-waiting" },

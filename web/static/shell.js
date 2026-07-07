@@ -2993,6 +2993,11 @@ setSetupBridge({
   },
   savePasskey: () => launchEnrol(session),
   enrolled: () => isEnrolled(),
+  // Did this person arrive via their Eleven sign-in page (create-a-space)? Set
+  // by join.js from the link's ?src=home; steers the key step's copy only.
+  fromHome: () => {
+    try { return localStorage.getItem("lchat_from_home") === "1"; } catch { return false; }
+  },
   // Skipping the key ceremony starts the banner's escalating reminder schedule
   // (24h → 72h → 1w) instead of an immediate contradiction of the conversation.
   deferBackupReminders: () => deferBackupNudges(),
