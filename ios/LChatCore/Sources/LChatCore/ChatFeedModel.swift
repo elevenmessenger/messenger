@@ -276,6 +276,9 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     public func start() {
+        // Idempotent: a parked model (NativeFeedModelCache) is re-attached on
+        // every visit — its socket and messages are already live.
+        guard socket == nil else { return }
         guard let api, key != nil, let base = instance.baseURL else {
             status = "no usable key for this chat"
             return

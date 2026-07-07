@@ -42,6 +42,11 @@ struct NativeChatView: View {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }
             startLive()
+            // Prewarm the top chats so first taps land on already-folded
+            // feeds — the web's prebuild, in miniature.
+            NativeFeedModelCache.shared.warm(instance: instance,
+                                             threads: store.threads.filter { !$0.hidden },
+                                             myUserId: store.myUserId)
         }
         .onDisappear { liveSocket?.stop() }
     }
@@ -52,7 +57,9 @@ struct NativeChatView: View {
 
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread {
-            NativeFeedView(instance: instance, thread: thread, myUserId: store.myUserId,
+            NativeFeedView(model: NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                                    myUserId: store.myUserId),
+                           thread: thread, myUserId: store.myUserId,
                            isGroup: thread.kind == "group", roster: store.roster,
                            mentionAvatar: { [weak store] uid in
                                store.flatMap { s in

@@ -29,10 +29,11 @@ struct NativeFeedView: View {
 
     private let mentionAvatar: (String) -> AvatarSource?
 
-    init(instance: SavedInstance, thread: ChatThread, myUserId: String, isGroup: Bool,
+    init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          roster: [RosterEntry], mentionAvatar: @escaping (String) -> AvatarSource?) {
-        _model = StateObject(wrappedValue: ChatFeedModel(instance: instance, thread: thread,
-                                                         myUserId: myUserId))
+        // The model arrives PARKED (NativeFeedModelCache) — folded messages and
+        // a live socket survive leaving the chat, so re-opening never flashes.
+        _model = StateObject(wrappedValue: model)
         self.isGroup = isGroup
         self.roster = roster
         self.myUserId = myUserId
@@ -199,11 +200,12 @@ struct NativeFeedView: View {
                 .onChange(of: g.frame(in: .global)) { _, f in paneFrame = f }
         })
         .onAppear {
-            model.start()
+            model.start() // idempotent — a parked model is already live
             installSwipeMonitor()
         }
         .onDisappear {
-            model.stop()
+            // Deliberately NOT model.stop(): parked models keep their socket
+            // (the FeedWebCache rule); the cache's eviction stops them.
             if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
             swipeMonitor = nil
         }
