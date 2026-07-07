@@ -87,7 +87,7 @@ function stepAccess(env, greet) {
   if (greet) {
     // Assume nothing: say what this place IS, who runs it, and what the
     // encryption means for them — in lock-and-key terms, not jargon.
-    const admin = (env.space && env.space.adminName) || "";
+    const admin = env.adminName || "";
     const invited = env.inviterName ? `${env.inviterName} invited you to ${space}` : `You've been invited to ${space}`;
     const runBy = admin ? `run by ${admin}` : `run by one of its members`;
     say(
@@ -102,12 +102,11 @@ function stepAccess(env, greet) {
     return stepName(env);
   }
   const go = onceStep();
-  say(
-    env,
-    "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
-      "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.",
-  );
-  say(env, "Shall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on.", [
+  // One bubble, chips attached — context and ask together, so the opening run
+  // is two messages (intro + this), not three.
+  say(env, "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
+      "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" +
+      "Shall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on.", [
     {
       label: "Save my access (recommended)",
       stale: () => go.taken,

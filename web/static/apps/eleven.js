@@ -67,10 +67,20 @@ export function makeSay(appName, sayType) {
       }
       if (!said(env, text)) {
         await beat();
-        await emitAppEvent(env.threadId, { type: sayType, key: text, text, ts: Date.now() });
-        // The bubble lands via the event's own fold; wait for it so the chips
-        // row below can never render above the question it belongs to.
-        for (let i = 0; i < 30 && !said(env, text); i++) await sleep(100);
+        // The transport drops emits while the socket is still connecting (a
+        // boot-time race the very first line always runs into) — keep retrying
+        // until the fold confirms the bubble landed, then let the chips row
+        // below render under the question it belongs to.
+        for (let attempt = 0; attempt < 8 && !said(env, text); attempt++) {
+          await emitAppEvent(env.threadId, { type: sayType, key: text, text, ts: Date.now() });
+          for (let i = 0; i < 15 && !said(env, text); i++) await sleep(100);
+        }
+        if (!said(env, text)) {
+          // Persistence failed outright (offline?) — the member still sees the
+          // line, as a client-only notice; a later run re-says it for keeps.
+          env.respond({ sender: env.sender, text, actions, ...opts });
+          return;
+        }
       }
       if ((actions && actions.length) || opts.hint || opts.attachHint) {
         env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint });

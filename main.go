@@ -1699,6 +1699,11 @@ func (s *Server) claimKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "invite unavailable")
 		return
 	}
+	// Tell open tabs someone just joined, so the inviter's view swaps the
+	// pending-invite card for the live DM without a reload. members:nil →
+	// broadcast (join visibility equals roster visibility).
+	out, _ := json.Marshal(map[string]any{"type": "joined", "user_id": ki.UserID})
+	s.hub.broadcast <- outbound{data: out}
 	resp := map[string]any{"ok": true, "token": tok}
 	if ki.ThreadID != "" {
 		resp["thread_id"] = ki.ThreadID

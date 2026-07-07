@@ -973,24 +973,33 @@ function fillFullNotice(row, spec = {}, opts = {}) {
   }
 
   if (Array.isArray(actions) && actions.length) {
+    if (!text && !spec.img) row.classList.add("local-notice--chips"); // hugs the bubble it belongs to
     const chipRow = document.createElement("div");
     chipRow.className = "chip-row";
-    for (const a of actions) {
-      if (!a || !a.label) continue;
+    const paint = (btn, act) => {
       // A chip whose moment has passed (its step was answered or skipped —
       // a.stale() is the script's step guard) renders spent: disabled, and the
       // one that was actually tapped shows its past-tense label ("Skipped").
-      const stale = !!(a.stale && a.stale());
+      const stale = !!(act.stale && act.stale());
+      btn.className = "action-chip" + (stale ? " action-chip--spent" : "");
+      btn.textContent = stale && act.tapped ? act.done || act.label : act.label;
+      btn.disabled = stale;
+    };
+    const buttons = [];
+    for (const a of actions) {
+      if (!a || !a.label) continue;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "action-chip" + (stale ? " action-chip--spent" : "");
-      b.textContent = stale && a.tapped ? a.done || a.label : a.label;
-      b.disabled = stale;
+      paint(b, a);
       b.onclick = () => {
         if (a.stale && a.stale()) return; // raced a resolution — don't claim the tap did anything
         a.tapped = true;
         runNoticeAction(a);
+        // An advancing tap resolves the step SYNCHRONOUSLY (go.taken flips in
+        // run) — reflect it now, not at the next feed render.
+        for (const [btn, act] of buttons) paint(btn, act);
       };
+      buttons.push([b, a]);
       chipRow.appendChild(b);
     }
     row.appendChild(chipRow);

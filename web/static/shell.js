@@ -872,7 +872,7 @@ async function setupInstanceKey() {
 
 // After nudging holders, poll for a wrapped instance key; once granted, unwrap it
 // and re-render avatars. (The open Edit-profile sheet picks it up on next open.)
-async function pollForInstanceKey(tries = 6) {
+async function pollForInstanceKey(tries = 24) {
   for (let i = 0; i < tries && !instanceKey; i++) {
     await new Promise((res) => setTimeout(res, 2500));
     if (instanceKey) return;
@@ -2887,10 +2887,18 @@ async function maybeStartWelcome() {
         const feed = document.querySelector(".chatapp-feed");
         if (feed) feed.scrollTop = feed.scrollHeight;
       });
+    // The greeting names who runs the space, and that needs the instance key
+    // (names are encrypted): a fresh joiner's key grant usually lands within a
+    // couple of seconds of the boot-time nudge, so wait briefly rather than
+    // open with "one of its members" when we're about to know better.
+    for (let i = 0; i < 12 && !instanceKey; i++) await new Promise((r) => setTimeout(r, 250));
+    if (instanceKey) await decryptRosterLabels();
+    const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({
       threadId: id,
       suggested: (pending.suggested || "").slice(0, 32),
       inviterName,
+      adminName: (adminEntry && adminEntry.label) || "",
       openPendingThread,
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
@@ -4121,6 +4129,17 @@ function connectWS() {
     try {
       msg = JSON.parse(ev.data);
     } catch {
+      return;
+    }
+    if (msg.type === "joined") {
+      // Someone claimed an invite: swap any pending-invite card for the live
+      // DM and pick up the new roster entry — no reload needed on this side.
+      await loadRoster();
+      await loadThreads();
+      await refreshNamesUI();
+      renderThreadList();
+      const t = activeId && threads.find((x) => x.id === activeId);
+      if (t && (t.members || []).includes(msg.user_id)) await openThread(activeId);
       return;
     }
     if (msg.type === "instance_key_nudge") {
