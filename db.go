@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -2505,7 +2506,49 @@ func (db *DB) listMemberApps() ([]MemberApp, error) {
 	return out, rows.Err()
 }
 
-// countMemberApps is the deploy cap check.
+// ErrMemberAppLimit / ErrMemberAppAuthorLimit are the sentinel results of an
+// over-cap createMemberApp — distinct so the handler can word each.
+var (
+	ErrMemberAppLimit       = errors.New("member app limit reached")
+	ErrMemberAppAuthorLimit = errors.New("per-author member app limit reached")
+)
+
+// createMemberApp inserts a NEW member app, enforcing both the global and the
+// per-author caps INSIDE one transaction so concurrent deploys can't race past
+// them (the count-then-insert was a TOCTOU hole otherwise). Returns
+// ErrMemberAppLimit / ErrMemberAppAuthorLimit when a cap is hit. Updates to an
+// existing app go through putMemberApp, which is uncapped by design.
+func (db *DB) createMemberApp(id, blob, authorID string, globalCap, authorCap int) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var total, mine int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_apps").Scan(&total); err != nil {
+		return err
+	}
+	if total >= globalCap {
+		return ErrMemberAppLimit
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_apps WHERE author_id = ?", authorID).Scan(&mine); err != nil {
+		return err
+	}
+	if mine >= authorCap {
+		return ErrMemberAppAuthorLimit
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO member_apps(id, blob, author_id, version, created_at, updated_at) VALUES(?, ?, ?, 1, ?, ?)",
+		id, blob, authorID, now, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// countMemberApps returns the total deployed member apps (for tests + the
+// cap; the enforcing count lives inside createMemberApp's transaction).
 func (db *DB) countMemberApps() (int, error) {
 	var n int
 	err := db.sql.QueryRow("SELECT COUNT(*) FROM member_apps").Scan(&n)

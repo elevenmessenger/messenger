@@ -74,6 +74,51 @@ func TestValidateMemberAppSource(t *testing.T) {
 	if _, problems := validateMemberAppSource("notes", commented); len(problems) != 0 {
 		t.Errorf("comment/string mentions tripped the scan: %v", problems)
 	}
+
+	// Boundary-aware forbidden scan: legitimate identifiers that merely CONTAIN
+	// a forbidden token as a substring must NOT be flagged (regression for the
+	// substring-match false positive).
+	for _, ident := range []string{
+		"const x = refetchList();",
+		"function prefetch() {}",
+		"const r = retrieval(q);",
+		"const m = medieval(y);",
+	} {
+		clean := strings.Replace(validAppSource, "render(state, el, ctx) {", "render(state, el, ctx) { "+ident, 1)
+		if _, problems := validateMemberAppSource("notes", clean); len(problems) != 0 {
+			t.Errorf("legit identifier %q false-tripped the forbidden scan: %v", ident, problems)
+		}
+	}
+
+	// A camelCase (uppercase-tail) event type must be CAUGHT, not silently
+	// dropped — otherwise the manifest ships a subset and that event is dead.
+	camel := strings.Replace(validAppSource, `"notes.remove"`, `"notes.markDone"`, 2)
+	camelTypes, camelProblems := validateMemberAppSource("notes", camel)
+	if !hasProblem(camelProblems, "markDone") {
+		t.Errorf("camelCase type not flagged: types=%v problems=%v", camelTypes, camelProblems)
+	}
+
+	// Unsupported export forms the sandbox transform rejects must be caught here.
+	starExport := strings.Replace(validAppSource, "export const app", `export * from "../apps.js";\nexport const app`, 1)
+	if _, problems := validateMemberAppSource("notes", starExport); !hasProblem(problems, "export") {
+		t.Errorf("`export *` not flagged: %v", problems)
+	}
+
+	// An unrelated earlier `name:` field must not shadow the real one.
+	withOtherName := strings.Replace(validAppSource, "initialState: () => ({ items: [] }),",
+		`initialState: () => ({ items: [], config: { name: "health" } }),`, 1)
+	if _, problems := validateMemberAppSource("notes", withOtherName); hasProblem(problems, "name field") {
+		t.Errorf("unrelated name: field false-rejected the correct app name: %v", problems)
+	}
+}
+
+func hasProblem(problems []string, sub string) bool {
+	for _, p := range problems {
+		if strings.Contains(p, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestParseAppBuildReq(t *testing.T) {

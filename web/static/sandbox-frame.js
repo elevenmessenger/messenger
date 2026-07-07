@@ -471,8 +471,12 @@ function bootFrame() {
     draw();
   };
 
+  // The host initialises us off our iframe's `load` event (see initMount in
+  // sandbox.js) — an unforgeable signal — rather than a postMessage from here,
+  // so hostile app code can't fake readiness to hijack the bridge. Module
+  // scripts run before the frame's load event fires, so this listener is
+  // installed in time to receive that init.
   window.addEventListener("message", onInit);
-  window.parent.postMessage({ type: "lchat-sandbox-ready" }, "*");
 }
 
 // Boot only inside a real embedded frame — never under Node (tests import

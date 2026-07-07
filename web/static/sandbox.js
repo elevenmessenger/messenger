@@ -177,6 +177,14 @@ function seedFrom(state) {
   return { v: s.v === undefined ? null : s.v, vUpTo: s.vUpTo || 0, pend: s.pend || [] };
 }
 
+// initMount is driven by the iframe's `load` event (see registerMemberApp),
+// NOT by a postMessage from the frame. That distinction is load-bearing: a
+// `load` event fires only on a genuine document (re)load and cannot be forged
+// by the code running inside the frame, whereas a `postMessage` "ready" can —
+// so a hostile app could otherwise spam a fake ready to make the host swap to
+// a fresh port the live frame never adopts, freezing event delivery. By the
+// time the parent's `load` fires, the frame's module script has already run
+// and installed its init listener, so posting the port here always lands.
 function initMount(rec) {
   const chan = new MessageChannel();
   rec.port = chan.port1;
@@ -196,24 +204,11 @@ function initMount(rec) {
       theme: themeSnapshot(),
       seed,
     },
-    // The frame's origin is opaque, so "*" is the only addressable target; the
-    // window we're posting to is the specific contentWindow that just sent
-    // "ready", i.e. our own trusted runtime document.
+    // The frame's origin is opaque, so "*" is the only addressable target;
+    // the transferred port scopes the channel to exactly this frame.
     "*",
     [chan.port2],
   );
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("message", (e) => {
-    if (!e.data || e.data.type !== "lchat-sandbox-ready" || e.origin !== "null") return;
-    for (const rec of mounts.values()) {
-      if (rec.iframe.contentWindow === e.source) {
-        initMount(rec);
-        return;
-      }
-    }
-  });
 }
 
 function note(rec, text, isErr) {
@@ -360,14 +355,14 @@ export function registerMemberApp({ id, manifest, source, author }) {
       injectSandboxStyles();
       el.classList.add("sandbox-pane");
       let iframe = el.querySelector("iframe.sandbox-frame");
-      if (!iframe) {
+      const fresh = !iframe;
+      if (fresh) {
         iframe = document.createElement("iframe");
         iframe.className = "sandbox-frame";
         iframe.setAttribute("sandbox", "allow-scripts");
         iframe.setAttribute("allow", "");
         iframe.referrerPolicy = "no-referrer";
         iframe.src = "/app-sandbox";
-        el.appendChild(iframe);
       }
       let rec = mounts.get(iframe);
       if (!rec) {
@@ -378,6 +373,17 @@ export function registerMemberApp({ id, manifest, source, author }) {
         for (const [f, r] of [...mounts]) {
           if (f !== iframe && !f.isConnected && r.el !== el) mounts.delete(f);
         }
+      }
+      if (fresh) {
+        // Init on the (unforgeable) load event — fires on the first load AND
+        // whenever the pane is re-inserted (which reloads the iframe with a
+        // fresh document + a fresh port). Reset the port between loads so a
+        // stale one is never used before re-init.
+        iframe.addEventListener("load", () => {
+          rec.port = null;
+          initMount(rec);
+        });
+        el.appendChild(iframe);
       }
       rec.ctx = ctx; // renders hand us a fresh ctx; keep the newest
       rec.el = el;

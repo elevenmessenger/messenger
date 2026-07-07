@@ -450,7 +450,11 @@ export function installMemberAppState(threadId, appName, value, upTo) {
   const states = threadStore(threadId);
   const prev = states.get(appName) || {};
   const pend = (prev.pend || []).filter((p) => p && p.meta && p.meta.id > upTo);
-  states.set(appName, { v: value, vUpTo: upTo || 0, pend });
+  // Preserve `lost`: it records that a MAX_PEND overflow permanently dropped
+  // events (sandbox.js queueEvent), and the frame — which doesn't know about
+  // it — must not wipe it on its next state report, or the "missing items"
+  // warning vanishes and the lossy snapshot propagates silently.
+  states.set(appName, { v: value, vUpTo: upTo || 0, pend, lost: prev.lost });
   dirty.add(threadId);
   scheduleSnapshotSave(threadId);
 }

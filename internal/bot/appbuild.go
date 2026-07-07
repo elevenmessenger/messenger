@@ -46,11 +46,23 @@ const (
 )
 
 var (
-	appNameRe  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
-	appIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{5,47}$`)
-	importRe   = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']`)
+	appNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
+	appIDRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{5,47}$`)
+	importRe  = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']`)
+	// nameFieldRe finds a `name: "..."` field value (lowercase id). Run over
+	// ALL matches on stripped source, so a `name:` in a comment/string can't
+	// throw the check off and an unrelated earlier `name:` can't shadow the
+	// real one — we assert the requested name is present, not that the first is.
 	nameFieldRe = regexp.MustCompile(`name\s*:\s*["']([a-z0-9-]+)["']`)
-	fenceRe    = regexp.MustCompile("(?s)```(?:js|javascript)?\\s*\n(.*?)```")
+	fenceRe     = regexp.MustCompile("(?s)```(?:js|javascript)?\\s*\n(.*?)```")
+	// The sandbox's TYPE_TAIL rule (sandbox.js validateManifest): after the
+	// "<name>." prefix, only lowercase letters/digits/_/-, dot-separated. A
+	// generated type outside this (e.g. camelCase "notes.markDone") is REJECTED
+	// by the client, so the builder must catch it — not silently drop it.
+	typeTailRe = regexp.MustCompile(`^[a-z0-9_-]{1,40}(\.[a-z0-9_-]{1,40})*$`)
+	// exportRe finds any export keyword (stripped source) for the export-form
+	// check below.
+	exportRe = regexp.MustCompile(`(^|[^.\w$])export\b`)
 )
 
 // allowedAppImports mirrors ALLOWED_IMPORTS in web/static/sandbox-frame.js —
@@ -60,15 +72,34 @@ var allowedAppImports = []string{
 	"partitionByGrace", "DONE_GRACE_MS", "keyedList",
 }
 
-// forbiddenAppTokens are scanned on comment/string-stripped source. Advisory
-// quality gate (the sandbox blocks all of this at runtime): an app reaching
-// for any of these is wrong per the guide's hard constraints, so the build
-// loop regenerates instead of shipping something that half-works.
-var forbiddenAppTokens = []string{
-	"fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon",
-	"localStorage", "sessionStorage", "indexedDB", "document.cookie",
-	"window.parent", "window.top", "postMessage", "importScripts",
-	"eval(", "new Function", "innerHTML", "setInterval(",
+// forbiddenApp pairs a human label with a boundary-aware regex, scanned on
+// comment/string-stripped source. Advisory quality gate (the sandbox blocks
+// all of this at runtime): an app reaching for any of these is wrong per the
+// guide's hard constraints, so the build loop regenerates. Boundaries matter:
+// a bare substring match flags legitimate identifiers (`refetch(` contains
+// `fetch(`, `retrieval(` contains `eval(`), burning build tries on valid code.
+var forbiddenApp = []struct {
+	label string
+	re    *regexp.Regexp
+	hint  string
+}{
+	{"fetch", regexp.MustCompile(`(^|[^.\w$])fetch\s*\(`), ""},
+	{"XMLHttpRequest", regexp.MustCompile(`\bXMLHttpRequest\b`), ""},
+	{"WebSocket", regexp.MustCompile(`\bWebSocket\b`), ""},
+	{"EventSource", regexp.MustCompile(`\bEventSource\b`), ""},
+	{"sendBeacon", regexp.MustCompile(`\bsendBeacon\b`), ""},
+	{"localStorage", regexp.MustCompile(`\blocalStorage\b`), ""},
+	{"sessionStorage", regexp.MustCompile(`\bsessionStorage\b`), ""},
+	{"indexedDB", regexp.MustCompile(`\bindexedDB\b`), ""},
+	{"document.cookie", regexp.MustCompile(`\bdocument\s*\.\s*cookie\b`), ""},
+	{"window.parent", regexp.MustCompile(`\bwindow\s*\.\s*parent\b`), ""},
+	{"window.top", regexp.MustCompile(`\bwindow\s*\.\s*top\b`), ""},
+	{"postMessage", regexp.MustCompile(`\bpostMessage\s*\(`), ""},
+	{"importScripts", regexp.MustCompile(`\bimportScripts\s*\(`), ""},
+	{"eval", regexp.MustCompile(`(^|[^.\w$])eval\s*\(`), ""},
+	{"new Function", regexp.MustCompile(`\bnew\s+Function\b`), ""},
+	{"innerHTML", regexp.MustCompile(`\binnerHTML\b`), " (build DOM with createElement/textContent)"},
+	{"setInterval", regexp.MustCompile(`\bsetInterval\s*\(`), " (use ctx.interval)"},
 }
 
 // memberAppManifest is the plaintext half of a member-app blob — everything
@@ -259,36 +290,67 @@ func validateMemberAppSource(name, src string) (types []string, problems []strin
 		problems = append(problems, `imports must be exactly: import { … } from "../apps.js"`)
 	}
 
-	for _, tok := range forbiddenAppTokens {
-		if strings.Contains(stripped, tok) {
-			hint := ""
-			if tok == "setInterval(" {
-				hint = " (use ctx.interval)"
-			}
-			if tok == "innerHTML" {
-				hint = " (build DOM with createElement/textContent)"
-			}
-			problems = append(problems, fmt.Sprintf("forbidden API %q%s", strings.TrimSuffix(tok, "("), hint))
+	// Exports: mirror what the sandbox transform (sandbox-frame.js
+	// transformModuleSource) accepts — `export default`, `export <decl>`, and a
+	// bare `export { … }` list alone on its line. Anything else throws in the
+	// frame ("unsupported export form") and deploys a broken app, so reject it
+	// here where the build loop can fix it.
+	exportSurvivors := stripped
+	exportSurvivors = regexp.MustCompile(`\bexport\s+default\s+`).ReplaceAllString(exportSurvivors, " ")
+	exportSurvivors = regexp.MustCompile(`\bexport\s+(?:const|let|var|function|class|async)\b`).ReplaceAllString(exportSurvivors, " ")
+	exportSurvivors = regexp.MustCompile(`(?m)^\s*export\s*\{[^}]*\}\s*;?\s*$`).ReplaceAllString(exportSurvivors, " ")
+	if exportRe.MatchString(exportSurvivors) {
+		problems = append(problems, `unsupported export form — use "export const app = defineApp({…})" (or export default)`)
+	}
+
+	for _, f := range forbiddenApp {
+		if f.re.MatchString(stripped) {
+			problems = append(problems, fmt.Sprintf("forbidden API %q%s", f.label, f.hint))
 		}
 	}
 
-	// The app must register under the requested name.
-	if m := nameFieldRe.FindStringSubmatch(src); m == nil || m[1] != name {
+	// The app must register under the requested name. Assert the requested name
+	// is PRESENT among the name: fields rather than that the FIRST one matches —
+	// so an unrelated earlier `name:` (a config object, a UI label) can't
+	// false-reject. Run on raw source: the value is a string literal, which
+	// stripJS would blank. (A false accept — the name buried in a string — is
+	// caught authoritatively by the sandbox, which compares defineApp's real
+	// name to the manifest.)
+	nameOK := false
+	for _, m := range nameFieldRe.FindAllStringSubmatch(src, -1) {
+		if m[1] == name {
+			nameOK = true
+			break
+		}
+	}
+	if !nameOK {
 		problems = append(problems, fmt.Sprintf("defineApp's name field must be %q", name))
 	}
 
-	// Event types: every quoted "<name>.…" literal. A superset is harmless
-	// (extra types just route nowhere), but zero types means no events map.
-	typeRe := regexp.MustCompile(`["'](` + regexp.QuoteMeta(name) + `\.[a-z0-9_.-]{1,48})["']`)
+	// Event types: every quoted "<name>.…" literal. Match a PERMISSIVE tail
+	// (including uppercase) so a camelCase type the sandbox would reject is
+	// caught and flagged here, not silently dropped from the manifest (which
+	// would leave that event dead end-to-end). A superset of valid types is
+	// harmless (extras route nowhere); a subset breaks folding.
+	typeRe := regexp.MustCompile(`["'](` + regexp.QuoteMeta(name) + `\.[A-Za-z0-9_.-]{1,48})["']`)
 	seen := map[string]bool{}
+	sawAnyType := false
 	for _, m := range typeRe.FindAllStringSubmatch(src, -1) {
-		seen[m[1]] = true
-	}
-	for t := range seen {
+		t := m[1]
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		sawAnyType = true
+		tail := t[len(name)+1:]
+		if !typeTailRe.MatchString(tail) {
+			problems = append(problems, fmt.Sprintf("event type %q must be lowercase letters/digits/_/- after the %q prefix", t, name+"."))
+			continue
+		}
 		types = append(types, t)
 	}
 	sort.Strings(types)
-	if len(types) == 0 {
+	if !sawAnyType {
 		problems = append(problems, fmt.Sprintf("no event types found — the events map keys must be quoted strings prefixed %q", name+"."))
 	}
 	if len(types) > 64 {
@@ -347,6 +409,21 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 
 	// Update path: fetch + decrypt the existing app, enforce requester
 	// ownership, pin the name (renaming would orphan its event types).
+	//
+	// Ownership is by the requester's uid recorded in the manifest. Note the
+	// residual: chat payloads aren't sender-authenticated (the thread key is
+	// symmetric — every member can encrypt one), so a determined member could
+	// assert another's uid, exactly as they could impersonate anyone in plain
+	// chat. That's a property of the messaging layer, not something this gate
+	// can close; the blast radius is capped by the sandbox (a hijacked update
+	// can only alter that app's own caged pane, never reach keys or data). What
+	// we DO enforce firmly: an unknown requester (no uid) can neither own nor
+	// update anything, and an app with no recorded owner can't be updated by
+	// anyone — it must be rebuilt — so the gate never silently opens.
+	if requesterUID == "" {
+		fail("I couldn't tell who's asking, so I can't build or change an app safely. Try again in a moment.")
+		return
+	}
 	prevSource := ""
 	if req.AppID != "" {
 		doc, err := r.fetchMemberApp(req.AppID, instKey)
@@ -354,8 +431,8 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 			fail(fmt.Sprintf("I couldn't load the app to update (%v).", err))
 			return
 		}
-		if doc.Manifest.Owner != "" && doc.Manifest.Owner != requesterUID {
-			fail("that app was built for someone else — they'd need to ask me themselves.")
+		if doc.Manifest.Owner == "" || doc.Manifest.Owner != requesterUID {
+			fail("that app isn't one I can change for you — only the person it was built for can, by asking me themselves.")
 			return
 		}
 		prevSource = doc.Source

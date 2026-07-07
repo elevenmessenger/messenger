@@ -61,24 +61,29 @@ The proxy's `render` mounts:
   the parent page, no popups, no top navigation.
 - **Own CSP, not the page's.** `/app-sandbox` is a real page (memberapps.go)
   served with `default-src 'none'; connect-src 'none'; script-src
-  'nonce-…' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline';
+  '<sha256>' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline';
   frame-src 'none'; form-action 'none'`. No fetch/XHR/WebSocket/beacon to
-  anywhere — including our own server — and no way to inject a `<script src>`
-  even same-origin (nonce), so app code can't smuggle data into request
-  paths. (A `srcdoc` frame would have *inherited* the chat page's CSP; a real
-  page carries its own.)
+  anywhere — including our own server. The script-src is a **hash of the one
+  inline runtime, deliberately NOT a nonce**: a nonce is readable by
+  same-document JS (`document.querySelector('script').nonce`), and a nonced
+  `<script src>` bypasses the host allow-list — so hostile app code could
+  read the nonce and pull remote code / exfiltrate despite `connect-src
+  'none'`. A hash authorises exactly that one script and nothing the app can
+  mint, so every `<script src>` (and every other inline script) is refused.
+  (A `srcdoc` frame would have *inherited* the chat page's CSP; a real page
+  carries its own.)
 - **One trusted script.** The page inlines `web/static/sandbox-frame.js`
-  under the nonce. It receives `{ source, manifest, seed, me, theme }` over
-  the bridge, rewrites the module's imports into an SDK shim
-  (`transformModuleSource`), evals it (`'unsafe-eval'` is scoped to this
-  caged document), folds events with the app's real reducer, renders into
-  the frame's own DOM, and reports state back.
-- **The bridge is the only doorway.** A `MessageChannel` established after a
-  `ready` handshake (host verifies `e.source` is its iframe and
-  `e.origin === "null"`; frame verifies init comes from `window.parent` with
-  a real — non-null — origin, so one sandboxed app can't initialise a
-  sibling). Everything a frame sends is validated host-side
-  (`web/static/sandbox.js`):
+  (its bytes are what the CSP hash covers). It receives `{ source, manifest,
+  seed, me, theme }` over the bridge, rewrites the module's imports into an
+  SDK shim (`transformModuleSource`), evals it (`'unsafe-eval'` is scoped to
+  this caged document), folds events with the app's real reducer, renders
+  into the frame's own DOM, and reports state back.
+- **The bridge is the only doorway.** A `MessageChannel` the host establishes
+  on the iframe's **`load` event** — an unforgeable signal that fires on every
+  genuine (re)load, unlike a `postMessage` "ready" which app code could spoof
+  to hijack the port. The frame verifies init comes from `window.parent` with
+  a real (non-null) origin, so one sandboxed app can't initialise a sibling.
+  Everything a frame sends is validated host-side (`web/static/sandbox.js`):
   - **emit/schedule/ephemeral** — the event must be one of the app's own
     manifest types (all prefixed `<name>.`), deep-cleaned to plain JSON (no
     `__proto__`/`constructor` keys, depth- and size-capped), transport
@@ -96,9 +101,13 @@ can do is lie about or destroy *its own* state — the same power its reducer
 always had.
 
 Known residual channels, accepted and bounded: the frame can navigate itself
-(a one-shot, user-visible exfil of data it already holds — low value since
-the frame only ever holds that app's own thread); `postMessage` spam between
-sibling frames (validated away). Neither touches the E2EE core.
+back to `/app-sandbox` (a self-reload — it just resets its own cage, gaining
+nothing); cross-origin navigation and remote subresource loads are blocked by
+the parent's `frame-src 'self'` and the frame's own hash-pinned `script-src` +
+`connect-src 'none'` + `img-src data: blob:`. `postMessage` from app code is
+validated away (init rides the load event, not a message). Nothing touches the
+E2EE core: keys, tokens, other threads, and the parent DOM never enter the
+frame, so the worst a hostile app does is corrupt or spoof its *own* pane.
 
 ## State: `{ v, vUpTo, pend }`
 
@@ -130,7 +139,19 @@ untouched.
 Ownership: the server's author is whoever deployed (the bot, for bot-built
 apps). The *requester* is recorded inside the encrypted manifest (`owner`),
 and the bot refuses to update an app for anyone but its requester — the gate
-lives where the plaintext lives.
+lives where the plaintext lives. Residual: chat payloads aren't
+sender-authenticated (the thread key is symmetric — every member can encrypt
+one), so a determined member could assert another's uid to redirect an
+update, exactly as they could impersonate anyone in plain chat. That's a
+property of the messaging layer, not this gate; the blast radius is capped by
+the sandbox (a hijacked update only alters that app's own caged pane, never
+keys or data). What the gate does enforce firmly: an unknown requester (no
+uid) can't build or update anything, and an app with no recorded owner can't
+be updated by anyone — so it never silently opens.
+
+Caps: a global bound (200 apps) and a per-author bound (40) are enforced in
+one transaction so concurrent deploys can't race past them; the per-author
+bound stops one member starving the shared global cap.
 
 ## Native
 

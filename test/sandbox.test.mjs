@@ -217,6 +217,19 @@ test("registerMemberApp registers a queueing proxy; frame state installs and tri
   assert.equal(appStateFor(tid, "plainapp-sbtest").hacked, undefined);
 });
 
+test("installMemberAppState preserves the `lost` overflow flag", () => {
+  const manifest = { v: 1, name: "lossyapp", title: "L", glyph: "L", types: ["lossyapp.e"] };
+  const res = registerMemberApp({ id: "app-lost1", manifest, source: NOTES_APP.replace(/notes/g, "lossyapp") });
+  assert.equal(res.ok, true, res.reason);
+  const tid = "thread-lost";
+  resetThread(tid);
+  // Simulate an overflow having set lost on the stored state.
+  seedThread(tid, { lossyapp: { v: null, vUpTo: 0, pend: [{ e: { type: "lossyapp.e" }, meta: { id: 5 } }], lost: true } }, 0);
+  // A frame state report must NOT wipe the flag.
+  installMemberAppState(tid, "lossyapp", { done: true }, 5);
+  assert.equal(appStateFor(tid, "lossyapp").lost, true, "lost flag erased by state install");
+});
+
 test("registerMemberApp refuses collisions and double registration", () => {
   assert.equal(registerMemberApp({ id: "app-t1", manifest: MANIFEST, source: NOTES_APP }).reason, "already registered");
   assert.match(registerMemberApp({ id: "app-t2", manifest: MANIFEST, source: NOTES_APP }).reason, /already exists/);

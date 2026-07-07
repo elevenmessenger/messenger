@@ -20,6 +20,8 @@ package main
 // member app without being able to read it").
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -40,6 +42,9 @@ const (
 	// storage. Generous: it's a cap per *instance*, and instances are small
 	// groups.
 	maxMemberApps = 200
+	// maxMemberAppsPerAuthor keeps one member from occupying the whole global
+	// cap and locking everyone else out — a fairness bound within the global one.
+	maxMemberAppsPerAuthor = 40
 )
 
 // listMemberAppsHandler returns every deployed member app, encrypted blobs
@@ -93,22 +98,29 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	if exists && existing.AuthorID != uid {
-		httpError(w, http.StatusForbidden, "only the author may update this app")
-		return
-	}
-	if !exists {
-		if n, err := s.db.countMemberApps(); err != nil {
-			httpError(w, http.StatusInternalServerError, "db error")
-			return
-		} else if n >= maxMemberApps {
-			httpError(w, http.StatusForbidden, "member app limit reached")
+	if exists {
+		if existing.AuthorID != uid {
+			httpError(w, http.StatusForbidden, "only the author may update this app")
 			return
 		}
-	}
-	if err := s.db.putMemberApp(id, body.Blob, uid); err != nil {
-		httpError(w, http.StatusInternalServerError, "db error")
-		return
+		if err := s.db.putMemberApp(id, body.Blob, uid); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	} else {
+		// New app: the cap check + insert are one atomic transaction so
+		// concurrent deploys can't race past the bounds.
+		switch err := s.db.createMemberApp(id, body.Blob, uid, maxMemberApps, maxMemberAppsPerAuthor); {
+		case err == ErrMemberAppLimit:
+			httpError(w, http.StatusForbidden, "member app limit reached")
+			return
+		case err == ErrMemberAppAuthorLimit:
+			httpError(w, http.StatusForbidden, "you've reached your member app limit — retire one first")
+			return
+		case err != nil:
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
 	}
 	// Same signal the admin console's installs use: connected clients reload
 	// and re-fetch both app tiers.
@@ -155,10 +167,15 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 //   - default-src/connect-src 'none' — no fetch/XHR/WebSocket/beacon to
 //     anywhere, so nothing the app computes can leave (its only channel is
 //     the audited postMessage bridge to the host page);
-//   - script-src 'nonce-…' 'unsafe-eval' — exactly one script runs from this
-//     response (the trusted runtime, inlined below), and the runtime may eval
-//     the member app's source. App code can't inject <script src> even to our
-//     own origin (no nonce), so it can't smuggle data into request paths;
+//   - script-src '<sha256 of the runtime>' 'unsafe-eval' — a HASH, not a
+//     nonce, deliberately. A nonce is readable by same-document JS
+//     (`document.querySelector('script').nonce`), and a nonced `<script src>`
+//     bypasses the host allow-list — so hostile app code could read the nonce
+//     and pull remote code / exfiltrate to any origin despite connect-src
+//     'none'. A hash authorises EXACTLY the one inline runtime and nothing
+//     the app can mint: with no nonce and no host in script-src, every
+//     `<script src>` (and every other inline script) is refused. 'unsafe-eval'
+//     lets the runtime eval the member app's source (that's the only eval);
 //   - img-src data: blob: / style-src 'unsafe-inline' — apps draw freely from
 //     data they already have, but can't load remote subresources.
 //
@@ -173,10 +190,13 @@ func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "sandbox runtime missing")
 		return
 	}
-	nonce := cspNonce()
+	// The CSP hash is over the exact inline script CONTENT (the bytes between
+	// the <script> tags), which is precisely `runtime`.
+	sum := sha256.Sum256(runtime)
+	hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'none'; "+
-			"script-src 'nonce-"+nonce+"' 'unsafe-eval'; "+
+			"script-src "+hash+" 'unsafe-eval'; "+
 			"style-src 'unsafe-inline'; "+
 			"img-src data: blob:; "+
 			"font-src data:; "+
@@ -189,13 +209,13 @@ func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	// The runtime is inlined (not <script src>) so the whole document is one
-	// response — no CORS dance for an opaque-origin module fetch, and the nonce
-	// covers exactly this script. sandbox-frame.js must never contain the
-	// literal "</script" (pinned by TestSandboxFrameInlinable).
+	// response and an opaque-origin frame needs no cross-origin module fetch.
+	// sandbox-frame.js must never contain the literal "</script" (pinned by
+	// TestSandboxFrameInlinable), and its bytes must match the hash above.
 	w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8">` +
 		`<meta name="referrer" content="no-referrer">` +
 		`<style>html,body{margin:0;padding:0;height:100%}</style></head><body>` +
-		`<script type="module" nonce="` + nonce + `">` + string(runtime) +
+		`<script type="module">` + string(runtime) +
 		`</script></body></html>`))
 }
 

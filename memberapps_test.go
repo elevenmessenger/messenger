@@ -5,10 +5,13 @@ package main
 // ARE the security boundary for member-app code.
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -117,6 +120,62 @@ func TestMemberAppsDeployCap(t *testing.T) {
 	}
 }
 
+// TestMemberAppsPerAuthorCap: one member can't starve the global cap — they're
+// bounded to maxMemberAppsPerAuthor, and another member can still deploy.
+func TestMemberAppsPerAuthorCap(t *testing.T) {
+	ts, s := newTestServer(t)
+	tokA, uidA, _ := joinedMember(t, s, "Ana")
+	tokB, _, _ := joinedMember(t, s, "Bo")
+	for i := 0; i < maxMemberAppsPerAuthor; i++ {
+		if err := s.db.putMemberApp(fmt.Sprintf("app-ana-%03d", i), "b", uidA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ana is at her per-author cap even though the global cap has plenty of room.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-ana-extra", fmt.Sprintf(`{"token":"%s","blob":"b"}`, tokA)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("author cap: want 403, got %d", r.StatusCode)
+	}
+	// Bo is unaffected.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-bo-first", fmt.Sprintf(`{"token":"%s","blob":"b"}`, tokB)); r.StatusCode != http.StatusOK {
+		t.Fatalf("other author: want 200, got %d", r.StatusCode)
+	}
+}
+
+// TestMemberAppsConcurrentCap: the count-and-insert is atomic, so a burst of
+// concurrent new-id deploys can't push the table past the global cap.
+func TestMemberAppsConcurrentCap(t *testing.T) {
+	ts, s := newTestServer(t)
+	// Distinct authors so the per-author cap isn't what stops them.
+	tokens := make([]string, 8)
+	for i := range tokens {
+		tokens[i], _, _ = joinedMember(t, s, fmt.Sprintf("U%d", i))
+	}
+	// Seed to one below the global cap, then fire many concurrent new deploys.
+	for i := 0; i < maxMemberApps-1; i++ {
+		uid, _ := s.db.deviceTokenUser(tokens[i%len(tokens)])
+		if err := s.db.putMemberApp(fmt.Sprintf("app-seed-%03d", i), "b", uid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			doReq(t, "PUT", ts.URL+"/api/member-apps/"+fmt.Sprintf("app-race-%03d", i),
+				fmt.Sprintf(`{"token":"%s","blob":"b"}`, tokens[i%len(tokens)])).Body.Close()
+		}(i)
+	}
+	wg.Wait()
+	n, err := s.db.countMemberApps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n > maxMemberApps {
+		t.Fatalf("global cap breached under concurrency: %d > %d", n, maxMemberApps)
+	}
+}
+
 // TestAppSandboxHeaders pins the sandbox page's containment: the CSP that
 // denies the frame all network reach, the eval allowance the runtime needs,
 // and the frame-ancestors/XFO pair that lets (only) our own page embed it.
@@ -135,7 +194,7 @@ func TestAppSandboxHeaders(t *testing.T) {
 		"default-src 'none'",
 		"connect-src 'none'",
 		"'unsafe-eval'",
-		"script-src 'nonce-",
+		"script-src 'sha256-",
 		"frame-ancestors 'self'",
 		"form-action 'none'",
 	} {
@@ -143,17 +202,29 @@ func TestAppSandboxHeaders(t *testing.T) {
 			t.Errorf("sandbox CSP missing %q: %s", want, csp)
 		}
 	}
+	// A nonce is deliberately NOT used — it is readable by app code and would
+	// let a nonced <script src> bypass connect-src 'none'. The hash must not
+	// coexist with a nonce or a host source in script-src.
+	if strings.Contains(csp, "'nonce-") {
+		t.Errorf("sandbox CSP must not use a nonce (readable by app code): %s", csp)
+	}
 	if xfo := r.Header.Get("X-Frame-Options"); xfo != "SAMEORIGIN" {
 		t.Errorf("X-Frame-Options: want SAMEORIGIN (embeddable by our page only), got %q", xfo)
 	}
 	body, _ := io.ReadAll(r.Body)
-	if !strings.Contains(string(body), "lchat-sandbox-ready") {
+	if !strings.Contains(string(body), "lchat-sandbox-init") {
 		t.Error("sandbox page doesn't contain the inlined runtime")
 	}
-	// The nonce in the CSP must be the one on the script tag.
-	nonce := strings.SplitN(strings.SplitN(csp, "'nonce-", 2)[1], "'", 2)[0]
-	if !strings.Contains(string(body), `nonce="`+nonce+`"`) {
-		t.Error("script tag nonce doesn't match the CSP nonce")
+	// The CSP hash must be the sha256 of the exact inlined runtime bytes, or
+	// the browser refuses to run it.
+	runtime, err := webFS.ReadFile("web/static/sandbox-frame.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(runtime)
+	want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if !strings.Contains(csp, want) {
+		t.Errorf("CSP hash doesn't match the inlined runtime.\n want %s\n csp  %s", want, csp)
 	}
 }
 
