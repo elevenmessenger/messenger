@@ -398,3 +398,42 @@ func TestBotEngineModelReply(t *testing.T) {
 		t.Error("system block not marked cacheable")
 	}
 }
+
+// TestBotEngineAnnouncerBadge pins the recipe-driven badge: an Announcer run
+// with the shared ANTHROPIC_API_KEY present must still badge BOT (write-only,
+// no model rule), not AI — the bug that would appear when the standard trio
+// runs from one `lchat bot run` with one key.
+func TestBotEngineAnnouncerBadge(t *testing.T) {
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	announcer := provisionNamed(t, ts.URL, "Announcer", true)
+	createGroupWith(t, ts.URL, s, owner, announcer)
+
+	dir := t.TempDir()
+	sessionPath := dir + "/announcer.session.json"
+	if err := announcer.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: announcer, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipeFor("Announcer"), AIKey: "a-key-that-should-be-ignored",
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+	awaitReady(t, ready)
+
+	uid, _ := s.db.deviceTokenUser(announcer.Token)
+	waitFor(t, "announcer badge", func() bool {
+		var kind string
+		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
+		return kind == "bot"
+	})
+	// Give it a beat to (not) declare ai — if the badge ever became "ai" the
+	// wait above would have to have seen "bot" first anyway; assert it stays bot.
+	var kind string
+	s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
+	if kind != "bot" {
+		t.Fatalf("announcer with a key present should badge bot, got %q", kind)
+	}
+}
