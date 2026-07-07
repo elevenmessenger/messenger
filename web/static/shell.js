@@ -5293,11 +5293,24 @@ function updatePendingBanner(t) {
   const card = document.createElement("div");
   card.className = "pending-card";
 
-  const msg = document.createElement("p");
-  msg.textContent = `${invitee.label || "They"} hasn't joined yet. Share this link so they can — anyone with it can read this chat.`;
-  card.appendChild(msg);
+  // The invitee's identity leads — the same tile the sidebar and header use —
+  // so the card reads as "them", not as a system notice.
+  const av = avatarEl(invitee.label);
+  av.classList.add("avatar-lg", "pending-avatar");
+  card.appendChild(av);
+
+  const title = document.createElement("div");
+  title.className = "pending-title";
+  title.textContent = invitee.label ? `${invitee.label} hasn't joined yet` : "They haven't joined yet";
+  card.appendChild(title);
 
   const link = inviteLinks[t.id];
+  const msg = document.createElement("p");
+  msg.textContent = link
+    ? "Send them this link to let them in. It's the key to this chat — anyone who has it can read it, so share it privately."
+    : "This device doesn't hold their invite link. Create a fresh one to send them — it's the key to this chat, so share it privately.";
+  card.appendChild(msg);
+
   if (link) {
     const box = document.createElement("div");
     box.className = "key-box mono";
@@ -5309,14 +5322,13 @@ function updatePendingBanner(t) {
   const row = document.createElement("div");
   row.className = "row";
   if (link) {
+    // Copying the link is THE action here — it gets the primary pill.
     const copyBtn = document.createElement("button");
-    copyBtn.className = "secondary";
     copyBtn.textContent = "Copy link";
     copyBtn.onclick = () => copyToButton(link, copyBtn);
     row.appendChild(copyBtn);
   } else {
     const get = document.createElement("button");
-    get.className = "secondary";
     get.textContent = "Get invite link";
     get.onclick = async () => {
       get.disabled = true;
