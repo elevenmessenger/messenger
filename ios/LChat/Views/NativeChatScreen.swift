@@ -1,0 +1,491 @@
+import LChatCore
+import SwiftUI
+import AVKit
+import PhotosUI
+import UniformTypeIdentifiers
+
+// The iOS native feed (docs/native-chat.md, iOS adoption): the same shared
+// pieces the Mac takeover renders — ChatFeedModel (parked via
+// NativeFeedModelCache), MessageBubble and friends — in a phone-shaped
+// container. Behind the "Native chat (beta)" toggle in the server drawer;
+// ChatView's webview feed stays the default until this reaches parity.
+//
+// Phone-appropriate divergences from the Mac container: actions ride the
+// long-press context menu MessageBubble already provides on iOS (no hover, no
+// NSMenu); photos open a full-screen viewer; encrypted videos play in a
+// full-screen VideoPlayer (fine on iOS — the macOS crash was in the Mac
+// overlay); attachments come from PhotosPicker + the document picker. Not yet
+// here: Show Times, file-chip export, scroll-back wave.
+struct NativeChatScreen: View {
+    let instance: SavedInstance
+    let thread: ChatThread
+    @ObservedObject var store: ThreadStore
+    @ObservedObject private var model: ChatFeedModel
+
+    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
+        self.instance = instance
+        self.thread = thread
+        self.store = store
+        self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                       myUserId: store.myUserId)
+    }
+
+    @State private var draft = ""
+    @State private var caret = 0
+    @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
+    @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
+    @State private var replyTo: ReplyRef?
+    @State private var editingID: Int64?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var showFilePicker = false
+    @State private var staged: [StagedUpload] = []
+    @State private var sendQueued = false
+    @State private var viewerImage: IdentifiedImage?
+    @State private var playingVideo: PlayingVideo?
+
+    struct StagedUpload: Identifiable {
+        let id = UUID()
+        let name: String
+        var progress = 0.0
+        var attachment: Attachment?
+    }
+
+    struct IdentifiedImage: Identifiable {
+        let id: String
+        let image: PlatformImage
+    }
+
+    struct PlayingVideo: Identifiable {
+        let id: String
+        let player: AVPlayer
+        let loader: MemoryVideoAsset
+    }
+
+    private var isGroup: Bool { thread.kind == "group" }
+    private var hasBot: Bool {
+        let members = Set(thread.members)
+        return store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+    }
+
+    var body: some View {
+        feed
+            .navigationTitle(thread.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) { composerCluster }
+            .onAppear { model.start() }
+            .fullScreenCover(item: $viewerImage) { item in
+                ImageViewer(image: item.image) { viewerImage = nil }
+            }
+            .fullScreenCover(item: $playingVideo) { item in
+                VideoViewer(player: item.player) { playingVideo = nil }
+            }
+    }
+
+    // ---- feed --------------------------------------------------------------
+
+    private var feed: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                            .id(m.id)
+                            .onAppear {
+                                guard i < 8, model.ready, !model.exhausted else { return }
+                                Task { await model.loadOlder() }
+                            }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+            .onChange(of: model.messages.last?.id) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .bottom) }
+            }
+            .onChange(of: model.ready) { _, ready in
+                guard ready, let id = model.messages.last?.id else { return }
+                proxy.scrollTo(id, anchor: .bottom)
+                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+            }
+            .onAppear {
+                if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                     proxy: ScrollViewProxy) -> some View {
+        let sep = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = sep != nil || previous?.name != m.name
+        VStack(spacing: 0) {
+            if let sep {
+                separator(sep, at: m.at)
+            }
+            if m.action {
+                Text(m.text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 14)
+            } else {
+                HStack(spacing: 0) {
+                    if m.mine { Spacer(minLength: 40) }
+                    MessageBubble(message: m, showSender: isGroup && startsRun,
+                                  onJump: { target in
+                                      withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                  },
+                                  blobSource: { model.blobSource($0) },
+                                  onImageTap: { att, image, _ in
+                                      viewerImage = IdentifiedImage(id: att.id, image: image)
+                                  },
+                                  onVideoTap: { att, _ in playVideo(att) },
+                                  actions: MessageActions(
+                                      canEdit: model.canEdit(m),
+                                      onReply: { startReply(m) },
+                                      onEdit: { startEdit(m) },
+                                      onDelete: { model.deleteMessage(m.id) },
+                                      onCopy: { UIPasteboard.general.string = m.text },
+                                      onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                                  unfurl: { await model.unfurl($0) })
+                    if !m.mine { Spacer(minLength: 40) }
+                }
+                .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 12,
+                                    bottom: 2, trailing: 12))
+            }
+        }
+    }
+
+    private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
+        Group {
+            if sep == .dated {
+                Text(chatDayLabel(seconds)).bold() + Text(" \(chatTime(seconds))")
+            } else {
+                Text(chatTime(seconds))
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
+    private func playVideo(_ att: Attachment) {
+        Task {
+            guard let data = await model.blobData(att) else { return }
+            let loader = MemoryVideoAsset(data: data, mimeType: att.type)
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
+            playingVideo = PlayingVideo(id: att.id, player: player, loader: loader)
+            player.play()
+        }
+    }
+
+    // ---- composer ------------------------------------------------------------
+
+    private var composerCluster: some View {
+        VStack(spacing: 6) {
+            if !model.typing.isEmpty {
+                Text(typingSummary(model.typing))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+            }
+            if let ta = nativeTypeahead {
+                typeaheadStrip(ta.items)
+            }
+            if let replyTo {
+                banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) { self.replyTo = nil }
+            }
+            if editingID != nil {
+                banner("Editing message", detail: nil) { cancelEdit() }
+            }
+            if !staged.isEmpty {
+                stagedChips
+            }
+            composerRow
+        }
+        .padding(.top, 4)
+        .background(.bar)
+    }
+
+    private var composerRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Menu {
+                Button("Photo or Video…") { showPhotoPicker = true }
+                Button("File…") { showFilePicker = true }
+            } label: {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.tertiary)
+            }
+            // sendOnReturn: false — touch Enter newlines, the send button
+            // sends (the shouldSend rule).
+            ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
+                          placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
+                .frame(minHeight: 36, maxHeight: 120)
+                .padding(.horizontal, 6)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .onChange(of: draft) { _, _ in
+                    refreshTypeahead()
+                    model.typingBeat(active: !draft.isEmpty && editingID == nil)
+                }
+                .onChange(of: caret) { _, _ in refreshTypeahead() }
+            Button(action: sendDraft) {
+                Image(systemName: sendQueued ? "circle.dotted" : "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(canSend ? AnyShapeStyle(Color.accentColor)
+                                             : AnyShapeStyle(.tertiary))
+            }
+            .disabled(!canSend)
+        }
+        .padding(EdgeInsets(top: 0, leading: 10, bottom: 8, trailing: 10))
+        .photosPicker(isPresented: $showPhotoPicker, selection: $pickerItem, matching: .any(of: [.images, .videos]))
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            pickerItem = nil
+            stagePickerItem(item)
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { stageFile(url) }
+        }
+    }
+
+    @State private var showPhotoPicker = false
+
+    private var canSend: Bool {
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uploading = staged.contains { $0.attachment == nil }
+        return !uploading && (hasText || staged.contains { $0.attachment != nil })
+    }
+
+    private func sendDraft() {
+        if let id = editingID {
+            if model.edit(id, text: draft) { cancelEdit() }
+            return
+        }
+        guard canSend else { return }
+        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+            draft = ""
+            staged = []
+            replyTo = nil
+        }
+    }
+
+    private func startReply(_ m: ChatFeedModel.Message) {
+        editingID = nil
+        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        composerFocused = true
+    }
+
+    private func startEdit(_ m: ChatFeedModel.Message) {
+        replyTo = nil
+        editingID = m.id
+        draft = m.raw.text ?? m.text
+        composerFocused = true
+    }
+
+    private func cancelEdit() {
+        editingID = nil
+        draft = ""
+    }
+
+    private func banner(_ title: String, detail: String?, onCancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 14)
+    }
+
+    // ---- typeahead (same native brain as ChatView / the Mac) ---------------
+
+    private func refreshTypeahead() {
+        let utf16 = min(max(caret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        guard let token = composerToken(draft, caret: charCaret) else {
+            nativeTypeahead = nil
+            return
+        }
+        let items = typeaheadItems(token, roster: store.roster,
+                                   myUserId: store.myUserId, hasBot: hasBot)
+        nativeTypeahead = items.isEmpty ? nil : (token, items)
+    }
+
+    private func typeaheadStrip(_ items: [TypeaheadItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    Button { pick(item) } label: {
+                        Text(chipLabel(item))
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private func chipLabel(_ item: TypeaheadItem) -> String {
+        switch item {
+        case .command(let name, _): return name
+        case .emoji(let glyph, let code): return "\(glyph) :\(code):"
+        case .mention(let name, _): return "@" + name
+        }
+    }
+
+    private func pick(_ item: TypeaheadItem) {
+        guard let ta = nativeTypeahead else { return }
+        let chars = Array(draft)
+        let utf16 = min(max(caret, 0), draft.utf16.count)
+        let charCaret = draft.distance(from: draft.startIndex,
+                                       to: String.Index(utf16Offset: utf16, in: draft))
+        let start = max(0, min(ta.token.start, chars.count))
+        let end = max(start, min(charCaret, chars.count))
+        let head = String(chars[0..<start]) + item.insert
+        draft = head + String(chars[end...])
+        caret = head.utf16.count
+        nativeTypeahead = nil
+        composerFocused = true
+    }
+
+    // ---- uploads -------------------------------------------------------------
+
+    private var stagedChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(staged) { s in
+                    HStack(spacing: 5) {
+                        if s.attachment == nil {
+                            ProgressView(value: s.progress).frame(width: 40)
+                        } else {
+                            Text(fileIcon(s.name)).font(.system(size: 13))
+                        }
+                        Text(s.name).font(.system(size: 12)).lineLimit(1)
+                        Button {
+                            staged.removeAll { $0.id == s.id }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(.primary.opacity(0.06)))
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func stagePickerItem(_ item: PhotosPickerItem) {
+        let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+        let name = isVideo ? "video.mp4" : "photo.jpg"
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                staged.removeAll { $0.id == entry.id }
+                return
+            }
+            let att = isVideo
+                ? await model.uploadVideo(data, name: name, mimeType: "video/mp4", onProgress: onProgress)
+                : await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    private func stageFile(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else { return }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard let data = try? Data(contentsOf: url) else { return }
+        let name = url.lastPathComponent
+        guard fileAllowed(name) else { return }
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadFile(data, name: name, mimeType: type, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+}
+
+// A minimal full-screen photo viewer (pinch-zoom comes with the polish pass).
+private struct ImageViewer: View {
+    let image: PlatformImage
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            Image(platform: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding()
+            }
+        }
+        .onTapGesture(perform: onClose)
+    }
+}
+
+// Full-screen encrypted-video playback — SwiftUI's VideoPlayer is fine on iOS
+// (the macOS overlay is what crashed); bytes still come from memory only.
+private struct VideoViewer: View {
+    let player: AVPlayer
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            VideoPlayer(player: player)
+            Button {
+                player.pause()
+                onClose()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding()
+            }
+        }
+    }
+}

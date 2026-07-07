@@ -118,11 +118,14 @@ struct ThreadListView: View {
 struct ThreadDestination: View {
     @ObservedObject var store: ThreadStore
     let id: String
+    // iOS adoption of the native feed (docs/native-chat.md), behind the server
+    // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
+    // default until parity.
+    @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
-            ChatView(instance: store.instance, thread: t, store: store,
-                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            chatSurface(t)
                 .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
                 .onAppear {
                     store.markRead(t)
@@ -137,6 +140,15 @@ struct ThreadDestination: View {
                 .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
         } else {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
+        }
+    }
+
+    @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
+        if nativeFeedIOS {
+            NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else {
+            ChatView(instance: store.instance, thread: t, store: store,
+                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
         }
     }
 }

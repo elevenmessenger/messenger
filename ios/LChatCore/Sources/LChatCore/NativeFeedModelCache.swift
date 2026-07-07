@@ -1,4 +1,4 @@
-import LChatCore
+
 import Foundation
 
 // Keeps each thread's ChatFeedModel alive after you leave the chat — its
@@ -8,9 +8,9 @@ import Foundation
 // models are far lighter). Same reuse rule: a re-wrapped thread key means a
 // stale park, rebuild.
 @MainActor
-final class NativeFeedModelCache {
-    static let shared = NativeFeedModelCache()
-    static let prewarmCount = 5
+public final class NativeFeedModelCache {
+    public static let shared = NativeFeedModelCache()
+    public static let prewarmCount = 5
 
     private struct Entry {
         let model: ChatFeedModel
@@ -23,7 +23,7 @@ final class NativeFeedModelCache {
 
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
-    func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
+    public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
         let key = instance.id + "|" + thread.id
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
@@ -39,7 +39,7 @@ final class NativeFeedModelCache {
     }
 
     /// Warm the top of the sidebar so first taps land on already-folded feeds.
-    func warm(instance: SavedInstance, threads: [ChatThread], myUserId: String) {
+    public func warm(instance: SavedInstance, threads: [ChatThread], myUserId: String) {
         for thread in threads.prefix(Self.prewarmCount) where !thread.threadKeyB64.isEmpty {
             _ = model(for: instance, thread: thread, myUserId: myUserId)
         }

@@ -6,6 +6,7 @@ import SwiftUI
 // Presented by RootView as a leading overlay; tapping the dimmed area dismisses.
 struct ServerDrawer: View {
     @EnvironmentObject var app: AppState
+    @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
     let activeID: String?
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
@@ -44,6 +45,16 @@ struct ServerDrawer: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            // iOS adoption of the native feed — opt-in until it reaches parity
+            // with the webview chat (docs/native-chat.md).
+            Toggle(isOn: $nativeFeedIOS) {
+                Label("Native chat (beta)", systemImage: "sparkles")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 14)
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
