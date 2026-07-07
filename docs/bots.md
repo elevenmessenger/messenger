@@ -336,6 +336,13 @@ nudge — no model call, deterministic, and often best for a nudge) or an **LLM
 call** (phrase it in context). Trigger = JS; action = template or LLM. This is the
 trigger→action recipe, and it's separate from Claude tool-use (the dev-bot lane).
 
+> Recipes have a **sibling schema**: `docs/conversation-scripts.md` — Eleven's
+> deterministic onboarding flows as data, interpreted client-side (needed for
+> the native apps). Same chip/bubble message shapes, deliberately *not* one
+> unified behaviour language. When the Go sidecar runtime is built
+> (§ Direction below), it should be recipe-shaped from day one — an engine
+> executing config — so declarative bots don't require a second rewrite.
+
 ## Where bots earn their keep: groups, not DMs
 
 The moat is **shared context**, which a standalone Claude/ChatGPT structurally
