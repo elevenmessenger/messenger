@@ -104,10 +104,31 @@ func runBotAnnounce(args []string) {
 func runBotRun(args []string) {
 	fs := flag.NewFlagSet("bot run", flag.ExitOnError)
 	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	dir := fs.String("dir", envOr("LCHAT_BOT_DIR", ""), "run every *.session.json in a directory and watch for new ones — member-made bots land here (env: LCHAT_BOT_DIR)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	if *base == "" {
 		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
+	}
+	// Directory mode: the supervisor owns the fleet — the standard identities
+	// get the builder (member bots are created by dropping session files here),
+	// member bots run their charters, and charter revisions restart engines in
+	// place. One process, however many bots the members dream up.
+	if *dir != "" {
+		if len(fs.Args()) > 0 {
+			die("bot run: -dir and explicit session files are mutually exclusive")
+		}
+		sv := &bot.Supervisor{
+			Base:  strings.TrimRight(*base, "/"),
+			Dir:   *dir,
+			AIKey: strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+			Logf:  log.Printf,
+		}
+		log.Printf("bot run: supervising %s against %s", *dir, *base)
+		if err := sv.Run(context.Background()); err != nil && err != context.Canceled {
+			die("bot run: %v", err)
+		}
+		return
 	}
 	paths := fs.Args()
 	if len(paths) == 0 {

@@ -276,6 +276,16 @@ type Engine struct {
 	// AIKey is the ANTHROPIC_API_KEY (empty = deterministic-only: model rules
 	// fall through, the bot badges BOT, and nothing ever leaves the box).
 	AIKey string
+	// Factory arms the builder (vetted identities under a Supervisor): the
+	// create_bot tool + builder.approve handling (factory.go).
+	Factory *Factory
+	// Spec + CharterPath + Glyph configure a member-made bot: its charter is
+	// its behaviour AND its brain's context, revisions arrive as charter.set
+	// events in the owner DM, and Restart relaunches the engine on acceptance.
+	Spec        *BotSpec
+	CharterPath string
+	Glyph       string
+	Restart     func()
 	// Ready, if set, is forwarded to the Runtime (called once the bot is live).
 	Ready func()
 	Logf  func(format string, args ...any)
@@ -310,8 +320,27 @@ func (e *Engine) Run(ctx context.Context) error {
 		Session: e.Session,
 		Handler: e.Recipe.handler(e.Session.Name, aiKey != ""),
 		AIKey:   aiKey,
+		Factory: e.Factory,
+		Spec:    e.Spec,
 		Ready:   e.Ready,
 		Logf:    e.Logf,
+	}
+	if e.Spec != nil {
+		rt.Persona = e.Spec.Persona
+		charterPath, glyph, restart := e.CharterPath, e.Glyph, e.Restart
+		rt.OnCharterSet = func(newGlyph string, spec *BotSpec) error {
+			if newGlyph == "" {
+				newGlyph = glyph
+			}
+			if err := writeCharter(charterPath,
+				&charterFile{Name: e.Session.Name, Glyph: newGlyph, Spec: spec}); err != nil {
+				return err
+			}
+			if restart != nil {
+				restart()
+			}
+			return nil
+		}
 	}
 	if len(schedRules) > 0 {
 		sched := &scheduler{rt: rt, rules: schedRules}

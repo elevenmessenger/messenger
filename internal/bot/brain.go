@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -70,7 +71,9 @@ func (r *Runtime) loadConfig() {
 	// builtin for this identity (e.g. Eleven's app guide), then env, then the
 	// generic default.
 	name := r.Session.Name
-	r.persona = firstOf(c.SystemPrompt, builtinPersona(name), os.Getenv("LCHAT_SYSTEM"), defaultPersona)
+	// A member-made bot's persona rides its charter (r.Persona), outranking
+	// console/env — the owner wrote it in conversation, not the operator.
+	r.persona = firstOf(r.Persona, c.SystemPrompt, builtinPersona(name), os.Getenv("LCHAT_SYSTEM"), defaultPersona)
 	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
@@ -113,6 +116,26 @@ func (r *Runtime) systemPrompt() string {
 		"before — never write them yourself."
 	if r.docs != "" {
 		s += "\n\nAlways keep this reference in mind:\n" + r.docs
+	}
+	if r.Spec != nil {
+		// A member-made bot knows its own charter and how to change it: it may
+		// only PROPOSE a revision (the update_charter tool becomes a consent
+		// chip); nothing changes until its person taps.
+		spec, _ := json.Marshal(r.Spec)
+		s += "\n\nYou are a bot this member created, and this is your standing charter (what you do):\n" + string(spec) +
+			"\n\nWhen they ask you to change what you do (add a source, change the time, adjust the summary), " +
+			"call the update_charter tool with the COMPLETE revised charter — carry every unchanged field over. " +
+			"That attaches an Update button; the change happens only when they tap it. " +
+			"You cannot do anything your charter cannot express — say so plainly when asked for more."
+	}
+	if r.Factory != nil {
+		s += "\n\nYou can create a personal bot for the member you're talking to (DMs only). When they describe one " +
+			"(\"make me a bot that…\"), ask only what's genuinely missing (sources? time? name?), then call the " +
+			"create_bot tool. That attaches a consent button showing exactly what the bot will do and read — " +
+			"nothing is created until they tap it. Bots can: run a standing task on a schedule (daily at a time, " +
+			"or an interval), fetch ONLY the https sources listed, post the result to their owner's chat as a card, " +
+			"and converse. They cannot do anything else — no group access, no other members' data, no other tools. " +
+			"Source URLs must be real https feed/page addresses; prefer RSS feeds."
 	}
 	return s
 }
@@ -204,7 +227,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		MaxTokens: 4096,
 		System:    r.systemBlocks(),
 		Thinking:  adaptiveThinking(r.model),
-		Tools:     chipTools(),
+		Tools:     r.replyTools(),
 		Messages:  context,
 	})
 	if err != nil {
@@ -226,7 +249,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 			// Forced tool_choice requires thinking off; omitting the field is
 			// "off" and every model accepts it (an explicit thinking type here
 			// would 400 on Haiku, which is exactly the bug this path must avoid).
-			Tools:      chipTools(),
+			Tools:      r.replyTools(),
 			ToolChoice: map[string]any{"type": "any"},
 			Messages:   context,
 		})
@@ -322,6 +345,68 @@ func chipTools() []anthTool {
 	}
 }
 
+// replyTools is what the conversational path may propose: the chip tools
+// always, plus the builder (create_bot, vetted identities) and the
+// self-editor (update_charter, member-made bots). Everything here becomes a
+// CONSENT CHIP — the client whitelists, and nothing runs until a tap.
+func (r *Runtime) replyTools() []anthTool {
+	tools := chipTools()
+	if r.Factory != nil {
+		tools = append(tools, createBotTool())
+	}
+	if r.Spec != nil {
+		tools = append(tools, updateCharterTool())
+	}
+	return tools
+}
+
+// specProperties is the builder tools' shared input schema — the flat form of
+// BotSpec (the model fills fields; ParseSpec is the authority).
+func specProperties() map[string]any {
+	return map[string]any{
+		"persona":      map[string]any{"type": "string", "description": "The bot's voice, second person (\"You are …\")"},
+		"at":           map[string]any{"type": "string", "description": "Daily run time, HH:MM (24h)"},
+		"tz":           map[string]any{"type": "string", "description": "IANA timezone for `at` (e.g. Europe/Dublin)"},
+		"every":        map[string]any{"type": "string", "description": "Run interval (e.g. 2h) — instead of `at`"},
+		"task_prompt":  map[string]any{"type": "string", "description": "The standing job each run performs"},
+		"sources":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "https URLs the task may fetch (feeds preferred) — the bot can reach NOTHING else"},
+		"notice_title": map[string]any{"type": "string", "description": "Notification title for the result (e.g. 🌅 Morning news)"},
+	}
+}
+
+func createBotTool() anthTool {
+	props := specProperties()
+	props["name"] = map[string]any{"type": "string", "description": "The bot's name (short, friendly)"}
+	props["glyph"] = map[string]any{"type": "string", "description": "One emoji avatar"}
+	return anthTool{
+		Name: "create_bot",
+		Description: "Attach a consent button that creates a personal bot for this member when THEY tap it. " +
+			"The button shows exactly what the bot will do and which sites it will read. Use only after the " +
+			"member described the bot they want and you have the essentials.",
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": []any{"name"}},
+	}
+}
+
+func updateCharterTool() anthTool {
+	return anthTool{
+		Name: "update_charter",
+		Description: "Attach a consent button that updates YOUR OWN charter when your person taps it. " +
+			"Pass the complete revised charter — every field, changed and unchanged.",
+		InputSchema: map[string]any{"type": "object", "properties": specProperties()},
+	}
+}
+
+// specFromInput picks the charter fields out of a tool_use input.
+func specFromInput(input map[string]any) map[string]any {
+	spec := map[string]any{}
+	for _, k := range []string{"persona", "at", "tz", "every", "task_prompt", "sources", "notice_title"} {
+		if v, ok := input[k]; ok && v != nil {
+			spec[k] = v
+		}
+	}
+	return spec
+}
+
 var appearances = []string{"light", "dark", "system"}
 
 // actionsFromToolUse maps tool_use blocks to payload actions. Unknown tools
@@ -345,6 +430,25 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			out = append(out, map[string]any{"type": "open_theme_picker"})
 		case "open_profile":
 			out = append(out, map[string]any{"type": "open_profile"})
+		case "create_bot":
+			// Validate at proposal time: a chip that would bounce on approval
+			// is worse than no chip (the model gets no tool_result here).
+			name, _ := b.Input["name"].(string)
+			glyph, _ := b.Input["glyph"].(string)
+			spec := specFromInput(b.Input)
+			if !validBotName(name) {
+				continue
+			}
+			if _, err := ParseSpec(spec); err != nil {
+				continue
+			}
+			out = append(out, map[string]any{"type": "create_bot", "bot": name, "glyph": glyph, "spec": spec})
+		case "update_charter":
+			spec := specFromInput(b.Input)
+			if _, err := ParseSpec(spec); err != nil {
+				continue
+			}
+			out = append(out, map[string]any{"type": "update_bot", "spec": spec})
 		}
 	}
 	return out

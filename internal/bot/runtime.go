@@ -44,6 +44,20 @@ type Runtime struct {
 	Ready func()
 	Logf  func(format string, args ...any)
 
+	// Factory arms the builder on a vetted identity: the brain proposes
+	// create_bot consent chips, and builder.approve events (the owner's tap)
+	// land in handleTyped → Factory.Create.
+	Factory *Factory
+	// Spec marks a member-made bot: its charter feeds the brain's context and
+	// the update_charter tool; accepted revisions flow through OnCharterSet.
+	Spec *BotSpec
+	// Persona, when set, outranks every other persona source (member bots
+	// carry theirs in the charter, not the console).
+	Persona string
+	// OnCharterSet persists an accepted charter revision and restarts the
+	// engine (wired by Engine/Supervisor).
+	OnCharterSet func(glyph string, spec *BotSpec) error
+
 	client  *http.Client
 	ai      *anthropicClient
 	connect *connectConfig // connected-services (docs/connected-services.md)
@@ -366,6 +380,48 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 			r.handleConnect(threadID, entry.key, &cp)
 		} else {
 			r.handleOAuthExchange(threadID, entry.key, &cp)
+		}
+	case "builder.approve":
+		// The owner tapped a create_bot consent chip: the client posted the
+		// approved draft back into this DM. Consent is the tap — nothing here
+		// runs from model output alone.
+		if r.Factory == nil || entry.kind != "dm" {
+			return
+		}
+		var d struct {
+			Bot   string `json:"bot"`
+			Glyph string `json:"glyph"`
+			Spec  any    `json:"spec"`
+		}
+		if e2ee.DecryptJSON(entry.key, blob, &d) != nil {
+			return
+		}
+		r.Factory.Create(r, threadID, entry.key, &draft{Bot: d.Bot, Glyph: d.Glyph, Spec: d.Spec})
+	case "charter.set":
+		// A charter revision in the owner DM — either this bot's own initial
+		// record (already behind the connect-time cursor) or the owner's
+		// accepted update (an update_bot chip tap). Fail closed with a voice.
+		if r.OnCharterSet == nil || entry.kind != "dm" {
+			return
+		}
+		var c struct {
+			Glyph string `json:"glyph"`
+			Spec  any    `json:"spec"`
+		}
+		if e2ee.DecryptJSON(entry.key, blob, &c) != nil {
+			return
+		}
+		spec, err := ParseSpec(c.Spec)
+		if err != nil {
+			r.postReply(threadID, entry.key, Reply{Text: "That change doesn't validate (" + err.Error() + ") — nothing was altered."})
+			return
+		}
+		// Confirm before persisting: OnCharterSet restarts this engine, which
+		// tears the socket down — a reply sent after it would race the close.
+		// A failed persist then corrects the record with a second message.
+		r.postReply(threadID, entry.key, Reply{Text: "Done — from now on: " + spec.Summary()})
+		if err := r.OnCharterSet(c.Glyph, spec); err != nil {
+			r.postReply(threadID, entry.key, Reply{Text: "Actually — I couldn't save that change: " + err.Error()})
 		}
 	}
 }

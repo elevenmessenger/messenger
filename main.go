@@ -336,6 +336,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
+	// Member-made bots (agents.go): vetted-agent minting + owner/admin delete.
+	mux.HandleFunc("POST /api/agents", s.postAgent)
+	mux.HandleFunc("DELETE /api/agents/{id}", s.deleteAgent)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
@@ -2463,6 +2466,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_invites":   s.db.usersCanInvite(),
+		"member_bots":    s.db.memberBotsEnabled(),
 		"admin_name":     s.db.getAdminName(),
 		"admin_email":    s.db.getAdminEmail(),
 		"setup_complete": s.db.setupComplete(),
@@ -2477,6 +2481,8 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		UserInvites *bool `json:"user_invites"`
+		// Member-made bots (agents.go): the master valve, default off.
+		MemberBots *bool `json:"member_bots"`
 		// The setup conversation marks itself done (or the admin dismisses it).
 		SetupComplete *bool `json:"setup_complete"`
 		// The photo's alt text, editable without re-uploading the image (the
@@ -2489,6 +2495,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UserInvites != nil {
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.MemberBots != nil {
+		if err := s.db.setMemberBotsEnabled(*body.MemberBots); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

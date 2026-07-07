@@ -167,12 +167,43 @@ export function fileIcon(name) {
 // Payloads aren't sender-signed (yet), so any member could craft one: every
 // action here must therefore be harmless and reversible (switch a theme, open
 // a panel) — never destructive, never data-revealing.
+// botSpecOK is the client-side sanity bound on a builder chip's charter spec:
+// the bot validates authoritatively on approval; this only keeps the chip's
+// payload a small, plain object (nothing runs from it until a tap anyway).
+function botSpecOK(spec) {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return false;
+  try {
+    return JSON.stringify(spec).length <= 4096;
+  } catch {
+    return false;
+  }
+}
+
 export const CHIP_TYPES = {
   set_theme: { param: "theme", valid: (v) => THEMES.includes(v) },
   set_appearance: { param: "appearance", valid: (v) => APPEARANCES.includes(v) },
   open_theme_picker: {},
   open_profile: {},
   open_tutorial: {}, // starts Eleven's guided tour (e.g. the welcome DM's "Take the tour")
+  // Member-made bots: the two consent chips. A tap posts the (bot-proposed)
+  // draft back into the thread as a typed event — consent is the tap, and the
+  // receiving bot re-validates everything before acting.
+  create_bot: {
+    sanitize: (a, chip) => {
+      if (typeof a.bot !== "string" || !a.bot.trim() || a.bot.length > 60 || !botSpecOK(a.spec)) return false;
+      chip.bot = a.bot.trim();
+      chip.glyph = typeof a.glyph === "string" ? a.glyph.slice(0, 8) : "";
+      chip.spec = a.spec;
+      return true;
+    },
+  },
+  update_bot: {
+    sanitize: (a, chip) => {
+      if (!botSpecOK(a.spec)) return false;
+      chip.spec = a.spec;
+      return true;
+    },
+  },
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
@@ -191,6 +222,7 @@ export function sanitizeActions(actions) {
       if (typeof v !== "string" || !spec.valid(v)) continue;
       chip[spec.param] = v;
     }
+    if (spec.sanitize && !spec.sanitize(a, chip)) continue;
     if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, 40);
     out.push(chip);
   }

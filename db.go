@@ -411,6 +411,11 @@ CREATE TABLE IF NOT EXISTS custom_apps (
 		// A setup invite (minted by add-instance for a fresh instance) makes its
 		// claimer the first admin. Ordinary invites never carry this.
 		"ALTER TABLE key_invites ADD COLUMN grants_admin INTEGER NOT NULL DEFAULT 0",
+		// Member-made bots (agents.go): who asked for this bot. Set only on
+		// bots minted via POST /api/agents — quotas and the admin's ownership
+		// view hang off it. Plaintext, but it's social graph (the class the
+		// server already sees), never content.
+		"ALTER TABLE users ADD COLUMN created_for TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err

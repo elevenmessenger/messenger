@@ -20,6 +20,10 @@ type Session struct {
 	Name     string `json:"name"`
 	UserPub  string `json:"userPub"`
 	UserPriv string `json:"userPriv"`
+	// Owner marks a member-made bot (factory.go): the user id of the person it
+	// belongs to. Empty for operator-provisioned identities (the trio). The
+	// Node sidecar ignores unknown fields, so the file stays interchangeable.
+	Owner string `json:"owner,omitempty"`
 }
 
 // LoadSession reads a session file. A missing file returns (nil, nil) — "not

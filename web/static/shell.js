@@ -184,6 +184,19 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  // Member-made bots: the tap IS the consent. Posting the (bot-proposed) draft
+  // back into the thread as a typed event is what authorises the bot to act —
+  // the payload is data the bot re-validates, never something that runs here.
+  // Both lock their chip (the returned label) so a double-tap can't create or
+  // update twice.
+  create_bot: (a) => {
+    sendTypedEvent(activeId, { type: "builder.approve", bot: a.bot, glyph: a.glyph || "", spec: a.spec });
+    return `Creating ${a.bot}… ✓`;
+  },
+  update_bot: (a) => {
+    sendTypedEvent(activeId, { type: "charter.set", spec: a.spec }, true);
+    return "Update sent ✓";
+  },
 };
 const chipLabel = (a) =>
   a.label ||
@@ -193,7 +206,24 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    create_bot: `Create ${a.bot}${a.glyph ? " " + a.glyph : ""}`,
+    update_bot: "Update",
   }[a.type];
+
+// sendTypedEvent posts a typed protocol event into a thread — the consent
+// chips' transport (same envelope + encryption as every emitted event;
+// `silent` skips push for pure protocol traffic).
+function sendTypedEvent(threadId, event, silent) {
+  const key = threadKeys[threadId];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = { ...event, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  encrypt(key, payload).then((blob) => {
+    const frame = { type: "msg", thread_id: threadId, blob };
+    if (silent) frame.silent = true;
+    ws.send(JSON.stringify(frame));
+  });
+}
 
 function buildActionChips(actions) {
   const row = document.createElement("div");
