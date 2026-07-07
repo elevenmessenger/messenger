@@ -179,18 +179,33 @@
 </template>
 
 <template id="noinvite-tpl">
+  <!-- The signed-out landing: a single-CTA screen — the server's branding and
+       one button, Sign in. New members arrive on an invite LINK (which opens
+       /join/… directly), so the paste form is folded behind "Have an invite
+       link?" — still reachable, because the iOS Home-Screen app has no other
+       way to consume a link (the A2HS onboarding says to paste it here). -->
   <div class="center">
-    <div class="card">
-      <h1>Join the chat</h1>
-      <p id="join-intro">Paste your secret invite link to join.</p>
-      <form id="paste-join" autocomplete="off">
-        <input id="link" placeholder="Paste your invite link" autocomplete="off" />
-        <input id="name" placeholder="Screen name (e.g. Sophie)" maxlength="32" autocomplete="off" class="hidden" style="margin-top: 10px" />
-        <div class="row"><button type="submit">Join the chat</button></div>
-      </form>
-      <p id="join-err" class="banner warn hidden" style="text-align:left;padding:0;margin-top:10px"></p>
-      <div class="row" id="restore-row" style="display:none;margin-top:14px">
-        <button type="button" id="restore-btn" class="secondary">Already a member? Restore with a passkey</button>
+    <div class="card landing">
+      <!-- Instance branding (plaintext by design — see CLAUDE.md): the photo is
+           revealed by showNoInvite once /api/group confirms one is set. -->
+      <div class="join-brand">
+        <img id="join-brand-photo" class="join-brand-photo hidden" alt="" />
+        <div class="join-brand-name">__GROUP_NAME__</div>
+      </div>
+      <div class="row" id="restore-row" style="display:none">
+        <button type="button" id="restore-btn" style="width:100%">Sign in</button>
+      </div>
+      <div id="join-fold">
+        <p id="join-intro" class="hidden">Paste your secret invite link to join.</p>
+        <form id="paste-join" autocomplete="off" class="hidden">
+          <input id="link" placeholder="Paste your invite link" autocomplete="off" />
+          <input id="name" placeholder="Screen name (e.g. Sophie)" maxlength="32" autocomplete="off" class="hidden" style="margin-top: 10px" />
+          <div class="row"><button type="submit">Join the chat</button></div>
+        </form>
+        <p id="join-err" class="banner warn hidden" style="text-align:left;padding:0;margin-top:10px"></p>
+        <div class="row" id="invite-reveal-row">
+          <button type="button" id="invite-reveal" class="signin-link">Have an invite link?</button>
+        </div>
       </div>
     </div>
   </div>

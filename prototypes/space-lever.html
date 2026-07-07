@@ -54,6 +54,10 @@
     padding: 28px; width: min(440px, calc(100vw - 32px));
     box-shadow: 0 12px 40px var(--shadow); text-align: center;
     will-change: transform;
+    /* The card is an instrument, not a document: a drag that wanders off the
+       fader must never start selecting the headline mid-slide. */
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
   }
   h1 { font-size: 23px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; margin: 4px 0 6px; }
   p.sub { color: var(--muted); font-size: 14px; margin: 0 0 22px; }
@@ -75,6 +79,13 @@
   .led.on-r { background: var(--led-r); box-shadow: 0 0 8px color-mix(in srgb, var(--led-r) 70%, transparent); }
   @keyframes led-fury { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .led.fury { animation: led-fury .14s linear infinite; }
+  /* Reduced motion: no strobe, no colour/scale transitions — states still
+     change, they just change instantly. (The dust, confetti, shake, and VU
+     flicker are skipped in the script under the same query.) */
+  @media (prefers-reduced-motion: reduce) {
+    .led.fury { animation: none; }
+    .led, .num.eleven { transition: none; }
+  }
 
   /* The fader: a recessed slot, ticks above it, numbers below, and the cap. */
   .fader { position: relative; height: 46px; margin: 0 2px; touch-action: none; cursor: grab; }
@@ -190,8 +201,8 @@
 
   <div id="building">
     <div class="build-spin" aria-hidden="true"></div>
-    <h2>Building your space…</h2>
-    <p>Getting it ready takes a few seconds.</p>
+    <h2>Hold on…</h2>
+    <p>Building your space</p>
   </div>
 
   <div id="done">
@@ -229,6 +240,18 @@ const RUN_END = 0.86;          // 1..10 live in the first 86% of the slot; 11 pa
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 
+// resolveColor turns a CSS variable into a canvas-usable "rgb(…)": assigning it
+// to a real element's `color` is what makes the browser fully resolve it
+// (light-dark() included) before we read it back.
+function resolveColor(varName) {
+  const el = document.createElement("span");
+  el.style.color = `var(${varName})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
+
 // ---- dust (stepDust, lifted from shell.js) ------------------------------------
 let dust = null;
 function initDust() {
@@ -238,9 +261,14 @@ function initDust() {
   canvas.width = w * dpr; canvas.height = h * dpr;
   const g = canvas.getContext("2d");
   g.scale(dpr, dpr);
-  const css = getComputedStyle(document.documentElement);
-  const ink = css.getPropertyValue("--muted").trim();
-  const accent = css.getPropertyValue("--accent").trim();
+  // Dust must contrast with the floor it sits on: dark specks (muted) on a light
+  // background, LIGHT specks (ink) on a dark one — muted-on-dark all but vanishes.
+  // NB: reading a custom property directly returns the RAW `light-dark(…)` token,
+  // which canvas can't parse (fillStyle silently stays black) — resolve it through
+  // a real `color` property instead.
+  const darkMode = matchMedia("(prefers-color-scheme: dark)").matches;
+  const ink = resolveColor(darkMode ? "--ink" : "--muted");
+  const accent = resolveColor("--accent");
   const parts = Array.from({ length: P.motes }, () => ({
     x: Math.random() * w, y: h - 2 - Math.random() * 2, vx: 0, vy: 0,
     r: 0.8 + Math.random() * 2.1,
@@ -399,22 +427,23 @@ function paint() {
   nums[10].classList.toggle("hit", past);
 
   // VU: lit up to the current notch, with a one-LED flicker while the signal's
-  // hot so it reads as a live meter, not a progress bar. At eleven: all of it,
-  // and the last LED strobes.
+  // hot so it reads as a live meter, not a progress bar (steady under reduced
+  // motion). At eleven: all of it, and the last LED strobes.
   const hot = levelNow();
-  const lit = past ? 11 : Math.round(value) + (hot > 0.4 && Math.random() < 0.35 ? (Math.random() < 0.5 ? -1 : 0) : 0);
+  const flicker = !reduced && hot > 0.4 && Math.random() < 0.35 ? (Math.random() < 0.5 ? -1 : 0) : 0;
+  const lit = past ? 11 : Math.round(value) + flicker;
   leds.forEach((led, i) => {
     const on = i < lit;
     led.className = "led" + (on ? " on-" + led.dataset.c : "") +
-      (phase === "snap" && i === 10 ? " fury" : "");
+      ((phase === "snap" || phase === "build") && i === 10 ? " fury" : "");
   });
 }
 
 // level drives shake + dust, mirroring dialPaint: silent below ~5, trembling by
-// 10, PAST 1.0 only at the snap — and a steady working rumble while building.
+// 10, PAST 1.0 at the snap — and it STAYS at eleven for the whole build (the
+// volume doesn't come down until the space is ready; then it cuts to silence).
 function levelNow() {
-  if (phase === "snap") return 1.2;
-  if (phase === "build") return 0.85; // still loud in there — it's working
+  if (phase === "snap" || phase === "build") return 1.2;
   if (phase === "done") return 0;
   const base = Math.max(0, (value - 5) / 6);       // 0 at 5 … ~0.83 at 10
   return base + pressure * 0.25;                    // the hold adds strain
@@ -434,10 +463,10 @@ function tick(t) {
   stepDust(level);
   stepConfetti(dt);
 
-  // Loudness shake on the whole card: CRANKED at the snap, easing to a steady
-  // rumble while the space builds, cutting out the moment it's ready.
+  // Loudness shake on the whole card: CRANKED at the snap and held there
+  // through the whole build, cutting out the moment it's ready.
   if (!reduced && level > 0) {
-    const mult = phase === "snap" ? P.crank : 1;
+    const mult = phase === "snap" || phase === "build" ? P.crank : 1;
     const a = P.shake * level * mult;
     card.style.transform =
       `translate(${((Math.random() - .5) * 2 * a).toFixed(2)}px, ${((Math.random() - .5) * 2 * a).toFixed(2)}px)` +
@@ -539,6 +568,10 @@ bind("hold", "hold"); bind("shake", "shake"); bind("crank", "crank");
 bind("kick", "kick", (v) => v.toFixed(2)); bind("motes", "motes"); bind("build", "build");
 
 addEventListener("resize", initDust);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", initDust);
+// `reduced` is read once at load; if the OS setting flips mid-session, reload —
+// the page is stateless, and a fresh boot honours the new preference everywhere.
+matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => location.reload());
 initDust();
 rafId = requestAnimationFrame(tick);
 </script>

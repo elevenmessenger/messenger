@@ -242,6 +242,82 @@ func TestCloudRequesterRequired(t *testing.T) {
 	}
 }
 
+func TestCloudDeleteSpace(t *testing.T) {
+	// Control answers create with 201 and delete with 200.
+	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		var req controlCreateReq
+		json.NewDecoder(r.Body).Decode(&req)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
+		})
+	})
+	srv, s := newTestCloud(t, ctl)
+	tok := mintCaller(t, srv, "home")
+
+	resp := createSpace(t, srv, tok, "user-1")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	host, _ := decodeBody(t, resp)["host"].(string)
+
+	del := func(token, h, requester string) *http.Response {
+		req, _ := http.NewRequest("DELETE", srv.URL+"/api/instances/"+h+"?requester="+requester, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Body.Close() })
+		return r
+	}
+
+	// Ownership is the gate: a different requester → 404, nothing deleted.
+	if r := del(tok, host, "someone-else"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("wrong requester: %d, want 404", r.StatusCode)
+	}
+	// No token → 401.
+	if r := del("", host, "user-1"); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token: %d, want 401", r.StatusCode)
+	}
+	// The owner deletes → 200 and the quota slot frees.
+	if r := del(tok, host, "user-1"); r.StatusCode != http.StatusOK {
+		t.Fatalf("owner delete: %d, want 200", r.StatusCode)
+	}
+	spaces, err := s.db.listSpaces(mustCallerID(t, s, "home"), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 0 {
+		t.Errorf("spaces after delete = %+v, want none (quota freed)", spaces)
+	}
+	// Deleting again → 404 (no longer in the ledger).
+	if r := del(tok, host, "user-1"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("second delete: %d, want 404", r.StatusCode)
+	}
+}
+
+// mustCallerID digs a caller token's id out of the DB by label.
+func mustCallerID(t *testing.T, s *cloudServer, label string) string {
+	t.Helper()
+	tokens, err := s.db.listCallerTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range tokens {
+		if tk.Label == label {
+			return tk.ID
+		}
+	}
+	t.Fatalf("no caller token labelled %q", label)
+	return ""
+}
+
 func TestCloudAdminTokenLifecycle(t *testing.T) {
 	srv, _ := newTestCloud(t, okControl(t))
 

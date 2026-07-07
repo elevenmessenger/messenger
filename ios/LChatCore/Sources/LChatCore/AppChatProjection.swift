@@ -20,7 +20,7 @@ public enum AppChatProjection {
     /// The start-of-history intro each companion app shows above its chat —
     /// apps/<id>.js chatIntro, verbatim.
     public static let intros: [String: String] = [
-        "todo": "This is the start of your chat history with To-do. Type /todo Something to add a to-do — e.g. /todo buy milk. You can see, add, and check off to-dos in the Interface view.",
+        "todo": "This is the start of your chat history with To-do. Just type something to add it as a to-do — e.g. buy milk. You can see, add, and check off to-dos in the Interface view.",
         "remind": "This is the start of your chat history with Reminders. Type /remind me in 10 minutes to Something — e.g. /remind me in 10 minutes to call mum. You can see and manage your reminders in the Interface view.",
     ]
 

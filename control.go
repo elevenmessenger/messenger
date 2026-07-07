@@ -328,6 +328,58 @@ func runAddService(args []string) {
 	fmt.Printf("added service %s -> %s\n", host, *socket)
 }
 
+// errUnknownHost lets callers (controld) map "no such instance" to a 404.
+var errUnknownHost = fmt.Errorf("unknown host")
+
+// deleteInstance is the shared deprovisioning core behind the control daemon's
+// DELETE (self-serve space deletion): stop the units, drop the route, reload the
+// router, and ARCHIVE the instance's data — the DB/env move to
+// /data/trash/<host>-<unix>/ rather than being destroyed, so an operator can
+// still recover a space deleted in error until the trash is purged. The cert and
+// live symlink are removed (both are re-creatable).
+func deleteInstance(reg *Registry, host string) error {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if !validHost(host) {
+		return fmt.Errorf("%w: %q", errInvalidHost, host)
+	}
+	rt, err := reg.get(host)
+	if err != nil {
+		return err
+	}
+	if rt == nil {
+		return fmt.Errorf("%w: %q", errUnknownHost, host)
+	}
+	if rt.Kind != "instance" {
+		return fmt.Errorf("%q is a %s route, not an instance", host, rt.Kind)
+	}
+	_ = systemctl("disable", "--now", "lchat-bot@"+host) // best-effort: a sidecar may not exist
+	if err := systemctl("disable", "--now", "lchat@"+host); err != nil {
+		return fmt.Errorf("stop unit: %v", err)
+	}
+	if err := reg.delete(host); err != nil {
+		return fmt.Errorf("deregister: %v", err)
+	}
+	if err := systemctl("reload", "lchat-router"); err != nil {
+		return fmt.Errorf("reload router: %v", err)
+	}
+	// Archive the data (never destroy it here — the trash dir is the safety net).
+	trash := filepath.Join(instanceDataDir, "trash", fmt.Sprintf("%s-%d", host, time.Now().Unix()))
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		return fmt.Errorf("trash dir: %v", err)
+	}
+	for _, name := range []string{host + ".db", host + ".db-wal", host + ".db-shm", host + ".env"} {
+		src := filepath.Join(instanceDataDir, name)
+		if _, err := os.Stat(src); err == nil {
+			if err := os.Rename(src, filepath.Join(trash, name)); err != nil {
+				return fmt.Errorf("archive %s: %v", name, err)
+			}
+		}
+	}
+	_ = os.Remove(filepath.Join(instanceDataDir, "acme", host)) // cert re-issues if ever needed
+	_ = os.Remove(liveLink(host))
+	return nil
+}
+
 // runRemove: `lchat remove <host>` — stop routing a host. Data-safe by default:
 // it deletes the route and reloads the router but leaves the instance running and
 // its DB/env in place; --stop also stops+disables an instance's unit.

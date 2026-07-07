@@ -50,6 +50,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadHasBot,
+  setThreadOwner,
   setThreadOpener,
   setHostBridge,
   setSpaceInfo,
@@ -525,6 +526,17 @@ const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 1
 // canvas is full-height so nothing clips them.
 let dust = null;
 const DUST_GRAVITY = 0.62; // heavy, so hops are snappy
+// resolveThemeColor turns a CSS variable into a canvas-usable "rgb(…)": assigning
+// it to a real element's `color` is what makes the browser fully resolve it
+// (light-dark() included) before we read it back.
+function resolveThemeColor(varName) {
+  const el = document.createElement("span");
+  el.style.color = `var(${varName})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
 function initDust() {
   const canvas = document.getElementById("amp-dust");
   if (!canvas || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -536,9 +548,18 @@ function initDust() {
   const g = canvas.getContext("2d");
   if (!g) return;
   g.scale(dpr, dpr);
-  const css = getComputedStyle(document.documentElement);
-  const ink = (css.getPropertyValue("--muted") || "#888").trim();
-  const accent = (css.getPropertyValue("--accent") || "#7c7cf4").trim();
+  // Dust must contrast with the floor it sits on: dark specks (muted) on a light
+  // background, LIGHT specks (ink) on a dark one — muted-on-dark all but
+  // vanishes. Judge dark by the RESOLVED page background (the user's theme +
+  // color-scheme decide it, not the OS media query alone).
+  // NB: reading a custom property directly returns the RAW `light-dark(…)` token,
+  // which canvas fillStyle can't parse (it silently stays black — the dust was
+  // black in every theme). resolveThemeColor() resolves through a real `color`
+  // property instead.
+  const bgRGB = ((getComputedStyle(document.body).backgroundColor || "").match(/\d+/g) || []).map(Number);
+  const darkMode = bgRGB.length >= 3 && 0.299 * bgRGB[0] + 0.587 * bgRGB[1] + 0.114 * bgRGB[2] < 128;
+  const ink = resolveThemeColor(darkMode ? "--ink" : "--muted") || "#888";
+  const accent = resolveThemeColor("--accent") || "#7c7cf4";
   const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
     x: Math.random() * w,
     y: h - 2 - Math.random() * 2,
@@ -2864,6 +2885,7 @@ setDefaultBot(() => {
 // Lets /help list the bot's commands only where a bot can answer them (same gate
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
+setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
 // Space info for Eleven's guided tour: the group name plus the optional
 // administrator identity. The admin fields are member-gated, so read /api/group
 // with our token; the tour degrades to just the name if it's unset or fails.
@@ -6171,6 +6193,17 @@ function parseLink(text) {
 function showNoInvite() {
   hideLoading();
   app.appendChild(tpl("noinvite-tpl"));
+  // Public branding: reveal the server photo once /api/group confirms one is
+  // set (the name is already substituted server-side). Same flag join.js uses.
+  fetch("/api/group").then((r) => r.json()).then((g) => {
+    if (g && g.avatar) {
+      const img = document.getElementById("join-brand-photo");
+      if (!img) return;
+      img.alt = g.avatar_alt || "";
+      img.src = "/api/server-avatar";
+      img.classList.remove("hidden");
+    }
+  }).catch(() => {});
   const linkInput = document.getElementById("link");
   const nameInput = document.getElementById("name");
   const err = document.getElementById("join-err");
@@ -6228,11 +6261,24 @@ function showNoInvite() {
     }
   };
 
-  // Returning member on a fresh browser: offer passkey restore alongside paste.
+  // The one CTA: Sign in (passkey restore via home). The paste form stays
+  // folded behind "Have an invite link?" — still essential for the iOS
+  // Home-Screen app, which can only consume an invite link by pasting it here.
+  const showJoinForm = () => {
+    document.getElementById("join-intro").classList.remove("hidden");
+    document.getElementById("paste-join").classList.remove("hidden");
+    document.getElementById("invite-reveal-row").classList.add("hidden");
+    linkInput.focus();
+  };
+  document.getElementById("invite-reveal").onclick = showJoinForm;
   const restoreRow = document.getElementById("restore-row");
   if (restoreRow && canRestore()) {
     restoreRow.style.display = "";
     document.getElementById("restore-btn").onclick = () => { launchRestore(); };
+  } else {
+    // No home server configured (or the native wrapper, where the ceremony
+    // can't run): the join form is the only door — show it up front.
+    showJoinForm();
   }
 }
 
@@ -6287,7 +6333,9 @@ function typeaheadItems(tok) {
   if (tok.kind === "command") {
     const q = tok.query.toLowerCase();
     const hasBot = threadHasBot(activeId); // bot commands only where a bot can answer them
-    return commandCatalog()
+    // Contextual: inside an app-thread its local commands lead and its global
+    // aliases drop out (commandCatalog handles both when given the thread).
+    return commandCatalog(activeId)
       .filter((c) => (!c.bot || hasBot) && c.name.slice(1).toLowerCase().startsWith(q))
       .slice(0, 8)
       .map((c) => ({ command: c.name, desc: c.desc, args: c.args, insert: c.name + " " }));

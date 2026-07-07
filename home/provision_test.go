@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -169,5 +170,76 @@ func TestCreateSpaceFlattensUnexpectedStatus(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&m)
 	if m["error"] != "create_failed" {
 		t.Errorf("error = %v, want create_failed", m["error"])
+	}
+}
+
+func TestDeleteSpaceRequiresFreshCeremony(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, linkToken := seedUser(t, s)
+
+	cloud, captured, _ := fakeCloud(t, http.StatusOK, map[string]any{"ok": true})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	del := func(headers map[string]string) *http.Response {
+		req, _ := http.NewRequest("DELETE", ts.URL+"/api/spaces/a4f.example.com", nil)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	// No auth → 401. A LINK TOKEN → still 401: destroying a space demands a
+	// fresh passkey ceremony, never the bearer a device holds all day.
+	if r := del(nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no auth: %d, want 401", r.StatusCode)
+	}
+	if r := del(map[string]string{"Authorization": "Bearer " + linkToken}); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("link token: %d, want 401", r.StatusCode)
+	}
+
+	// A fresh ceremony proof authorises it, and home forwards the requester uid.
+	proof, err := s.db.createCeremonyProof(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := del(map[string]string{"X-Ceremony-Proof": proof}); r.StatusCode != http.StatusOK {
+		t.Fatalf("with ceremony: %d, want 200", r.StatusCode)
+	}
+	if captured.Method != "DELETE" || !strings.Contains(captured.URL.RawQuery, "requester="+uid) {
+		t.Errorf("cloud saw %s %s?%s, want DELETE with requester=%s", captured.Method, captured.URL.Path, captured.URL.RawQuery, uid)
+	}
+}
+
+func TestListSpacesProxiesLedger(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, linkToken := seedUser(t, s)
+
+	cloud, captured, _ := fakeCloud(t, http.StatusOK, map[string]any{
+		"spaces": []map[string]any{{"host": "a4f.example.com", "url": "https://a4f.example.com"}},
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	req, _ := http.NewRequest("GET", ts.URL+"/api/spaces", nil)
+	req.Header.Set("Authorization", "Bearer "+linkToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200", resp.StatusCode)
+	}
+	var m struct{ Spaces []struct{ Host string } }
+	json.NewDecoder(resp.Body).Decode(&m)
+	if len(m.Spaces) != 1 || m.Spaces[0].Host != "a4f.example.com" {
+		t.Errorf("spaces = %+v", m.Spaces)
+	}
+	if !strings.Contains(captured.URL.RawQuery, "requester="+uid) {
+		t.Errorf("cloud saw ?%s, want requester=%s", captured.URL.RawQuery, uid)
 	}
 }
