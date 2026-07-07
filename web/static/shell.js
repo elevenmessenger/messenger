@@ -507,7 +507,13 @@ function initDust() {
   if (!g) return;
   g.scale(dpr, dpr);
   const css = getComputedStyle(document.documentElement);
-  const ink = (css.getPropertyValue("--muted") || "#888").trim();
+  // Dust must contrast with the floor it sits on: dark specks (muted) on a light
+  // background, LIGHT specks (ink) on a dark one — muted-on-dark all but
+  // vanishes. Judge dark by the RESOLVED page background (the user's theme +
+  // color-scheme decide it, not the OS media query alone).
+  const bgRGB = ((getComputedStyle(document.body).backgroundColor || "").match(/\d+/g) || []).map(Number);
+  const darkMode = bgRGB.length >= 3 && 0.299 * bgRGB[0] + 0.587 * bgRGB[1] + 0.114 * bgRGB[2] < 128;
+  const ink = (css.getPropertyValue(darkMode ? "--ink" : "--muted") || "#888").trim();
   const accent = (css.getPropertyValue("--accent") || "#7c7cf4").trim();
   const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
     x: Math.random() * w,
