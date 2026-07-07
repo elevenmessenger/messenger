@@ -964,7 +964,7 @@ function fillFullNotice(row, spec = {}, opts = {}) {
     // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
     if (spec.img) {
       const img = document.createElement("img");
-      img.className = "local-notice-img";
+      img.className = "local-notice-img" + (spec.imgRound ? " local-notice-img--round" : "");
       img.src = spec.img;
       img.alt = spec.imgAlt || "";
       bubble.appendChild(img);

@@ -2900,8 +2900,21 @@ async function maybeStartWelcome() {
     const id = await resolveAppThread("welcome");
     if (!id) return;
     await openThread(id);
+    const pinFeed = () =>
+      requestAnimationFrame(() => {
+        const feed = document.querySelector(".chatapp-feed");
+        if (feed) feed.scrollTop = feed.scrollHeight;
+      });
+    // The greeting names who runs the space AND who invited them — both are
+    // encrypted labels, so they need the instance key: a fresh joiner's key
+    // grant usually lands within a couple of seconds of the boot-time nudge.
+    // Wait briefly rather than open with "one of its members" when we're
+    // about to know better. (Everything label-derived reads AFTER this.)
+    for (let i = 0; i < 12 && !instanceKey; i++) await new Promise((r) => setTimeout(r, 250));
+    if (instanceKey) await decryptRosterLabels();
     // The DM the invite created (captured before renderApp consumed its
-    // marker): its other member is the inviter, for the "Say hi" chip.
+    // marker): its other member is the inviter, for the greeting and the
+    // "Say hi" chip.
     let inviterName = "";
     let openPendingThread = null;
     const dm = pendingJoinThread && threads.find((t) => t.id === pendingJoinThread);
@@ -2912,17 +2925,6 @@ async function maybeStartWelcome() {
       const dmId = dm.id;
       openPendingThread = () => openThreadById(dmId);
     }
-    const pinFeed = () =>
-      requestAnimationFrame(() => {
-        const feed = document.querySelector(".chatapp-feed");
-        if (feed) feed.scrollTop = feed.scrollHeight;
-      });
-    // The greeting names who runs the space, and that needs the instance key
-    // (names are encrypted): a fresh joiner's key grant usually lands within a
-    // couple of seconds of the boot-time nudge, so wait briefly rather than
-    // open with "one of its members" when we're about to know better.
-    for (let i = 0; i < 12 && !instanceKey; i++) await new Promise((r) => setTimeout(r, 250));
-    if (instanceKey) await decryptRosterLabels();
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({
       threadId: id,

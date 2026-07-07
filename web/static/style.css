@@ -829,6 +829,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   border-radius: 12px; border: 1px solid var(--border);
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
+/* An avatar preview renders as the circle it will actually be. */
+.local-notice-img--round { border-radius: 50%; object-fit: cover; }
 /* Notices ease in like live messages (see .msg.appear). */
 .local-notice.appear { animation: msg-appear 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @media (prefers-reduced-motion: reduce) {
