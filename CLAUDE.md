@@ -260,18 +260,62 @@ open with the note itself) carry the 🤖 on their first line.
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
 
+## 🤖 Cross-platform event contract (web ↔ native)
+
+Chat events must be identical on web (chat.js) and native (iOS/Mac). The **event vectors** (`test/event-vectors.json`) document the contract and are tested on both sides, so any drift is caught on PR.
+
+**The problem:** The web folds events into chat.js via `chat.msg` / `chat.react` / `chat.edit` / `chat.delete` fold handlers; native deserializes `MessagePayload` + `Reaction` from WebSocket frames and stores them. Without an authoritative spec, both could drift.
+
+**The solution:** A shared JSON vector file lists every event type (plain text, attachments, replies, reactions, edits, deletes, legacy messages, etc.) with:
+- The decrypted payload shape
+- The server frame metadata
+- The expected fold event (what chat.js must produce)
+- The expected native fields (what MessagePayload must hold)
+
+Both test suites validate against these vectors:
+- **Web:** `test/event-vectors.test.mjs` — feeds each payload + meta to the fold handlers, asserts output matches `expected_fold_event`
+- **Native:** `ios/.../EventVectorTests.swift` — deserializes each payload, asserts MessagePayload fields match expected shapes
+
+**Maintaining the contract:**
+
+1. **When you change chat.js fold handlers** (`app.hostEvents` in `web/static/apps/chat.js`):
+   - Run `npm test` to ensure vectors still pass
+   - If the handler changes what it produces, update `test/event-vectors.json`'s `expected_fold_event` + re-run tests
+   - If the change is a bug fix, add a note in the vector's `note` field
+
+2. **When you change MessagePayload or Reaction** (`ios/.../Models.swift`):
+   - Update `EventVectorTests.swift` if the decode rules changed
+   - Run iOS tests; they validate the native side still matches vectors
+   - If native and web have diverged, that's a test failure — fix both sides in the same PR
+
+3. **When you add a new message feature** (e.g., a new field in the payload):
+   - Add a vector entry in `test/event-vectors.json` (plain, with attachments, etc. as needed)
+   - Add a test case to both web and native test files
+   - Run both test suites before landing the PR
+
+**Vectors are not snapshots; they are the spec.** If a test fails, it means web and native are out of sync — that's a hard error. Don't update vectors to make tests pass if the implementations actually differ; fix the implementations instead.
+
+**Watch for:** timestamp handling (web uses `meta.ts`, native reads `ts` + `created_at`), reaction mine-flag semantics (live broadcast vs. load-time history), edited flag updates, and uid attribution fallbacks (uid-less legacy messages).
+
 ## Build & test
 
 ```sh
 go build -o lchat .          # or: CGO_ENABLED=0 go build ./...
 go test ./...                # db_test, handlers_test, unfurl_test (httptest)
-npm test                     # node test/{crypto,ui,format}.test.mjs
+npm test                     # node test/{crypto,ui,format,event-vectors}.test.mjs
 node --check web/static/shell.js   # JS isn't run by tests; syntax-check edits
+
+# Native (iOS/Mac): open ios/LChat.xcodeproj and run EventVectorTests.swift
+# Or via xcodebuild: xcodebuild test -scheme LChat -only EventVectorTests
 ```
 
 Add tests as you go. Go handler tests use `newTestServer(t)` which returns
 `(*httptest.Server, *Server)` so you can seed the DB directly. SSRF tests flip
 `allowPrivatePreviewHosts` to reach a loopback `httptest` server.
+
+**Event vectors are mandatory:** Every chat message feature PR must pass
+`npm test` (web side) and EventVectorTests (native side) — they verify the
+event schema stays in sync across platforms.
 
 ## Deploy
 

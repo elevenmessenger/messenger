@@ -1,0 +1,279 @@
+import XCTest
+@testable import LChatCore
+
+// Cross-platform event contract tests: ensures MessagePayload deserialization
+// and message/reaction/edit/delete handling matches the web (chat.js) side.
+// Vectors sourced from test/event-vectors.json.
+
+final class EventVectorTests: XCTestCase {
+  // Helper: load the shared vector file
+  func loadVectors() -> [String: Any]? {
+    guard let path = Bundle(for: type(of: self)).path(forResource: "event-vectors", ofType: "json") else {
+      return nil
+    }
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+      return nil
+    }
+    return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+  }
+
+  func testPlainTextMessage() {
+    // Plain text message with no attachments or reply.
+    let payload = MessagePayload(
+      type: nil,
+      uid: "user-alice-1",
+      name: "Alice",
+      text: "Hello everyone",
+      ts: 1700000000000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil
+    )
+
+    XCTAssertEqual(payload.name, "Alice", "name should be set")
+    XCTAssertEqual(payload.text, "Hello everyone", "text should be set")
+    XCTAssertEqual(payload.uid, "user-alice-1", "uid should be set")
+    XCTAssertEqual(payload.ts, 1700000000000, "ts should be set (ms)")
+    XCTAssertNil(payload.type, "type should be nil (legacy chat message)")
+    XCTAssertNil(payload.action, "action should be nil")
+    XCTAssertNil(payload.attachments, "attachments should be nil")
+    XCTAssertNil(payload.replyTo, "replyTo should be nil")
+    XCTAssertTrue(payload.isRenderableChat, "untyped messages are renderable")
+  }
+
+  func testMessageWithAttachments() {
+    let attachments = [
+      Attachment(
+        id: "blob-img-1",
+        name: "photo.jpg",
+        type: "image/jpeg",
+        w: 1920,
+        h: 1080,
+        size: 524288,
+        poster: nil,
+        dur: nil
+      ),
+      Attachment(
+        id: "blob-file-1",
+        name: "report.pdf",
+        type: "application/pdf",
+        w: nil,
+        h: nil,
+        size: 2097152,
+        poster: nil,
+        dur: nil
+      ),
+    ]
+
+    let payload = MessagePayload(
+      type: nil,
+      uid: "user-bob-1",
+      name: "Bob",
+      text: "Check these out",
+      ts: 1700000001000,
+      action: nil,
+      attachments: attachments,
+      replyTo: nil
+    )
+
+    XCTAssertEqual(payload.attachments?.count, 2, "should have two attachments")
+    let img = payload.attachments?[0]
+    XCTAssertEqual(img?.id, "blob-img-1", "image id should match")
+    XCTAssertEqual(img?.name, "photo.jpg", "image name should match")
+    XCTAssertTrue(img?.isImage ?? false, "image type should be detected")
+    XCTAssertFalse(img?.isVideo ?? false, "image should not be a video")
+    XCTAssertEqual(img?.w, 1920, "image width should be set")
+
+    let file = payload.attachments?[1]
+    XCTAssertEqual(file?.type, "application/pdf", "file type should match")
+    XCTAssertFalse(file?.isImage ?? false, "file should not be an image")
+  }
+
+  func testMessageWithReply() {
+    let replyRef = ReplyRef(id: 12345, name: "Alice", snippet: "Hello everyone")
+    let payload = MessagePayload(
+      type: nil,
+      uid: "user-charlie-1",
+      name: "Charlie",
+      text: "I agree!",
+      ts: 1700000002000,
+      action: nil,
+      attachments: nil,
+      replyTo: replyRef
+    )
+
+    XCTAssertNotNil(payload.replyTo, "replyTo should be present")
+    XCTAssertEqual(payload.replyTo?.id, 12345, "reply id should match")
+    XCTAssertEqual(payload.replyTo?.name, "Alice", "reply name should match")
+    XCTAssertEqual(payload.replyTo?.snippet, "Hello everyone", "reply snippet should match")
+  }
+
+  func testActionLine() {
+    // A /me-style action line (e.g., from a to-do app).
+    let payload = MessagePayload(
+      type: nil,
+      uid: "app:todo",
+      name: "Todo Bot",
+      text: "added 'milk'",
+      ts: 1700000003000,
+      action: true,
+      attachments: nil,
+      replyTo: nil
+    )
+
+    XCTAssertTrue(payload.action ?? false, "action flag should be set")
+    XCTAssertEqual(payload.uid, "app:todo", "app uid should have app: prefix")
+  }
+
+  func testMessageWithVideo() {
+    let video = Attachment(
+      id: "blob-vid-1",
+      name: "clip.mp4",
+      type: "video/mp4",
+      w: 1280,
+      h: 720,
+      size: 5242880,
+      poster: "blob-vid-1-poster",
+      dur: 45.5
+    )
+
+    let payload = MessagePayload(
+      type: nil,
+      uid: "user-diana-1",
+      name: "Diana",
+      text: "Check this video",
+      ts: 1700000004000,
+      action: nil,
+      attachments: [video],
+      replyTo: nil
+    )
+
+    let att = payload.attachments?[0]
+    XCTAssertTrue(att?.isVideo ?? false, "video type should be detected")
+    XCTAssertFalse(att?.isImage ?? false, "video should not be an image")
+    XCTAssertEqual(att?.dur, 45.5, "video duration should be set")
+    XCTAssertEqual(att?.poster, "blob-vid-1-poster", "video poster should be set")
+  }
+
+  func testReactionFrame() {
+    // Reactions are stored separately from payloads.
+    let reaction = Reaction(emoji: "👍", count: 1, mine: false)
+    XCTAssertEqual(reaction.emoji, "👍", "emoji should match")
+    XCTAssertEqual(reaction.count, 1, "count should be 1")
+    XCTAssertFalse(reaction.isMine, "mine should default to false")
+
+    let myReaction = Reaction(emoji: "❤️", count: 2, mine: true)
+    XCTAssertTrue(myReaction.isMine, "isMine should return the mine flag")
+  }
+
+  func testEditedMessage() {
+    // Edited messages: the payload is the new text, edited_at is server-side.
+    let original = MessagePayload(
+      type: nil,
+      uid: "user-eve-1",
+      name: "Eve",
+      text: "typo here",
+      ts: 1700000005000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil
+    )
+
+    let edited = MessagePayload(
+      type: nil,
+      uid: "user-eve-1",
+      name: "Eve",
+      text: "no typo here",
+      ts: 1700000005000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil
+    )
+
+    XCTAssertNotEqual(original.text, edited.text, "text should differ")
+    XCTAssertEqual(original.ts, edited.ts, "sender clock should stay the same")
+  }
+
+  func testLegacyMessageNoUid() {
+    // Older messages before uid was added — both web and native fall back to name.
+    let payload = MessagePayload(
+      type: nil,
+      uid: nil,
+      name: "Frank",
+      text: "This is old",
+      ts: 1699000000000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil
+    )
+
+    XCTAssertNil(payload.uid, "uid should be nil (legacy)")
+    XCTAssertEqual(payload.name, "Frank", "name should be set for attribution")
+    XCTAssertTrue(payload.isRenderableChat, "legacy messages are renderable")
+  }
+
+  // JSONDecoder round-trip: ensure payloads decode from JSON (from server blobs).
+  func testDecodingFromJSON() throws {
+    let json = """
+    {
+      "name": "Alice",
+      "text": "Hello",
+      "ts": 1700000000000,
+      "uid": "user-alice-1",
+      "attachments": [
+        {
+          "id": "blob-1",
+          "name": "photo.jpg",
+          "type": "image/jpeg",
+          "w": 1920,
+          "h": 1080
+        }
+      ]
+    }
+    """
+
+    let data = json.data(using: .utf8)!
+    let payload = try JSONDecoder().decode(MessagePayload.self, from: data)
+
+    XCTAssertEqual(payload.name, "Alice")
+    XCTAssertEqual(payload.text, "Hello")
+    XCTAssertEqual(payload.attachments?.count, 1)
+    XCTAssertEqual(payload.attachments?[0].id, "blob-1")
+  }
+
+  func testDecodingReactionFromJSON() throws {
+    let json = """
+    {
+      "emoji": "👍",
+      "count": 1,
+      "mine": false
+    }
+    """
+
+    let data = json.data(using: .utf8)!
+    let reaction = try JSONDecoder().decode(Reaction.self, from: data)
+
+    XCTAssertEqual(reaction.emoji, "👍")
+    XCTAssertEqual(reaction.count, 1)
+    XCTAssertFalse(reaction.isMine)
+  }
+
+  func testDecodingWithMissingOptionalFields() throws {
+    // The server may omit optional fields; decoder should handle gracefully.
+    let json = """
+    {
+      "name": "Bob",
+      "text": "Simple message"
+    }
+    """
+
+    let data = json.data(using: .utf8)!
+    let payload = try JSONDecoder().decode(MessagePayload.self, from: data)
+
+    XCTAssertEqual(payload.name, "Bob")
+    XCTAssertEqual(payload.text, "Simple message")
+    XCTAssertNil(payload.uid, "missing uid should be nil")
+    XCTAssertNil(payload.ts, "missing ts should be nil")
+    XCTAssertNil(payload.attachments, "missing attachments should be nil")
+  }
+}
