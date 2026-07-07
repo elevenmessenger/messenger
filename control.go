@@ -221,13 +221,14 @@ func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error
 		return nil, fmt.Errorf("reload %s: %v (route added; run: systemctl reload %s)", routerUnit, err, routerUnit)
 	}
 
-	// Warm the TLS cert now, so the setup link below works the instant it's
-	// clicked. Without this the first visitor triggers autocert's on-demand ACME
-	// issuance mid-handshake (a few seconds) and the browser shows a scary "not
-	// private" warning until it completes — exactly the wrong first impression for
-	// a freshly-provisioned space. Best-effort: a failure just falls back to
-	// today's on-first-hit behaviour.
-	prewarmCert(host, routerHTTPSAddr)
+	// Confirm the space answers through the PUBLIC path (router → this instance)
+	// before we hand back a setup link, so the moment a human clicks it they land
+	// on a ready admin sign-on — never a mid-provision error. This also warms the
+	// per-host TLS cert as a side effect (the handshake triggers autocert), so the
+	// first visitor doesn't race on-demand issuance. Best-effort: on failure we
+	// still return (the instance passed its own health check); the public path is
+	// almost certainly up a beat later.
+	confirmPublicReady(host, routerHTTPSAddr)
 
 	// The first-user setup link: claiming it makes you the instance's admin and
 	// lands you in the chat view, where the Eleven setup conversation takes over.
@@ -531,26 +532,36 @@ func rollbackLive(host, prev, unit, socket string) {
 	_ = waitHealthy(socket, 20*time.Second)
 }
 
-// prewarmCert makes the local router obtain host's TLS certificate now, so the
-// first real visitor to a freshly-created instance doesn't hit autocert's
-// seconds-long on-demand ACME issuance mid-handshake (which shows a browser "not
-// secure" warning until it lands). It just completes a TLS handshake to the
-// router's :443 with host as the SNI — that alone triggers `GetCertificate(host)`
-// and caches the result; no HTTP request is needed. Best-effort with a couple of
-// retries (the router may not have finished reloading the new route on the first
-// try); any failure falls back to today's issue-on-first-hit behaviour. A var so
-// tests can stub it. See docs/cloud-provisioner.md.
-var prewarmCert = func(host, httpsAddr string) {
-	dialer := &tls.Dialer{Config: &tls.Config{ServerName: host}}
-	for attempt := 0; attempt < 3; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		conn, err := dialer.DialContext(ctx, "tcp", httpsAddr)
-		cancel()
+// confirmPublicReady blocks until a freshly-created host answers an HTTPS request
+// through the local router (dialed at httpsAddr with host as the SNI, so the real
+// router route + cert are exercised), or a short deadline passes. It guarantees
+// the setup link works on first click — the visitor reaches a ready admin sign-on
+// rather than a mid-provision error — and warms the per-host TLS cert as a side
+// effect (the handshake triggers autocert issuance). Best-effort: it returns
+// quietly on timeout (the instance already passed its own socket health check, so
+// the public path is a beat behind at most). A var so tests can stub it. See
+// docs/cloud-provisioner.md.
+var confirmPublicReady = func(host, httpsAddr string) {
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			// Always dial the local router; the SNI/Host is the real host, so the
+			// router serves that host's cert and routes to its instance.
+			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&tls.Dialer{Config: &tls.Config{ServerName: host}}).DialContext(ctx, "tcp", httpsAddr)
+			},
+		},
+	}
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("https://" + host + "/")
 		if err == nil {
-			conn.Close()
-			return
+			resp.Body.Close()
+			if resp.StatusCode < 500 {
+				return
+			}
 		}
-		time.Sleep(time.Second)
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 

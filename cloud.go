@@ -5,90 +5,69 @@ package main
 // bearer token; each request names an opaque requester (the home server's
 // random user id) so a per-user quota can hold. The actual creation happens in
 // the control daemon (controld.go) over its local socket — this service is
-// deliberately unprivileged and sandboxed, holding policy (tokens, quotas, slug
-// generation) and no root powers. Any box running the lchat router can enable
-// it. See docs/cloud-provisioner.md.
+// deliberately unprivileged and sandboxed, holding policy (tokens, quotas,
+// sqid addressing) and no root powers. Any box running the lchat router can
+// enable it. See docs/cloud-provisioner.md.
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	sqids "github.com/sqids/sqids-go"
 )
 
 // spaceUnavailableMsg is the member-facing "we're full" message, relayed
 // verbatim by home servers and shown by clients.
 const spaceUnavailableMsg = "We can't create a new Eleven space right now — please try again later."
 
-// Slug wordlists: friendly, short, unambiguous (no near-homophones, nothing a
-// space owner would mind in their address). ~40×48×90 ≈ 170k combinations;
-// collisions just re-roll.
-var slugAdjectives = []string{
-	"amber", "aqua", "azure", "bold", "brave", "bright", "calm", "cedar",
-	"clear", "coral", "cosy", "crisp", "eager", "early", "fair", "fern",
-	"fleet", "fresh", "gentle", "gold", "green", "happy", "hazel", "indigo",
-	"ivory", "jade", "keen", "kind", "lively", "lucky", "lunar", "maple",
-	"merry", "noble", "olive", "pearl", "plum", "quiet", "rosy", "royal",
-	"sage", "scarlet", "silver", "sunny", "swift", "teal", "violet", "warm",
+// Space subdomains are sqids of the space's integer id (its DB primary key), so
+// the hostname is short AND reversibly encodes the id — given a4f.<domain> you
+// can recover "server 42". Lowercase base36 keeps labels DNS-safe (case-
+// insensitive); minLength 3 gives a4f-length labels that grow only as ids do;
+// the default blocklist keeps rude combinations from ever being minted. The
+// alphabet is shuffled internally per-id, so consecutive ids don't produce
+// consecutive labels.
+var spaceSqids = mustSqids()
+
+func mustSqids() *sqids.Sqids {
+	s, err := sqids.New(sqids.Options{
+		Alphabet:  "0123456789abcdefghijklmnopqrstuvwxyz",
+		MinLength: 3,
+	})
+	if err != nil {
+		panic("cloud: sqids init: " + err.Error())
+	}
+	return s
 }
 
-var slugNouns = []string{
-	"badger", "bay", "beacon", "birch", "bloom", "brook", "cabin", "canyon",
-	"cave", "cliff", "cove", "crane", "creek", "dawn", "deer",
-	"delta", "dune", "falcon", "fig", "finch", "fjord", "fox", "garden",
-	"glen", "grove", "harbor", "heron", "hill", "lake", "lark", "leaf",
-	"lynx", "meadow", "moss", "oak", "orchard", "otter", "owl", "pine",
-	"pond", "rain", "reef", "river", "robin", "sparrow", "spring", "stone",
-	"summit", "swan", "tide", "trail", "valley", "willow", "wolf", "wren",
+// spaceSlug encodes a space id to its subdomain label.
+func spaceSlug(id int64) (string, error) {
+	return spaceSqids.Encode([]uint64{uint64(id)})
 }
 
-// reservedSlugs are labels that must never become a space, even if a wordlist
-// edit accidentally introduces one — existing or plausible sibling hostnames
-// and generic infrastructure names.
-var reservedSlugs = map[string]bool{
-	"www": true, "mail": true, "api": true, "app": true, "admin": true,
-	"home": true, "push": true, "cloud": true, "team": true, "spaces": true,
-	"chat": true, "test": true, "staging": true, "status": true, "docs": true,
-	"blog": true, "help": true, "support": true, "store": true, "shop": true,
-}
-
-// generateSlug rolls a friendly space address label: adjective-noun-NN.
-func generateSlug() (string, error) {
-	pick := func(n int) (int, error) {
-		v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
-		if err != nil {
-			return 0, err
-		}
-		return int(v.Int64()), nil
+// spaceID decodes a subdomain label back to its space id. ok=false if the label
+// isn't a canonical encoding of a single id (sqids will decode some non-canonical
+// strings, so we re-encode and compare — the standard round-trip guard).
+func spaceID(slug string) (id int64, ok bool) {
+	nums := spaceSqids.Decode(slug)
+	if len(nums) != 1 {
+		return 0, false
 	}
-	a, err := pick(len(slugAdjectives))
-	if err != nil {
-		return "", err
+	if enc, err := spaceSqids.Encode(nums); err != nil || enc != slug {
+		return 0, false
 	}
-	n, err := pick(len(slugNouns))
-	if err != nil {
-		return "", err
-	}
-	num, err := pick(90)
-	if err != nil {
-		return "", err
-	}
-	slug := fmt.Sprintf("%s-%s-%d", slugAdjectives[a], slugNouns[n], num+10)
-	if reservedSlugs[slug] {
-		return generateSlug()
-	}
-	return slug, nil
+	return int64(nums[0]), true
 }
 
 // cloudServer is the provisioner's HTTP surface.
@@ -140,8 +119,10 @@ func (s *cloudServer) admin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// createSpaceHandler provisions one instance for a requester: quota check, roll
-// a slug, ask the control daemon to create it, record it in the ledger.
+// createSpaceHandler provisions one instance for a requester: reserve the next
+// id (quota-checked), turn it into a sqid hostname, ask the control daemon to
+// create it, then finalize the ledger. No slug re-roll loop — the id is unique
+// by construction, so its sqid hostname is always fresh.
 func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	callerID := r.Context().Value(callerKey{}).(string)
 	var req struct {
@@ -157,60 +138,58 @@ func (s *cloudServer) createSpaceHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	n, err := s.db.spaceCount(callerID, req.Requester)
+	// Reserve the id (fails closed if over quota). The row is pending (NULL host)
+	// until the instance is up; on any failure below we delete it so it doesn't
+	// hold a quota slot.
+	id, overQuota, err := s.db.allocateSpace(callerID, req.Requester, s.quota)
 	if err != nil {
 		writeControlErr(w, http.StatusInternalServerError, "create_failed", "db error")
 		return
 	}
-	if n >= s.quota {
+	if overQuota {
 		writeControlErr(w, http.StatusConflict, "quota_exceeded",
-			fmt.Sprintf("this account already has %d spaces (the limit)", n))
+			fmt.Sprintf("this account already has %d spaces (the limit)", s.quota))
 		return
 	}
 
-	// Roll slugs until one is free; host_exists means an unlucky collision with
-	// an existing route, so just re-roll. Anything else is final.
-	for attempt := 0; attempt < 3; attempt++ {
-		slug, err := generateSlug()
-		if err != nil {
-			writeControlErr(w, http.StatusInternalServerError, "create_failed", "slug generation failed")
-			return
-		}
-		host := slug + "." + s.baseDomain
-		status, body, err := s.controlCreate(host)
-		if err != nil {
-			log.Printf("cloud: control call for %s: %v", host, err)
-			writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
-			return
-		}
-		switch {
-		case status == http.StatusCreated:
-			if err := s.db.insertSpace(host, callerID, req.Requester); err != nil {
-				// The instance exists but the ledger write failed — log loudly; the
-				// requester keeps the space, quota under-counts by one.
-				log.Printf("cloud: ledger insert for %s failed: %v", host, err)
-			}
-			log.Printf("cloud: created %s (caller %.8s…)", host, callerID)
-			writeJSON(w, http.StatusCreated, map[string]any{
-				"host":       host,
-				"url":        body["url"],
-				"setup_link": body["setup_link"],
-			})
-			return
-		case status == http.StatusConflict && body["error"] == "host_exists":
-			continue // collision — re-roll
-		case status == http.StatusServiceUnavailable:
-			// The box is full: relay the stable code with the member-facing message.
-			writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
-			return
-		default:
-			msg, _ := body["message"].(string)
-			log.Printf("cloud: control create %s: HTTP %d %s", host, status, msg)
-			writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
-			return
-		}
+	slug, err := spaceSlug(id)
+	if err != nil {
+		s.db.deleteSpaceByID(id)
+		writeControlErr(w, http.StatusInternalServerError, "create_failed", "address generation failed")
+		return
 	}
-	writeControlErr(w, http.StatusInternalServerError, "create_failed", "could not find a free address")
+	host := slug + "." + s.baseDomain
+
+	status, body, err := s.controlCreate(host)
+	if err != nil {
+		s.db.deleteSpaceByID(id)
+		log.Printf("cloud: control call for %s: %v", host, err)
+		writeControlErr(w, http.StatusBadGateway, "create_failed", "the box's control daemon is unreachable")
+		return
+	}
+	switch {
+	case status == http.StatusCreated:
+		if err := s.db.finalizeSpace(id, host); err != nil {
+			// The instance is up but recording its host failed — log loudly; the
+			// requester keeps the space, and the pending row still holds the slot.
+			log.Printf("cloud: ledger finalize for %s (id %d) failed: %v", host, id, err)
+		}
+		log.Printf("cloud: created %s (id %d, caller %.8s…)", host, id, callerID)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"host":       host,
+			"url":        body["url"],
+			"setup_link": body["setup_link"],
+		})
+	case status == http.StatusServiceUnavailable:
+		// The box is full: relay the stable code with the member-facing message.
+		s.db.deleteSpaceByID(id)
+		writeControlErr(w, http.StatusServiceUnavailable, "at_capacity", spaceUnavailableMsg)
+	default:
+		s.db.deleteSpaceByID(id)
+		msg, _ := body["message"].(string)
+		log.Printf("cloud: control create %s: HTTP %d %s", host, status, msg)
+		writeControlErr(w, http.StatusBadGateway, "create_failed", "space creation failed")
+	}
 }
 
 // controlCreate posts one creation request to the control daemon.

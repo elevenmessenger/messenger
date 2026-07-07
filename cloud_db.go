@@ -35,10 +35,10 @@ func openCloudDB(path string) (*cloudDB, error) {
 	return db, nil
 }
 
-// migrate is additive (CREATE TABLE IF NOT EXISTS), like every other schema in
-// this repo, so deploying new code over an existing DB is safe.
+// migrate is additive, like every other schema in this repo, so deploying new
+// code over an existing DB is safe.
 func (db *cloudDB) migrate() error {
-	_, err := db.sql.Exec(`
+	if _, err := db.sql.Exec(`
 -- Who may provision: bearer tokens minted for home servers (cf. the push
 -- relay's relay_tokens). Stored hashed — a stolen DB yields no live credential.
 CREATE TABLE IF NOT EXISTS caller_tokens (
@@ -48,14 +48,62 @@ CREATE TABLE IF NOT EXISTS caller_tokens (
   created_at   INTEGER NOT NULL,
   last_used_at INTEGER
 );
--- Provisioned spaces: the quota ledger. requester is the caller's opaque user
--- id (a home server's random uid) — never an email or name.
+-- Provisioned spaces: the quota ledger AND the id source for a space's hostname.
+-- The integer id is the primary key; the subdomain label is sqids(id) (see
+-- cloud.go), so the hostname encodes the id reversibly. host is assigned only
+-- after the id is known (it's NULL while a create is in flight), so it can't be
+-- the PK. requester is the caller's opaque user id (a home server's random uid).
 CREATE TABLE IF NOT EXISTS spaces (
-  host       TEXT PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  host       TEXT UNIQUE,
   caller_id  TEXT NOT NULL,
   requester  TEXT NOT NULL,
   created_at INTEGER NOT NULL
-);`)
+);`); err != nil {
+		return err
+	}
+	return db.migrateSpacesID()
+}
+
+// migrateSpacesID rebuilds a spaces table created under the original host-PK
+// schema (no integer id) into the id-keyed one above. AUTOINCREMENT means a
+// torn-down space's id is never reused, so its sqid subdomain can't be handed to
+// a different space later. A no-op once the id column exists.
+func (db *cloudDB) migrateSpacesID() error {
+	rows, err := db.sql.Query(`PRAGMA table_info(spaces)`)
+	if err != nil {
+		return err
+	}
+	hasID := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "id" {
+			hasID = true
+		}
+	}
+	rows.Close()
+	if hasID {
+		return nil
+	}
+	// Preserve any existing rows (they get fresh sequential ids in created_at order).
+	_, err = db.sql.Exec(`
+ALTER TABLE spaces RENAME TO spaces_old;
+CREATE TABLE spaces (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  host       TEXT UNIQUE,
+  caller_id  TEXT NOT NULL,
+  requester  TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+INSERT INTO spaces (host, caller_id, requester, created_at)
+  SELECT host, caller_id, requester, created_at FROM spaces_old ORDER BY created_at;
+DROP TABLE spaces_old;`)
 	return err
 }
 
@@ -124,21 +172,51 @@ func (db *cloudDB) revokeCallerToken(id string) (bool, error) {
 	return n > 0, nil
 }
 
-// spaceCount is the quota check: how many spaces this caller's requester
-// already provisioned.
-func (db *cloudDB) spaceCount(callerID, requester string) (int, error) {
+// allocateSpace reserves the next id for a (caller, requester) if they're under
+// quota, atomically: the quota count and the insert share one transaction (and
+// SetMaxOpenConns(1) serializes writers), so two concurrent creates can't both
+// slip past the limit. The row is inserted with a NULL host — the caller turns
+// the returned id into a hostname via sqids, then finalizeSpace records it.
+// overQuota=true (with a zero id) means the request is at/over the limit.
+func (db *cloudDB) allocateSpace(callerID, requester string, quota int) (id int64, overQuota bool, err error) {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
 	var n int
-	err := db.sql.QueryRow(
+	if err := tx.QueryRow(
 		`SELECT COUNT(*) FROM spaces WHERE caller_id = ? AND requester = ?`, callerID, requester,
-	).Scan(&n)
-	return n, err
+	).Scan(&n); err != nil {
+		return 0, false, err
+	}
+	if n >= quota {
+		return 0, true, nil
+	}
+	res, err := tx.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(NULL, ?, ?, ?)`,
+		callerID, requester, time.Now().Unix(),
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	if id, err = res.LastInsertId(); err != nil {
+		return 0, false, err
+	}
+	return id, false, tx.Commit()
 }
 
-func (db *cloudDB) insertSpace(host, callerID, requester string) error {
-	_, err := db.sql.Exec(
-		`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(?, ?, ?, ?)`,
-		host, callerID, requester, time.Now().Unix(),
-	)
+// finalizeSpace records the hostname once the instance is created.
+func (db *cloudDB) finalizeSpace(id int64, host string) error {
+	_, err := db.sql.Exec(`UPDATE spaces SET host = ? WHERE id = ?`, host, id)
+	return err
+}
+
+// deleteSpaceByID rolls back an allocation whose instance never came up, so a
+// failed create doesn't hold a quota slot. (The id is still spent — AUTOINCREMENT
+// never reuses it — which is fine; ids are cheap and gaps are harmless.)
+func (db *cloudDB) deleteSpaceByID(id int64) error {
+	_, err := db.sql.Exec(`DELETE FROM spaces WHERE id = ?`, id)
 	return err
 }
 
@@ -149,9 +227,12 @@ type Space struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// listSpaces returns a requester's finalized spaces (a NULL host is a create
+// still in flight or one that failed before rollback — not shown).
 func (db *cloudDB) listSpaces(callerID, requester string) ([]Space, error) {
 	rows, err := db.sql.Query(
-		`SELECT host, created_at FROM spaces WHERE caller_id = ? AND requester = ? ORDER BY created_at`,
+		`SELECT host, created_at FROM spaces
+		 WHERE caller_id = ? AND requester = ? AND host IS NOT NULL ORDER BY id`,
 		callerID, requester,
 	)
 	if err != nil {

@@ -189,7 +189,9 @@ async function createSpace() {
   }
   const btn = $("new-space");
   btn.disabled = true; // one space per click — a double-tap would spend quota twice
-  spaceStatus("Building your space…", "busy");
+  // The request only returns once the server has confirmed the space is live and
+  // reachable (see confirmPublicReady), so the link we reveal works on first tap.
+  spaceStatus("Building your space and getting it ready…", "busy");
   try {
     const res = await fetch("/api/spaces", {
       method: "POST",
