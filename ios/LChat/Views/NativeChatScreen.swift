@@ -174,15 +174,17 @@ struct NativeChatScreen: View {
                 // (which change the first id, not the last) don't.
                 .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
                            value: model.messages.last?.id)
+                // Inside the content, so the probe's superview chain passes
+                // through the real UIScrollView.
+                .background(ScrollViewIntrospect { scroll in
+                    scroll.keyboardDismissMode = .interactive
+                })
             }
             // Anchor to the bottom BEFORE first layout — a prewarmed model
             // arrives with its messages already folded, and a scrollTo in
             // onAppear races layout and loses (the land-at-top bug). The
             // anchor also keeps the newest message pinned as content grows.
             .defaultScrollAnchor(.bottom)
-            // A downward drag that reaches the composer carries the keyboard
-            // away with the finger — the Messages feel.
-            .scrollDismissesKeyboard(.interactively)
             // Force-scroll only for your OWN send — for everyone else's
             // messages defaultScrollAnchor(.bottom) already keeps the feed
             // pinned when you're at the bottom and leaves you alone when
@@ -264,19 +266,35 @@ struct NativeChatScreen: View {
                 // more still at run starts.
                 .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
                                     bottom: 3, trailing: 12))
-                // Swipe-right quick-reply: the bubble follows the finger and a
-                // past-threshold release starts the reply (the web's touch
-                // gesture). Mine-side bubbles also shift left with the times peek.
+                // Swipe-right quick-reply: the bubble follows the finger, a
+                // reply arrow fades in behind it, and a past-threshold release
+                // starts the reply (the web's touch gesture). Mine-side
+                // bubbles also shift left with the times peek.
                 .offset(x: (replyDrag[m.id] ?? 0) - (m.mine ? timesReveal : 0))
+                .overlay(alignment: .leading) {
+                    let drag = replyDrag[m.id] ?? 0
+                    if drag > 0 {
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
+                                                        : AnyShapeStyle(.tertiary))
+                            .opacity(Double(min(1, drag / 40)))
+                            .scaleEffect(drag >= 40 ? 1 : 0.8)
+                            .padding(.leading, 4)
+                            .allowsHitTesting(false)
+                    }
+                }
                 // The times peek (Messages): dragging left slides a time in at
-                // the trailing edge for every message, springing back on release.
+                // the trailing edge — landing INSIDE the viewport with a
+                // margin — springing back on release.
                 .overlay(alignment: .trailing) {
                     Text(chatTime(m.at))
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .fixedSize()
-                        .offset(x: 64 - timesReveal)
-                        .opacity(timesReveal / 64)
+                        .padding(.trailing, 10)
+                        .offset(x: max(0, Self.timesGutter - timesReveal))
+                        .opacity(timesReveal / Self.timesGutter)
                         .allowsHitTesting(false)
                 }
                 .simultaneousGesture(rowSwipe(m))
@@ -291,6 +309,7 @@ struct NativeChatScreen: View {
     @State private var timesReveal: CGFloat = 0
     @State private var replyDrag: [Int64: CGFloat] = [:]
     @State private var replyArmed = false
+    static let timesGutter: CGFloat = 64
 
     private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
         DragGesture(minimumDistance: 14)
@@ -304,7 +323,7 @@ struct NativeChatScreen: View {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
                 } else {
-                    timesReveal = min(64, -v.translation.width * 0.8)
+                    timesReveal = min(Self.timesGutter, -v.translation.width)
                 }
             }
             .onEnded { _ in

@@ -15,6 +15,8 @@ struct NewChatPopover: View {
     @State private var groupName = ""
     @State private var busy = false
     @State private var error: String?
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
     private var others: [RosterEntry] {
         store.roster.filter { $0.user_id != store.myUserId && !$0.label.isEmpty }
@@ -66,6 +68,9 @@ struct NewChatPopover: View {
         }
         .padding(12)
         .frame(width: 260)
+        // The web app's accent, not system blue — the Create button, the mode
+        // link and the checkmarks all follow it.
+        .tint(accent)
     }
 
     private func personRow(_ person: RosterEntry) -> some View {
@@ -81,6 +86,8 @@ struct NewChatPopover: View {
             }
         } label: {
             HStack(spacing: 8) {
+                NativeChatView.ThreadAvatar(title: person.label,
+                                            source: store.avatarSource(for: person), size: 26)
                 Text(person.label)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)

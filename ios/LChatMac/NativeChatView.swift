@@ -183,11 +183,12 @@ struct NativeChatView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(width: 28, height: 28)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .frame(width: 28)
+            .frame(width: 28, height: 28)
+            .hoverCircle()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -273,7 +274,7 @@ struct NativeChatView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .medium))
-                        .frame(width: 30, height: 30)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -284,7 +285,8 @@ struct NativeChatView: View {
                 } label: {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 15, weight: .medium))
-                        .frame(width: 30, height: 30)
+                        .frame(width: 30, height: 30, alignment: .center)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hoverCircle()
@@ -456,16 +458,18 @@ struct NativeChatView: View {
     }
 }
 
-// The web's .icon-btn hover treatment: a quiet circle behind the glyph.
-private struct HoverCircle: ViewModifier {
+// Icon-button hover: the Finder's quiet rounded-rect behind the glyph (not a
+// circle — toolbar affordances on the Mac are squircles).
+private struct HoverSquircle: ViewModifier {
     @State private var hovering = false
     func body(content: Content) -> some View {
         content
-            .background(Circle().fill(.primary.opacity(hovering ? 0.08 : 0)))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.08 : 0)))
             .onHover { hovering = $0 }
     }
 }
 
 extension View {
-    func hoverCircle() -> some View { modifier(HoverCircle()) }
+    func hoverCircle() -> some View { modifier(HoverSquircle()) }
 }
