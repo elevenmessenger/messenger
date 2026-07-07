@@ -114,6 +114,7 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
     // Latest data handed over before viewDidLoad built the collection.
     private var pendingUpdate: ([ChatFeedModel.Message], Bool)?
     private var contentSizeObservation: NSKeyValueObservation?
+    private var gluePending = false
     // The first non-empty apply lands at the bottom, unanimated.
     private var initialScrollPending = true
 
@@ -166,15 +167,24 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         applyInsets()
         // Self-sizing settles AFTER our landing pass — when content grows
         // while the reader rests at the tail (and isn't touching), keep the
-        // last message flush instead of letting it slide under the composer.
+        // last message flush. CRITICAL: contentSize changes arrive from INSIDE
+        // the layout pass — mutating the offset there recursed
+        // _updateVisibleCellsNow into a UIKit assertion (the crash). Glue is
+        // deferred to the next runloop and coalesced.
         contentSizeObservation = collectionView.observe(\.contentSize, options: [.old, .new]) {
-            [weak self] cv, change in
+            [weak self] _, change in
             guard let self,
                   let old = change.oldValue?.height, let new = change.newValue?.height,
-                  new != old,
-                  !cv.isTracking, !cv.isDragging, !cv.isDecelerating,
-                  self.isNearBottom else { return }
-            UIView.performWithoutAnimation { self.setOffsetToBottom() }
+                  new != old, !gluePending else { return }
+            gluePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                gluePending = false
+                guard let cv = collectionView,
+                      !cv.isTracking, !cv.isDragging, !cv.isDecelerating,
+                      isNearBottom else { return }
+                UIView.performWithoutAnimation { self.setOffsetToBottom() }
+            }
         }
         if let (messages, typing) = pendingUpdate {
             pendingUpdate = nil
@@ -182,11 +192,11 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    // Device insets land once the view attaches — re-derive then, and keep
-    // the tail flush if the bottom grew.
+    // Device insets land once the view attaches — re-derive then (deferred:
+    // this fires mid-layout, and inset mutation inside the pass recurses it).
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        applyInsets()
+        DispatchQueue.main.async { [weak self] in self?.applyInsets() }
     }
 
     func update(messages: [ChatFeedModel.Message], typingVisible: Bool) {
@@ -243,13 +253,26 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         } else {
             // No diff animation: the web feed doesn't animate arrivals either,
             // and diffable's insert animation read as bubbles springing into
-            // place. The scroll to the new bottom still animates.
+            // place.
             UIView.performWithoutAnimation {
                 dataSource.apply(snap, animatingDifferences: false)
             }
             if stick, !ids.isEmpty {
-                scrollToBottom(animated: !initialScrollPending)
-                if initialScrollPending, !messages.isEmpty { initialScrollPending = false }
+                if initialScrollPending {
+                    scrollToBottom(animated: false)
+                    if !messages.isEmpty { initialScrollPending = false }
+                } else if appendedMine {
+                    // Your own send earns the one animated scroll.
+                    scrollToBottom(animated: true)
+                } else {
+                    // Arrivals/typing toggles while at the tail: flush without
+                    // ceremony — the constant animated scrolls read as
+                    // springy scrolling.
+                    UIView.performWithoutAnimation {
+                        collectionView.layoutIfNeeded()
+                        setOffsetToBottom()
+                    }
+                }
             }
         }
     }
@@ -328,7 +351,7 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
     }
 
     private func applyInsets() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, collectionView != nil else { return }
         // Device bottom inset from UIKit itself — the SwiftUI proxy reported 0
         // for it (the telemetry's safe=0), leaving bubbles ~34pt under the
         // composer with no way to scroll clear.
