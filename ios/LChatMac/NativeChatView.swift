@@ -1,5 +1,6 @@
 import LChatCore
 import SwiftUI
+import UserNotifications
 
 // THE takeover surface (docs/native-chat.md): a native thread list beside the
 // native feed — the Mac's main chat view once an instance has its native
@@ -69,7 +70,10 @@ struct NativeChatView: View {
         // ⌘K: the active native surface is the palette's chat source (the
         // webview's lchatPaletteItems equivalent), and openThread requests
         // from the palette land here.
-        .onAppear { publishPaletteChats() }
+        .onAppear {
+            publishPaletteChats()
+            refreshNotificationStatus()
+        }
         .onChange(of: isActive) { _, active in
             if active {
                 publishPaletteChats()
@@ -421,8 +425,13 @@ struct NativeChatView: View {
                 // as OUR view (glyph centered in its 30pt box) — the
                 // borderless-button style added its own asymmetric insets.
                 Menu {
-                    Button("Open Web App") { useWebApp = true }
+                    Button("New Chat…") { showNewChat = true }
+                    Button(notificationsDenied ? "Notifications Off — Open Settings…"
+                                               : "Enable Notifications…") {
+                        requestNotifications()
+                    }
                     Divider()
+                    Button("Open Web App") { useWebApp = true }
                     Button("Refresh") { Task { await store.refresh() } }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -476,6 +485,34 @@ struct NativeChatView: View {
     // One height for the side-head and the chat header, so their bottom edges
     // line up across the divider.
     static let headerHeight: CGFloat = 60
+
+    // Notification permission plumbing for the ⋮ menu: request when
+    // undecided, route to System Settings once denied (apps can't re-prompt).
+    @State private var notificationsDenied = false
+
+    private func refreshNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let denied = settings.authorizationStatus == .denied
+            DispatchQueue.main.async { notificationsDenied = denied }
+        }
+    }
+
+    private func requestNotifications() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            DispatchQueue.main.async {
+                switch settings.authorizationStatus {
+                case .denied:
+                    NSWorkspace.shared.open(URL(
+                        string: "x-apple.systempreferences:com.apple.preference.notifications")!)
+                default:
+                    UNUserNotificationCenter.current()
+                        .requestAuthorization(options: [.alert, .sound]) { _, _ in
+                            refreshNotificationStatus()
+                        }
+                }
+            }
+        }
+    }
 
     // Tapping an avatar that has a real photo zooms it into the lightbox
     // (nil-op for initials-only circles).
@@ -629,10 +666,32 @@ struct NativeChatView: View {
             // is one refresh.
             guard frame.ephemeral != true,
                   ["msg", "edit", "delete"].contains(frame.type) else { return }
+            if frame.type == "msg" { notifyIfBackgrounded(frame) }
             scheduleRefresh()
         }
         socket?.start()
         liveSocket = socket
+    }
+
+    // Local notifications for the NATIVE surface — the webview used to post
+    // these (chat.js decrypted + suppressed), but the takeover doesn't mount
+    // it, so native mode had gone silent. Same suppressions: your own
+    // messages, and everything while the app is frontmost (you're reading).
+    private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
+        guard !NSApp.isActive,
+              let tid = frame.thread_id, let blob = frame.blob,
+              let thread = store.threads.first(where: { $0.id == tid }),
+              let key = try? GroupKey(base64url: thread.threadKeyB64),
+              let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+              p.uid != store.myUserId
+        else { return }
+        let content = UNMutableNotificationContent()
+        content.title = thread.title
+        content.body = previewText(kind: thread.kind, payload: p)
+        content.sound = .default
+        content.userInfo = ["instance": instance.id, "thread": tid]
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     private func scheduleRefresh() {
