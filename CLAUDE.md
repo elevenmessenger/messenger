@@ -328,6 +328,15 @@ Both apps are personal (one thread per user), so native implementations don't ex
 - For todo: doneAt > (now - 750ms) stays active; for remind: same but firedAt
 - Tests document idempotence (duplicate adds deduped), text preservation (unicode safe), sorting, and partition rules
 
+## Project memory (`.claude/memory/`)
+
+Project context is stored in `.claude/memory/` (relative to repo root, committed to git) so it works across all developer machines. This includes architecture decisions, ongoing work status, and cross-platform patterns like the event contract.
+
+When working on this project, Claude agents will automatically load memory from this directory. To update memory:
+- Edit `.claude/memory/*.md` files directly
+- Commit memory changes to the branch like any other code change
+- Memory is version-controlled and portable—no machine-specific paths
+
 ## Build & test
 
 ```sh

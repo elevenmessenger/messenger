@@ -1,1 +1,0 @@
-- [Cross-platform event contract](event-contract-cross-platform.md) — Web (chat.js) and native apps (iOS/Mac) validated against shared event vectors for message/reaction/edit/delete/todo/remind events
