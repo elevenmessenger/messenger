@@ -152,9 +152,7 @@ struct NativeFeedView: View {
                             .id(m.id)
                             // Deleted messages implode — a quick shrink-and-
                             // fade where the bubble stood.
-                            .transition(.asymmetric(
-                                insertion: .identity,
-                                removal: .scale(scale: 0.05).combined(with: .opacity)))
+                            .transition(.opacity) // plain fade — a scale-implosion removal blanked the whole feed on inset changes
                             // Geometry probe for "is this row already in view?"
                             // (jump-without-scroll). Writes to the frame store,
                             // never to state.
@@ -710,14 +708,6 @@ struct NativeFeedView: View {
             .buttonStyle(.plain)
             .padding(.bottom, 4)
             TextField("Message", text: $draft, axis: .vertical)
-                .onKeyPress(.upArrow) {
-                    guard draft.isEmpty, editingID == nil,
-                          let last = model.messages.last(where: { $0.mine && !$0.action }) else {
-                        return .ignored
-                    }
-                    startEdit(last)
-                    return .handled
-                }
                 // Paste an image (or a copied file) straight onto the draft -
                 // it stages as an upload, like the web composer's paste.
                 .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
@@ -739,11 +729,21 @@ struct NativeFeedView: View {
                 // what's about to auto-send would race it.
                 .disabled(sendQueued)
                 // Typeahead keys: ↑↓ move, Tab/Return accept, Esc dismisses —
-                // Return falls through to send when no menu is up.
+                // Return falls through to send when no menu is up. Up-arrow
+                // ALSO edits the last message when the box is empty (one
+                // handler — two .onKeyPress(.upArrow) on a field don't both
+                // fire, which is why the edit shortcut never worked).
                 .onKeyPress(.upArrow) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taIndex = (taIndex + taItems.count - 1) % taItems.count
-                    return .handled
+                    if !taItems.isEmpty {
+                        taIndex = (taIndex + taItems.count - 1) % taItems.count
+                        return .handled
+                    }
+                    if draft.isEmpty, editingID == nil,
+                       let last = model.messages.last(where: { $0.mine && !$0.action }) {
+                        startEdit(last)
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .onKeyPress(.downArrow) {
                     guard !taItems.isEmpty else { return .ignored }

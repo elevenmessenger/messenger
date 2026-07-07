@@ -53,9 +53,13 @@ func (r *Runtime) loadConfig() {
 	if err := r.get("/api/bot-config", &c); err != nil {
 		r.logf("loadConfig: %v", err)
 	}
-	r.persona = firstOf(c.SystemPrompt, os.Getenv("LCHAT_SYSTEM"), defaultPersona)
+	// Precedence matches the Node runtime: console config, then the code-shipped
+	// builtin for this identity (e.g. Eleven's app guide), then env, then the
+	// generic default.
+	name := r.Session.Name
+	r.persona = firstOf(c.SystemPrompt, builtinPersona(name), os.Getenv("LCHAT_SYSTEM"), defaultPersona)
 	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
-	r.docs = c.Docs
+	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
 }
 

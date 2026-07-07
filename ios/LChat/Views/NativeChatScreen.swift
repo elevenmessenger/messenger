@@ -295,9 +295,14 @@ struct NativeChatScreen: View {
                     ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
+                            // Removal is a plain fade, NOT a scale-implosion:
+                            // the LazyVStack destroys off-screen rows during
+                            // animated layout passes (cancelling a reply shrinks
+                            // the composer inset), and a scale removal imploded
+                            // the WHOLE feed to nothing until you left + returned.
                             .transition(.asymmetric(
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .scale(scale: 0.05).combined(with: .opacity)))
+                                removal: .opacity))
                             .onAppear {
                                 // `settled` gate: the opening pin-jump
                                 // transiently materialises top rows, and each
