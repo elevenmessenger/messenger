@@ -118,3 +118,33 @@ func TestRecipeHandler(t *testing.T) {
 		t.Fatal("default recipe must ignore unaddressed messages")
 	}
 }
+
+func TestDefaultRecipeFor(t *testing.T) {
+	// The Announcer is write-only: an announce recipe, no model, badges BOT.
+	ann := DefaultRecipeFor("Announcer")
+	if err := ann.validate(); err != nil {
+		t.Fatalf("announcer default recipe invalid: %v", err)
+	}
+	if ann.usesModel() {
+		t.Error("announcer must not use the model")
+	}
+	var hasChangelog bool
+	for _, r := range ann.Rules {
+		if r.On == "changelog" && r.Action == "announce" {
+			hasChangelog = true
+			if r.every <= 0 {
+				t.Error("announce recipe has no poll interval")
+			}
+		}
+	}
+	if !hasChangelog {
+		t.Error("announcer default recipe missing the changelog rule")
+	}
+
+	// Everyone else gets the conversational default (uses the model).
+	for _, name := range []string{"Claude", "Eleven", "Helper"} {
+		if !DefaultRecipeFor(name).usesModel() {
+			t.Errorf("%s default recipe should use the model", name)
+		}
+	}
+}

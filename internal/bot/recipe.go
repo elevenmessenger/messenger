@@ -69,6 +69,33 @@ func DefaultRecipe() *Recipe {
 	}}
 }
 
+// DefaultRecipeFor is the built-in recipe for a named identity when no recipe
+// file is present, so the standard trio deploys with zero config (mirroring
+// how the Node sidecar hard-wires these three). The Announcer is write-only —
+// it polls the changelog and never answers messages — so it gets an announce
+// recipe (and badges BOT, since it uses no model); everyone else gets the
+// conversational default. An explicit <session>.recipe.json always overrides.
+func DefaultRecipeFor(name string) *Recipe {
+	if name == "Announcer" {
+		r := &Recipe{Rules: []Rule{{On: "changelog", Action: "announce"}}}
+		_ = r.validate() // populates the default poll interval
+		return r
+	}
+	return DefaultRecipe()
+}
+
+// usesModel reports whether any rule can produce a model-generated reply — the
+// signal for the AI badge (a bot with a key but no model rule, like the
+// Announcer or a template-only watcher, is deterministic and badges BOT).
+func (r *Recipe) usesModel() bool {
+	for _, rule := range r.Rules {
+		if rule.On == "message" && rule.Action == "model" {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadRecipe reads and validates a recipe file. A missing file returns
 // (nil, nil) — "no recipe" is a normal state (the caller falls back to
 // DefaultRecipe). Anything else fails closed: a recipe that doesn't validate
@@ -236,11 +263,18 @@ func (e *Engine) Run(ctx context.Context) error {
 		a := &Announcer{Base: e.Base, Session: e.Session, StatePath: StatePathFor(e.SessionPath), Logf: e.Logf}
 		go a.Run(ctx, rule.every)
 	}
+	// The AI brain is live only when the recipe can actually use it: a bot with
+	// a key but no model rule (the Announcer, a template-only watcher) is
+	// deterministic and must badge BOT, not AI.
+	aiKey := ""
+	if e.Recipe.usesModel() {
+		aiKey = e.AIKey
+	}
 	rt := &Runtime{
 		Base:    e.Base,
 		Session: e.Session,
-		Handler: e.Recipe.handler(e.Session.Name, e.AIKey != ""),
-		AIKey:   e.AIKey,
+		Handler: e.Recipe.handler(e.Session.Name, aiKey != ""),
+		AIKey:   aiKey,
 		Ready:   e.Ready,
 		Logf:    e.Logf,
 	}
