@@ -22,6 +22,7 @@ import {
 import {
   partitionServers, toggleStar, moveInGroup, orderServers, filterServers,
 } from "/static/serverlist.js";
+import { mountFader } from "/static/fader.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -434,49 +435,33 @@ async function persistVault() {
 
 // ---- create a new space -------------------------------------------------------
 
-// createSpace asks this home server to provision a brand-new Eleven space for
-// the signed-in user (POST /api/spaces, link-token auth), then folds it into
-// the vault so sign-in always finds the way back. The vault must be unlocked:
-// that's how we hold the DEK to save the new entry (and the link token to ask).
-async function createSpace() {
-  if (!vault) {
-    spaceStatus("Sign in first — your new space is saved into your account.", "error");
-    return;
+// requestSpace is the real create call, fired by the fader the moment it snaps
+// to eleven: POST /api/spaces (link-token auth) — it returns only once the
+// server has confirmed the space is live and reachable, so the fader's build
+// phase IS the wait — then fold the new space into the vault so sign-in always
+// finds the way back. Throws a member-facing Error for the fader's error path.
+async function requestSpace() {
+  if (!vault) throw new Error("Sign in first — your new space is saved into your account.");
+  const res = await fetch("/api/spaces", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + state.token },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    // Structured errors carry a member-facing message (quota, at-capacity).
+    throw new Error(body.message || body.error || `Couldn't create a space (HTTP ${res.status}).`);
   }
-  const btn = $("new-space");
-  btn.disabled = true; // one space per click — a double-tap would spend quota twice
-  // The request only returns once the server has confirmed the space is live and
-  // reachable (see confirmPublicReady), so the link we reveal works on first tap.
-  spaceStatus("Building your space and getting it ready…", "busy");
+  const url = body.url;
+  const host = new URL(url).host;
+  vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
+  vault.obj.servers.push({ url, name: host });
+  let saved = true;
   try {
-    const res = await fetch("/api/spaces", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + state.token },
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      // Structured errors carry a member-facing message (quota, at-capacity).
-      spaceStatus(body.message || body.error || `Couldn't create a space (HTTP ${res.status}).`, "error");
-      return;
-    }
-    // Save it into the list (last-writer-wins per url). It'll appear once you
-    // return; for now the create screen shows the single-serve confirmation.
-    const url = body.url;
-    const host = new URL(url).host;
-    vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
-    vault.obj.servers.push({ url, name: host });
-    let saved = true;
-    try {
-      await saveVault();
-    } catch {
-      saved = false; // the space exists even if the save raced; still confirm it
-    }
-    spaceStatus("");
-    $("create-pitch").classList.add("hidden");
-    showNewSpaceResult(host, body.setup_link, saved);
-  } finally {
-    btn.disabled = false;
+    await saveVault();
+  } catch {
+    saved = false; // the space exists even if the save raced; still confirm it
   }
+  return { host, setupLink: body.setup_link, saved };
 }
 
 // A checkmark for the single-serve confirmation (static, in-code SVG).
@@ -533,17 +518,46 @@ function showNewSpaceResult(host, setupLink, saved) {
 
 // ---- create-screen navigation -------------------------------------------------
 
+// The fader mounts once (it builds its scale + meter into the DOM) and is
+// reset/started per visit; stop() parks its loop and clears the stage canvas.
+let fader = null;
+function ensureFader() {
+  if (fader) return fader;
+  fader = mountFader({
+    fader: $("fader"),
+    meter: $("fader-meter"),
+    shakeEl: document.querySelector("main.card"),
+    canvas: $("stage-dust"),
+    pitch: $("create-pitch"),
+    building: $("create-building"),
+    // The back link hides the moment the snap fires — the create is in flight
+    // and can't be cancelled; error/ready each restore a way out.
+    onEleven: () => {
+      $("create-back").classList.add("hidden");
+      return requestSpace();
+    },
+    onReady: (r) => showNewSpaceResult(r.host, r.setupLink, r.saved),
+    onError: (err) => {
+      $("create-back").classList.remove("hidden");
+      spaceStatus((err && err.message) || String(err), "error");
+    },
+  });
+  return fader;
+}
+
 function openCreate() {
-  $("create-pitch").classList.remove("hidden");
   $("new-space-result").classList.add("hidden");
   $("create-back").classList.remove("hidden");
-  $("new-space").disabled = false;
   spaceStatus("");
   $("vault").classList.add("hidden");
   $("create").classList.remove("hidden");
+  const f = ensureFader();
+  f.reset();
+  f.start();
 }
 
 function closeCreate() {
+  fader?.stop();
   $("create").classList.add("hidden");
   showVault(); // reveals the list again, now including any newly created space
 }
@@ -584,10 +598,7 @@ $("signout").addEventListener("click", signOut);
 $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
-$("new-space").addEventListener("click", () => createSpace().catch((err) => {
-  if (err && err.name === "NotAllowedError") spaceStatus("Passkey prompt was dismissed.", "");
-  else spaceStatus((err && err.message) || String(err), "error");
-}));
+// (Creating a space is the fader now — mounted in openCreate; see fader.js.)
 // Live fuzzy filter: re-render the (unlocked) list on each keystroke. The input
 // lives outside #spaces, so re-rendering the lists never steals its focus.
 $("space-search").addEventListener("input", () => { if (vault) showVault(); });

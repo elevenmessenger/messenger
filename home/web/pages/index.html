@@ -72,14 +72,99 @@
   }
   .wide-quiet:hover { filter: brightness(0.98); }
   .wide-quiet:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  /* Create screen: centered and spare — the "one click" promise is the design. */
+  /* Create screen: the goes-to-eleven fader (fader.js). Centered and spare —
+     one line, one instrument. Feel iterated in prototypes/space-lever.html. */
   #create { text-align: center; }
   .back { display: block; width: fit-content; text-align: left; margin: 0 0 6px; font-size: .9rem; }
   .create-title {
     font-family: var(--font-display); font-size: 23px; font-weight: 700;
-    line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 22px;
+    line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 4px;
   }
-  #create #new-space { width: 100%; }
+  .create-sub { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
+  /* The stage: dust + confetti behind the card, full-viewport. */
+  #stage-dust { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+  main.card { position: relative; z-index: 1; will-change: transform; }
+  /* VU colours: desk vernacular (green/amber/red) on purpose — this is a meter. */
+  :root { --led-g: light-dark(#31a24c, #3fd063); --led-a: light-dark(#e8a23a, #f0b45a);
+          --led-r: light-dark(#e5484d, #ff5d63); --slot: light-dark(#d3d7e2, #0e1014); }
+  /* The instrument is not a document: a drag that wanders off the fader must
+     never start selecting the headline mid-slide. */
+  #create-pitch { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .strip { padding: 4px 2px 10px; }
+  .meter { display: flex; gap: 4px; margin: 0 2px 16px; }
+  .led {
+    flex: 1; height: 9px; border-radius: 2px;
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+    box-shadow: inset 0 1px 1px rgba(0,0,0,.18);
+    transition: background .06s;
+  }
+  .led.on-g { background: var(--led-g); box-shadow: 0 0 6px color-mix(in srgb, var(--led-g) 60%, transparent); }
+  .led.on-a { background: var(--led-a); box-shadow: 0 0 6px color-mix(in srgb, var(--led-a) 60%, transparent); }
+  .led.on-r { background: var(--led-r); box-shadow: 0 0 8px color-mix(in srgb, var(--led-r) 70%, transparent); }
+  @keyframes led-fury { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+  .led.fury { animation: led-fury .14s linear infinite; }
+  .fader { position: relative; height: 46px; margin: 0 2px; touch-action: none; cursor: grab; }
+  .fader.dragging { cursor: grabbing; }
+  .slot {
+    position: absolute; left: 0; right: 0; top: 50%; height: 6px; translate: 0 -50%;
+    border-radius: 3px; background: var(--slot);
+    box-shadow: inset 0 1px 3px rgba(0,0,0,.35), inset 0 -1px 0 rgba(255,255,255,.25);
+  }
+  .tick {
+    position: absolute; top: 4px; width: 1.5px; height: 7px; translate: -50% 0;
+    background: color-mix(in srgb, var(--muted) 55%, transparent); border-radius: 1px;
+  }
+  .tick.major { height: 10px; top: 1px; }
+  .num {
+    position: absolute; top: 100%; translate: -50% 0; padding-top: 2px;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .num.lit { color: var(--ink); }
+  .num.eleven { font-weight: 800; transition: color .12s, transform .12s; }
+  .num.eleven.arming { color: var(--led-r); }
+  .num.eleven.hit { color: var(--led-r); transform: scale(1.4); }
+  .cap {
+    position: absolute; top: 50%; translate: -50% -50%;
+    width: 30px; height: 44px; border-radius: 6px;
+    background: linear-gradient(180deg,
+      light-dark(#ffffff, #343946) 0%,
+      light-dark(#e7eaf1, #262a33) 48%,
+      light-dark(#d9dde8, #1e222a) 52%,
+      light-dark(#eef0f6, #2b3039) 100%);
+    border: 1px solid light-dark(#c4c9d6, #0c0e12);
+    box-shadow: 0 3px 8px var(--shadow), inset 0 1px 0 rgba(255,255,255,.55);
+    cursor: grab;
+  }
+  .cap::before, .cap::after { content: ""; position: absolute; left: 4px; right: 4px; height: 1px;
+    background: light-dark(rgba(0,0,0,.10), rgba(255,255,255,.08)); }
+  .cap::before { top: 9px; box-shadow: 0 4px 0 light-dark(rgba(0,0,0,.10), rgba(255,255,255,.08)); }
+  .cap::after { bottom: 9px; box-shadow: 0 -4px 0 light-dark(rgba(0,0,0,.10), rgba(255,255,255,.08)); }
+  .stripe {
+    position: absolute; top: 6px; bottom: 6px; left: 50%; width: 3px; translate: -50% 0;
+    border-radius: 2px; background: var(--accent); z-index: 1;
+  }
+  .fader.dragging .cap { cursor: grabbing; }
+  .cap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* The wait: still AT eleven around it (the fader keeps the card rattling). */
+  #create-building { padding: 18px 0 6px; }
+  .build-spin {
+    width: 34px; height: 34px; margin: 4px auto 14px; border-radius: 50%;
+    border: 3px solid color-mix(in srgb, var(--ink) 12%, transparent);
+    border-top-color: var(--accent);
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #create-building h3 { font-size: 17px; font-weight: 700; margin: 0 0 4px; }
+  #create-building p { color: var(--muted); font-size: 14px; margin: 0; }
+  /* Reduced motion: no strobe, no spinner spin, no transitions — states still
+     change, instantly. (Dust, confetti, shake, and VU flicker are skipped in
+     fader.js under the same query.) */
+  @media (prefers-reduced-motion: reduce) {
+    .led.fury { animation: none; }
+    .led, .num.eleven { transition: none; }
+    .build-spin { animation: none; opacity: .5; }
+  }
   /* Section headings: "Starred" and "More" — only shown once some are starred. */
   .spaces-head {
     font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
@@ -145,6 +230,9 @@
 </style>
 </head>
 <body class="landing">
+<!-- Stage for the create-fader's dust + confetti (fader.js) — full-viewport,
+     behind the card, drawn only while the create screen is live. -->
+<canvas id="stage-dust" aria-hidden="true"></canvas>
 <main class="card">
   <div class="brand">
     <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
@@ -193,9 +281,24 @@
   <div id="create" class="hidden screen">
     <button id="create-back" class="back linkish" type="button">‹ Spaces</button>
     <div id="create-pitch">
-      <h2 class="create-title">Create a private space in one click.</h2>
-      <button id="new-space" type="button">Create space now</button>
+      <h2 class="create-title">Slide to create</h2>
+      <p class="create-sub">Your new space will be created immediately.</p>
+      <!-- The goes-to-eleven fader (fader.js): slide 1→10, hold the pull for a
+           beat and it snaps to eleven — which fires the real create. -->
+      <div class="strip">
+        <div class="meter" id="fader-meter"></div>
+        <div class="fader" id="fader">
+          <div class="slot"></div>
+          <div class="cap" role="slider" aria-label="Slide to create"
+               aria-valuemin="1" aria-valuemax="11" aria-valuenow="1" tabindex="0"><div class="stripe"></div></div>
+        </div>
+      </div>
       <p class="status" id="new-space-status"></p>
+    </div>
+    <div id="create-building" class="hidden">
+      <div class="build-spin" aria-hidden="true"></div>
+      <h3>Hold on…</h3>
+      <p>Building your space</p>
     </div>
     <div id="new-space-result" class="hidden">
       <div id="new-space-body"></div>
