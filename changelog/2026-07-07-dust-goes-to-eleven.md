@@ -1,1 +1,1 @@
-🤖 The loading screen's dust now really goes to eleven — when the volume knob snaps past 10, the dust doesn't just hop, it blasts clean off the top of your screen.
+🤖 The loading screen's dust now really goes to eleven — the specks bounce higher and higher as the volume knob climbs, and when it snaps past 10 they leap more than halfway up your screen.
