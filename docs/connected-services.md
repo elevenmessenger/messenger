@@ -1,7 +1,7 @@
 # 🤖 Connecting third-party services (`/register`, and friends)
 
 Status: **prototype shipping.** A connect broker is live at
-`connect.elevenmessenger.com` and `test-bots.luan.chat` is wired to it (branch
+`connect.elevenmessenger.com` and `test-bots.example.com` is wired to it (branch
 `connect-oauth`). DNSimple is the worked example; the shape generalises to any
 OAuth API. **The plan evolved during implementation** — DNSimple turned out to be
 confidential-only, so the public/PKCE sections further down are **superseded** by

@@ -62,10 +62,10 @@ func TestStageAndPointLive(t *testing.T) {
 
 	// Pointing an instance's live link resolves to the staged binary and reports
 	// the right version.
-	if err := pointLive("test.luan.chat", "abc123"); err != nil {
+	if err := pointLive("test.example.com", "abc123"); err != nil {
 		t.Fatalf("pointLive: %v", err)
 	}
-	got, err := liveVersion("test.luan.chat")
+	got, err := liveVersion("test.example.com")
 	if err != nil {
 		t.Fatalf("liveVersion: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestStageAndPointLive(t *testing.T) {
 		t.Errorf("liveVersion = %q, want abc123", got)
 	}
 	// The symlink actually points at the version binary.
-	resolved, err := filepath.EvalSymlinks(liveLink("test.luan.chat"))
+	resolved, err := filepath.EvalSymlinks(liveLink("test.example.com"))
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestStageAndPointLive(t *testing.T) {
 
 func TestPointLiveUnstagedFails(t *testing.T) {
 	withTempOpt(t)
-	if err := pointLive("test.luan.chat", "nope"); err == nil {
+	if err := pointLive("test.example.com", "nope"); err == nil {
 		t.Error("pointLive to an unstaged version should fail, but succeeded")
 	}
 }

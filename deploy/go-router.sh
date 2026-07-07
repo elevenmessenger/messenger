@@ -10,7 +10,7 @@
 #
 # Usage: ./deploy/go-router.sh [host]
 #   ./deploy/go-router.sh                       # host defaults to team.elevenmessenger.com
-#   ./deploy/go-router.sh test.luan.chat
+#   ./deploy/go-router.sh test.example.com
 #   SKIP_BOT=1 ./deploy/go-router.sh            # skip the bot-ensure step
 #   ANTHROPIC_API_KEY=sk-ant-... ./deploy/go-router.sh   # AI-enabled instead
 #

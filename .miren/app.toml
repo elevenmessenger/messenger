@@ -41,4 +41,4 @@ value = "/data/lchat.db"
 #   2. Use `-e` (plain), not `-s` (sensitive) — Miren stores sensitive vars but
 #      does not inject them into the container.
 # It is NOT a decryption key (messages stay end-to-end encrypted); it only gates
-# the invite backend. Admin URL: https://group.luan.chat/admin#token=<token>
+# the invite backend. Admin URL: https://group.example.com/admin#token=<token>

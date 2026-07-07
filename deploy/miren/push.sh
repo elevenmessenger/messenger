@@ -20,7 +20,7 @@ set -euo pipefail
 INSTANCE="${1:?usage: deploy/miren/push.sh <instance> <hostname> [admin-token]}"
 HOST="${2:?usage: deploy/miren/push.sh <instance> <hostname> [admin-token]}"
 TOKEN="${3:-$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')}"
-CLUSTER="${MIREN_CLUSTER:-luanchat}"
+CLUSTER="${MIREN_CLUSTER:-mycluster}"
 
 for v in LCHAT_APNS_KEY LCHAT_APNS_KEY_ID LCHAT_APNS_TEAM_ID LCHAT_APNS_TOPIC; do
   [ -n "${!v:-}" ] || { echo "error: $v must be set (the .p8 signing config lives only on the relay)" >&2; exit 1; }

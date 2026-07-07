@@ -114,7 +114,7 @@ func TestPushAuth(t *testing.T) {
 	if got := push(t, base, "bogus-token", liveDevice, ""); got != http.StatusUnauthorized {
 		t.Errorf("bad token: want 401, got %d", got)
 	}
-	_, tok := mint(t, base, "family.luan.chat")
+	_, tok := mint(t, base, "family.example.com")
 	if got := push(t, base, tok, liveDevice, ""); got != http.StatusOK {
 		t.Errorf("minted token: want 200, got %d", got)
 	}
@@ -122,7 +122,7 @@ func TestPushAuth(t *testing.T) {
 
 func TestPushRevoke(t *testing.T) {
 	base := newTestRelay(t).URL
-	id, tok := mint(t, base, "test.luan.chat")
+	id, tok := mint(t, base, "test.example.com")
 	if got := push(t, base, tok, liveDevice, ""); got != http.StatusOK {
 		t.Fatalf("pre-revoke: want 200, got %d", got)
 	}
@@ -138,7 +138,7 @@ func TestPushRevoke(t *testing.T) {
 
 func TestPushGonePassthrough(t *testing.T) {
 	base := newTestRelay(t).URL
-	_, tok := mint(t, base, "test.luan.chat")
+	_, tok := mint(t, base, "test.example.com")
 	// Apple says the token is dead → relay must return a bare 410 so the
 	// instance prunes it.
 	if got := push(t, base, tok, deadDevice, ""); got != http.StatusGone {
@@ -148,7 +148,7 @@ func TestPushGonePassthrough(t *testing.T) {
 
 func TestPushBadDeviceToken(t *testing.T) {
 	base := newTestRelay(t).URL
-	_, tok := mint(t, base, "test.luan.chat")
+	_, tok := mint(t, base, "test.example.com")
 	if got := push(t, base, tok, "zznothex", ""); got != http.StatusBadRequest {
 		t.Errorf("non-hex device token: want 400, got %d", got)
 	}
@@ -156,7 +156,7 @@ func TestPushBadDeviceToken(t *testing.T) {
 
 func TestPushOversized(t *testing.T) {
 	base := newTestRelay(t).URL
-	_, tok := mint(t, base, "test.luan.chat")
+	_, tok := mint(t, base, "test.example.com")
 	// A blob well over maxPushBytes must 413, never 410 (a false prune).
 	big := `,"pad":"` + strings.Repeat("a", 9000) + `"`
 	if got := push(t, base, tok, liveDevice, big); got != http.StatusRequestEntityTooLarge {

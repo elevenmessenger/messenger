@@ -276,7 +276,7 @@ func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) mintHandler(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Label string `json:"label"` // the instance ORIGIN, e.g. https://test.luan.chat
+		Label string `json:"label"` // the instance ORIGIN, e.g. https://test.example.com
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body) != nil || body.Label == "" {
 		http.Error(w, "label (instance origin) required", http.StatusBadRequest)

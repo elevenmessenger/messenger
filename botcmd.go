@@ -154,7 +154,7 @@ func runBotRun(args []string) {
 
 func runBotProvision(args []string) {
 	fs := flag.NewFlagSet("bot provision", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://test.luan.chat (env: LCHAT_BASE)")
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL, e.g. https://test.example.com (env: LCHAT_BASE)")
 	session := fs.String("session", envOr("LCHAT_SESSION", "session.json"), "session file to write (env: LCHAT_SESSION)")
 	name := fs.String("name", envOr("LCHAT_AGENT_NAME", "Claude"), "bot name for the session file (env: LCHAT_AGENT_NAME)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))

@@ -61,7 +61,7 @@ func fakeDNSimple(t *testing.T) *httptest.Server {
 func TestExchange(t *testing.T) {
 	dns := fakeDNSimple(t)
 	ts := newTestBroker(t, dns.URL)
-	_, tok, err := testDB.mintToken("https://test.luan.chat")
+	_, tok, err := testDB.mintToken("https://test.example.com")
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
@@ -115,12 +115,12 @@ func TestConfig(t *testing.T) {
 // and never to an unregistered one (no open redirect).
 func TestCallbackRelay(t *testing.T) {
 	ts := newTestBroker(t, "http://unused")
-	if _, _, err := testDB.mintToken("https://test.luan.chat"); err != nil {
+	if _, _, err := testDB.mintToken("https://test.example.com"); err != nil {
 		t.Fatalf("mint: %v", err)
 	}
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-	good := base64.RawURLEncoding.EncodeToString([]byte("https://test.luan.chat")) + ".nonce123"
+	good := base64.RawURLEncoding.EncodeToString([]byte("https://test.example.com")) + ".nonce123"
 	resp, err := noRedirect.Get(ts.URL + "/oauth/dnsimple/callback?code=XYZ&state=" + good)
 	if err != nil {
 		t.Fatalf("callback: %v", err)
@@ -130,7 +130,7 @@ func TestCallbackRelay(t *testing.T) {
 		t.Fatalf("callback: got %d want 302", resp.StatusCode)
 	}
 	loc := resp.Header.Get("Location")
-	if !strings.HasPrefix(loc, "https://test.luan.chat/oauth/dnsimple/callback?") || !strings.Contains(loc, "code=XYZ") || !strings.Contains(loc, "state=") {
+	if !strings.HasPrefix(loc, "https://test.example.com/oauth/dnsimple/callback?") || !strings.Contains(loc, "code=XYZ") || !strings.Contains(loc, "state=") {
 		t.Fatalf("relay Location = %q", loc)
 	}
 

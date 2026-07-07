@@ -281,7 +281,7 @@ func (s *Server) sendOne(payload []byte, kind string, sub PushSub) bool {
 		HTTPClient: pushClient,
 		// Pass the bare e-mail: webpush-go prepends "mailto:" itself. Passing
 		// "mailto:…" yields "mailto:mailto:…", which Apple rejects (BadJwtToken).
-		Subscriber:      "admin@luan.chat",
+		Subscriber:      "admin@elevenmessenger.com",
 		VAPIDPublicKey:  s.vapidPub,
 		VAPIDPrivateKey: s.vapidPriv,
 		TTL:             60,

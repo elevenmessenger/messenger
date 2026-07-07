@@ -323,8 +323,8 @@ independent of every other's:
   version (`lchat instances` shows it).
 
 ```
-  /opt/lchat/live/test.luan.chat   ─▶ versions/<canary>/lchat   (one instance moved)
-  /opt/lchat/live/family.luan.chat ─▶ versions/<stable>/lchat
+  /opt/lchat/live/test.example.com   ─▶ versions/<canary>/lchat   (one instance moved)
+  /opt/lchat/live/family.example.com ─▶ versions/<stable>/lchat
   /opt/lchat/live/paulca…          ─▶ versions/<stable>/lchat
 ```
 
@@ -334,10 +334,10 @@ independent of every other's:
 ./deploy/build-linux.sh                       # build linux/amd64, stamped with the git sha
 scp lchat-linux-amd64 root@box:/opt/lchat/incoming
 ssh box lchat stage --file /opt/lchat/incoming      # register it → prints <ver>
-ssh box lchat deploy test.luan.chat --version <ver> # canary ONE instance
+ssh box lchat deploy test.example.com --version <ver> # canary ONE instance
 # …verify test…
 ssh box lchat deploy --all --version <ver>          # promote the rest
-ssh box lchat rollback test.luan.chat               # or step back to its previous version
+ssh box lchat rollback test.example.com               # or step back to its previous version
 ```
 
 `stage` copies a binary into the store (reading its own build id via `lchat

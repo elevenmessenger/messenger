@@ -40,7 +40,7 @@ func TestReorderDoesNotPullFlagAsValue(t *testing.T) {
 }
 
 func TestValidHost(t *testing.T) {
-	ok := []string{"chat.example.com", "rtr-test.luan.chat", "a.b", "x1.y2.example.com"}
+	ok := []string{"chat.example.com", "rtr-test.example.com", "a.b", "x1.y2.example.com"}
 	bad := []string{"", "nodots", "-bad.example.com", "bad-.example.com", "has space.com", "Chat.Example.com", "a/b.com", "a..b"}
 	for _, h := range ok {
 		if !validHost(h) {

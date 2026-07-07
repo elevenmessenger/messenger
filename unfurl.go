@@ -108,7 +108,7 @@ func fetchOG(rawURL string) (LinkPreview, error) {
 	if err != nil {
 		return pv, err
 	}
-	req.Header.Set("User-Agent", "lchat-linkpreview/1.0 (+https://luan.chat)")
+	req.Header.Set("User-Agent", "lchat-linkpreview/1.0 (+https://elevenmessenger.com)")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
 	resp, err := ogClient.Do(req)
