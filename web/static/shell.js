@@ -513,6 +513,10 @@ function startLoadingDial() {
     num.style.setProperty("--a", -150 + (n - 1) * 30 + "deg");
     knob.appendChild(num);
   }
+  // Pose at 1 BEFORE revealing: paint the first frame, then fade the knob in
+  // on the next frame so it never shows unposed.
+  dialPaint(knob, fill, body, 0);
+  requestAnimationFrame(() => knob.classList.add("ready"));
   dialT0 = Date.now();
   const tick = () => {
     const t = (Date.now() - dialT0) / 1000;

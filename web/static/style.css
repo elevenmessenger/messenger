@@ -171,10 +171,14 @@ html, body {
   height: 92px;
   border-radius: 50%;
   position: relative;
-  animation: amp-in 0.35s ease both;
+  /* Hidden until the engine has posed it at 1 (labels built, pointer turned) —
+     the raw pre-JS knob would flash pointing at nothing, mid-dial. */
+  opacity: 0;
 }
+.amp-knob.ready { animation: amp-in 0.35s ease both; }
 @keyframes amp-in {
   from { opacity: 0; }
+  to { opacity: 1; }
 }
 .amp-fill {
   position: absolute;
