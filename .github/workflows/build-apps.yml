@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: false
     permissions:
       contents: write
 
