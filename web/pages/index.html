@@ -56,9 +56,14 @@
      already set pre-paint above), so a refresh doesn't flash an empty shell and
      then jump as messages load + scroll. shell.js removes it once ready. -->
 <div id="app-loading" class="app-loading">
-  <!-- The clock dial: fills like a pie from 1 to 10 while loading, then clicks
-       to 11 (of course) when the app is ready — see startLoadingDial in shell.js. -->
-  <div class="clock-dial" id="clock-dial" role="progressbar" aria-label="Loading"><div class="clock-fill" id="clock-fill"></div><div class="clock-hub"></div></div>
+  <!-- The amp knob: labelled 1–11 like the volume knob on an amplifier. The pie
+       fills and the pointer turns towards 10 while loading; when the app is
+       ready it goes to eleven, holds a beat, and glows. (Labels + motion are
+       built by startLoadingDial in shell.js.) -->
+  <div class="amp-knob" id="amp-knob" role="progressbar" aria-label="Loading">
+    <div class="amp-fill" id="amp-fill"></div>
+    <div class="amp-body"><div class="amp-pointer" id="amp-pointer"></div></div>
+  </div>
 </div>
 <div id="toast" class="toast"></div>
 

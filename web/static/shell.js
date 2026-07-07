@@ -477,40 +477,88 @@ let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a bri
 // dead zone and every custom app silently skips on a same-tick boot.
 const CUSTOM_APPS_TIMEOUT_MS = 4000;
 
-// The boot clock dial (see index.html): the pie sweeps from 1 o'clock (30°)
-// asymptotically towards 10 (300°) while loading — fast at first, easing off,
-// never arriving — then hideLoading CLICKS it to 11 (330°). All declared above
-// route()'s synchronous boot() call (the TDZ rule).
-// (Declared above route()'s synchronous boot() call — the TDZ rule.)
+// The boot amp knob (see index.html): labels 1–11 around a 300° pot (1 at 7
+// o'clock, 11 at 5 o'clock, 30° apart). While loading, the fill + pointer ease
+// from 1 towards 10 — and the knob starts to SHAKE as the volume climbs. The
+// finish is choreographed to feel like a human turning it, never instant:
+// hideLoading eases the rest of the way to 10 (a minimum total turn even on a
+// fast load), holds a beat, snaps to eleven, and lets it glow.
+// (All declared above route()'s synchronous boot() call — the TDZ rule.)
 let clockRaf = 0;
+let dialT0 = 0;
+let dialSweep = 0;
+const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 10
+function dialPaint(knob, fill, body, sweep, shakeScale) {
+  fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
+  body.style.transform = `rotate(${(-150 + sweep).toFixed(1)}deg)`;
+  // Loudness shake: nothing below ~5, building to a visible tremble by 10–11.
+  const level = Math.max(0, (sweep - 120) / 180) * (shakeScale == null ? 1 : shakeScale);
+  if (level > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const a = 1.7 * level;
+    knob.style.transform = `translate(${((Math.random() - 0.5) * 2 * a).toFixed(2)}px, ${((Math.random() - 0.5) * 2 * a).toFixed(2)}px) rotate(${((Math.random() - 0.5) * 1.6 * level).toFixed(2)}deg)`;
+  } else {
+    knob.style.transform = "";
+  }
+}
 function startLoadingDial() {
-  const fill = document.getElementById("clock-fill");
-  if (!fill) return;
-  const t0 = Date.now();
+  const knob = document.getElementById("amp-knob");
+  const fill = document.getElementById("amp-fill");
+  const body = knob && knob.querySelector(".amp-body");
+  if (!knob || !fill || !body) return;
+  for (let n = 1; n <= 11; n++) {
+    const num = document.createElement("span");
+    num.className = "amp-num";
+    num.dataset.n = String(n);
+    num.textContent = String(n);
+    num.style.setProperty("--a", -150 + (n - 1) * 30 + "deg");
+    knob.appendChild(num);
+  }
+  dialT0 = Date.now();
   const tick = () => {
-    const t = (Date.now() - t0) / 1000;
-    const sweep = 30 + 270 * (1 - Math.exp(-t / 2.5));
-    fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
+    const t = (Date.now() - dialT0) / 1000;
+    dialSweep = 270 * (1 - Math.exp(-t / 2.5)); // 0° = volume 1 … 270° = volume 10, never arriving
+    dialPaint(knob, fill, body, dialSweep);
     clockRaf = requestAnimationFrame(tick);
   };
   clockRaf = requestAnimationFrame(tick);
 }
 function clickDialToEleven() {
-  const fill = document.getElementById("clock-fill");
-  if (!fill) return 0;
+  const knob = document.getElementById("amp-knob");
+  const fill = document.getElementById("amp-fill");
+  const body = knob && knob.querySelector(".amp-body");
+  if (!knob || !fill || !body) return 0;
   cancelAnimationFrame(clockRaf);
-  const dial = document.getElementById("clock-dial");
-  const from = parseFloat(getComputedStyle(fill).getPropertyValue("--sweep")) || 300;
+  // Choreography: finish the turn to 10 at human speed (topping the total turn
+  // up to the minimum), hold a beat, SNAP to eleven, then glow — shaking harder
+  // all the way, easing off as the glow fades.
+  const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
+  const beat = 260;
+  const snap = 170;
+  const glow = 750;
+  const from = dialSweep;
   const t0 = Date.now();
-  const snap = () => {
-    const k = Math.min(1, (Date.now() - t0) / 140);
-    const ease = 1 - (1 - k) * (1 - k) * (1 - k); // decisive, not floaty
-    fill.style.setProperty("--sweep", (from + (330 - from) * ease).toFixed(1) + "deg");
-    if (k < 1) requestAnimationFrame(snap);
+  const run = () => {
+    const t = Date.now() - t0;
+    if (t < toTen) {
+      const k = t / toTen;
+      dialPaint(knob, fill, body, from + (270 - from) * (1 - (1 - k) * (1 - k)));
+    } else if (t < toTen + beat) {
+      dialPaint(knob, fill, body, 270);
+    } else if (t < toTen + beat + snap) {
+      const k = (t - toTen - beat) / snap;
+      dialPaint(knob, fill, body, 270 + 30 * (1 - (1 - k) * (1 - k) * (1 - k)));
+      knob.classList.add("glow");
+    } else if (t < toTen + beat + snap + glow) {
+      const k = (t - toTen - beat - snap) / glow;
+      dialPaint(knob, fill, body, 300, 1 - k); // the tremble dies down as the glow lands
+    } else {
+      dialPaint(knob, fill, body, 300, 0);
+      return;
+    }
+    requestAnimationFrame(run);
   };
-  requestAnimationFrame(snap);
-  if (dial) dial.classList.add("click");
-  return 430; // let the click land before the fade
+  requestAnimationFrame(run);
+  return toTen + beat + snap + glow + 60;
 }
 
 // If we've just returned from the home server's /restore page, adopt the
