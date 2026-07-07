@@ -381,13 +381,16 @@ struct NativeChatScreen: View {
                 .overlay(alignment: .leading) {
                     let drag = replyDrag[m.id] ?? 0
                     if drag > 0 {
+                        // REVEALED by the swipe: the arrow rides in from
+                        // behind the bubble's edge, tracking the finger —
+                        // not parked at the margin waiting.
                         Image(systemName: "arrowshape.turn.up.left.fill")
                             .font(.system(size: 16))
                             .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
                                                         : AnyShapeStyle(.tertiary))
-                            .opacity(Double(min(1, drag / 40)))
-                            .scaleEffect(drag >= 40 ? 1 : 0.8)
-                            .padding(.leading, 4)
+                            .opacity(Double(min(1, drag / 44)))
+                            .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
+                            .offset(x: drag - 40)
                             .allowsHitTesting(false)
                     }
                 }
