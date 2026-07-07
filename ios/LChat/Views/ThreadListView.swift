@@ -136,6 +136,7 @@ struct ThreadListView: View {
                 Section("Messages") {
                     ForEach(Array(messageMatches.enumerated()), id: \.offset) { _, hit in
                         Button {
+                            NativeChatScreen.pendingJump = (hit.thread.id, hit.message.id)
                             path.append(hit.thread.id)
                         } label: {
                             HStack(spacing: 10) {

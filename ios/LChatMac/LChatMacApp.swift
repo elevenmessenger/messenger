@@ -164,6 +164,13 @@ final class MacAppState: ObservableObject {
     // the palette requests a thread by writing nativeOpenThread, which the
     // active NativeChatView consumes.
     @Published var nativeChats: [NativePaletteChat] = []
+    // A "open this thread AND land on this message" request (search hits):
+    // the matching feed consumes it once its history contains the target.
+    @Published var nativeJump: NativeJumpTarget?
+    struct NativeJumpTarget: Equatable {
+        let thread: String
+        let message: Int64
+    }
     var nativeChatsOwner: String? // instance id, so a deactivating view only clears its own rows
     @Published var nativeOpenThread: String?
 

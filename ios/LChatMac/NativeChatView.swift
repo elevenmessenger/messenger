@@ -593,6 +593,12 @@ struct NativeChatView: View {
         selectedID = thread.id
         store.markRead(thread)
         store.reopenIfHidden(thread)
+        // A message hit doesn't just open the chat — it lands ON the message
+        // (the feed scrolls there and the bubble waves).
+        if sel >= convos.count {
+            app.nativeJump = .init(thread: thread.id,
+                                   message: msgs[sel - convos.count].message.id)
+        }
         search = ""
     }
 
