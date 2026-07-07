@@ -526,6 +526,7 @@ async function loadCustomApps() {
 
 async function boot() {
   try {
+    startLoadingMessages();
     await loadCustomApps();
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
@@ -579,13 +580,66 @@ async function boot() {
   }
 }
 
+// Fun one-liners under the boot spinner — a fresh member's first load takes a
+// few seconds (claiming, key exchange, opening Eleven's welcome), and that wait
+// is a chance to set the scene. Lock-and-key voice, never jargon; shuffled so
+// most people see a different sequence.
+const LOADING_LINES = [
+  "Cutting your keys…",
+  "Checking the locks…",
+  "Drawing the curtains…",
+  "Sound-proofing the room…",
+  "Rolling out the welcome mat…",
+  "Sweeping for eavesdroppers… all clear.",
+  "Locking the server out of your messages…",
+  "Making copies of your key… just kidding. Never.",
+  "Building walls only you can see through…",
+  "Warming up a private corner of the internet…",
+  "Hanging the “members only” sign…",
+  "Teaching the server to forget…",
+  "Bolting the back door…",
+  "Scrambling everything, beautifully…",
+];
+let loadingMsgEl = null;
+let loadingMsgShownAt = 0;
+const loadingMsgTimers = [];
+function startLoadingMessages() {
+  const cover = document.getElementById("app-loading");
+  if (!cover) return;
+  const lines = [...LOADING_LINES].sort(() => Math.random() - 0.5);
+  let i = 0;
+  const el = document.createElement("div");
+  el.className = "app-loading-msg";
+  cover.appendChild(el);
+  loadingMsgEl = el;
+  const show = () => {
+    el.textContent = lines[i++ % lines.length];
+    el.classList.add("show");
+    loadingMsgShownAt = Date.now();
+    loadingMsgTimers.push(setTimeout(hide, 2100)); // hold long enough to read
+  };
+  const hide = () => {
+    el.classList.remove("show");
+    loadingMsgTimers.push(setTimeout(show, 400)); // ease out, breathe, ease in
+  };
+  // A fast boot (returning member, warm caches) reveals before this fires —
+  // they keep the plain spinner instead of a one-word flash of story.
+  loadingMsgTimers.push(setTimeout(show, 550));
+}
+
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path.
+// meaningful paint). Idempotent — safe to call from any entry path. If a loading
+// line is mid-display, the reveal waits until it's been readable (≥1.1s).
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  el.classList.add("hidden");
-  setTimeout(() => el.remove(), 250); // after the CSS fade
+  const readable =
+    loadingMsgEl && loadingMsgEl.classList.contains("show") ? Math.max(0, 1100 - (Date.now() - loadingMsgShownAt)) : 0;
+  setTimeout(() => {
+    loadingMsgTimers.forEach(clearTimeout);
+    el.classList.add("hidden");
+    setTimeout(() => el.remove(), 250); // after the CSS fade
+  }, readable);
 }
 
 // Embed bootstrap: render a single thread's feed for the native shell. Skips the

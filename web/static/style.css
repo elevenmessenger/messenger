@@ -146,10 +146,28 @@ html, body {
   z-index: 100;
   display: grid;
   place-items: center;
+  align-content: center;
+  gap: 20px;
   background: var(--bg);
   transition: opacity 0.25s ease;
 }
 .app-loading.hidden { opacity: 0; pointer-events: none; }
+/* The scene-setting one-liners under the spinner: reserved height (no layout
+   hop), easing in and out between lines. */
+.app-loading-msg {
+  min-height: 22px;
+  padding: 0 24px;
+  color: var(--muted);
+  font-size: 15px;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+.app-loading-msg.show { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .app-loading-msg { transform: none; transition: opacity 0.35s ease; }
+}
 /* The join page's card yields entirely to the full-screen loader while a claim
    is in flight (see showLoader/showCard in join.js). */
 .card.hidden { display: none; }
