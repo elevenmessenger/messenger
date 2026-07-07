@@ -64,6 +64,8 @@ public final class ChatFeedModel: ObservableObject {
     private var lastOlderLoad = Date.distantPast
 
     private let instance: SavedInstance
+    /// The sender's screen name — the composer needs it to build a /me line.
+    public var myScreenName: String { instance.screenName }
     private let threadID: String
     private let threadKeyB64: String
     private let myUserId: String
@@ -325,8 +327,26 @@ public final class ChatFeedModel: ObservableObject {
         let name: String
         let ts: Int64
         var uid: String?
+        var action: Bool?          // /me-style centred line, not a bubble
         var attachments: [Attachment]?
         var replyTo: ReplyRef?
+    }
+
+    /// Broadcast a /me-style action line ("Paul waves") — the composer builds
+    /// the full text; here it rides with action:true, like the web's ctx.emit.
+    @discardableResult
+    public func sendAction(_ text: String) -> Bool {
+        guard !text.isEmpty, let key, let socket else { return false }
+        var payload = Outgoing(text: text, name: instance.screenName,
+                               ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        payload.action = true
+        guard let blob = try? key.encryptJSON(payload),
+              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
+              let json = String(data: frame, encoding: .utf8) else { return false }
+        let sent = socket.send(json)
+        if sent { typingBeat(active: false) }
+        return sent
     }
 
     // One hub action frame (react/unreact/delete/edit) — nil fields are

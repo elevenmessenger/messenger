@@ -217,6 +217,10 @@ struct NativeChatScreen: View {
                 VideoViewer(player: item.player) { dismissCover { playingVideo = nil } }
                     .presentationBackground(.clear)
             }
+            // /themes opens the per-server settings, where the theme picker lives.
+            .sheet(isPresented: $showThemeSettings) {
+                ServerSettingsSheet(store: store)
+            }
     }
 
     // The viewers animate their own exits (the image flies off, the backdrop
@@ -709,12 +713,34 @@ struct NativeChatScreen: View {
             return
         }
         guard canSend else { return }
+        // Slash commands (bare text only): /me broadcasts an action line,
+        // /theme applies a theme locally, /themes opens Settings; anything
+        // else falls through to a normal send so a bot answers it.
+        if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            switch SlashCommand.parse(draft, meName: model.myScreenName) {
+            case .me(let line):
+                if model.sendAction(line) { draft = "" }
+                return
+            case .setTheme(let id):
+                themeName = id
+                draft = ""
+                return
+            case .openThemes:
+                draft = ""
+                showThemeSettings = true
+                return
+            case .help, .sendAsMessage:
+                break
+            }
+        }
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
             replyTo = nil
         }
     }
+
+    @State private var showThemeSettings = false
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
