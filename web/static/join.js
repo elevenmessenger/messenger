@@ -260,6 +260,7 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
     } catch {}
     return;
   }
+  await plugIn();
   location.href = "/"; // drop the fragment from the URL bar
 }
 
@@ -280,6 +281,7 @@ async function adoptExisting(id, threadKeyB64, existing) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
     if (r.thread_id) localStorage.setItem("lchat_open_thread", r.thread_id);
+    await plugIn();
     location.href = "/";
   } catch {
     showError("Couldn't reach the server. Try again.");
@@ -332,6 +334,20 @@ function showForm(defaultName, onSubmit) {
 // but the loader speaks for itself.
 function showStatus(_msg) {
   showLoader();
+}
+
+// The beat between "claimed" and the app: flash "Plugging in…" under the
+// spinner, fade it out, then navigate — the amp knob fades in on the far side.
+async function plugIn() {
+  if (!loader) return;
+  const msg = document.createElement("div");
+  msg.className = "plugging-in";
+  msg.textContent = "Plugging in…";
+  loader.appendChild(msg);
+  requestAnimationFrame(() => msg.classList.add("show"));
+  await new Promise((r) => setTimeout(r, 1000));
+  msg.classList.remove("show");
+  await new Promise((r) => setTimeout(r, 300));
 }
 
 function showError(msg) {
