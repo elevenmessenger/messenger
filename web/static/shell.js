@@ -534,7 +534,8 @@ function clickDialToEleven() {
   const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
   const beat = 260;
   const snap = 170;
-  const glow = 750;
+  const settle = 110;
+  const pop = 560; // the CSS amp-pop animation once we hand over
   const from = dialSweep;
   const t0 = Date.now();
   const run = () => {
@@ -547,18 +548,18 @@ function clickDialToEleven() {
     } else if (t < toTen + beat + snap) {
       const k = (t - toTen - beat) / snap;
       dialPaint(knob, fill, body, 270 + 30 * (1 - (1 - k) * (1 - k) * (1 - k)));
-      knob.classList.add("glow");
-    } else if (t < toTen + beat + snap + glow) {
-      const k = (t - toTen - beat - snap) / glow;
-      dialPaint(knob, fill, body, 300, 1 - k); // the tremble dies down as the glow lands
+    } else if (t < toTen + beat + snap + settle) {
+      const k = (t - toTen - beat - snap) / settle;
+      dialPaint(knob, fill, body, 300, 1 - k); // tremble dies fast…
     } else {
-      dialPaint(knob, fill, body, 300, 0);
+      dialPaint(knob, fill, body, 300, 0); // …clear the inline transform so the CSS pop owns it
+      knob.classList.add("pop"); // eleven: the knob pops off the amp face (11 stays lit)
       return;
     }
     requestAnimationFrame(run);
   };
   requestAnimationFrame(run);
-  return toTen + beat + snap + glow + 60;
+  return toTen + beat + snap + settle + pop + 50;
 }
 
 // If we've just returned from the home server's /restore page, adopt the

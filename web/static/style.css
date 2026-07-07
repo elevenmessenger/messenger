@@ -193,13 +193,16 @@ html, body {
   color: var(--muted);
   transform: translate(-50%, -50%) rotate(var(--a)) translateY(-41px) rotate(calc(var(--a) * -1));
 }
-.amp-knob.glow .amp-num[data-n="11"] { color: var(--accent); }
-.amp-knob.glow .amp-fill { animation: amp-glow 0.7s ease; }
-@keyframes amp-glow {
-  35% { box-shadow: 0 0 30px 6px color-mix(in srgb, var(--accent) 55%, transparent); filter: saturate(1.5) brightness(1.15); }
+/* Hitting eleven: the knob POPS off the amp face — scales up with a lifted
+   drop-shadow and springs back — and the 11 stays lit. */
+.amp-knob.pop .amp-num[data-n="11"] { color: var(--accent); }
+.amp-knob.pop { animation: amp-pop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.35); }
+@keyframes amp-pop {
+  35% { transform: scale(1.22) translateY(-5px); filter: drop-shadow(0 16px 14px rgba(0, 0, 0, 0.3)); }
+  100% { transform: scale(1); filter: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .amp-knob.glow .amp-fill { animation: none; }
+  .amp-knob.pop { animation: none; }
 }
 
 /* The join page's card yields entirely to the full-screen loader while a claim
