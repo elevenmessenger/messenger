@@ -204,7 +204,11 @@ struct NativeChatScreen: View {
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .opacity))
                             .onAppear {
-                                guard i < 8, model.ready, !model.exhausted else { return }
+                                // `settled` gate: the opening pin-jump
+                                // transiently materialises top rows, and each
+                                // spurious page prepend churned layout so hard
+                                // scrolling felt dead for seconds after open.
+                                guard settled, i < 8, model.ready, !model.exhausted else { return }
                                 Task { await model.loadOlder() }
                             }
                     }

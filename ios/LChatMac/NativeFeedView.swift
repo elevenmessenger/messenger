@@ -150,8 +150,11 @@ struct NativeFeedView: View {
                                 // the seam is never visible at reading pace.
                                 // model.loadOlder self-gates (ready flag +
                                 // cooldown), so a prepend can't cascade-load
-                                // the whole history.
-                                guard i < 8, model.ready, !model.exhausted else { return }
+                                // the whole history. The `settled` gate stops
+                                // the opening pin-jump (which transiently
+                                // materialises top rows) from prefetching
+                                // pages nobody asked for.
+                                guard settled, i < 8, model.ready, !model.exhausted else { return }
                                 let anchorID = m.id
                                 // The trigger row often materialises while still
                                 // ABOVE the viewport (lazy lookahead), so its own
