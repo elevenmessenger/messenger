@@ -2342,6 +2342,10 @@ function buildSkeleton(el, ctx) {
   const refreshStaged = () => {
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
     applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
+    // The strip takes real layout space, so the feed shrinks when it appears —
+    // keep the newest messages (and any action chips) in view, not under the fold.
+    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
+    if (wasAtBottom) requestAnimationFrame(() => (feed.scrollTop = feed.scrollHeight));
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {
