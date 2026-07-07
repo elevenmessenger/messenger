@@ -1,0 +1,1055 @@
+import LChatCore
+import SwiftUI
+import AVKit
+import PhotosUI
+import UniformTypeIdentifiers
+
+// The iOS native feed (docs/native-chat.md, iOS adoption): the same shared
+// pieces the Mac takeover renders — ChatFeedModel (parked via
+// NativeFeedModelCache), MessageBubble and friends — in a phone-shaped
+// container. Behind the "Native chat (beta)" toggle in the server drawer;
+// ChatView's webview feed stays the default until this reaches parity.
+//
+// Phone-appropriate divergences from the Mac container: actions ride the
+// long-press context menu MessageBubble already provides on iOS (no hover, no
+// NSMenu); photos open a full-screen viewer; encrypted videos play in a
+// full-screen VideoPlayer (fine on iOS — the macOS crash was in the Mac
+// overlay); attachments come from PhotosPicker + the document picker. Not yet
+// here: Show Times, file-chip export, scroll-back wave.
+struct NativeChatScreen: View {
+    let instance: SavedInstance
+    let thread: ChatThread
+    // Deliberately NOT @ObservedObject: the hitch log showed every ThreadStore
+    // publish (mark-reads, refreshes, any bot activity) re-rendering the whole
+    // feed — 34-88ms stalls mid-scroll. This screen only needs point-in-time
+    // reads (roster for the typeahead, thread state for the ⋮ menu) and calls
+    // methods; the feed itself renders from its own ChatFeedModel.
+    let store: ThreadStore
+    @ObservedObject private var model: ChatFeedModel
+
+    init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
+        self.instance = instance
+        self.thread = thread
+        self.store = store
+        self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                       myUserId: store.myUserId)
+        // Opened from a notification tap: capture the read watermark NOW —
+        // init runs before ThreadDestination's markRead bumps it — so the
+        // settle pass can land the FIRST UNREAD at the top of the view
+        // instead of pinning the bottom.
+        if PushManager.forceScrollThreadID == thread.id {
+            PushManager.forceScrollThreadID = nil
+            let seen = ReadState.lastSeen(instance: instance.id, thread: thread.id)
+            if seen > 0 { _unreadCutoff = State(initialValue: seen) }
+        }
+    }
+
+    // The pre-tap last-seen time; non-nil = this open should anchor unreads.
+    @State private var unreadCutoff: Int64?
+
+    @State private var draft = ""
+    @State private var caret = 0
+    @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
+    @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
+    @State private var replyTo: ReplyRef?
+    @State private var editingID: Int64?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var showFilePicker = false
+    @State private var staged: [StagedUpload] = []
+    @State private var sendQueued = false
+    @State private var viewerImage: IdentifiedImage?
+    @State private var playingVideo: PlayingVideo?
+
+    struct StagedUpload: Identifiable {
+        let id = UUID()
+        let name: String
+        var progress = 0.0
+        var attachment: Attachment?
+    }
+
+    struct IdentifiedImage: Identifiable {
+        let id: String
+        let image: PlatformImage
+    }
+
+    struct PlayingVideo: Identifiable {
+        let id: String
+        let player: AVPlayer
+        let loader: MemoryVideoAsset
+    }
+
+    // Belt-and-braces: any thread with 3+ members shows sender names,
+    // whatever kind it reports.
+    private var isGroup: Bool { thread.kind == "group" || thread.members.count > 2 }
+    private var hasBot: Bool {
+        let members = Set(thread.members)
+        return store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+    }
+
+    // "2 members, 1 bot, 2 AI agents" — the web group header's subtitle.
+    private var memberStats: String? {
+        guard isGroup else { return nil }
+        var bots = 0, agents = 0
+        for id in thread.members {
+            guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
+            if e.isAI { agents += 1 } else { bots += 1 }
+        }
+        return memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    @State private var avatarPop = false
+    // Whether the bottom sentinel is on screen — gates the scroll pins.
+    @State private var bottomVisible = false
+
+    private var isPinned: Bool {
+        store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
+    }
+    private var isUnread: Bool {
+        store.threads.first { $0.id == thread.id }?.unread ?? false
+    }
+
+    // The Messages-style header ChatView established: big avatar level with the
+    // bar buttons, the name in a glass pill tucked under it.
+    private var chatHeader: some View {
+        VStack(spacing: -5) {
+            Avatar(name: thread.title, size: 54, source: thread.avatar)
+                .scaleEffect(avatarPop ? 1 : 0.7)
+                .zIndex(1)
+            VStack(spacing: 0) {
+                Text(thread.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
+                if let stats = memberStats {
+                    Text(stats)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .floatingGlass(in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
+        .offset(y: -52) // rise level with the back button / ⋯ menu
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        feed
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
+            .safeAreaInset(edge: .bottom) { composerCluster }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            store.setPinned(thread, !isPinned)
+                        } label: {
+                            Label(isPinned ? "Unpin chat" : "Pin chat",
+                                  systemImage: isPinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            isUnread ? store.markRead(thread) : store.markUnread(thread)
+                        } label: {
+                            Label(isUnread ? "Mark as Read" : "Mark as Unread",
+                                  systemImage: isUnread ? "envelope.open" : "envelope.badge")
+                        }
+                        Button(role: .destructive) {
+                            store.setHidden(thread, true)
+                            dismiss()
+                        } label: {
+                            Label("Close chat", systemImage: "xmark.circle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Chat options")
+                }
+            }
+            .onAppear {
+                model.start()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
+                }
+            }
+            .fullScreenCover(item: $viewerImage) { item in
+                ImageViewer(image: item.image) { dismissCover { viewerImage = nil } }
+                    .presentationBackground(.clear)
+            }
+            .fullScreenCover(item: $playingVideo) { item in
+                VideoViewer(player: item.player) { dismissCover { playingVideo = nil } }
+                    .presentationBackground(.clear)
+            }
+    }
+
+    // The viewers animate their own exits (the image flies off, the backdrop
+    // fades) — the cover must vanish WITHOUT its slide-down, or the whole
+    // lightbox visibly swipes away with the photo.
+    private func dismissCover(_ clear: @escaping () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t, clear)
+    }
+
+    // ---- feed --------------------------------------------------------------
+
+    // Once the feed has landed, arriving messages spring up from beneath the
+    // composer; gated so opening a chat never animates the whole history in.
+    @State private var landed = false
+    // The feed stays invisible until the pin sequence has run.
+    @State private var settled = false
+
+    private func settle(_ proxy: ScrollViewProxy) {
+        guard let id = model.messages.last?.id else {
+            settled = true // empty chat — nothing to pin
+            return
+        }
+        // Notification-tap open with unreads: land the first unread at the
+        // TOP (just under the title pill) so reading continues from where it
+        // left off — Messages-style — instead of jumping past everything.
+        if let cutoff = unreadCutoff {
+            unreadCutoff = nil
+            if let target = model.messages.first(where: { $0.at > cutoff && !$0.mine }) {
+                proxy.scrollTo(target.id, anchor: .top)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    proxy.scrollTo(target.id, anchor: .top)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
+                return
+            }
+        }
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        // Tight: every pin cancels an in-progress user scroll, so this window
+        // is exactly the "scrolling feels dead" period — keep it minimal.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if model.messages.last?.id == id {
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
+    }
+
+    private var feed: some View {
+        GeometryReader { geo in
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                            .id(m.id)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .opacity))
+                            .onAppear {
+                                // `settled` gate: the opening pin-jump
+                                // transiently materialises top rows, and each
+                                // spurious page prepend churned layout so hard
+                                // scrolling felt dead for seconds after open.
+                                guard settled, i < 8, model.ready, !model.exhausted else { return }
+                                Task { await model.loadOlder() }
+                            }
+                    }
+                    // The web's typing bubble: bouncing dots in the feed,
+                    // them-side (the composer-cluster text line clipped the
+                    // bubble beneath it).
+                    if !model.typing.isEmpty {
+                        HStack(spacing: 0) {
+                            TypingBubble(theme: .named(themeName),
+                                         label: isGroup ? typingSummary(model.typing) : nil)
+                            Spacer(minLength: 40)
+                        }
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+                        .transition(.opacity)
+                    }
+                    // Fixed-height pin target: scrollTo(lastRow) computes
+                    // against the row's ESTIMATED height while unmaterialised,
+                    // landing a tall final message one message short. Its
+                    // on-screen-ness gates the pins below: proxy.scrollTo is a
+                    // ~100ms layout stall, and while the sentinel is visible
+                    // the bottom anchor keeps growth pinned for free.
+                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
+                        .onAppear { bottomVisible = true }
+                        .onDisappear { bottomVisible = false }
+                }
+                .padding(.vertical, 6)
+                // Short chats read from the TOP: without this the bottom
+                // anchor bottom-aligns content shorter than the viewport.
+                .frame(minHeight: geo.size.height, alignment: .top)
+                // Keyed on the LAST id: new arrivals animate, history prepends
+                // (which change the first id, not the last) don't.
+                .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
+                           value: model.messages.last?.id)
+                // Inside the content, so the probe's superview chain passes
+                // through the real UIScrollView.
+                .background(ScrollViewIntrospect { scroll in
+                    scroll.keyboardDismissMode = .interactive
+                })
+            }
+            // Anchor to the bottom BEFORE first layout — a prewarmed model
+            // arrives with its messages already folded, and a scrollTo in
+            // onAppear races layout and loses (the land-at-top bug). The
+            // anchor also keeps the newest message pinned as content grows.
+            .defaultScrollAnchor(.bottom)
+            // Force-scroll only for your OWN send — for everyone else's
+            // messages defaultScrollAnchor(.bottom) already keeps the feed
+            // pinned when you're at the bottom and leaves you alone when
+            // you're reading history.
+            .onChange(of: model.messages.last?.id) { _, id in
+                // Pin for your own send — and for ANY arrival while the
+                // keyboard is up: composing means you're at the conversation's
+                // tail, and the bottom anchor doesn't hold through keyboard
+                // insets, so replies were landing hidden behind the keyboard.
+                if id != nil, model.messages.last?.mine == true || composerFocused,
+                   !bottomVisible {
+                    // (Skipped when already flush — the anchor holds through
+                    // growth by itself, and the pin is a main-thread stall.)
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+                // The open, foregrounded chat is being read — arrivals here
+                // must not accrue an unread badge.
+                if scenePhase == .active,
+                   let t = store.threads.first(where: { $0.id == thread.id }), t.unread {
+                    store.markRead(t)
+                }
+            }
+            // Staggered re-pins: rows materialise with their real (often
+            // taller) heights after the first jump, which can leave the feed
+            // a message short of the bottom.
+            .onChange(of: model.ready) { _, ready in
+                if ready { settle(proxy) }
+            }
+            // The typing bubble appearing while you compose should be seen —
+            // same keyboard-inset blind spot as arrivals.
+            .onChange(of: model.typing.isEmpty) { _, empty in
+                // Same gate: at the bottom the typing bubble slides in under
+                // the anchor with no pin — the pin here was the "little pause
+                // when 'is typing' appears".
+                if !empty, composerFocused, !bottomVisible {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
+            // The keyboard rising should lift the feed with it — the last
+            // message lands above the composer, not behind the keyboard.
+            // (The ignoresSafeArea(.keyboard)+contentMargins experiment is
+            // deliberately reverted: it coincided with a bubble-rendering
+            // report — keep the boring known-good behaviour.)
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
+            .onAppear {
+                // A parked model is ready immediately — onChange(ready) never
+                // fires on a revisit, so settle from here too.
+                if model.ready { settle(proxy) }
+                // Arm the arrival animation only after the opening render has
+                // settled (parked models are ready immediately).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
+            }
+            // The feed reveals only once history has folded AND the pins have
+            // run — the reader finds the chat already at the bottom, never
+            // watching it snap there. Cold loads show the loader meanwhile.
+            .opacity(model.ready && settled ? 1 : 0)
+            .overlay {
+                if !model.ready {
+                    ProgressView()
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
+        }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                     proxy: ScrollViewProxy) -> some View {
+        let sep = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = sep != nil || previous?.name != m.name
+        VStack(spacing: 0) {
+            if let sep {
+                separator(sep, at: m.at)
+            }
+            if m.action {
+                Text(m.text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 14)
+            } else {
+                HStack(spacing: 0) {
+                    if m.mine { Spacer(minLength: 40) }
+                    MessageBubble(message: m, showSender: isGroup && startsRun,
+                                  theme: .named(themeName),
+                                  onJump: { target in
+                                      withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                  },
+                                  blobSource: { model.blobSource($0) },
+                                  onImageTap: { att, image, _ in
+                                      viewerImage = IdentifiedImage(id: att.id, image: image)
+                                  },
+                                  onVideoTap: { att, _ in playVideo(att) },
+                                  downloading: videoDownload,
+                                  actions: MessageActions(
+                                      canEdit: model.canEdit(m),
+                                      onReply: { startReply(m) },
+                                      onEdit: { startEdit(m) },
+                                      onDelete: { model.deleteMessage(m.id) },
+                                      onCopy: { UIPasteboard.general.string = m.text },
+                                      onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                                  unfurl: { await model.unfurl($0) })
+                    if !m.mine { Spacer(minLength: 40) }
+                }
+                // Web-parity breathing room: a touch more air between bubbles,
+                // more still at run starts.
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
+                // Swipe-right quick-reply: the bubble follows the finger, a
+                // reply arrow fades in behind it, and a past-threshold release
+                // starts the reply (the web's touch gesture). Mine-side
+                // bubbles also shift left with the times peek.
+                .offset(x: (replyDrag[m.id] ?? 0) - (m.mine ? timesReveal : 0))
+                .overlay(alignment: .leading) {
+                    let drag = replyDrag[m.id] ?? 0
+                    if drag > 0 {
+                        // REVEALED by the swipe: the arrow rides in from
+                        // behind the bubble's edge, tracking the finger —
+                        // not parked at the margin waiting.
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
+                                                        : AnyShapeStyle(.tertiary))
+                            .opacity(Double(min(1, drag / 44)))
+                            .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
+                            .offset(x: drag - 40)
+                            .allowsHitTesting(false)
+                    }
+                }
+                // The times peek (Messages): dragging left slides a time in at
+                // the trailing edge — landing INSIDE the viewport with a
+                // margin — springing back on release.
+                .overlay(alignment: .trailing) {
+                    Text(chatTime(m.at))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .padding(.trailing, 10)
+                        .offset(x: max(0, Self.timesGutter - timesReveal))
+                        .opacity(timesReveal / Self.timesGutter)
+                        .allowsHitTesting(false)
+                }
+                .simultaneousGesture(rowSwipe(m))
+                .clipped()
+            }
+        }
+    }
+
+    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
+    // (with a haptic at the threshold), leftward = peek the times. Vertical
+    // drags stay the scroll's.
+    @State private var timesReveal: CGFloat = 0
+    @State private var replyDrag: [Int64: CGFloat] = [:]
+    @State private var replyArmed = false
+    static let timesGutter: CGFloat = 64
+    static let bottomSentinel = "bottom-sentinel"
+
+    private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
+        // A higher engage distance + stronger horizontal dominance: the swipe
+        // must never contend with vertical scrolling (it read as scroll jank,
+        // worst with the keyboard up).
+        DragGesture(minimumDistance: 18)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
+                if v.translation.width > 0 {
+                    let drag = min(72, v.translation.width * 0.6)
+                    replyDrag[m.id] = drag
+                    if drag >= 40, !replyArmed {
+                        replyArmed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                } else {
+                    timesReveal = min(Self.timesGutter, -v.translation.width)
+                }
+            }
+            .onEnded { _ in
+                if (replyDrag[m.id] ?? 0) >= 40 { startReply(m) }
+                replyArmed = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                    replyDrag[m.id] = 0
+                    timesReveal = 0
+                }
+            }
+    }
+
+    private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
+        Group {
+            if sep == .dated {
+                Text(chatDayLabel(seconds)).bold() + Text(" \(chatTime(seconds))")
+            } else {
+                Text(chatTime(seconds))
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        // More air above a separator than below — it belongs to the messages
+        // that follow it, not the ones before.
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+
+    // The clip currently downloading + its 0…1 progress — the card's radial
+    // ring, same as the Mac.
+    @State private var videoDownload: (id: String, progress: Double)?
+
+    private func playVideo(_ att: Attachment) {
+        guard videoDownload == nil else { return }
+        videoDownload = (att.id, 0)
+        Task {
+            let data = await model.blobData(att) { p in videoDownload = (att.id, p) }
+            videoDownload = nil
+            guard let data else { return }
+            let loader = MemoryVideoAsset(data: data, mimeType: att.type)
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
+            playingVideo = PlayingVideo(id: att.id, player: player, loader: loader)
+            player.play()
+        }
+    }
+
+    // ---- composer ------------------------------------------------------------
+
+    private var composerCluster: some View {
+        VStack(spacing: 6) {
+            if let ta = nativeTypeahead {
+                typeaheadStrip(ta.items)
+            }
+            if let replyTo {
+                banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) { self.replyTo = nil }
+            }
+            if editingID != nil {
+                banner("Editing message", detail: nil) { cancelEdit() }
+            }
+            if !staged.isEmpty {
+                stagedChips
+            }
+            composerRow
+        }
+        .padding(.top, 4)
+    }
+
+    // ChatView's proven floating-glass composer, verbatim: the field self-sizes
+    // (GrowingTextView), and it shares one glass capsule with the send button.
+    private var composerRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Menu {
+                Button { showPhotoPicker = true } label: {
+                    Label("Photo or Video", systemImage: "photo")
+                }
+                Button { showFilePicker = true } label: {
+                    Label("File", systemImage: "doc")
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 36, height: 36)
+                    .floatingGlass(in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .bottom, spacing: 6) {
+                // sendOnReturn: false — touch Enter newlines, the send button
+                // sends (the shouldSend rule).
+                ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
+                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
+                    .padding(.leading, 14)
+                    .padding(.vertical, 8)
+                    .onChange(of: draft) { _, _ in
+                        refreshTypeahead()
+                        model.typingBeat(active: !draft.isEmpty && editingID == nil)
+                    }
+                    .onChange(of: caret) { _, _ in refreshTypeahead() }
+
+                Button(action: sendDraft) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSend ? Color.accentColor : Color(.tertiaryLabel))
+                        // 44pt target — a near-miss must send, not close the keyboard.
+                        .frame(width: 44, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
+            }
+            .floatingGlass(in: RoundedRectangle(cornerRadius: 22))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $pickerItem, matching: .any(of: [.images, .videos]))
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            pickerItem = nil
+            stagePickerItem(item)
+        }
+        .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { stageFile(url) }
+        }
+    }
+
+    @State private var showPhotoPicker = false
+
+    private var canSend: Bool {
+        let hasText = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let uploading = staged.contains { $0.attachment == nil }
+        return !uploading && (hasText || staged.contains { $0.attachment != nil })
+    }
+
+    private func sendDraft() {
+        if let id = editingID {
+            if model.edit(id, text: draft) { cancelEdit() }
+            return
+        }
+        guard canSend else { return }
+        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+            draft = ""
+            staged = []
+            replyTo = nil
+        }
+    }
+
+    private func startReply(_ m: ChatFeedModel.Message) {
+        editingID = nil
+        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        composerFocused = true
+    }
+
+    private func startEdit(_ m: ChatFeedModel.Message) {
+        replyTo = nil
+        editingID = m.id
+        draft = m.raw.text ?? m.text
+        composerFocused = true
+    }
+
+    private func cancelEdit() {
+        editingID = nil
+        draft = ""
+    }
+
+    private func banner(_ title: String, detail: String?, onCancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            // A full 44pt target — the bare ~20pt glyph needed several tries.
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
+        .floatingGlass(in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10)
+    }
+
+    // ---- typeahead (same native brain as ChatView / the Mac) ---------------
+
+    private func refreshTypeahead() {
+        let utf16 = min(max(caret, 0), draft.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: draft)
+        let charCaret = draft.distance(from: draft.startIndex, to: idx)
+        guard let token = composerToken(draft, caret: charCaret) else {
+            nativeTypeahead = nil
+            return
+        }
+        let items = typeaheadItems(token, roster: store.roster,
+                                   myUserId: store.myUserId, hasBot: hasBot)
+        nativeTypeahead = items.isEmpty ? nil : (token, items)
+    }
+
+    private func typeaheadStrip(_ items: [TypeaheadItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(items) { item in
+                    Button { pick(item) } label: {
+                        Text(chipLabel(item))
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .floatingGlass(in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+
+    private func chipLabel(_ item: TypeaheadItem) -> String {
+        switch item {
+        case .command(let name, _): return name
+        case .emoji(let glyph, let code): return "\(glyph) :\(code):"
+        case .mention(let name, _): return "@" + name
+        }
+    }
+
+    private func pick(_ item: TypeaheadItem) {
+        guard let ta = nativeTypeahead else { return }
+        let chars = Array(draft)
+        let utf16 = min(max(caret, 0), draft.utf16.count)
+        let charCaret = draft.distance(from: draft.startIndex,
+                                       to: String.Index(utf16Offset: utf16, in: draft))
+        let start = max(0, min(ta.token.start, chars.count))
+        let end = max(start, min(charCaret, chars.count))
+        let head = String(chars[0..<start]) + item.insert
+        draft = head + String(chars[end...])
+        caret = head.utf16.count
+        nativeTypeahead = nil
+        composerFocused = true
+    }
+
+    // ---- uploads -------------------------------------------------------------
+
+    private var stagedChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(staged) { s in
+                    HStack(spacing: 5) {
+                        if s.attachment == nil {
+                            ProgressView(value: s.progress).frame(width: 40)
+                        } else {
+                            Text(fileIcon(s.name)).font(.system(size: 13))
+                        }
+                        Text(s.name).font(.system(size: 12)).lineLimit(1)
+                        Button {
+                            staged.removeAll { $0.id == s.id }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(.primary.opacity(0.06)))
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func stagePickerItem(_ item: PhotosPickerItem) {
+        let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+        let name = isVideo ? "video.mp4" : "photo.jpg"
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                staged.removeAll { $0.id == entry.id }
+                return
+            }
+            let att = isVideo
+                ? await model.uploadVideo(data, name: name, mimeType: "video/mp4", onProgress: onProgress)
+                : await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    private func stageFile(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else { return }
+        defer { url.stopAccessingSecurityScopedResource() }
+        guard let data = try? Data(contentsOf: url) else { return }
+        let name = url.lastPathComponent
+        guard fileAllowed(name) else { return }
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadFile(data, name: name, mimeType: type, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+}
+
+// The full-screen photo viewer, Photos-style: pinch to zoom (with pan and
+// double-tap toggle), swipe down to dismiss — the photo follows the finger and
+// the backdrop fades with the drag.
+private struct ImageViewer: View {
+    let image: PlatformImage
+    let onClose: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var pinchBase: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var panBase: CGSize = .zero
+    @State private var dismissOffset: CGFloat = 0
+    @State private var rotation: Angle = .zero
+
+    private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+    @State private var exiting = false
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            // The backdrop FADES (fully — the chat shows through the clear
+            // cover); only the image itself rides the swipe.
+            Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
+                .ignoresSafeArea()
+                .onTapGesture(perform: close)
+            Image(platform: image)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale * (1 - dismissProgress * 0.15))
+                .rotationEffect(rotation)
+                .offset(x: offset.width, y: offset.height + dismissOffset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        if scale > 1 {
+                            scale = 1
+                            offset = .zero
+                            panBase = .zero
+                        } else {
+                            scale = 2.5
+                        }
+                    }
+                }
+                .gesture(drag)
+                .simultaneousGesture(pinch)
+                .simultaneousGesture(rotate)
+            if dismissOffset == 0, !exiting {
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding()
+                }
+            }
+        }
+    }
+
+    // The image flies off in its swipe direction while the backdrop fades out,
+    // THEN the (animation-less) cover clears.
+    private func close() {
+        withAnimation(.easeIn(duration: 0.18)) {
+            exiting = true
+            if dismissOffset != 0 {
+                dismissOffset = dismissOffset > 0 ? 900 : -900
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
+    }
+
+    // One drag, two meanings: pan while zoomed in, pull-to-dismiss at 1:1.
+    private var drag: some Gesture {
+        DragGesture()
+            .onChanged { v in
+                if scale > 1 {
+                    offset = CGSize(width: panBase.width + v.translation.width,
+                                    height: panBase.height + v.translation.height)
+                } else {
+                    dismissOffset = v.translation.height
+                }
+            }
+            .onEnded { v in
+                if scale > 1 {
+                    panBase = offset
+                } else if abs(dismissOffset) > 120 || abs(v.predictedEndTranslation.height) > 400 {
+                    close()
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        dismissOffset = 0
+                    }
+                }
+            }
+    }
+
+    // Instagram-style peek zoom: pinch stretches the photo (with a little
+    // over-zoom give), and RELEASING springs the whole pose — zoom, pan and
+    // twist — back home. Double-tap remains the way to zoom and stay zoomed.
+    private var pinch: some Gesture {
+        MagnificationGesture()
+            .onChanged { v in scale = min(5, max(0.8, pinchBase * v)) }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                    scale = 1
+                    offset = .zero
+                }
+                panBase = .zero
+                pinchBase = 1
+            }
+    }
+
+    // Twist while zooming — RESISTANT (the photo turns at half your fingers'
+    // angle, like it has some weight) and springs back level on release.
+    private var rotate: some Gesture {
+        RotationGesture()
+            .onChanged { rotation = Angle(degrees: $0.degrees * 0.45) }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) { rotation = .zero }
+            }
+    }
+}
+
+// Full-screen encrypted-video playback — SwiftUI's VideoPlayer is fine on iOS
+// (the macOS overlay is what crashed); bytes still come from memory only.
+// Swipe down to dismiss (the player rides the finger, the backdrop fades), and
+// a rotate button turns the video sideways for orientation-locked phones.
+private struct VideoViewer: View {
+    let player: AVPlayer
+    let onClose: () -> Void
+
+    @State private var dismissOffset: CGFloat = 0
+    @State private var exiting = false
+    @State private var rotated = false
+
+    private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topTrailing) {
+                Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
+                    .ignoresSafeArea()
+                VideoPlayer(player: player)
+                    .frame(width: rotated ? geo.size.height : geo.size.width,
+                           height: rotated ? geo.size.width : geo.size.height)
+                    .rotationEffect(.degrees(rotated ? 90 : 0))
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .offset(y: dismissOffset)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 25)
+                            .onChanged { v in
+                                guard abs(v.translation.height) > abs(v.translation.width) * 1.4
+                                else { return }
+                                dismissOffset = v.translation.height
+                            }
+                            .onEnded { v in
+                                if abs(dismissOffset) > 130 || abs(v.predictedEndTranslation.height) > 450 {
+                                    close()
+                                } else {
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                        dismissOffset = 0
+                                    }
+                                }
+                            }
+                    )
+                HStack {
+                    // For the orientation-locked: turn the video, not the phone.
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            rotated.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "rotate.right")
+                            .font(.system(size: 22))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding()
+                    }
+                    Spacer()
+                    Button(action: close) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding()
+                    }
+                }
+                .opacity(exiting ? 0 : 1)
+            }
+        }
+    }
+
+    private func close() {
+        player.pause()
+        withAnimation(.easeIn(duration: 0.18)) {
+            exiting = true
+            if dismissOffset != 0 { dismissOffset = dismissOffset > 0 ? 900 : -900 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
+    }
+}
+import SwiftUI
+import UIKit
+
+// 🤖 Reaches the UIScrollView underneath a SwiftUI ScrollView to set UIKit-only
+// behaviour (keyboardDismissMode = .interactive: the keyboard tracks the finger
+// AND the list keeps scrolling — SwiftUI's .scrollDismissesKeyboard(.interactively)
+// freezes the scroll while the keyboard moves). The probe sits in the content;
+// its superview chain passes through the scroll view.
+private struct ScrollViewIntrospect: UIViewRepresentable {
+    let configure: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let probe = UIView()
+        probe.isUserInteractionEnabled = false
+        DispatchQueue.main.async { apply(from: probe) }
+        return probe
+    }
+
+    func updateUIView(_ probe: UIView, context: Context) {
+        DispatchQueue.main.async { apply(from: probe) }
+    }
+
+    private func apply(from probe: UIView) {
+        // Up first (probe inside the scroll content), then down from the top —
+        // covers both content and background placements.
+        var view: UIView? = probe.superview
+        var top: UIView = probe
+        while let v = view {
+            if let scroll = v as? UIScrollView {
+                configure(scroll)
+                return
+            }
+            top = v
+            view = v.superview
+        }
+        if let scroll = Self.descendantScrollView(of: top) { configure(scroll) }
+    }
+
+    private static func descendantScrollView(of view: UIView) -> UIScrollView? {
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView { return scroll }
+            if let found = descendantScrollView(of: sub) { return found }
+        }
+        return nil
+    }
+}

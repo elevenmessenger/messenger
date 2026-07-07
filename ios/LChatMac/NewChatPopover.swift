@@ -1,0 +1,171 @@
+import LChatCore
+import SwiftUI
+
+// Start a chat from the native sidebar, iMessage-style like the iOS picker:
+// click a person and the DM starts immediately (the server dedupes, so an
+// existing DM just opens); tick people + name for a group. All key wrapping is
+// native (ThreadStore.createChat — a fresh thread key ECIES-wrapped to every
+// member).
+struct NewChatPopover: View {
+    @ObservedObject var store: ThreadStore
+    let onCreated: (String) -> Void
+
+    @State private var groupMode = false
+    @State private var selected: Set<String> = []
+    @State private var groupName = ""
+    @State private var busy = false
+    @State private var error: String?
+    @Environment(\.colorScheme) private var scheme
+    private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
+
+    private var others: [RosterEntry] {
+        store.roster.filter { $0.user_id != store.myUserId && !$0.label.isEmpty }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(groupMode ? "New group" : "New chat")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button(groupMode ? "Single chat" : "New group…") {
+                    groupMode.toggle()
+                    selected = []
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 12))
+            }
+            if groupMode {
+                TextField("Group name (optional)", text: $groupName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13))
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(others, id: \.user_id) { person in
+                        personRow(person)
+                    }
+                    // Personal apps, like the web's New-chat APPS section:
+                    // click to open (created on first use). Not group members,
+                    // so they hide in group mode.
+                    if !groupMode {
+                        Text("APPS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .kerning(0.5)
+                            .foregroundStyle(.tertiary)
+                            .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
+                        ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
+                            appRow(appEntry)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 300)
+            if let error {
+                Text(error).font(.system(size: 12)).foregroundStyle(.red)
+            }
+            if groupMode {
+                Button {
+                    create(Array(selected), name: groupName)
+                } label: {
+                    if busy {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    } else {
+                        Text("Create group").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selected.isEmpty || busy)
+            }
+        }
+        .padding(12)
+        .frame(width: 260)
+        // The web app's accent, not system blue — the Create button, the mode
+        // link and the checkmarks all follow it.
+        .tint(accent)
+    }
+
+    private func personRow(_ person: RosterEntry) -> some View {
+        Button {
+            if groupMode {
+                if selected.contains(person.user_id) {
+                    selected.remove(person.user_id)
+                } else {
+                    selected.insert(person.user_id)
+                }
+            } else {
+                create([person.user_id], name: nil)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                NativeChatView.ThreadAvatar(title: person.label,
+                                            source: store.avatarSource(for: person), size: 26)
+                Text(person.label)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                if person.isAgent {
+                    AgentBadge(person.isAI ? "AI" : "BOT")
+                }
+                Spacer()
+                if groupMode {
+                    Image(systemName: selected.contains(person.user_id)
+                          ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected.contains(person.user_id)
+                                         ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle()) // whole row taps (the PR #258 lesson)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func appRow(_ entry: (id: String, title: String, glyph: String)) -> some View {
+        Button {
+            busy = true
+            error = nil
+            Task {
+                let threadID = await store.openOrCreateAppThread(app: entry.id, title: entry.title)
+                busy = false
+                if let threadID {
+                    onCreated(threadID)
+                } else {
+                    error = "Couldn't open \(entry.title)."
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                NativeChatView.ThreadAvatar(title: entry.title, source: nil,
+                                            size: 26, glyph: entry.glyph)
+                Text(entry.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func create(_ memberIDs: [String], name: String?) {
+        busy = true
+        error = nil
+        Task {
+            let threadID = await store.createChat(memberIDs: memberIDs, groupName: name)
+            busy = false
+            if let threadID {
+                onCreated(threadID)
+            } else {
+                error = store.loadError ?? "Couldn't start the chat."
+            }
+        }
+    }
+}

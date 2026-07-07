@@ -791,6 +791,11 @@ async function bootEmbed() {
     }
     if (!threads.find((t) => t.id === tid)) threads.push({ id: tid, kind: "dm", members: [] });
     threadName[tid] = await displayName(threads.find((t) => t.id === tid));
+    // 🤖 The native shell can ask for a specific view — its companion split
+    // renders chat NATIVELY and embeds this page purely as the app's
+    // interface, so without this the pane would default to the chat view and
+    // show a second, redundant web chat beside the native one.
+    if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
     renderApp();
     await openThread(tid);
     connectWS();

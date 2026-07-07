@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
@@ -5,6 +6,7 @@ import SwiftUI
 // server button slides in the server drawer (see RootView). The ThreadStore does
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
+    @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
@@ -18,7 +20,7 @@ struct ThreadListView: View {
     // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
     // that matches (so a closed chat can be found and reopened), while the default
     // list hides closed (hidden) chats. Case-insensitive match on the chat name.
-    private var visibleThreads: [Thread] {
+    private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return store.threads.filter { !$0.hidden } }
         return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
@@ -37,6 +39,8 @@ struct ThreadListView: View {
             lockScroll: lockScroll,
             onSelect: { path.append($0) },
             onClose: { store.setHidden($0, true) },
+            onPin: { store.setPinned($0, !$0.pinned) },
+            onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
             onRefresh: { await load() }
         )
         // Extend under the nav bar (and home indicator) so the list scrolls *behind*
@@ -73,9 +77,17 @@ struct ThreadListView: View {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat")
             }
+            // Per-server settings (profile name, theme) — the cog beside search.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Server settings")
+            }
         }
         .sheet(isPresented: $showNew) {
             NewChatView(store: store) { newID in path.append(newID) }
+        }
+        .sheet(isPresented: $showSettings) {
+            ServerSettingsSheet(store: store)
         }
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id)
@@ -100,14 +112,49 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
+    // the hub fans every thread's frames to any member connection, so stored-
+    // message activity — including a brand-new member's first message —
+    // debounce-refreshes the list without waiting for a pull.
+    @State private var liveSocket: ChatSocket?
+    @State private var refreshPending = false
+
+    private func startLive() {
+        guard liveSocket == nil, let base = store.instance.baseURL else { return }
+        let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
+        socket?.onFrame = { frame in
+            guard frame.ephemeral != true,
+                  ["msg", "edit", "delete"].contains(frame.type) else { return }
+            guard !refreshPending else { return }
+            refreshPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                refreshPending = false
+                Task {
+                    #if DEBUG
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    await store.refresh()
+                    HitchLogger.shared.note("live store.refresh \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000))ms")
+                    #else
+                    await store.refresh()
+                    #endif
+                }
+            }
+        }
+        socket?.start()
+        liveSocket = socket
+    }
+
     private func load() async {
         await store.refresh()
+        startLive()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
-        // Warm the top chats' feed webviews off-screen so tapping one attaches an
-        // already-rendered feed — the native mirror of the web's prebuild.
-        FeedWebCache.shared.warm(instance: store.instance,
-                                 threads: Array(store.threads.prefix(FeedWebCache.prewarmCount)),
-                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+        // Warm the top chats off-screen so tapping one attaches an already-built
+        // feed — the native mirror of the web's prebuild. Which cache depends on
+        // which surface will render: parked ChatFeedModels for the native feed
+        // (folded messages + live socket), webviews otherwise.
+        NativeFeedModelCache.shared.warm(instance: store.instance,
+                                         threads: store.threads.filter { !$0.hidden },
+                                         myUserId: store.myUserId)
     }
 }
 
@@ -117,11 +164,13 @@ struct ThreadListView: View {
 struct ThreadDestination: View {
     @ObservedObject var store: ThreadStore
     let id: String
+    // iOS adoption of the native feed (docs/native-chat.md), behind the server
+    // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
+    // default until parity.
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
-            ChatView(instance: store.instance, thread: t, store: store,
-                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            chatSurface(t)
                 .id(store.instance.id + "|" + t.id) // stable identity per thread (webview reused via FeedWebCache)
                 .onAppear {
                     store.markRead(t)
@@ -136,6 +185,17 @@ struct ThreadDestination: View {
                 .task { await store.refresh() } // cold-launch tap: make sure a load is in flight
         } else {
             ContentUnavailableView("Chat not found", systemImage: "bubble.left")
+        }
+    }
+
+    @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
+        // Mini-app threads always take the webview surface — the app's own
+        // interface — whatever the native-feed flag says.
+        if !t.isApp {
+            NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else {
+            ChatView(instance: store.instance, thread: t, store: store,
+                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
         }
     }
 }

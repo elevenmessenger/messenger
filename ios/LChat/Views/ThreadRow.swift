@@ -1,10 +1,11 @@
+import LChatCore
 import SwiftUI
 
 // One chat row's content — extracted so the UIKit list (ThreadListCollection) can
 // render it inside a UICollectionViewListCell via UIHostingConfiguration. Pure
 // presentation; the cell owns the highlight/selection chrome.
 struct ThreadRow: View {
-    let thread: Thread
+    let thread: ChatThread
 
     var body: some View {
         HStack(spacing: 12) {
@@ -12,6 +13,9 @@ struct ThreadRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(thread.title).font(.headline).lineLimit(1)
+                    if let badge = thread.badge {
+                        AgentBadge(badge)
+                    }
                     Spacer()
                     HStack(spacing: 4) {
                         if thread.pinned {
@@ -41,17 +45,4 @@ struct ThreadRow: View {
     }
 }
 
-// A compact "last activity" label — mirrors relTime in web/static/chat.js.
-func relTime(_ sec: Int64) -> String {
-    guard sec > 0 else { return "" }
-    let d = Date(timeIntervalSince1970: TimeInterval(sec))
-    let cal = Calendar.current
-    if cal.isDateInToday(d) {
-        return d.formatted(date: .omitted, time: .shortened)
-    }
-    if cal.isDateInYesterday(d) { return "Yesterday" }
-    if let days = cal.dateComponents([.day], from: d, to: Date()).day, days < 7 {
-        return d.formatted(.dateTime.weekday(.abbreviated))
-    }
-    return d.formatted(.dateTime.day().month(.twoDigits))
-}
+// relTime moved to LChatCore (Format) — the Mac thread list uses it too.

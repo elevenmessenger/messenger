@@ -1,0 +1,923 @@
+import LChatCore
+import SwiftUI
+import UserNotifications
+
+// THE takeover surface (docs/native-chat.md): a native thread list beside the
+// native feed — the Mac's main chat view once an instance has its native
+// identity. The webview stays one toggle away (View ▸ Use Web App) for what
+// still lives there: mini-apps, admin, profile editing, joining.
+struct NativeChatView: View {
+    let instance: SavedInstance
+    /// Whether this instance's pane is the one on screen (RootView keeps the
+    /// others mounted at opacity 0) — gates the feed's window-global swipe
+    /// monitor.
+    var isActive = true
+    @StateObject private var store: ThreadStore
+    @State private var selectedID: String?
+    // One instance-wide socket keeps the SIDEBAR live: the hub fans every
+    // thread's frames to us anyway, so any stored-message activity just
+    // schedules a (debounced) roster/thread refresh for previews + unread.
+    @State private var liveSocket: ChatSocket?
+    @State private var refreshPending = false
+
+    init(instance: SavedInstance, isActive: Bool = true) {
+        self.instance = instance
+        self.isActive = isActive
+        _store = StateObject(wrappedValue: ThreadStore(instance: instance))
+    }
+
+    @State private var search = ""
+    @State private var showNewChat = false
+    // The list is user-resizable (drag the divider); below the threshold it
+    // collapses to an avatar-only rail. Width persists across launches.
+    @AppStorage("macChatListWidth") private var listWidth = 300.0
+    @State private var dragStartWidth: Double?
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    private var theme: ChatTheme { .named(themeName) }
+
+    private var collapsed: Bool { listWidth < 170 }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                if collapsed {
+                    avatarRail
+                } else {
+                    listHeader
+                    threadList
+                }
+            }
+            .frame(width: collapsed ? 76 : listWidth)
+            .background(theme.sidebar.resolved(scheme))
+            resizeHandle
+            feedColumn
+        }
+        .background(theme.panel.resolved(scheme))
+        .task {
+            await store.refresh()
+            if selectedID == nil {
+                selectedID = store.threads.first(where: { !$0.hidden })?.id
+            }
+            startLive()
+            // Prewarm the top chats so first taps land on already-folded
+            // feeds — the web's prebuild, in miniature.
+            NativeFeedModelCache.shared.warm(instance: instance,
+                                             threads: store.threads.filter { !$0.hidden },
+                                             myUserId: store.myUserId)
+        }
+        .onDisappear { liveSocket?.stop() }
+        // ⌘K: the active native surface is the palette's chat source (the
+        // webview's lchatPaletteItems equivalent), and openThread requests
+        // from the palette land here.
+        .onAppear {
+            publishPaletteChats()
+            refreshNotificationStatus()
+        }
+        .onChange(of: isActive) { _, active in
+            if active {
+                publishPaletteChats()
+            } else if app.nativeChatsOwner == instance.id {
+                app.nativeChats = []
+                app.nativeChatsOwner = nil
+            }
+        }
+        .onReceive(store.$threads) { _ in publishPaletteChats() }
+        .sheet(item: $membersSheetThread) { t in
+            MembersSheet(store: store, thread: t)
+        }
+        .sheet(item: $renameSheetThread) { t in
+            RenameGroupSheet(store: store, thread: t)
+        }
+        .onChange(of: app.nativeOpenThread) { _, id in
+            guard isActive, let id else { return }
+            // "user:"/"app:" rows have no thread yet — create (the server
+            // dedupes DMs) and land in it.
+            if id.hasPrefix("user:") {
+                app.nativeOpenThread = nil
+                let uid = String(id.dropFirst(5))
+                Task {
+                    if let tid = await store.createChat(memberIDs: [uid], groupName: nil) {
+                        selectedID = tid
+                    }
+                }
+                return
+            }
+            if id.hasPrefix("app:") {
+                app.nativeOpenThread = nil
+                let appID = String(id.dropFirst(4))
+                let title = ThreadStore.personalApps.first { $0.id == appID }?.title ?? appID
+                Task {
+                    if let tid = await store.openOrCreateAppThread(app: appID, title: title) {
+                        selectedID = tid
+                    }
+                }
+                return
+            }
+            guard let thread = store.threads.first(where: { $0.id == id }) else { return }
+            app.nativeOpenThread = nil
+            selectedID = id
+            store.markRead(thread)
+            store.reopenIfHidden(thread)
+        }
+    }
+
+    @EnvironmentObject private var app: MacAppState
+
+    private func publishPaletteChats() {
+        guard isActive else { return }
+        app.nativeChatsOwner = instance.id
+        // Every thread — hidden included, so ⌘K reopens closed chats — then
+        // people/bots with no DM yet ("user:" rows create one on pick) and
+        // personal apps not yet started ("app:" rows likewise).
+        var items: [MacAppState.NativePaletteChat] = store.threads.map {
+            .init(id: $0.id, title: $0.title, glyph: $0.glyph, avatar: $0.avatar)
+        }
+        let dmPartners = Set(store.threads.filter { $0.kind == "dm" }.flatMap(\.members))
+        items += store.roster
+            .filter { $0.user_id != store.myUserId && !$0.label.isEmpty
+                      && !dmPartners.contains($0.user_id) }
+            .map { .init(id: "user:" + $0.user_id, title: $0.label,
+                         glyph: nil, avatar: store.avatarSource(for: $0)) }
+        let openApps = Set(store.threads.compactMap(\.appId))
+        items += ThreadStore.personalApps
+            .filter { !openApps.contains($0.id) }
+            .map { .init(id: "app:" + $0.id, title: $0.title, glyph: $0.glyph, avatar: nil) }
+        app.nativeChats = items
+    }
+
+    private var selectedThread: ChatThread? {
+        store.threads.first { $0.id == selectedID }
+    }
+
+    // ---- the resize handle + collapsed rail ---------------------------------
+
+    // A slim grab area over the divider; dragging resizes the list, and going
+    // under the threshold collapses it to the avatar rail.
+    private var resizeHandle: some View {
+        Divider()
+            .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { v in
+                        let start = dragStartWidth ?? (collapsed ? 76 : listWidth)
+                        dragStartWidth = start
+                        listWidth = min(420, max(76, start + v.translation.width))
+                    }
+                    .onEnded { _ in dragStartWidth = nil }
+            )
+    }
+
+    // Avatars only — the narrow posture. Unread shows as a dot badge; the
+    // selected chat gets the accent ring. Titles ride in tooltips.
+    private var avatarRail: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                ForEach(visibleThreads) { thread in
+                    Button {
+                        selectedID = thread.id
+                        store.markRead(thread)
+                    } label: {
+                        ThreadAvatar(title: thread.title, source: thread.avatar, glyph: thread.glyph)
+                            .overlay(alignment: .topTrailing) {
+                                if thread.unread {
+                                    Circle().fill(theme.accent.resolved(scheme))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(Circle().strokeBorder(
+                                            theme.sidebar.resolved(scheme), lineWidth: 2))
+                                }
+                            }
+                            .overlay {
+                                if thread.id == selectedID {
+                                    Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
+                                        .padding(-3)
+                                }
+                            }
+                            // The avatar itself is click-transparent (its tap
+                            // gesture is lightbox-only), so the BUTTON needs
+                            // its own hit shape — without one, a label made
+                            // entirely of a non-hit-testing view leaves the
+                            // button unclickable.
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(thread.title)
+                    .contextMenu { threadMenu(thread) }
+                }
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // The feed column: the web's chat header (avatar, title, ⋮ with pin/close)
+    // above the messages.
+    private var feedColumn: some View {
+        VStack(spacing: 0) {
+            if let thread = selectedThread {
+                feedHeader(thread)
+                Divider()
+            }
+            feed
+        }
+    }
+
+    // "2 members, 1 bot, 2 AI agents" — the web header's subtitle, from the
+    // roster's helper kinds (shell.js's count + ui.js memberCountLabel).
+    private func memberStats(_ t: ChatThread) -> String? {
+        guard t.kind == "group" else { return nil }
+        var bots = 0, agents = 0
+        for id in t.members {
+            guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
+            if e.isAI { agents += 1 } else { bots += 1 }
+        }
+        return memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+    }
+
+    // Chat = the native feed; View = the app's webview; Both = chat with the
+    // webview in a resizable sidebar.
+    @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
+        let mode = appModes[thread.id] ?? .split
+        HStack(spacing: 0) {
+            if mode != .interface {
+                nativeFeed(thread)
+            }
+            if mode == .split {
+                appPaneResizeHandle
+            }
+            if mode != .chat {
+                AppThreadWebView(instance: instance, thread: thread,
+                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                    .id(thread.id + "|" + thread.threadKeyB64 + "|app")
+                    .frame(width: mode == .split ? appPaneWidth : nil)
+            }
+        }
+    }
+
+    // Chat = a bubble, Both = a split pane, View = the app's own face.
+    private func appModeSwitch(_ t: ChatThread) -> some View {
+        let binding = appModeBinding(t)
+        return HStack(spacing: 2) {
+            appModeButton(.chat, binding) {
+                Image(systemName: "bubble.left")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            appModeButton(.split, binding) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            appModeButton(.interface, binding) {
+                ThreadAvatar(title: t.title, source: t.avatar, size: 16)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(.primary.opacity(0.06)))
+    }
+
+    private func appModeButton<Icon: View>(_ mode: AppViewMode,
+                                           _ binding: Binding<AppViewMode>,
+                                           @ViewBuilder icon: () -> Icon) -> some View {
+        Button {
+            binding.wrappedValue = mode
+        } label: {
+            icon()
+                .frame(width: 32, height: 20)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(binding.wrappedValue == mode
+                        ? AnyShapeStyle(theme.panel.resolved(scheme))
+                        : AnyShapeStyle(.clear))
+                    .shadow(color: .black.opacity(binding.wrappedValue == mode ? 0.15 : 0),
+                            radius: 1, y: 0.5))
+                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(mode.rawValue)
+    }
+
+    private var appPaneResizeHandle: some View {
+        Divider()
+            .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { v in
+                        let start = appPaneDragStart ?? appPaneWidth
+                        appPaneDragStart = start
+                        // The sidebar sits on the RIGHT: dragging left grows it.
+                        appPaneWidth = min(640, max(260, start - v.translation.width))
+                    }
+                    .onEnded { _ in appPaneDragStart = nil }
+            )
+    }
+
+    // The plain native feed for a thread — shared by regular chats and the
+    // companion split's Chat pane.
+    private func nativeFeed(_ thread: ChatThread) -> some View {
+        let model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                      myUserId: store.myUserId)
+        return NativeFeedView(model: model,
+                              thread: thread, myUserId: store.myUserId,
+                              isGroup: thread.kind == "group" || thread.members.count > 2,
+                              isActive: isActive,
+                              roster: store.roster,
+                              mentionAvatar: { [weak store] uid in
+                                  store.flatMap { s in
+                                      s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
+                                  }
+                              })
+            .id(thread.id + "|" + thread.threadKeyB64 + "|"
+                + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+    }
+
+    private func feedHeader(_ t: ChatThread) -> some View {
+        HStack(spacing: 10) {
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, glyph: t.glyph,
+                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Text(t.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    if let badge = t.badge {
+                        AgentBadge(badge)
+                    }
+                }
+                if let stats = memberStats(t) {
+                    Text(stats)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            // A companion app's view switch (web: Chat | Split | Interface) —
+            // hand-rolled segments so the View segment can be the app's own
+            // avatar (a stock segmented control only takes text/images).
+            if isCompanion(t) {
+                appModeSwitch(t)
+            }
+            Menu {
+                threadMenu(t)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 28, height: 28, alignment: .center)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .hoverCircle()
+        }
+        .padding(.horizontal, 14)
+        // A hair shorter than the side-head, so its border sits 1pt above the
+        // search box's top edge.
+        .frame(height: Self.headerHeight - 1)
+    }
+
+    @State private var membersSheetThread: ChatThread?
+    @State private var renameSheetThread: ChatThread?
+
+    // One menu for every surface a thread shows on: rows, the rail, the header.
+    @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
+        if t.kind == "group" {
+            Button("View Members…") { membersSheetThread = t }
+            Button("Rename Group…") { renameSheetThread = t }
+            Divider()
+        }
+        Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
+        Button(t.unread ? "Mark as Read" : "Mark as Unread") {
+            t.unread ? store.markRead(t) : store.markUnread(t)
+        }
+        if t.hidden {
+            Button("Reopen") { store.setHidden(t, false) }
+        } else {
+            Divider()
+            Button("Close") {
+                store.setHidden(t, true)
+                if selectedID == t.id {
+                    selectedID = store.threads.first(where: { !$0.hidden && $0.id != t.id })?.id
+                }
+            }
+        }
+    }
+
+    // ---- companion apps: native chat beside the app's web interface --------
+
+    // The companion split (web: Chat | Split | Interface): the CHAT half is
+    // the native feed, the interface stays the app's webview in a resizable
+    // sidebar. Which apps are companion mirrors appWantsChatView (apps.js) —
+    // the apps that implement chatMessage; keep in sync like appTitles.
+    enum AppViewMode: String, CaseIterable {
+        case chat = "Chat", split = "Both", interface = "View"
+    }
+    private static let companionApps: Set<String> = ["todo", "remind"]
+    @State private var appModes: [String: AppViewMode] = [:] // per-thread, session-only
+    @AppStorage("macAppPaneWidth") private var appPaneWidth = 380.0
+    @State private var appPaneDragStart: Double?
+
+    private func isCompanion(_ t: ChatThread) -> Bool {
+        t.isApp && Self.companionApps.contains(t.appId ?? "")
+    }
+
+    private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
+        Binding(get: { appModes[t.id] ?? .split },
+                set: { appModes[t.id] = $0 })
+    }
+
+    @ViewBuilder private var feed: some View {
+        if let thread = selectedThread, isCompanion(thread) {
+            companionSplit(thread)
+        } else if let thread = selectedThread, thread.isApp {
+            // Takeover mini-apps get the app's own web interface, full pane —
+            // never the raw native event-log feed.
+            AppThreadWebView(instance: instance, thread: thread,
+                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(thread.id + "|" + thread.threadKeyB64)
+        } else if let thread = selectedThread {
+            nativeFeed(thread)
+        } else {
+            VStack(spacing: 10) {
+                Text(store.loading ? "Loading chats…" : (store.loadError ?? "Pick a chat."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // ---- the sidebar header (the web's side-head: name, ⋮, new chat, search)
+
+    private var myAvatarSource: AvatarSource? {
+        store.roster.first { $0.user_id == store.myUserId }.flatMap(store.avatarSource(for:))
+    }
+    private var myLabel: String {
+        store.roster.first { $0.user_id == store.myUserId }?.label ?? instance.screenName
+    }
+
+    private var listHeader: some View {
+        VStack(spacing: 0) {
+            // The web's side-head: your avatar, "Chats", then the
+            // hover-highlight icon buttons (⋮ menu, new chat). Taller, with
+            // its bottom border flush against the search box below.
+            HStack(spacing: 10) {
+                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
+                             onTap: openAvatarLightbox(named: myLabel))
+                Text("Chats")
+                    .font(.system(size: 19, weight: .bold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                // menuStyle(.button) + plain buttonStyle: the label lays out
+                // as OUR view (glyph centered in its 30pt box) — the
+                // borderless-button style added its own asymmetric insets.
+                Menu {
+                    Button("New Chat…") { showNewChat = true }
+                    Button(notificationsDenied ? "Notifications Off — Open Settings…"
+                                               : "Enable Notifications…") {
+                        requestNotifications()
+                    }
+                    Divider()
+                    Button("Refresh") { Task { await store.refresh() } }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 30, height: 30, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .hoverCircle()
+                Button {
+                    showNewChat = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 30, height: 30, alignment: .center)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverCircle()
+                .help("New chat")
+                .popover(isPresented: $showNewChat, arrowEdge: .bottom) {
+                    NewChatPopover(store: store) { threadID in
+                        showNewChat = false
+                        selectedID = threadID
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: Self.headerHeight)
+            // Thread search — like the web's, closed chats surface here too,
+            // so search is also how a closed chat gets found and reopened.
+            // Sits right under the header's border.
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                TextField("Search", text: $search)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    // Keyboard-driven typeahead: arrows move the highlight
+                    // through the results panel, Return opens, Esc clears.
+                    .onKeyPress(.downArrow) {
+                        guard searchResultCount > 0 else { return .ignored }
+                        searchSel = min(searchSel + 1, searchResultCount - 1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        guard searchResultCount > 0 else { return .ignored }
+                        searchSel = max(searchSel - 1, 0)
+                        return .handled
+                    }
+                    .onKeyPress(.return) {
+                        guard searching else { return .ignored }
+                        openSearchSelection()
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        guard searching else { return .ignored }
+                        search = ""
+                        return .handled
+                    }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(0.06)))
+            .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
+        }
+    }
+
+    // ---- search typeahead (Messages.app-style dropdown) ----------------------
+
+    @State private var searchHits: [(thread: String, message: MessageStore.StoredMessage)] = []
+    @State private var searchSel = 0
+
+    private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    // Conversations whose TITLE matches — hidden ones included, so search is
+    // still how a closed chat gets found and reopened.
+    private var convoMatches: [ChatThread] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return Array(store.threads.filter { $0.title.lowercased().contains(q) }.prefix(6))
+    }
+
+    // FTS hits mapped back to their threads (newest first, one per row).
+    private var messageMatches: [(thread: ChatThread, message: MessageStore.StoredMessage)] {
+        searchHits.compactMap { hit in
+            store.threads.first { $0.id == hit.thread }.map { ($0, hit.message) }
+        }
+    }
+
+    private var searchResultCount: Int { convoMatches.count + messageMatches.count }
+
+    private func openSearchSelection() {
+        let convos = convoMatches
+        let msgs = messageMatches
+        let sel = min(searchSel, convos.count + msgs.count - 1)
+        guard sel >= 0 else { return }
+        let thread = sel < convos.count ? convos[sel] : msgs[sel - convos.count].thread
+        selectedID = thread.id
+        store.markRead(thread)
+        store.reopenIfHidden(thread)
+        search = ""
+    }
+
+    private var searchPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !convoMatches.isEmpty {
+                Text("Conversations")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
+                ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
+                    searchRow(index: i) {
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, glyph: t.glyph)
+                        Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    }
+                }
+            }
+            if !messageMatches.isEmpty {
+                if !convoMatches.isEmpty { Divider().padding(.vertical, 4) }
+                Text("Messages")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                ForEach(Array(messageMatches.enumerated()), id: \.offset) { i, hit in
+                    searchRow(index: convoMatches.count + i) {
+                        ThreadAvatar(title: hit.thread.title, source: hit.thread.avatar,
+                                     size: 24, glyph: hit.thread.glyph)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(hit.thread.title)
+                                .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            Text((hit.message.payload.name.map { "\($0): " } ?? "")
+                                 + (hit.message.payload.text ?? ""))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            if searchResultCount == 0 {
+                Text("No matches")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+            }
+        }
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(theme.panel.resolved(scheme))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3))
+        .padding(.horizontal, 8)
+        // Debounced FTS against the local store (decrypted at ingest — the
+        // search your SQLite proposal was for).
+        .task(id: search) {
+            searchSel = 0
+            let q = search.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty else { searchHits = []; return }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let escaped = "\"" + q.replacingOccurrences(of: "\"", with: "") + "\"*"
+            searchHits = Array(await MessageStore.shared
+                .search(instance: instance.id, query: escaped, limit: 8))
+        }
+    }
+
+    private func searchRow(index: Int, @ViewBuilder content: () -> some View) -> some View {
+        Button {
+            searchSel = index
+            openSearchSelection()
+        } label: {
+            HStack(spacing: 8) { content(); Spacer(minLength: 0) }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(index == searchSel ? theme.accent.resolved(scheme).opacity(0.18)
+                                             : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .onHover { inside in if inside { searchSel = index } }
+    }
+
+    // One height for the side-head and the chat header, so their bottom edges
+    // line up across the divider.
+    static let headerHeight: CGFloat = 60
+
+    // Notification permission plumbing for the ⋮ menu: request when
+    // undecided, route to System Settings once denied (apps can't re-prompt).
+    @State private var notificationsDenied = false
+
+    private func refreshNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let denied = settings.authorizationStatus == .denied
+            DispatchQueue.main.async { notificationsDenied = denied }
+        }
+    }
+
+    private func requestNotifications() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            DispatchQueue.main.async {
+                switch settings.authorizationStatus {
+                case .denied:
+                    NSWorkspace.shared.open(URL(
+                        string: "x-apple.systempreferences:com.apple.preference.notifications")!)
+                default:
+                    UNUserNotificationCenter.current()
+                        .requestAuthorization(options: [.alert, .sound]) { _, _ in
+                            refreshNotificationStatus()
+                        }
+                }
+            }
+        }
+    }
+
+    // Tapping an avatar that has a real photo zooms it into the lightbox
+    // (nil-op for initials-only circles).
+    private func openAvatarLightbox(named name: String) -> (PlatformImage, CGRect) -> Void {
+        { image, frame in
+            app.lightbox = LightboxItem(id: "avatar|" + name, name: name,
+                                        image: image, sourceFrame: frame)
+        }
+    }
+
+    // ---- the thread list ---------------------------------------------------
+
+    private var visibleThreads: [ChatThread] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty { return store.threads.filter { !$0.hidden } }
+        return store.threads.filter { $0.title.lowercased().contains(q) }
+    }
+
+    private var threadList: some View {
+        ScrollView {
+            LazyVStack(spacing: 1) {
+                ForEach(visibleThreads) { thread in
+                    threadRow(thread)
+                }
+            }
+            .padding(6)
+        }
+        // The typeahead floats over the list, tucked under the search box.
+        .overlay(alignment: .top) {
+            if searching { searchPanel }
+        }
+    }
+
+    private func threadRow(_ t: ChatThread) -> some View {
+        Button {
+            selectedID = t.id
+            store.markRead(t)
+            store.reopenIfHidden(t) // opening a closed chat from search reopens it
+        } label: {
+            HStack(spacing: 10) {
+                ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(t.title)
+                            .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
+                            .lineLimit(1)
+                        if let badge = t.badge {
+                            AgentBadge(badge)
+                        }
+                        Spacer(minLength: 4)
+                        // Pin sits left of the time — same trailing cluster as
+                        // the iOS row.
+                        if t.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8))
+                                .foregroundStyle(.tertiary)
+                        }
+                        if t.lastAt > 0 {
+                            Text(relTime(t.lastAt))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    Text(t.preview)
+                        .font(.system(size: 12, weight: t.unread ? .medium : .regular))
+                        .foregroundStyle(t.unread ? .primary : .secondary)
+                        .lineLimit(2, reservesSpace: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                // Outside the text column so the dot centres on the ROW.
+                if t.unread {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(t.id == selectedID ? Color.accentColor.opacity(0.16) : .clear))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu { threadMenu(t) }
+    }
+
+    // A chat's face for the list: the decrypted group/person photo, else the
+    // stable-hue initial circle (the same fallback the rail and mentions use).
+    struct ThreadAvatar: View {
+        let title: String
+        let source: AvatarSource?
+        var size: CGFloat = 40
+        /// A mini-app's emoji face — overrides photo/initials (apps have no
+        /// member photo; a self-thread would show YOUR face otherwise).
+        var glyph: String? = nil
+        /// When set and a real photo is loaded, clicking hands (image, window
+        /// frame) over — the container zooms it into the lightbox.
+        var onTap: ((PlatformImage, CGRect) -> Void)?
+
+        @State private var image: PlatformImage?
+        @State private var globalFrame = CGRect.zero
+
+        var body: some View {
+            ZStack {
+                if let glyph {
+                    Circle().fill(.primary.opacity(0.08))
+                    Text(glyph).font(.system(size: size * 0.45))
+                } else if let image {
+                    Image(platform: image).resizable().scaledToFill()
+                } else {
+                    Circle().fill(Color(hue: Self.hue(title), saturation: 0.55, brightness: 0.78))
+                    Text(title.first.map { String($0).uppercased() } ?? "?")
+                        .font(.system(size: size * 0.4, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(Circle())
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
+            // No handler → the avatar is transparent to clicks, so the row /
+            // rail button underneath gets them (the gesture was swallowing
+            // every tap and made the collapsed rail completely dead).
+            .allowsHitTesting(onTap != nil)
+            .onTapGesture {
+                if let onTap, let image { onTap(image, globalFrame) }
+            }
+            .task(id: source?.blobID) {
+                guard let source else { return }
+                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                    image = hit
+                    return
+                }
+                image = await BlobImageLoader.shared.image(source)
+            }
+        }
+
+        private static func hue(_ s: String) -> Double {
+            var h: UInt64 = 5381
+            for b in s.utf8 { h = (h &* 33) &+ UInt64(b) }
+            return Double(h % 360) / 360.0
+        }
+    }
+
+    // ---- live sidebar ------------------------------------------------------
+
+
+    private func startLive() {
+        guard liveSocket == nil, let base = instance.baseURL else { return }
+        let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
+        socket?.onFrame = { frame in
+            // Any stored-message mutation anywhere in the instance refreshes
+            // the sidebar (previews, ordering, unread) — debounced so a burst
+            // is one refresh.
+            guard frame.ephemeral != true,
+                  ["msg", "edit", "delete"].contains(frame.type) else { return }
+            if frame.type == "msg" { notifyIfBackgrounded(frame) }
+            scheduleRefresh()
+        }
+        socket?.start()
+        liveSocket = socket
+    }
+
+    // Local notifications for the NATIVE surface — the webview used to post
+    // these (chat.js decrypted + suppressed), but the takeover doesn't mount
+    // it, so native mode had gone silent. Same suppressions: your own
+    // messages, and everything while the app is frontmost (you're reading).
+    private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
+        guard !NSApp.isActive,
+              let tid = frame.thread_id, let blob = frame.blob,
+              let thread = store.threads.first(where: { $0.id == tid }),
+              let key = try? GroupKey(base64url: thread.threadKeyB64),
+              let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+              p.uid != store.myUserId
+        else { return }
+        let content = UNMutableNotificationContent()
+        content.title = thread.title
+        content.body = previewText(kind: thread.kind, payload: p)
+        content.sound = .default
+        content.userInfo = ["instance": instance.id, "thread": tid]
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    private func scheduleRefresh() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            refreshPending = false
+            Task {
+                await store.refresh()
+                // The chat that's open in front of you is being read — new
+                // arrivals in it must not pile up an unread badge.
+                if isActive, let t = selectedThread, t.unread {
+                    store.markRead(t)
+                }
+            }
+        }
+    }
+}
+
+// Icon-button hover: the Finder's quiet rounded-rect behind the glyph (not a
+// circle — toolbar affordances on the Mac are squircles).
+private struct HoverSquircle: ViewModifier {
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(.primary.opacity(hovering ? 0.08 : 0)))
+            .onHover { hovering = $0 }
+    }
+}
+
+extension View {
+    func hoverCircle() -> some View { modifier(HoverSquircle()) }
+}

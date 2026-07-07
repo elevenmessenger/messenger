@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 import UIKit
 
@@ -13,10 +14,12 @@ import UIKit
 // the scrolling content. (See the ios-native-uikit-direction note — NetNewsWire is
 // the reference for feeling natively UIKit.)
 struct ThreadListCollection: UIViewControllerRepresentable {
-    var threads: [Thread]
+    var threads: [ChatThread]
     var lockScroll: Bool
     var onSelect: (String) -> Void
-    var onClose: (Thread) -> Void
+    var onClose: (ChatThread) -> Void
+    var onPin: (ChatThread) -> Void
+    var onToggleUnread: (ChatThread) -> Void
     var onRefresh: () async -> Void
 
     func makeUIViewController(context: Context) -> ThreadListController { ThreadListController() }
@@ -24,6 +27,8 @@ struct ThreadListCollection: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: ThreadListController, context: Context) {
         vc.onSelect = onSelect
         vc.onClose = onClose
+        vc.onPin = onPin
+        vc.onToggleUnread = onToggleUnread
         vc.onRefresh = onRefresh
         // Freeze scrolling while an edge-drag is opening the server drawer (mirrors
         // the old .scrollDisabled(lockScroll)).
@@ -36,11 +41,13 @@ final class ThreadListController: UICollectionViewController {
     private enum Section { case main }
 
     var onSelect: ((String) -> Void)?
-    var onClose: ((Thread) -> Void)?
+    var onClose: ((ChatThread) -> Void)?
+    var onPin: ((ChatThread) -> Void)?
+    var onToggleUnread: ((ChatThread) -> Void)?
     var onRefresh: (() async -> Void)?
 
-    private var threadsByID: [String: Thread] = [:]
-    private var latestThreads: [Thread] = []
+    private var threadsByID: [String: ChatThread] = [:]
+    private var latestThreads: [ChatThread] = []
     private var dataSource: UICollectionViewDiffableDataSource<Section, String>!
     private var populated = false
 
@@ -72,6 +79,20 @@ final class ThreadListController: UICollectionViewController {
             close.image = UIImage(systemName: "xmark.circle")
             return UISwipeActionsConfiguration(actions: [close])
         }
+        // Swipe right: toggle read/unread — Mail's idiom.
+        config.leadingSwipeActionsConfigurationProvider = { [weak self] indexPath in
+            guard let self,
+                  let id = self.dataSource.itemIdentifier(for: indexPath),
+                  let thread = self.threadsByID[id] else { return nil }
+            let toggle = UIContextualAction(style: .normal,
+                                            title: thread.unread ? "Read" : "Unread") { _, _, done in
+                self.onToggleUnread?(thread)
+                done(true)
+            }
+            toggle.image = UIImage(systemName: thread.unread ? "envelope.open" : "envelope.badge")
+            toggle.backgroundColor = .systemBlue
+            return UISwipeActionsConfiguration(actions: [toggle])
+        }
         // Separators run only *between* rows: no line above the first, none below the
         // last (a plain list would otherwise cap both ends).
         config.itemSeparatorHandler = { [weak self] indexPath, proposed in
@@ -89,7 +110,7 @@ final class ThreadListController: UICollectionViewController {
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
             guard let thread = self?.threadsByID[id] else { return }
             cell.contentConfiguration = UIHostingConfiguration { ThreadRow(thread: thread) }
-                .margins(.vertical, 7)
+                .margins(.vertical, 10)
             cell.accessories = [.disclosureIndicator()]
         }
         dataSource = UICollectionViewDiffableDataSource<Section, String>(collectionView: collectionView) {
@@ -140,7 +161,7 @@ final class ThreadListController: UICollectionViewController {
         }
     }
 
-    func apply(_ threads: [Thread]) {
+    func apply(_ threads: [ChatThread]) {
         latestThreads = threads
         guard isViewLoaded, dataSource != nil else { return } // deferred to viewDidLoad
         let existing = Set(threadsByID.keys)
@@ -159,5 +180,30 @@ final class ThreadListController: UICollectionViewController {
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath) else { return }
         onSelect?(id) // pushes via the SwiftUI NavigationStack; the row stays selected until we return
+    }
+
+    // Long-press: the row's action menu (pin / unread toggle / close) — the
+    // stock UIKit interaction, matching the Mac list's right-click menu.
+    override func collectionView(_ collectionView: UICollectionView,
+                                 contextMenuConfigurationForItemAt indexPath: IndexPath,
+                                 point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let id = dataSource.itemIdentifier(for: indexPath),
+              let thread = threadsByID[id] else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { _ in
+            UIMenu(children: [
+                UIAction(title: thread.pinned ? "Unpin" : "Pin",
+                         image: UIImage(systemName: thread.pinned ? "pin.slash" : "pin")) { [weak self] _ in
+                    self?.onPin?(thread)
+                },
+                UIAction(title: thread.unread ? "Mark as Read" : "Mark as Unread",
+                         image: UIImage(systemName: thread.unread ? "envelope.open" : "envelope.badge")) { [weak self] _ in
+                    self?.onToggleUnread?(thread)
+                },
+                UIAction(title: "Close", image: UIImage(systemName: "xmark.circle"),
+                         attributes: .destructive) { [weak self] _ in
+                    self?.onClose?(thread)
+                },
+            ])
+        })
     }
 }

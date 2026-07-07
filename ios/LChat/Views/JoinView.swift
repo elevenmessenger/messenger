@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 import WebKit
 import VisionKit
@@ -30,9 +31,7 @@ struct AddInstanceView: View {
     @State private var serverName = ""
     @State private var serverPhoto: Data?
     @State private var brandingTask: Task<Void, Never>?
-    #if !targetEnvironment(macCatalyst)
     @State private var showScanner = false
-    #endif
 
     // A link handed to us by the OS (custom scheme / universal link) — seeded into
     // the paste field on appear so it runs the exact same validate/debounce/start
@@ -104,7 +103,6 @@ struct AddInstanceView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                #if !targetEnvironment(macCatalyst)
                 if DataScannerViewController.isSupported {
                     Button {
                         error = nil
@@ -114,18 +112,14 @@ struct AddInstanceView: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                #endif
             }
             .padding()
         }
-        #if !targetEnvironment(macCatalyst)
         .fullScreenCover(isPresented: $showScanner) {
             QRScanSheet(onScanned: handleScanned)
         }
-        #endif
     }
 
-    #if !targetEnvironment(macCatalyst)
     // A scanned QR code carries the same invite link a paste would — route it
     // through the identical validation/start path so both entry points behave alike.
     private func handleScanned(_ payload: String) {
@@ -136,7 +130,6 @@ struct AddInstanceView: View {
         }
         prepareConfirm()
     }
-    #endif
 
     private func step(_ n: Int, _ markdown: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -311,10 +304,6 @@ struct JoinWebView: UIViewRepresentable {
     }
 }
 
-// DataScannerViewController is unavailable on Mac Catalyst; the Mac app has its
-// own AddChatView anyway, so QR scanning is iOS/iPadOS only.
-#if !targetEnvironment(macCatalyst)
-
 // Full-screen camera view presented from AddInstanceView's "Scan QR code" button.
 // Wraps the scanner with a Cancel bar since DataScannerViewController has no chrome
 // of its own. Camera authorization is requested up front — DataScannerViewController
@@ -423,5 +412,3 @@ private struct QRScannerView: UIViewControllerRepresentable {
         }
     }
 }
-
-#endif

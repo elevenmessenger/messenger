@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // A circle for a chat or person. Shows initials over a name-hashed colour by

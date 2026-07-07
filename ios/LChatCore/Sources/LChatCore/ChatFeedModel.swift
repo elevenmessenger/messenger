@@ -1,0 +1,780 @@
+import Foundation
+import SwiftUI
+import AVFoundation
+
+// One thread's decrypted message list, folded natively: history via
+// GET /api/messages + live frames via ChatSocket, every blob opened on-device
+// with the thread key (GroupKey — the same wire format chat.js encrypts;
+// message-payload-vector.json is the drift gate). This is the native twin of
+// the web feed's fold; rendering on top of it starts as the Mac debug pane
+// (docs/native-chat.md commit 4) and grows into the native bubbles.
+@MainActor
+public final class ChatFeedModel: ObservableObject {
+    // One rendered line — deliberately view-ready and minimal (plain text for
+    // now; attachments/replies/reactions arrive one message type at a time).
+    public struct Message: Identifiable, Equatable {
+        public let id: Int64      // server message id — the stable identity
+        public var name: String
+        public var text: String
+        public var mine: Bool
+        public var at: Int64      // server created_at, seconds
+        public var action: Bool = false // /me-style line, centred, no bubble
+        public var edited: Bool
+        public var attachments: [Attachment] = []
+        public var reply: ReplyRef?    // set when this message quotes another
+        public var reactions: [Reaction] = []
+        // Folded from the other direction: how many messages quote THIS one,
+        // and where the thread of replies starts (the web's "N Replies" tag).
+        public var replyCount: Int = 0
+        public var firstReplyID: Int64?
+        // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
+        // attachments/reply metadata survive the rewrite (chat.js does the same).
+        public var raw = MessagePayload()
+    }
+
+    /// The fixed reaction set (hub.go allowedReactions — plaintext by design,
+    /// so the server can count; anything else is rejected).
+    public static let allowedReactions = ["👍", "❤️", "😂", "😮", "😢", "🎉"]
+
+    /// The web's EDIT_WINDOW_MS: own messages are editable for 15 minutes
+    /// (the server enforces it; this just decides whether to offer the action).
+    public func canEdit(_ m: Message) -> Bool {
+        m.mine && !m.action && Date().timeIntervalSince1970 - TimeInterval(m.at) < 15 * 60
+    }
+
+    @Published public private(set) var messages: [Message] = []
+    @Published public private(set) var status = "loading…"
+    /// Names currently typing (insertion order), for typingSummary above the
+    /// composer. Fed by ephemeral chat.typing beats; entries expire on their
+    /// own clock.
+    @Published public private(set) var typing: [String] = []
+    private var typingExpiry: [String: Date] = [:]
+    private var typingSweep: Timer?
+    // Outgoing beat throttle (chat.js: a beat every 10s while typing, each
+    // carrying a 15s expiry; an explicit 0 clears on empty/send/idle).
+    private var lastBeatSent = Date.distantPast
+    private var beating = false
+    private var idleTimer: Timer?
+    /// True once scroll-back has reached the beginning of the thread.
+    @Published public private(set) var exhausted = false
+    /// True once the first history page is in — the scroll-back trigger must
+    /// not fire during initial render.
+    @Published public private(set) var ready = false
+    private var loadingOlder = false
+    private var lastOlderLoad = Date.distantPast
+
+    private let instance: SavedInstance
+    private let threadID: String
+    private let threadKeyB64: String
+    private let myUserId: String
+    private let api: LChatAPI?
+    private let key: GroupKey?
+    private var socket: ChatSocket?
+
+    public init(instance: SavedInstance, thread: ChatThread, myUserId: String) {
+        self.instance = instance
+        self.threadID = thread.id
+        self.threadKeyB64 = thread.threadKeyB64
+        self.myUserId = myUserId
+        self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
+        self.key = Data(base64urlEncoded: thread.threadKeyB64).flatMap { try? GroupKey(rawKey: $0) }
+    }
+
+    /// Where an attachment's encrypted bytes live + the key to open them — an
+    /// AvatarSource because it's the same fetch+decrypt (BlobImageLoader), just
+    /// with the thread key instead of the instance key.
+    public func blobSource(_ att: Attachment) -> AvatarSource? {
+        guard let base = instance.baseURL else { return nil }
+        return AvatarSource(blobID: att.id, keyB64: threadKeyB64,
+                            baseURL: base, token: instance.deviceToken)
+    }
+
+    /// An attachment's decrypted bytes — the download path (file chips, video).
+    /// Cached in memory by blob id (RAM only, like the web's object-URL cache —
+    /// nothing decrypted ever lands on disk), so replaying a clip is instant.
+    /// `onProgress` (0…1, main thread) drives the radial ring on the video
+    /// card, mirroring the web's streamed loadBlob.
+    public func blobData(_ att: Attachment,
+                         onProgress: (@MainActor (Double) -> Void)? = nil) async -> Data? {
+        if let hit = BlobDataCache.shared.get(att.id) { return hit }
+        guard let source = blobSource(att),
+              var comps = URLComponents(
+                url: source.baseURL.appending(path: "api/blob").appending(path: source.blobID),
+                resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [URLQueryItem(name: "token", value: source.token)]
+        guard let url = comps.url, let key else { return nil }
+        let data: Data?
+        if let onProgress {
+            data = await fetchWithProgress(url: url, onProgress: onProgress)
+        } else {
+            data = await plainFetch(url: url)
+        }
+        guard let plain = data.flatMap({ try? key.decryptBytes($0) }) else { return nil }
+        BlobDataCache.shared.put(att.id, plain)
+        return plain
+    }
+
+    // Unfurl results, cached per URL for the model's lifetime — nil entries
+    // remember failures so a dead link isn't re-fetched on every re-render.
+    private var unfurlCache: [URL: LinkPreview?] = [:]
+    private var unfurlInFlight: Set<URL> = []
+
+    /// Synchronous peek at the unfurl cache — height pre-measurement needs to
+    /// know NOW whether a card will render (.some(nil) = known-empty).
+    public func cachedUnfurl(_ url: URL) -> LinkPreview?? {
+        unfurlCache[url]
+    }
+
+    /// The link-preview card for a URL (cached; nil = nothing to show).
+    public func unfurl(_ url: URL) async -> LinkPreview? {
+        if let cached = unfurlCache[url] { return cached }
+        guard let api, !unfurlInFlight.contains(url) else { return nil }
+        unfurlInFlight.insert(url)
+        defer { unfurlInFlight.remove(url) }
+        let preview = await api.unfurl(url)
+        unfurlCache[url] = preview
+        return preview
+    }
+
+    // ---- uploads (the native chatAppUpload) -------------------------------
+
+    /// Stage an image: downscale + re-encode (EXIF gone), encrypt, upload.
+    /// Returns the attachment metadata that rides INSIDE the encrypted payload
+    /// — the server only ever sees ciphertext tagged with the thread for GC.
+    public func uploadImage(_ data: Data, name: String,
+                            onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
+        guard let processed = processImage(data), processed.bytes.count <= maxUploadBytes,
+              let id = await upload(processed.bytes, onProgress: onProgress) else { return nil }
+        let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
+        return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
+                          w: processed.w, h: processed.h, size: Int64(processed.bytes.count))
+    }
+
+    /// Stage a video, the web's send-and-play shape: the clip uploads whole
+    /// (≤50MB) plus a client-extracted poster frame — the server can't make
+    /// one, it only holds ciphertext. Dims (rotation applied), duration and
+    /// the poster's blob id ride inside the encrypted payload; a failed poster
+    /// is tolerated, exactly like the web.
+    public func uploadVideo(_ data: Data, name: String, mimeType: String?,
+                            onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
+        guard data.count <= maxVideoUploadBytes,
+              let id = await upload(data, onProgress: onProgress) else { return nil }
+        var att = Attachment(id: id, name: name, type: mimeType ?? "video/mp4",
+                             size: Int64(data.count))
+        // Metadata + poster via the same in-memory loader the player uses —
+        // the plaintext clip never touches disk here either.
+        let loader = MemoryVideoAsset(data: data, mimeType: mimeType)
+        let asset = loader.makeAsset()
+        if let track = try? await asset.loadTracks(withMediaType: .video).first {
+            if let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                let rotated = size.applying(transform)
+                att.w = Int(abs(rotated.width).rounded())
+                att.h = Int(abs(rotated.height).rounded())
+            }
+        }
+        if let dur = try? await asset.load(.duration), dur.seconds.isFinite {
+            att.dur = dur.seconds.rounded()
+        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxImageDim, height: maxImageDim)
+        if let poster = try? await generator.image(at: .zero).image,
+           let bytes = jpegData(from: poster) {
+            att.poster = await upload(bytes) // optional — nil just means no poster
+        }
+        return att
+    }
+
+    /// Stage an allowlisted document (fileAllowed) verbatim: encrypt + upload.
+    public func uploadFile(_ data: Data, name: String, mimeType: String?,
+                           onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
+        guard fileAllowed(name), data.count <= maxUploadBytes,
+              let id = await upload(data, onProgress: onProgress) else { return nil }
+        return Attachment(id: id, name: name, type: mimeType ?? "application/octet-stream",
+                          size: Int64(data.count))
+    }
+
+    // Encrypt + POST /api/upload?token&thread (raw bytes body) → the blob id.
+    // onProgress (0…1, main thread) reports request-body bytes sent — the
+    // upload twin of fetchWithProgress, via a per-task delegate.
+    private func upload(_ plain: Data,
+                        onProgress: (@MainActor (Double) -> Void)? = nil) async -> String? {
+        guard let key, let base = instance.baseURL,
+              var comps = URLComponents(url: base.appending(path: "api/upload"),
+                                        resolvingAgainstBaseURL: false) else { return nil }
+        comps.queryItems = [
+            URLQueryItem(name: "token", value: instance.deviceToken),
+            URLQueryItem(name: "thread", value: threadID),
+        ]
+        guard let url = comps.url, let enc = try? key.encryptBytes(plain) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        struct Resp: Decodable { let id: String? }
+        let delegate = onProgress.map(UploadProgress.init)
+        guard let (data, resp) = try? await URLSession.shared.upload(for: req, from: enc,
+                                                                     delegate: delegate),
+              let http = resp as? HTTPURLResponse, http.statusCode < 300,
+              let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
+        return r.id
+    }
+
+    private final class UploadProgress: NSObject, URLSessionTaskDelegate {
+        private let onProgress: @MainActor (Double) -> Void
+        init(onProgress: @escaping @MainActor (Double) -> Void) { self.onProgress = onProgress }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                        totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+            guard totalBytesExpectedToSend > 0 else { return }
+            let p = min(1, Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+            Task { @MainActor in self.onProgress(p) }
+        }
+    }
+
+    private func plainFetch(url: URL) async -> Data? {
+        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        return data
+    }
+
+    // A delegate-based fetch, because the one-shot async API can't observe
+    // download progress. The session retains its delegate until invalidated.
+    private func fetchWithProgress(url: URL,
+                                   onProgress: @escaping @MainActor (Double) -> Void) async -> Data? {
+        await withCheckedContinuation { cont in
+            let delegate = ProgressFetch(onProgress: onProgress) { cont.resume(returning: $0) }
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            session.dataTask(with: url).resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    private final class ProgressFetch: NSObject, URLSessionDataDelegate {
+        private let onProgress: @MainActor (Double) -> Void
+        private let done: (Data?) -> Void
+        private var buffer = Data()
+        private var expected: Int64 = 0
+        private var ok = false
+
+        init(onProgress: @escaping @MainActor (Double) -> Void, done: @escaping (Data?) -> Void) {
+            self.onProgress = onProgress
+            self.done = done
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            ok = (response as? HTTPURLResponse)?.statusCode == 200
+            expected = response.expectedContentLength
+            if expected > 0 { buffer.reserveCapacity(Int(expected)) }
+            completionHandler(ok ? .allow : .cancel)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            buffer.append(data)
+            guard expected > 0 else { return }
+            let p = min(1, Double(buffer.count) / Double(expected))
+            Task { @MainActor in self.onProgress(p) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            done(error == nil && ok ? buffer : nil)
+        }
+    }
+
+    public func start() {
+        // Idempotent: a parked model (NativeFeedModelCache) is re-attached on
+        // every visit — its socket and messages are already live.
+        guard socket == nil else { return }
+        guard let api, key != nil, let base = instance.baseURL else {
+            status = "no usable key for this chat"
+            return
+        }
+        Task { await loadHistory(api) }
+        let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
+        socket?.onFrame = { [weak self] frame in self?.apply(frame) }
+        socket?.onStatus = { [weak self] s in
+            guard let self else { return }
+            self.status = s
+            // A reconnect may have missed frames; re-pull history (upsert by id,
+            // so this is idempotent) to converge.
+            if s == "connected", !self.messages.isEmpty { Task { await self.loadHistory(api) } }
+        }
+        self.socket = socket
+        socket?.start()
+    }
+
+    // Nils the socket so a later start() can revive the model — an evicted
+    // parked model that a live view still holds must be restartable, never
+    // permanently dead.
+    public func stop() {
+        socket?.stop()
+        socket = nil
+    }
+
+    // The socket's URLSession retains its delegate (the socket) — stop() is
+    // what breaks that, so a model released without it would leak its socket.
+    deinit { socket?.stop() }
+
+    // The outgoing envelope — EXACTLY what shell.js emit builds: the app event
+    // ({text}, later +replyTo/attachments) stamped with name, ts (ms) and uid.
+    // Untyped, like every message the web sends today (message.js's type stamp
+    // is still future work there too). native-message-vector.json pins this
+    // shape from the other direction: the web must decrypt what we encrypt.
+    private struct Outgoing: Encodable {
+        let text: String
+        let name: String
+        let ts: Int64
+        var uid: String?
+        var attachments: [Attachment]?
+        var replyTo: ReplyRef?
+    }
+
+    // One hub action frame (react/unreact/delete/edit) — nil fields are
+    // omitted, matching the web's hand-built JSON.
+    private struct ActionFrame: Encodable {
+        let type: String
+        let thread_id: String
+        var message_id: Int64?
+        var emoji: String?
+        var blob: String?
+    }
+
+    @discardableResult
+    private func sendFrame<T: Encodable>(_ frame: T) -> Bool {
+        guard let socket,
+              let data = try? JSONEncoder().encode(frame),
+              let json = String(data: data, encoding: .utf8) else { return false }
+        return socket.send(json)
+    }
+
+    /// Toggle a reaction, like the web's toggleReaction: react if it isn't
+    /// yours yet, unreact if it is. The hub rebroadcasts the full tally either
+    /// way, which folds back through the "reaction" frame.
+    public func toggleReaction(_ id: Int64, emoji: String) {
+        guard Self.allowedReactions.contains(emoji),
+              let m = messages.first(where: { $0.id == id }) else { return }
+        let mine = m.reactions.first { $0.emoji == emoji }?.isMine ?? false
+        sendFrame(ActionFrame(type: mine ? "unreact" : "react",
+                              thread_id: threadID, message_id: id, emoji: emoji))
+        // Optimistic local flip so the chip responds instantly; the broadcast
+        // corrects any drift.
+        var list = messages
+        if let i = list.firstIndex(where: { $0.id == id }) {
+            if let j = list[i].reactions.firstIndex(where: { $0.emoji == emoji }) {
+                list[i].reactions[j].mine = !mine
+                list[i].reactions[j].count += mine ? -1 : 1
+                if list[i].reactions[j].count <= 0 { list[i].reactions.remove(at: j) }
+            } else {
+                list[i].reactions.append(Reaction(emoji: emoji, count: 1, mine: true))
+            }
+        }
+        messages = list
+    }
+
+    /// Delete your own message. The server verifies authorship; the "delete"
+    /// broadcast removes it from every feed, ours included.
+    public func deleteMessage(_ id: Int64) {
+        sendFrame(ActionFrame(type: "delete", thread_id: threadID, message_id: id))
+    }
+
+    /// Edit your own message (within the 15-minute window — server-enforced).
+    /// Re-encrypts {…raw, text} like the web, so attachments and the reply
+    /// reference survive the rewrite. Returns false on a down socket.
+    public func edit(_ id: Int64, text: String) -> Bool {
+        guard let key, let m = messages.first(where: { $0.id == id }) else { return false }
+        var raw = m.raw
+        raw.text = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !(raw.text ?? "").isEmpty,
+              let blob = try? key.encryptJSON(raw) else { return false }
+        return sendFrame(ActionFrame(type: "edit", thread_id: threadID,
+                                     message_id: id, blob: blob))
+    }
+
+    private struct OutFrame: Encodable {
+        let type = "msg"
+        let thread_id: String
+        let blob: String
+    }
+
+    /// Encrypt and send a message — the first native write path. Returns false
+    /// (and sends nothing) when the socket is down or encryption is impossible,
+    /// so the composer keeps the typed text to resend, like the web's.
+    public func send(_ text: String, attachments: [Attachment] = [],
+                     replyTo: ReplyRef? = nil) -> Bool {
+        // Shortcodes interpolate at send time (emoji.js emojify), so the
+        // ciphertext stores the real glyph and renders everywhere.
+        let trimmed = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !trimmed.isEmpty || !attachments.isEmpty, let key, let socket else { return false }
+        var payload = Outgoing(text: trimmed, name: instance.screenName,
+                               ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        if !attachments.isEmpty { payload.attachments = attachments }
+        payload.replyTo = replyTo
+        guard let blob = try? key.encryptJSON(payload),
+              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
+              let json = String(data: frame, encoding: .utf8) else { return false }
+        // The hub stores + broadcasts to everyone including us; the echo frame
+        // folds the message into the list (same as the web — no optimistic row).
+        let sent = socket.send(json)
+        if sent { typingBeat(active: false) } // a send clears the indicator now
+        return sent
+    }
+
+    private func loadHistory(_ api: LChatAPI) async {
+        // INSTANT open: the local store (decrypted once, at ingest) renders
+        // before the network answers; the fetch below then converges by
+        // upsert. Cold threads just wait for the fetch as before.
+        if messages.isEmpty {
+            let cached = await MessageStore.shared.page(instance: instance.id, thread: threadID)
+            if !cached.isEmpty, messages.isEmpty {
+                publishStored(cached)
+                ready = true
+                lastOlderLoad = Date()
+            }
+        }
+        let rows = await api.messages(thread: threadID, after: 0)
+        await foldPageDetached(rows)
+        ready = true
+        // Start the scroll-back cooldown NOW: the top row materialises during
+        // this very layout pass (before the pin-to-bottom runs), and an
+        // immediate loadOlder would anchor the view at the top instead.
+        lastOlderLoad = Date()
+        status = "\(messages.count) messages"
+    }
+
+    /// Fold the previous page of history (the web's scroll-back). Idempotent
+    /// (fold upserts by id) and self-limiting: an empty page marks the thread
+    /// exhausted, and a cooldown stops the prepend itself re-triggering the
+    /// materialisation-based trigger (which once cascaded the entire history
+    /// into the list in one go).
+    public func loadOlder() async {
+        guard ready, !loadingOlder, !exhausted, let api,
+              Date().timeIntervalSince(lastOlderLoad) > 0.5,
+              let oldest = messages.first?.id else { return }
+        loadingOlder = true
+        defer {
+            loadingOlder = false
+            lastOlderLoad = Date()
+        }
+        let rows = await api.messagesBefore(thread: threadID, before: oldest)
+        guard !rows.isEmpty else {
+            exhausted = true
+            status = "beginning of chat · \(messages.count) messages"
+            return
+        }
+        await foldPageDetached(rows)
+        status = "\(messages.count) messages"
+    }
+
+    // Fold a whole page with ONE published update: per-message publishing made
+    // SwiftUI re-diff the entire list for every folded row (O(n²) as history
+    // grew — the freeze that looked like a crash).
+    private func foldPage(_ rows: [ServerMessage]) {
+        guard let key else { return }
+        var list = messages
+        for row in rows {
+            fold(id: row.id, at: row.created_at,
+                 payload: try? key.decryptJSON(MessagePayload.self, blob: row.blob),
+                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
+                 into: &list)
+        }
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    // The off-main variant: a 200-message page is 200 AES-GCM opens + JSON
+    // decodes + Message builds — done on the main actor (this class's home)
+    // it froze the UI on open, worst on long chats and the prewarm burst.
+    // The whole page builds detached; main only merges (dictionary upsert,
+    // ONE sort — per-message fold was a linear search + full re-sort EACH,
+    // the length-scaled stall).
+    // Map a stored (already-decrypted) page into view messages and publish.
+    private func publishStored(_ stored: [MessageStore.StoredMessage]) {
+        var list: [Message] = stored.compactMap { s in
+            guard s.payload.isRenderableChat else { return nil }
+            let p = s.payload
+            let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+                ?? (p.name == instance.screenName)
+            return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
+                           mine: mine, at: s.at, action: p.action ?? false,
+                           edited: s.edited, attachments: p.attachments ?? [],
+                           reply: p.replyTo, reactions: s.reactions, raw: p)
+        }
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    private func foldPageDetached(_ rows: [ServerMessage]) async {
+        guard let key else { return }
+        let myUserId = self.myUserId
+        let screenName = self.instance.screenName
+        let (fresh, stored): ([Message], [MessageStore.StoredMessage]) =
+            await Task.detached(priority: .userInitiated) {
+            var out: [Message] = []
+            var toStore: [MessageStore.StoredMessage] = []
+            for row in rows {
+                guard let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob) else { continue }
+                toStore.append(.init(id: row.id, at: row.created_at,
+                                     edited: (row.edited_at ?? 0) > 0,
+                                     reactions: row.reactions ?? [], payload: p))
+                guard p.isRenderableChat else { continue }
+                let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+                    ?? (p.name == screenName)
+                out.append(Message(id: row.id, name: p.name ?? "", text: p.text ?? "",
+                                   mine: mine, at: row.created_at,
+                                   action: p.action ?? false,
+                                   edited: (row.edited_at ?? 0) > 0,
+                                   attachments: p.attachments ?? [], reply: p.replyTo,
+                                   reactions: row.reactions ?? [], raw: p))
+            }
+            return (out, toStore)
+        }.value
+        let instanceID = instance.id
+        let tid = threadID
+        Task.detached(priority: .utility) {
+            await MessageStore.shared.upsert(instance: instanceID, thread: tid, stored)
+        }
+        var list = messages
+        var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
+        for var msg in fresh {
+            if let i = indexByID[msg.id] {
+                if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+                if !msg.edited { msg.edited = list[i].edited }
+                list[i] = msg
+            } else {
+                list.append(msg)
+                indexByID[msg.id] = list.count - 1
+            }
+        }
+        list.sort { $0.id < $1.id }
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    private func apply(_ frame: ChatSocket.Frame) {
+        guard frame.thread_id == threadID else { return }
+        switch frame.type {
+        case "msg":
+            // Ephemeral frames are relay-only presence — fold typing beats,
+            // render nothing.
+            if frame.ephemeral == true {
+                if let blob = frame.blob { foldTyping(blob) }
+                return
+            }
+            guard let id = frame.id, let blob = frame.blob else { return }
+            fold(id: id, at: frame.created_at ?? 0, blob: blob)
+        case "typing":
+            // The dedicated relay frame (bots use this path) — same payload.
+            if let blob = frame.blob { foldTyping(blob) }
+        case "reaction":
+            // The hub rebroadcasts the FULL per-emoji tally after every toggle.
+            // The broadcast can't carry `mine` (one frame fans out to the whole
+            // thread), so keep our own flag for any emoji that survives — only
+            // wrong in the rare case of un-reacting from another device, and
+            // self-heals on the next history load.
+            guard let id = frame.message_id,
+                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
+            let previous = messages[i].reactions
+            messages[i].reactions = (frame.reactions ?? []).map { r in
+                var r = r
+                if r.mine == nil { r.mine = previous.first { $0.emoji == r.emoji }?.mine }
+                return r
+            }
+            let tally = messages[i].reactions
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                await MessageStore.shared.updateReactions(instance: instanceID, thread: tid,
+                                                          id: id, tally)
+            }
+        case "edit":
+            guard let id = frame.id, let blob = frame.blob, let key,
+                  let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
+            messages[i].text = p.text ?? ""
+            messages[i].edited = true
+            // Keep the source payload current too — edit() re-encrypts from it
+            // and reply snippets quote it; a stale raw silently reverted a
+            // second edit back to the pre-first-edit text.
+            messages[i].raw = p
+            storeMirror(.init(id: id, at: messages[i].at, edited: true,
+                              reactions: messages[i].reactions, payload: p))
+        case "delete":
+            guard let id = frame.id else { return }
+            var list = messages
+            list.removeAll { $0.id == id }
+            refreshReplyCounts(&list)
+            messages = list
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
+            }
+        default:
+            break // react/unreact/typing — later message types
+        }
+    }
+
+    // ---- typing (the web's chat.typing beats) ------------------------------
+
+    private struct TypingPayload: Decodable {
+        let type: String?
+        let name: String?
+        let uid: String?
+        let expiry: Double?
+    }
+
+    // Fold one beat, mirroring chat.js: skip our own (uid, else name), clamp
+    // expiry to 0…60s, 0 removes; a sweep timer retires stale names.
+    private func foldTyping(_ blob: String) {
+        guard let key, let p = try? key.decryptJSON(TypingPayload.self, blob: blob),
+              p.type == "chat.typing", let name = p.name, !name.isEmpty else { return }
+        if let uid = p.uid, !myUserId.isEmpty {
+            if uid == myUserId { return }
+        } else if name == instance.screenName {
+            return
+        }
+        let secs = min(max(p.expiry ?? 0, 0), 60)
+        if secs == 0 {
+            typingExpiry.removeValue(forKey: name)
+        } else {
+            typingExpiry[name] = Date().addingTimeInterval(secs)
+        }
+        refreshTyping()
+        typingSweep?.invalidate()
+        if !typingExpiry.isEmpty {
+            typingSweep = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshTyping() }
+            }
+        }
+    }
+
+    private func refreshTyping() {
+        let now = Date()
+        typingExpiry = typingExpiry.filter { $0.value > now }
+        let names = typingExpiry.keys.sorted()
+        if names != typing { typing = names }
+        if typingExpiry.isEmpty {
+            typingSweep?.invalidate()
+            typingSweep = nil
+        }
+    }
+
+    private struct TypingOut: Encodable {
+        let type = "chat.typing"
+        let name: String
+        let ts: Int64
+        var uid: String?
+        let expiry: Int
+    }
+
+    /// Composer keystroke plumbing (chat.js's beats): call with `true` on
+    /// every keystroke while there's text — a beat goes out at most every 10s,
+    /// each carrying a 15s expiry — and `false` when the draft empties or a
+    /// message sends, which clears the indicator immediately for everyone.
+    public func typingBeat(active: Bool) {
+        idleTimer?.invalidate()
+        if active {
+            // Dry-up guard: no keystroke for 10s → clear without waiting for expiry.
+            idleTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.typingBeat(active: false) }
+            }
+            guard Date().timeIntervalSince(lastBeatSent) > 10 else { return }
+            sendTypingBeat(expiry: 15)
+            beating = true
+        } else if beating {
+            sendTypingBeat(expiry: 0)
+            beating = false
+            lastBeatSent = .distantPast
+        }
+    }
+
+    private func sendTypingBeat(expiry: Int) {
+        guard let key else { return }
+        var payload = TypingOut(name: instance.screenName,
+                                ts: Int64(Date().timeIntervalSince1970 * 1000), expiry: expiry)
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        guard let blob = try? key.encryptJSON(payload) else { return }
+        lastBeatSent = Date()
+        sendFrame(EphemeralFrame(thread_id: threadID, blob: blob))
+    }
+
+    private struct EphemeralFrame: Encodable {
+        let type = "msg"
+        let thread_id: String
+        let blob: String
+        let ephemeral = true
+    }
+
+    // A live frame folds one message straight into the published list (one
+    // decrypt — fine on main), mirrored into the local store.
+    private func fold(id: Int64, at: Int64, blob: String,
+                      edited: Bool = false, reactions: [Reaction] = []) {
+        guard let key else { return }
+        let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
+        var list = messages
+        fold(id: id, at: at, payload: payload,
+             edited: edited, reactions: reactions, into: &list)
+        refreshReplyCounts(&list)
+        messages = list
+        if let payload {
+            storeMirror(.init(id: id, at: at, edited: edited,
+                              reactions: reactions, payload: payload))
+        }
+    }
+
+    // Fire-and-forget mirror writes — the store is an actor, so nothing here
+    // touches the main thread.
+    private func storeMirror(_ m: MessageStore.StoredMessage) {
+        let instanceID = instance.id
+        let tid = threadID
+        Task.detached(priority: .utility) {
+            await MessageStore.shared.upsert(instance: instanceID, thread: tid, [m])
+        }
+    }
+
+    // Fold one already-decrypted payload into a working list (upsert by id —
+    // history refetch and the live echo of an already-seen message must not
+    // duplicate). Batch callers fold a whole page before publishing once.
+    private func fold(id: Int64, at: Int64, payload: MessagePayload?,
+                      edited: Bool, reactions: [Reaction], into list: inout [Message]) {
+        guard let p = payload, p.isRenderableChat else { return }
+        let attachments = p.attachments ?? []
+        let text = p.text ?? ""
+        // Own-message check mirrors the web (ownMessage in ui.js): uid when the
+        // payload carries one, else the screen name (old payloads).
+        let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+            ?? (p.name == instance.screenName)
+        var msg = Message(id: id, name: p.name ?? "", text: text, mine: mine, at: at,
+                          action: p.action ?? false, edited: edited,
+                          attachments: attachments, reply: p.replyTo, reactions: reactions,
+                          raw: p)
+        if let i = list.firstIndex(where: { $0.id == id }) {
+            // A live echo carries no reactions/edit state — keep what we have
+            // unless the refold supplies fresher values.
+            if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+            if !msg.edited { msg.edited = list[i].edited }
+            list[i] = msg
+        } else {
+            list.append(msg)
+            list.sort { $0.id < $1.id }
+        }
+    }
+
+    // Re-derive each message's reply tally (chat.js's replyCounts fold): a
+    // quote names its parent, so count inbound quotes per id. Runs once per
+    // batch, before the list publishes.
+    private func refreshReplyCounts(_ list: inout [Message]) {
+        var counts: [Int64: Int] = [:]
+        var first: [Int64: Int64] = [:]
+        for m in list {
+            guard let parent = m.reply?.id, parent > 0 else { continue }
+            counts[parent, default: 0] += 1
+            if first[parent] == nil { first[parent] = m.id }
+        }
+        for i in list.indices {
+            list[i].replyCount = counts[list[i].id] ?? 0
+            list[i].firstReplyID = first[list[i].id]
+        }
+    }
+}

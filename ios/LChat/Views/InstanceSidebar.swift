@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // The server switcher: the Mac app's rail, as a slide-in drawer. Every saved
@@ -43,6 +44,7 @@ struct ServerDrawer: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)

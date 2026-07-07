@@ -1,3 +1,4 @@
+import LChatCore
 import UIKit
 
 // Fetches + decrypts a profile/group photo blob into a UIImage for the native

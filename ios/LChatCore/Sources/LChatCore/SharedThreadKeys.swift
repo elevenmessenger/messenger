@@ -12,12 +12,12 @@ import Security
 // group; ad-hoc/dev builds can't mint that entitlement, so writes retry without
 // the group (simulator keychains aren't segmented, which is what makes the
 // simulator end-to-end push test work).
-enum SharedThreadKeys {
-    struct Entry: Codable {
-        let key: Data      // raw AES-GCM thread key
-        let title: String  // decrypted chat title (never stored server-side)
-        let origin: String // owning instance, for notification → chat routing
-        let group: Bool    // groups prefix the sender name in the banner
+public enum SharedThreadKeys {
+    public struct Entry: Codable {
+        public let key: Data      // raw AES-GCM thread key
+        public let title: String  // decrypted chat title (never stored server-side)
+        public let origin: String // owning instance, for notification → chat routing
+        public let group: Bool    // groups prefix the sender name in the banner
     }
 
     private static let service = "com.lchat.client.threadkeys"
@@ -25,8 +25,27 @@ enum SharedThreadKeys {
     // entitlement (paid signing). See the go-live notes in ios/README.md.
     private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
-    static func save(threadID: String, entry: Entry) {
+    // Every ThreadStore.refresh re-parks every thread — but a Keychain write
+    // costs 5-50ms ON MAIN, so a busy instance stalled scrolling for hundreds
+    // of ms per refresh. Skip unchanged payloads (the overwhelmingly common
+    // case) and do the real writes off the main thread (Keychain is
+    // thread-safe).
+    private static var savedFingerprints: [String: Int] = [:]
+    private static let fingerprintLock = NSLock()
+    private static let writeQueue = DispatchQueue(label: "shared-thread-keys", qos: .utility)
+
+    public static func save(threadID: String, entry: Entry) {
         guard let data = try? JSONEncoder().encode(entry) else { return }
+        let fingerprint = data.hashValue
+        fingerprintLock.lock()
+        let unchanged = savedFingerprints[threadID] == fingerprint
+        if !unchanged { savedFingerprints[threadID] = fingerprint }
+        fingerprintLock.unlock()
+        if unchanged { return }
+        writeQueue.async { write(threadID: threadID, data: data) }
+    }
+
+    private static func write(threadID: String, data: Data) {
         var base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,6 +53,7 @@ enum SharedThreadKeys {
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrAccessGroup as String: accessGroup,
         ]
+        base[kSecAttrAccount as String] = threadID
         var add = base
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
@@ -47,7 +67,7 @@ enum SharedThreadKeys {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    static func lookup(threadID: String) -> Entry? {
+    public static func lookup(threadID: String) -> Entry? {
         for withGroup in [true, false] {
             var query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,

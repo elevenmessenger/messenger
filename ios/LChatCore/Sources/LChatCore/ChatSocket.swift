@@ -1,0 +1,137 @@
+import Foundation
+
+// The live half of the transport: a WebSocket to /ws?token=…, receiving the
+// hub's fan-out frames (hub.go wsOut and friends) and sending "msg" frames
+// back. Everything on the wire is ciphertext blobs + routing metadata —
+// encryption/decryption happens in whoever uses the socket (ChatFeedModel),
+// never here.
+public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
+    // One hub frame, decoded leniently: the hub sends several shapes (msg /
+    // edit / delete / react / typing) that share `type` + `thread_id`; fields
+    // the shape doesn't carry just stay nil.
+    public struct Frame: Decodable {
+        public let type: String
+        public let thread_id: String?
+        public let id: Int64?          // message id (msg/edit; the deleted id for delete)
+        public let created_at: Int64?  // seconds
+        public let blob: String?
+        public let edited_at: Int64?
+        public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
+        public let message_id: Int64?  // "reaction" frames
+        public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
+    }
+
+    /// Delivered on the main thread.
+    public var onFrame: ((Frame) -> Void)?
+    /// Connection state changes ("connected" / "reconnecting…"), main thread.
+    public var onStatus: ((String) -> Void)?
+
+    private let url: URL
+    private let origin: String
+    private var task: URLSessionWebSocketTask?
+    private var pingTimer: Timer?
+    // Own session, so the delegate's didOpen callback can report "connected"
+    // when the handshake actually completes (resume() alone proves nothing).
+    // The session retains its delegate — stop() invalidates it to break the
+    // cycle, and start() mints a fresh one.
+    private var session: URLSession?
+    // Bumped on every start()/stop(); callbacks from a previous generation's
+    // task (its error, its reconnect timer) see a stale value and stand down.
+    private var generation = 0
+
+    // baseURL is the instance origin (https://host[:port]); the socket rides
+    // ws(s)://host/ws?token=…. The Origin header must be set explicitly — the
+    // hub's Accept applies the browser same-origin check, and a native client
+    // sends no Origin by default.
+    public init?(baseURL: URL, token: String) {
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        comps.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        comps.path = "/ws"
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url else { return nil }
+        self.url = url
+        var o = "\(baseURL.scheme ?? "https")://\(baseURL.host ?? "")"
+        if let port = baseURL.port { o += ":\(port)" }
+        self.origin = o
+        super.init()
+    }
+
+    public func start() {
+        generation += 1
+        connect(gen: generation)
+    }
+
+    public func stop() {
+        generation += 1
+        pingTimer?.invalidate()
+        pingTimer = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        session?.invalidateAndCancel() // breaks the session→delegate retain
+        session = nil
+    }
+
+    /// Send one already-encoded JSON frame. Returns false when the socket has
+    /// no live task — the caller keeps what it was sending (the web's emit
+    /// resolves false on a down socket for the same reason: never silently
+    /// drop what was typed).
+    @discardableResult
+    public func send(_ jsonText: String) -> Bool {
+        guard let task, task.state == .running else { return false }
+        task.send(.string(jsonText)) { _ in }
+        return true
+    }
+
+    deinit { stop() }
+
+    // "connected" arrives via the delegate when the handshake actually
+    // completes — resuming the task only means we've started trying.
+    public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                           didOpenWithProtocol protocol: String?) {
+        guard webSocketTask === task else { return }
+        onStatus?("connected")
+    }
+
+    private func connect(gen: Int) {
+        guard gen == generation else { return }
+        var req = URLRequest(url: url)
+        req.setValue(origin, forHTTPHeaderField: "Origin")
+        if session == nil {
+            session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        }
+        let task = session!.webSocketTask(with: req)
+        self.task = task
+        task.resume()
+        receive(task, gen: gen)
+
+        // Protocol-level pings keep NATs/proxies from reaping an idle socket
+        // (the server's websocket library answers them without surfacing a frame).
+        pingTimer?.invalidate()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+            self?.task?.sendPing { _ in }
+        }
+    }
+
+    private func receive(_ task: URLSessionWebSocketTask, gen: Int) {
+        task.receive { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }
+                switch result {
+                case .success(let message):
+                    if case .string(let text) = message,
+                       let frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8)) {
+                        self.onFrame?(frame)
+                    }
+                    self.receive(task, gen: gen)
+                case .failure:
+                    // Dropped (sleep, network blip, server restart) — reconnect and
+                    // let the consumer refetch what it missed.
+                    self.onStatus?("reconnecting…")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                        self?.connect(gen: gen)
+                    }
+                }
+            }
+        }
+    }
+}

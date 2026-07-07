@@ -1,3 +1,4 @@
+import LChatCore
 import SwiftUI
 
 // Add a chat by pasting an invite link. As soon as the pasted text looks like a

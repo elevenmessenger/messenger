@@ -1,0 +1,1074 @@
+import LChatCore
+import SwiftUI
+import AVFoundation
+// One thread's natively-folded feed — the real native chat surface (mounted by
+// the takeover's NativeChatView and the Debug diff pane alike), rendered with
+// the shared MessageBubble leaf views.
+// leaf view (LChatCore). Own view so the ChatFeedModel's lifetime is tied
+// (via .id above) to the picked thread.
+struct NativeFeedView: View {
+    @StateObject private var model: ChatFeedModel
+    private let isGroup: Bool
+    private let roster: [RosterEntry]
+    private let myUserId: String
+    // A bot in the thread is what makes /commands answerable (web threadHasBot).
+    private let hasBot: Bool
+    // The message a quote-tap jumped to does a little dance so the eye lands on
+    // it. danceTick retriggers the animation even for the same target.
+    @State private var danceID: Int64?
+    @State private var danceTick = 0
+    // Live row frames in the scroll viewport, written by row geometry probes and
+    // read imperatively by jump(). A plain reference (NOT @State): frames change
+    // on every scroll tick, and none of the UI derives from them — state here
+    // would re-render the whole list per tick.
+    // ObservableObject (with no @Published — geometry writes must never
+    // re-render the list) so @StateObject pins ONE instance across struct
+    // re-inits: the swipe monitor closure and the geometry probes have to be
+    // reading and writing the same store.
+    private final class FrameStore: ObservableObject {
+        var rows: [Int64: CGRect] = [:]
+        var viewport: CGSize = .zero
+        // RootView keeps every opened instance's pane MOUNTED at opacity 0, so
+        // hidden panes share the visible one's frame; the swipe monitor must
+        // only act for the pane actually on screen. A box (not view state) so
+        // the monitor closure reads the live value.
+        var isActive = true
+    }
+    @StateObject private var frames = FrameStore()
+
+    private let mentionAvatar: (String) -> AvatarSource?
+
+    private let isActive: Bool
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    private var theme: ChatTheme { .named(themeName) }
+    @Environment(\.colorScheme) private var scheme
+
+    init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
+         isActive: Bool = true, roster: [RosterEntry],
+         mentionAvatar: @escaping (String) -> AvatarSource?) {
+        // The model arrives PARKED (NativeFeedModelCache) — folded messages and
+        // a live socket survive leaving the chat, so re-opening never flashes.
+        _model = StateObject(wrappedValue: model)
+        self.isGroup = isGroup
+        self.isActive = isActive
+        self.roster = roster
+        self.myUserId = myUserId
+        self.mentionAvatar = mentionAvatar
+        let members = Set(thread.members)
+        self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
+    }
+
+    // The lightbox lives on MacAppState (RootView overlays it window-wide).
+    @EnvironmentObject private var app: MacAppState
+    // Transient status-bar line while a video/file fetches ("nothing happened"
+    // is worse than a quiet caption; the web shows a radial ring here).
+    @State private var busyText: String?
+    // The native composer's draft — cleared only when a send actually reaches
+    // the server (model.send returns false on a down socket, keeping the text).
+    @State private var draft = ""
+    @FocusState private var composerFocused: Bool
+    // Attachments staged on the draft: picked → uploading (spinner) → ready.
+    // Several can ride one message, like the web's pending list.
+    private struct Staged: Identifiable {
+        let id = UUID()
+        let name: String
+        let isImage: Bool
+        var preview: PlatformImage? // image picks show a real thumbnail (web-style)
+        var progress = 0.0          // request-body bytes sent, 0…1
+        var attachment: Attachment? // nil while the encrypt+upload is in flight
+    }
+    @State private var staged: [Staged] = []
+    // Send pressed mid-upload (the web's PR #269): the button swaps its arrow
+    // for a spinner and the message goes out the moment the uploads finish.
+    @State private var sendQueued = false
+    // Staged reply target / message being edited (the composer banners).
+    @State private var replyTo: ReplyRef?
+    @State private var editingID: Int64?
+    // Messages' "Show Times": how far the time gutter is revealed (0…44).
+    // Driven continuously by two-finger horizontal swipes over the feed and
+    // snapped open/closed on release, or toggled whole from the context menu.
+    // Deliberately NOT persisted — it's a peek, not a mode.
+    @State private var timesReveal: CGFloat = 0
+    // The feed's window frame + the swipe monitor handle, for routing
+    // horizontal scroll events (vertical ones pass through untouched).
+    @State private var paneFrame: CGRect = .zero
+    @State private var swipeMonitor: Any?
+    // True while a horizontal swipe is actively dragging the gutter — the
+    // zero-delta release event snaps only when a drag was in flight.
+    @State private var draggingTimes = false
+    // A Finder drag is hovering the feed (drop-to-attach highlight).
+    @State private var dropTargeted = false
+    // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
+    // spacer 48, and the gutter — reserved whether or not it's on screen, so
+    // revealing times never resizes a bubble), capped at a readable measure.
+    // State, not a frame-store read: window resizes must re-render the rows.
+    static let timeGutter: CGFloat = 44
+    @State private var stageWidth: CGFloat = 368
+    @State private var viewportHeight: CGFloat = 0
+
+    private func updateStageWidth(_ viewport: CGSize) {
+        viewportHeight = viewport.height
+        // Quantised to 16pt steps: a live divider drag fires per-pixel size
+        // changes, and re-wrapping every row each tick is the flashing/jumping
+        // Paul saw — most ticks now change nothing.
+        let raw = min(660, max(300, viewport.width - 20 - 48 - Self.timeGutter))
+        let stepped = (raw / 16).rounded(.down) * 16
+        if stepped != stageWidth { stageWidth = stepped }
+    }
+
+    private var timesShown: Bool { timesReveal > 0 }
+    // The clip currently downloading + its 0…1 progress; drives the radial
+    // ring on its card. Shown only once the fetch outlives the web's 150ms
+    // grace, so a cached/fast load never flashes an empty ring.
+    @State private var videoDownload: (id: String, progress: Double)?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            // A ScrollView + LazyVStack, NOT a List: List's NSTableView-backed
+            // rows clip their bounds, which beheaded the wave animation — stack
+            // children can overdraw their row freely.
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                            .id(m.id)
+                            // Geometry probe for "is this row already in view?"
+                            // (jump-without-scroll). Writes to the frame store,
+                            // never to state.
+                            .background(GeometryReader { g in
+                                let f = g.frame(in: .named("feed"))
+                                Color.clear
+                                    .onAppear { frames.rows[m.id] = f }
+                                    .onChange(of: f) { _, f in frames.rows[m.id] = f }
+                                    .onDisappear { frames.rows.removeValue(forKey: m.id) }
+                            })
+                            // Scroll-back: the oldest row materialising means the
+                            // reader is nearing the top — fold the previous page,
+                            // then re-anchor it so history grows upward without
+                            // the viewport jumping (the web's prepend anchoring).
+                            .onAppear {
+                                // Fire while the reader is still ~8 rows from
+                                // the top: the page splices in off-screen and
+                                // the seam is never visible at reading pace.
+                                // model.loadOlder self-gates (ready flag +
+                                // cooldown), so a prepend can't cascade-load
+                                // the whole history. The `settled` gate stops
+                                // the opening pin-jump (which transiently
+                                // materialises top rows) from prefetching
+                                // pages nobody asked for.
+                                guard settled, i < 8, model.ready, !model.exhausted else { return }
+                                let anchorID = m.id
+                                // The trigger row often materialises while still
+                                // ABOVE the viewport (lazy lookahead), so its own
+                                // position is useless for restoring. Anchor on
+                                // whichever row is closest to the viewport's
+                                // centre instead — solidly on screen, valid
+                                // UnitPoint — and put IT back exactly where it
+                                // was, after the prepend has laid out.
+                                let mid = frames.viewport.height / 2
+                                let ref = frames.rows
+                                    .filter { $0.value.minY >= 0 && $0.value.maxY <= frames.viewport.height }
+                                    .min { abs($0.value.midY - mid) < abs($1.value.midY - mid) }
+                                Task {
+                                    await model.loadOlder()
+                                    guard model.messages.first?.id != anchorID else { return }
+                                    DispatchQueue.main.async {
+                                        if let ref, frames.viewport.height > ref.value.height {
+                                            let f = max(0, min(1, ref.value.minY /
+                                                (frames.viewport.height - ref.value.height)))
+                                            proxy.scrollTo(ref.key, anchor: UnitPoint(x: 0, y: f))
+                                        } else {
+                                            proxy.scrollTo(anchorID, anchor: .top)
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                    // The web's typing bubble: three bouncing dots, them-side,
+                    // living IN the feed (the old composer-inset text line's
+                    // background clipped the bubble beneath it).
+                    if !model.typing.isEmpty {
+                        HStack(spacing: 0) {
+                            TypingBubble(theme: theme,
+                                         label: isGroup ? typingSummary(model.typing) : nil)
+                            Spacer(minLength: 48)
+                        }
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+                        .transition(.opacity)
+                    }
+                    // The pin target: a fixed-height sentinel BELOW the last
+                    // row. scrollTo(lastRow) computes against the row's
+                    // ESTIMATED height while it's unmaterialised — a tall
+                    // final message lands the feed one message short, and
+                    // every retry redoes the same wrong math. The sentinel's
+                    // height is exact, so "sentinel at the bottom" is always
+                    // truly the bottom.
+                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
+                }
+                .padding(.vertical, 6)
+                // Short chats read from the TOP: without this the bottom
+                // anchor bottom-aligns content shorter than the viewport.
+                .frame(minHeight: max(0, viewportHeight), alignment: .top)
+            }
+            .coordinateSpace(name: "feed")
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear {
+                        frames.viewport = g.size
+                        updateStageWidth(g.size)
+                    }
+                    .onChange(of: g.size) { _, s in
+                        frames.viewport = s
+                        updateStageWidth(s)
+                    }
+            })
+            // Follow the newest message like the web feed's pin-to-bottom —
+            // but only when the reader is AT the bottom (or it's their own
+            // send). The previous last row still being materialised near the
+            // viewport is the "at bottom" signal; yanking someone out of
+            // scroll-back for every incoming message made busy groups
+            // unreadable.
+            .onChange(of: model.messages.last?.id) { old, id in
+                guard id != nil else { return }
+                let mine = model.messages.last?.mine == true
+                let nearBottom = old.flatMap { frames.rows[$0]?.minY }
+                    .map { $0 < frames.viewport.height + 150 } ?? true
+                if mine || nearBottom { proxy.scrollTo(Self.bottomSentinel, anchor: .bottom) }
+            }
+            // The typing bubble appearing at the bottom should scroll into
+            // view when the reader is already there.
+            .onChange(of: model.typing.isEmpty) { _, empty in
+                if !empty, let last = model.messages.last?.id,
+                   let f = frames.rows[last], f.minY < frames.viewport.height + 150 {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                }
+            }
+            // Opening a chat lands at the newest message — and STAYS there:
+            // one pin isn't enough, because rows materialise with their real
+            // (often taller) heights after the jump and shift the content a
+            // message short. Re-pin until the frame store confirms the last
+            // row is actually flush with the viewport bottom.
+            .onChange(of: model.ready) { _, ready in
+                guard ready else { return }
+                pinUntilSettled(proxy)
+            }
+            .onAppear { pinUntilSettled(proxy) }
+            // Anchor to the bottom BEFORE first layout — a parked/prewarmed
+            // model arrives with messages already folded, and the onAppear pin
+            // races layout and loses (the land-at-top bug, same as iOS).
+            .defaultScrollAnchor(.bottom)
+            // The feed reveals only once history has folded AND the pin has
+            // verifiably landed — a parked chat settles in a frame or two (an
+            // imperceptible blink), a cold one shows the loader; either way
+            // the reader finds it already at the bottom, never mid-snap.
+            .opacity(model.ready && settled ? 1 : 0)
+            .overlay {
+                if !model.ready {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
+        }
+        // Staged previews FLOAT over the feed, hugging the composer's top edge
+        // (this overlay is applied BEFORE the inset, so its bottom IS the
+        // composer's top) — in the inset they grew it and shoved the feed up.
+        .overlay(alignment: .bottomLeading) {
+            if !staged.isEmpty {
+                // Forced to the leading edge (the chip row's own 10pt leading
+                // then lines it up with the + button, as on the web).
+                stagedChips
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                composer
+                // Transient feedback only (downloads, upload errors) — no
+                // permanent status line.
+                if let busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(4)
+                }
+            }
+            // No material slab: staged previews/banners float over the feed —
+            // the .bar background grew with them and curtained the chat below.
+        }
+        // Track the feed's window frame so the swipe monitor only claims
+        // scroll events that happen over it.
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { paneFrame = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { _, f in paneFrame = f }
+        })
+        .onAppear {
+            model.start() // idempotent — a parked model is already live
+            frames.isActive = isActive
+            installSwipeMonitor()
+        }
+        .onChange(of: isActive) { _, active in frames.isActive = active }
+        .onDisappear {
+            // Deliberately NOT model.stop(): parked models keep their socket
+            // (the FeedWebCache rule); the cache's eviction stops them.
+            if let swipeMonitor { NSEvent.removeMonitor(swipeMonitor) }
+            swipeMonitor = nil
+        }
+        // Drop-to-attach: files dragged from the Finder stage exactly like the
+        // + button's picks (downscale/allowlist/encrypt), with the web's
+        // drop-overlay highlight while hovering.
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async { stage(url) }
+                }
+            }
+            return true
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.06)))
+                    .overlay {
+                        Label("Drop to attach", systemImage: "paperclip")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    static let bottomSentinel = "bottom-sentinel"
+
+    // The feed stays INVISIBLE until the pin is verified flush — the reader
+    // should find the chat already at the bottom, never watch it snap there.
+    @State private var settled = false
+
+    // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
+    // where the last row actually is, so re-pin (a few frames apart) until its
+    // bottom sits at the viewport's bottom or the attempts run out. Bails if
+    // the last message changes underneath (the chat moved on).
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12) {
+        guard model.ready else { return } // the ready flip re-enters
+        guard let id = model.messages.last?.id else {
+            settled = true // nothing to pin (empty chat)
+            return
+        }
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        guard attempts > 0 else {
+            settled = true // give up gracefully rather than hide forever
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard model.messages.last?.id == id else {
+                settled = true
+                return
+            }
+            if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
+                settled = true // flush — reveal
+                return
+            }
+            pinUntilSettled(proxy, attempts: attempts - 1)
+        }
+    }
+
+    // Messages' two-finger reveal: horizontal-dominant scrolls over the feed
+    // drag the time gutter open (swipe left) or closed (swipe right),
+    // snapping at release; vertical scrolling passes through untouched. A
+    // local event monitor rather than an overlay view — an NSView in the way
+    // would have to fight the scroll view for every vertical event too.
+    private func installSwipeMonitor() {
+        let frames = frames
+        swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            // Hidden panes (opacity 0 in RootView's ZStack) share this frame —
+            // only the on-screen pane may claim the swipe.
+            guard frames.isActive,
+                  let window = event.window,
+                  let content = window.contentView else { return event }
+            // Window coords are bottom-left; SwiftUI's .global is top-left.
+            let p = event.locationInWindow
+            let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
+            guard paneFrame.contains(point) else { return event }
+
+            // The release event arrives with ZERO deltas, so it must be
+            // handled before any horizontal-dominance check — that guard
+            // silently ate it and the gutter froze wherever it was left.
+            if event.phase == .ended || event.phase == .cancelled {
+                guard draggingTimes else { return event }
+                draggingTimes = false
+                // Spring-loaded release: settle open or shut with a gentle bounce.
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
+                    timesReveal = timesReveal > Self.timeGutter / 2 ? Self.timeGutter : 0
+                }
+                return nil
+            }
+            // Momentum after a horizontal fling: swallow it so the feed
+            // doesn't sideways-scroll, but don't keep dragging the gutter.
+            if event.momentumPhase != [] {
+                return abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? nil : event
+            }
+            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
+
+            // Natural scrolling: fingers left → negative deltaX → reveal grows.
+            draggingTimes = true
+            timesReveal = min(Self.timeGutter, max(0, timesReveal - event.scrollingDeltaX))
+            return nil // consumed
+        }
+    }
+
+    // Bubble row with run-grouping, mirroring the web feed: the sender name
+    // shows once per run (groups only), and bubbles inside a run sit tighter
+    // than bubbles that start one.
+    @ViewBuilder
+    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                     proxy: ScrollViewProxy) -> some View {
+        if m.action {
+            // A /me-style app action line — centred, muted, no bubble
+            // (style.css .chatapp-action).
+            Text(m.text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+        } else {
+            bubbleRow(m, previous: previous, proxy: proxy)
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleRow(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                           proxy: ScrollViewProxy) -> some View {
+        // The web's exact grouping (chat.js viewItems): a dated separator when
+        // the feed opens or the day changes, time-only past a 15-minute gap;
+        // a same-sender run only continues when no separator intervenes.
+        let separator = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = separator != nil || previous?.name != m.name
+        if let separator {
+            HStack(spacing: 4) {
+                if separator == .dated {
+                    Text(chatDayLabel(m.at)).fontWeight(.semibold)
+                }
+                Text(chatTime(m.at))
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+        }
+        HStack(spacing: 0) {
+            if m.mine { Spacer(minLength: 48) }
+            MessageBubble(message: m, showSender: isGroup && startsRun,
+                          theme: theme,
+                          onJump: { target in jump(to: target, proxy: proxy) },
+                          blobSource: { att in model.blobSource(att) },
+                          onImageTap: { att, image, frame in
+                              app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                                          image: image, sourceFrame: frame)
+                          },
+                          onFileTap: { att in download(att) },
+                          onVideoTap: { att, frame in playVideo(att, from: frame) },
+                          downloading: videoDownload,
+                          actions: MessageActions(
+                              canEdit: model.canEdit(m),
+                              onReply: { startReply(m) },
+                              onEdit: { startEdit(m) },
+                              onDelete: { model.deleteMessage(m.id) },
+                              onCopy: {
+                                  NSPasteboard.general.clearContents()
+                                  NSPasteboard.general.setString(m.text, forType: .string)
+                              },
+                              onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) },
+                              timesShown: timesShown,
+                              onToggleTimes: {
+                                  withAnimation(.easeOut(duration: 0.25)) {
+                                      timesReveal = timesShown ? 0 : Self.timeGutter
+                                  }
+                              }),
+                          dragItem: { att in
+                              guard att.isImage || att.isVideo else { return nil }
+                              return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
+                                                        mimeType: att.type, isImage: att.isImage,
+                                                        fetch: { await model.blobData(att) })
+                          },
+                          unfurl: { url in await model.unfurl(url) },
+                          onYouTube: { videoID, start, frame in
+                              app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
+                                                                        sourceFrame: frame)
+                          })
+                // A FIXED-width stage for the bubble (it aligns to its side
+                // within), sized as if the gutter were always present. Only
+                // YOUR bubbles slide (explicit offset) when times reveal —
+                // their bubbles are already clear of the gutter and never move.
+                .frame(width: stageWidth,
+                       alignment: m.mine ? .trailing : .leading)
+                .offset(x: m.mine ? -timesReveal : 0)
+            if !m.mine { Spacer(minLength: 48) }
+        }
+        // The time never participates in layout — it's a trailing overlay that
+        // slides/fades in place, so row widths are constant and the LazyVStack
+        // can't re-centre anything as the gutter reveals.
+        .overlay(alignment: .trailing) {
+            if timesReveal > 0 {
+                Text(chatTime(m.at))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .offset(x: (Self.timeGutter - timesReveal) * 0.6)
+                    .opacity(timesReveal / Self.timeGutter)
+            }
+        }
+        // Leading 14 aligns the bubbles' left gutter with the chat header's
+        // (its avatar sits at 14pt).
+        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
+                            bottom: 2, trailing: 10))
+        // The jumped-to bubble waves for attention — feet planted, up on its
+        // tiptoes, an eager side-to-side wag held for a few beats before it
+        // settles (a Minion in a sea of minions, not a jump). Every row runs
+        // the animator on the shared tick, but non-targets wave by zero.
+        .keyframeAnimator(initialValue: DancePose(), trigger: danceTick) { view, pose in
+            let on = m.id == danceID
+            view
+                .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
+                .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
+        } keyframes: { _ in
+            KeyframeTrack(\.angle) {           // the wave: eager, then settles
+                CubicKeyframe(0, duration: 0.08)
+                CubicKeyframe(5, duration: 0.11)
+                CubicKeyframe(-5, duration: 0.12)
+                CubicKeyframe(5, duration: 0.12)
+                CubicKeyframe(-5, duration: 0.12)
+                CubicKeyframe(4, duration: 0.12)
+                CubicKeyframe(-3, duration: 0.12)
+                CubicKeyframe(0, duration: 0.18)
+            }
+            KeyframeTrack(\.scale) {           // on tiptoes for the whole wave
+                CubicKeyframe(1.04, duration: 0.14)
+                CubicKeyframe(1.04, duration: 0.63)
+                CubicKeyframe(1.0, duration: 0.2)
+            }
+        }
+    }
+
+    // The wave's animatable channels (wag + tiptoe stretch).
+    private struct DancePose {
+        var angle = 0.0
+        var scale = 1.0
+    }
+
+    // The native composer — the first native SEND path: the message is
+    // encrypted in Swift (ChatFeedModel.send) and framed straight onto the
+    // native WebSocket. Return sends (desktop shouldSend), ⌥Return newlines.
+    // The active typeahead: the token under the caret + its ranked candidates.
+    @State private var taToken: ComposerToken?
+    @State private var taItems: [TypeaheadItem] = []
+    @State private var taIndex = 0
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !taItems.isEmpty, let token = taToken {
+                TypeaheadStrip(items: taItems, selected: taIndex,
+                               mentionAvatar: mentionAvatar) { pick($0, token: token) }
+                    .padding(.horizontal, 10)
+            }
+            if let replyTo {
+                composerBanner("Replying to \(replyTo.name ?? "")",
+                               detail: replyTo.snippet) { cancelReply() }
+            }
+            if editingID != nil {
+                composerBanner("Editing message", detail: nil) { cancelEdit() }
+            }
+            composerRow
+        }
+        .onChange(of: draft) { _, text in
+            // Caret-at-end is the common case while typing; caret tracking for
+            // mid-text edits needs the NSTextView-backed field (iOS's
+            // ComposerField pattern) — container work.
+            taToken = composerToken(text)
+            taItems = taToken.map {
+                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot)
+            } ?? []
+            taIndex = 0
+            // The typing beats: alive while there's a draft, an immediate
+            // clear when it empties (edits don't announce themselves).
+            model.typingBeat(active: !text.isEmpty && editingID == nil)
+        }
+    }
+
+    // Accept a candidate: splice it over the token (trigger → caret), exactly
+    // like the web's acceptTypeahead.
+    private func pick(_ item: TypeaheadItem, token: ComposerToken) {
+        let chars = Array(draft)
+        draft = String(chars[0..<token.start]) + item.insert
+        taToken = nil
+        taItems = []
+        composerFocused = true
+    }
+
+    // The staged attachments above the field, web-style: images show a real
+    // rounded thumbnail with the ✕ overlapping its corner and the upload ring
+    // over the middle; files keep a pill. Left-aligned with the + button.
+    private var stagedChips: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(staged) { s in
+                if let preview = s.preview {
+                    imageChip(s, preview: preview)
+                } else {
+                    pillChip(s)
+                }
+            }
+        }
+        .padding(.leading, 10) // flush with the + button's left edge, like the web
+        .padding(.trailing, 12)
+        .padding(.top, 8)
+    }
+
+    private func imageChip(_ s: Staged, preview: PlatformImage) -> some View {
+        ZStack {
+            Image(platform: preview)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if s.attachment == nil {
+                uploadRing(s.progress)
+                    .frame(width: 26, height: 26)
+            }
+        }
+        // Video thumbs wear a small play badge so they read as clips.
+        .overlay(alignment: .bottomLeading) {
+            if !s.isImage {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(Circle().fill(.black.opacity(0.55)))
+                    .padding(4)
+            }
+        }
+        .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
+        .padding(.top, 7) // room for the overlapping ✕
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+    }
+
+    private func pillChip(_ s: Staged) -> some View {
+        HStack(spacing: 6) {
+            if s.attachment == nil {
+                uploadRing(s.progress).frame(width: 15, height: 15)
+            } else {
+                Text(fileIcon(s.name)).font(.system(size: 15))
+            }
+            Text(s.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+            unstageButton(s)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.primary.opacity(0.06)))
+        .frame(maxWidth: 200)
+    }
+
+    private func uploadRing(_ progress: Double) -> some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.45), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: max(0.03, progress))
+                .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.1), value: progress)
+        }
+        .shadow(color: .black.opacity(0.4), radius: 2)
+    }
+
+    private func unstageButton(_ s: Staged) -> some View {
+        Button {
+            staged.removeAll { $0.id == s.id }
+            fireQueuedSend() // cancels or releases a queued send
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .gray)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var composerRow: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            // The web composer's "+": stage photos and allowlisted documents.
+            Button(action: pickFiles) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 28)) // same weight as the send button
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 4)
+            TextField("Message", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16)) // the feed's reading size, like the web composer
+                .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                // The web composer: a bordered pill on the panel background,
+                // not a filled grey field.
+                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .onSubmit(sendDraft)
+                // Queued behind an upload = the message is committed; editing
+                // what's about to auto-send would race it.
+                .disabled(sendQueued)
+                // Typeahead keys: ↑↓ move, Tab/Return accept, Esc dismisses —
+                // Return falls through to send when no menu is up.
+                .onKeyPress(.upArrow) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taIndex = (taIndex + taItems.count - 1) % taItems.count
+                    return .handled
+                }
+                .onKeyPress(.downArrow) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taIndex = (taIndex + 1) % taItems.count
+                    return .handled
+                }
+                .onKeyPress(.tab) {
+                    guard !taItems.isEmpty, let token = taToken else { return .ignored }
+                    pick(taItems[taIndex], token: token)
+                    return .handled
+                }
+                .onKeyPress(phases: .down) { press in
+                    guard press.key == .return else { return .ignored }
+                    // Desktop shouldSend: Shift/Option+Return newlines, plain
+                    // Return accepts the typeahead or sends (via onSubmit).
+                    if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                        draft += "\n"
+                        return .handled
+                    }
+                    if !taItems.isEmpty, let token = taToken {
+                        pick(taItems[taIndex], token: token)
+                        return .handled
+                    }
+                    return .ignored
+                }
+                .onKeyPress(.escape) {
+                    guard !taItems.isEmpty else { return .ignored }
+                    taToken = nil
+                    taItems = []
+                    return .handled
+                }
+                .focused($composerFocused)
+                // Regaining the app drops the caret into the message box, the
+                // same courtesy the webview shell extends (focusComposer).
+                .onReceive(NotificationCenter.default.publisher(
+                    for: NSApplication.didBecomeActiveNotification)) { _ in
+                    composerFocused = true
+                }
+                // Focus on open — asserted again a beat later AND when the
+                // feed reveals: a FocusState write in onAppear races the
+                // freshly-inserted (still invisible) field and loses.
+                .onAppear {
+                    composerFocused = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        composerFocused = true
+                    }
+                }
+                .onChange(of: settled) { _, isSettled in
+                    if isSettled { composerFocused = true }
+                }
+            Button(action: sendDraft) {
+                if sendQueued {
+                    // Queued behind an in-flight upload — the web's .send-waiting.
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 28, height: 28)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(hasContent ? AnyShapeStyle(Color.accentColor)
+                                                    : AnyShapeStyle(.tertiary))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasContent)
+            .padding(.bottom, 4)
+        }
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
+    }
+
+    private var hasContent: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty
+    }
+
+    private var uploadsInFlight: Bool {
+        staged.contains { $0.attachment == nil }
+    }
+
+    private func sendDraft() {
+        // An edit replaces the message in place — no attachments/reply staging.
+        if let id = editingID {
+            if model.edit(id, text: draft) {
+                draft = ""
+                editingID = nil
+            }
+            return
+        }
+        guard hasContent else { return }
+        // Mid-upload, the send queues instead of blocking (web PR #269): the
+        // button spins and fireQueuedSend releases it when the batch resolves.
+        guard !uploadsInFlight else {
+            sendQueued = true
+            return
+        }
+        // Only clear once the send reaches the socket — a down socket keeps the
+        // draft to resend, never silently drops it (the web's rule).
+        if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
+            draft = ""
+            staged = []
+            replyTo = nil
+            sendQueued = false
+        }
+    }
+
+    // ---- reply / edit staging (the composer banners) ----------------------
+
+    private func startReply(_ m: ChatFeedModel.Message) {
+        editingID = nil
+        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        composerFocused = true
+    }
+
+    private func cancelReply() { replyTo = nil }
+
+    private func startEdit(_ m: ChatFeedModel.Message) {
+        replyTo = nil
+        editingID = m.id
+        draft = m.raw.text ?? m.text
+        composerFocused = true
+    }
+
+    private func cancelEdit() {
+        editingID = nil
+        draft = ""
+    }
+
+    private func composerBanner(_ title: String, detail: String?,
+                                onCancel: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Button(action: onCancel) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        // Opaque panel card: the banner floats over the feed since the inset
+        // lost its .bar slab, and messages/typing showed straight through it.
+        // A stroked edge, NOT a shadow — a shadow inside safeAreaInset made
+        // the hosted scroll content vanish entirely on macOS.
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(theme.panel.resolved(scheme)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(.primary.opacity(0.10)))
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+    }
+
+    // A queued send resolves whenever the staged set changes: nothing left to
+    // send cancels it; the last upload finishing releases it.
+    private func fireQueuedSend() {
+        guard sendQueued else { return }
+        guard hasContent else {
+            sendQueued = false
+            return
+        }
+        if !uploadsInFlight {
+            sendQueued = false
+            sendDraft()
+        }
+    }
+
+    // Stage photos / allowlisted documents: read, downscale+re-encode (images),
+    // encrypt, upload — all native (ChatFeedModel.uploadImage/uploadFile); the
+    // chip flips from spinner to icon when its blob id comes back.
+    private func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.begin { response in
+            guard response == .OK else { return }
+            for url in panel.urls { stage(url) }
+            composerFocused = true
+        }
+    }
+
+    private func stage(_ url: URL) {
+        guard let data = try? Data(contentsOf: url) else { return }
+        let name = url.lastPathComponent
+        let type = UTType(filenameExtension: url.pathExtension)
+        let isImage = type?.conforms(to: .image) ?? false
+        let isVideo = type?.conforms(to: .movie) ?? false
+        guard isImage || isVideo || fileAllowed(name) else {
+            busyText = "\(name): that file type isn't supported"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            return
+        }
+        if isVideo, data.count > maxVideoUploadBytes {
+            busyText = "\(name): videos are capped at 50 MB"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            return
+        }
+        var entry = Staged(name: name, isImage: isImage)
+        if isImage, let thumb = processImage(data, maxDim: 288) {
+            entry.preview = PlatformImage(data: thumb.bytes)
+        }
+        staged.append(entry)
+        if isVideo {
+            // Poster thumbnails arrive async — the chip upgrades from ring-only
+            // to a real frame the moment extraction lands.
+            let entryID = entry.id
+            Task {
+                if let poster = await videoPosterImage(data: data, mimeType: type?.preferredMIMEType),
+                   let i = staged.firstIndex(where: { $0.id == entryID }) {
+                    staged[i].preview = poster
+                }
+            }
+        }
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].progress = p
+            }
+        }
+        Task {
+            let att: Attachment?
+            if isImage {
+                att = await model.uploadImage(data, name: name, onProgress: onProgress)
+            } else if isVideo {
+                att = await model.uploadVideo(data, name: name, mimeType: type?.preferredMIMEType,
+                                              onProgress: onProgress)
+            } else {
+                att = await model.uploadFile(data, name: name, mimeType: type?.preferredMIMEType,
+                                             onProgress: onProgress)
+            }
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+                if att == nil { busyText = "couldn't upload \(name)" }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
+            }
+            fireQueuedSend() // the batch resolving may release a queued send
+        }
+    }
+
+    private func jump(to id: Int64, proxy: ScrollViewProxy) {
+        guard model.messages.contains(where: { $0.id == id }) else { return }
+        // Already fully in view (with a little headroom for the wave)? Don't
+        // yank the feed around — just wave where it stands.
+        if let f = frames.rows[id], f.minY >= 12, f.maxY <= frames.viewport.height - 4 {
+            danceID = id
+            danceTick += 1
+            return
+        }
+        // Not visible: scroll it near the top, leaving headroom above so the
+        // wave's tiptoe stretch + wag never clip at the viewport edge.
+        withAnimation { proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: 0.06)) }
+        // Let the scroll land first, then dance.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            danceID = id
+            danceTick += 1
+        }
+    }
+
+    // Download an attachment: fetch + decrypt, save straight to ~/Downloads
+    // (unique name, Finder reveal) — the same Safari-like convention the
+    // webview's WKDownload path uses. Writing plaintext is fine here: it's the
+    // member's own deliberate save, exactly like the web's file-chip click.
+    private func download(_ att: Attachment) {
+        Task {
+            guard let data = await model.blobData(att) else { return }
+            save(data, name: att.name ?? "file")
+        }
+    }
+
+    private func save(_ data: Data, name: String) {
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dest = uniqueDestination(in: dir, filename: name)
+        guard (try? data.write(to: dest, options: .atomic)) != nil else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([dest])
+    }
+
+    // Play a video in the lightbox: decrypt into memory, serve it to AVPlayer
+    // through MemoryVideoAsset (never touching disk). The web's canPlayType
+    // probe becomes AVAsset's isPlayable — an unplayable codec falls back to
+    // a plain download, like the web's download-only card.
+    private func playVideo(_ att: Attachment, from frame: CGRect) {
+        Task {
+            busyText = "downloading \(att.name ?? "video")…"
+            // The web's 150ms grace: only a fetch that outlives it grows a ring.
+            let started = Date()
+            defer {
+                busyText = nil
+                videoDownload = nil
+            }
+            let data = await model.blobData(att) { progress in
+                guard Date().timeIntervalSince(started) > 0.15 else { return }
+                videoDownload = (att.id, progress)
+            }
+            guard let data else {
+                busyText = "couldn't fetch that video"
+                try? await Task.sleep(for: .seconds(2))
+                return
+            }
+            let loader = MemoryVideoAsset(data: data, mimeType: att.type)
+            let asset = loader.makeAsset()
+            let playable = (try? await asset.load(.isPlayable)) ?? false
+            guard playable else {
+                save(data, name: att.name ?? "video")
+                return
+            }
+            app.videoLightbox = VideoLightboxItem(
+                id: att.id, name: att.name,
+                player: AVPlayer(playerItem: AVPlayerItem(asset: asset)),
+                loader: loader,
+                videoSize: CGSize(width: att.w ?? 0, height: att.h ?? 0),
+                sourceFrame: frame)
+        }
+    }
+
+    // "name.ext", then "name 2.ext", … — the Finder convention (the same helper
+    // as ChatFeedWebView's; folds into one place when the webview retires).
+    private func uniqueDestination(in dir: URL, filename: String) -> URL {
+        let fm = FileManager.default
+        let name = filename.isEmpty ? "download" : filename
+        var candidate = dir.appendingPathComponent(name)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        var n = 2
+        repeat {
+            let next = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            candidate = dir.appendingPathComponent(next)
+            n += 1
+        } while fm.fileExists(atPath: candidate.path)
+        return candidate
+    }
+}
+

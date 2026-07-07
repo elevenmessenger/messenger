@@ -1,0 +1,756 @@
+import SwiftUI
+
+// The plain-text chat bubble — the first shared SwiftUI leaf view (rendered by
+// the Mac debug pane now, destined for the iOS feed too; docs/native-chat.md
+// "share the leaf views, specialize the container"). Visual language mirrors
+// the web feed (style.css .msg .bubble): 18pt continuous corners with the
+// trailing bottom corner tightened to 6pt, 9×13 padding, muted 12pt sender
+// name above. Richer message types (reactions, replies, images, files) grow
+// alongside this one view at a time.
+private extension View {
+    // Conditional drag-out wrapper (the provider path names files correctly).
+    @ViewBuilder func draggableAttachment(_ item: AttachmentDragItem?) -> some View {
+        if let item {
+            onDrag { item.makeProvider() }
+        } else {
+            self
+        }
+    }
+}
+
+// The action catalog a bubble offers — one definition feeding both the hover
+// strip and the right-click menu (the design doc's "consistent actions").
+public struct MessageActions {
+    public var canEdit: Bool
+    public var onReply: (() -> Void)?
+    public var onEdit: (() -> Void)?
+    public var onDelete: (() -> Void)?
+    public var onCopy: (() -> Void)?
+    public var onReact: ((String) -> Void)?
+    /// Messages' "Show Times": toggles the feed's right-hand time gutter.
+    public var timesShown = false
+    public var onToggleTimes: (() -> Void)?
+
+    public init(canEdit: Bool = false,
+                onReply: (() -> Void)? = nil, onEdit: (() -> Void)? = nil,
+                onDelete: (() -> Void)? = nil, onCopy: (() -> Void)? = nil,
+                onReact: ((String) -> Void)? = nil,
+                timesShown: Bool = false, onToggleTimes: (() -> Void)? = nil) {
+        self.canEdit = canEdit
+        self.onReply = onReply
+        self.onEdit = onEdit
+        self.onDelete = onDelete
+        self.onCopy = onCopy
+        self.onReact = onReact
+        self.timesShown = timesShown
+        self.onToggleTimes = onToggleTimes
+    }
+}
+
+public struct MessageBubble: View {
+    public let message: ChatFeedModel.Message
+    /// Show the sender name above the bubble (group chats, first of a run).
+    public let showSender: Bool
+    public let theme: ChatTheme
+    /// Jump to another message (a quote's parent, or the first reply) — the
+    /// container owns scrolling, the leaf just asks.
+    public let onJump: ((Int64) -> Void)?
+    /// Resolve an attachment to its encrypted-blob location + key (the feed
+    /// model owns the thread key; the leaf just renders what it's given).
+    public let blobSource: ((Attachment) -> AvatarSource?)?
+    /// A loaded photo was clicked — the container presents the lightbox. The
+    /// CGRect is the thumbnail's frame in .global (window) coordinates, so the
+    /// lightbox can animate out from the image the way the web's does.
+    public let onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)?
+    /// A file chip was clicked — the container downloads it (fetch + decrypt
+    /// is a deliberate act; the leaf never touches disk).
+    public let onFileTap: ((Attachment) -> Void)?
+    /// A video card was clicked; the CGRect is the card's window frame so the
+    /// video lightbox can zoom out of it like the photo one.
+    public let onVideoTap: ((Attachment, CGRect) -> Void)?
+    /// The attachment currently downloading, with 0…1 progress — its card
+    /// swaps the play badge for a radial ring (the web's showVideoRing).
+    public let downloading: (id: String, progress: Double)?
+    /// The message actions this bubble offers — the desktop hover strip and
+    /// the right-click menu render from the same catalog (reply / react /
+    /// copy / edit / delete), so the two entry points can't drift.
+    public let actions: MessageActions?
+    /// Makes a photo/video card draggable out to the Finder (decrypt-on-drop).
+    public let dragItem: ((Attachment) -> AttachmentDragItem?)?
+    /// Synchronous unfurl-cache peek: height pre-measurement (the iOS UIKit
+    /// feed measures rows before display) must see an already-resolved card.
+    public let peekUnfurl: ((URL) -> LinkPreview??)?
+    /// A YouTube card was clicked — the container lifts the player into the
+    /// lightbox (nil = the card plays in place, like the web).
+    public let onYouTube: ((String, Int, CGRect) -> Void)?
+    /// Unfurl a URL into a link-preview card (cached by the feed model).
+    public let unfurl: ((URL) async -> LinkPreview?)?
+
+    @Environment(\.colorScheme) private var scheme
+
+    public init(message: ChatFeedModel.Message, showSender: Bool,
+                theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
+                blobSource: ((Attachment) -> AvatarSource?)? = nil,
+                onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil,
+                onFileTap: ((Attachment) -> Void)? = nil,
+                onVideoTap: ((Attachment, CGRect) -> Void)? = nil,
+                downloading: (id: String, progress: Double)? = nil,
+                actions: MessageActions? = nil,
+                dragItem: ((Attachment) -> AttachmentDragItem?)? = nil,
+                unfurl: ((URL) async -> LinkPreview?)? = nil,
+                peekUnfurl: ((URL) -> LinkPreview??)? = nil,
+                onYouTube: ((String, Int, CGRect) -> Void)? = nil) {
+        self.message = message
+        self.showSender = showSender
+        self.theme = theme
+        self.onJump = onJump
+        self.blobSource = blobSource
+        self.onImageTap = onImageTap
+        self.onFileTap = onFileTap
+        self.onVideoTap = onVideoTap
+        self.downloading = downloading
+        self.actions = actions
+        self.dragItem = dragItem
+        self.unfurl = unfurl
+        self.peekUnfurl = peekUnfurl
+        self.onYouTube = onYouTube
+    }
+
+
+    public var body: some View {
+        VStack(alignment: message.mine ? .trailing : .leading, spacing: 3) {
+            if showSender, !message.mine, !message.name.isEmpty {
+                Text(message.name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+            }
+            if let reply = message.reply, reply.name != nil || reply.snippet != nil {
+                replyQuote(reply)
+            }
+            ForEach(message.attachments, id: \.id) { att in
+                if att.isImage {
+                    AttachmentImage(attachment: att, source: blobSource?(att), theme: theme,
+                                    onTap: onImageTap)
+                        .draggableAttachment(dragItem?(att))
+                } else if att.isVideo {
+                    VideoCard(attachment: att, mine: message.mine, theme: theme,
+                              posterSource: att.poster.flatMap {
+                                  blobSource?(Attachment(id: $0, type: "image/jpeg"))
+                              },
+                              ringProgress: downloading?.id == att.id ? downloading?.progress : nil,
+                              onTap: onVideoTap)
+                        .draggableAttachment(dragItem?(att))
+                } else {
+                    FileChip(attachment: att, mine: message.mine, theme: theme,
+                             onTap: onFileTap)
+                }
+            }
+            if !message.text.isEmpty {
+                bubble
+            }
+            // The web's precedence (chat.js): a YouTube link gets the
+            // click-to-play card; any other link gets the unfurl preview.
+            if let link = firstLink(message.text) {
+                if let yt = youtubeId(link) {
+                    YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
+                } else if let unfurl {
+                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
+                                    cached: peekUnfurl?(link) ?? nil)
+                }
+            }
+            if !message.reactions.isEmpty {
+                reactionChips
+            }
+            if message.edited {
+                Text("edited")
+                    .font(.system(size: 11)) // .edited-tag
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 6)
+            }
+            if message.replyCount > 0 {
+                repliesTag
+            }
+        }
+        // Everything action lives behind right-click, Messages-style — no
+        // hover chrome on native (the web keeps its hover menus) except a
+        // quiet timestamp beside the bubble. On the Mac the menu is a real
+        // NSMenu via a catcher that lets left events through, so drag-to-select
+        // still works on bubble text; elsewhere it's a SwiftUI context menu.
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        .overlay {
+            if let actions, !message.action {
+                MessageRightClick(actions: actions, mine: message.mine, timestamp: hoverTime)
+            }
+        }
+        #else
+        // The preview shape hugs the bubble — without it UIKit snapshots the
+        // whole row stack (bubble + reactions + preview card) and flashes a
+        // rectangular background around them while the menu opens.
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contextMenu { if let actions, !message.action { menuItems(actions) } }
+        #endif
+    }
+
+    // The Messages-inspired context menu: the reaction row up top (a palette
+    // ControlGroup renders the six-emoji allowlist as a Tapback-style row),
+    // then Reply / Copy / Edit / Delete, and the timestamp as a quiet footer.
+    @ViewBuilder private func menuItems(_ actions: MessageActions) -> some View {
+        if actions.onReact != nil {
+            ControlGroup {
+                ForEach(ChatFeedModel.allowedReactions, id: \.self) { emoji in
+                    Button { actions.onReact?(emoji) } label: {
+                        // Palette rows render IMAGE labels only — a text-emoji
+                        // button comes out invisible, so rasterise the glyph.
+                        Image(platform: Self.emojiImage(emoji))
+                    }
+                }
+            }
+            .controlGroupStyle(.palette)
+        }
+        if let reply = actions.onReply {
+            Button("Reply…", action: reply)
+        }
+        if let copy = actions.onCopy {
+            Button("Copy", action: copy)
+        }
+        if actions.canEdit, let edit = actions.onEdit {
+            Button("Edit…", action: edit)
+        }
+        if message.mine, let delete = actions.onDelete {
+            Divider() // the native idiom for a destructive action set apart
+            Button("Delete…", role: .destructive, action: delete)
+        }
+    }
+
+    // Rasterise an emoji for the palette row (image labels only), cached.
+    private static var emojiImages: [String: PlatformImage] = [:]
+    private static func emojiImage(_ emoji: String) -> PlatformImage {
+        if let hit = emojiImages[emoji] { return hit }
+        let side = 36.0 // @2x for a crisp ~18pt menu glyph
+        let attrs: [NSAttributedString.Key: Any] = [.font: PlatformFont.systemFont(ofSize: 28)]
+        let string = NSAttributedString(string: emoji, attributes: attrs)
+        // AppKit and UIKit disagree on boundingRect's signature (UIKit
+        // requires the context parameter).
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        let bounds = string.boundingRect(with: CGSize(width: side, height: side), options: [])
+        let image = NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
+            string.draw(at: CGPoint(x: (rect.width - bounds.width) / 2,
+                                    y: (rect.height - bounds.height) / 2))
+            return true
+        }
+        #else
+        let bounds = string.boundingRect(with: CGSize(width: side, height: side),
+                                         options: [], context: nil)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            string.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+        }
+        #endif
+        emojiImages[emoji] = image
+        return image
+    }
+
+    // The tappable quote of the parent, above the bubble (à la Messages) —
+    // style.css .reply-quote: bordered, 14pt corners, muted name + one-line
+    // ellipsized snippet; tapping jumps to the quoted message.
+    private func replyQuote(_ reply: ReplyRef) -> some View {
+        Button {
+            if let id = reply.id, id > 0 { onJump?(id) }
+        } label: {
+            VStack(alignment: message.mine ? .trailing : .leading, spacing: 1) {
+                if let name = reply.name, !name.isEmpty {
+                    Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text(reply.snippet ?? "")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: message.mine ? .trailing : .leading)
+            }
+            .padding(EdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 11))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // "N Replies" under a message that's been replied to — jumps to the first
+    // reply (style.css .reply-count, link-coloured).
+    private var repliesTag: some View {
+        Button {
+            if let id = message.firstReplyID { onJump?(id) }
+        } label: {
+            Text(message.replyCount == 1 ? "1 Reply" : "\(message.replyCount) Replies")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.accent.resolved(scheme))
+                .padding(.horizontal, 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // The per-emoji tallies under the bubble, tucked toward its tail — the
+    // count sits beside the emoji once it passes 1, and your own reaction is
+    // unmistakable: accent-tinted fill plus the accent ring.
+    private var reactionChips: some View {
+        HStack(spacing: 4) {
+            ForEach(message.reactions, id: \.emoji) { r in
+                HStack(spacing: 4) {
+                    Text(r.emoji).font(.system(size: 15))
+                    if r.count > 1 {
+                        Text("\(r.count)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(r.isMine ? theme.accent.resolved(scheme) : .secondary)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                // OPAQUE fills, layered — style.css .reaction-chip exactly:
+                // every chip rides on --bubble-them, mine adds a 16% accent
+                // wash over it plus the accent ring. The old translucent fill
+                // picked up whatever sat underneath and went muddy.
+                .background {
+                    ZStack {
+                        Capsule().fill(theme.bubbleThem.resolved(scheme))
+                        if r.isMine {
+                            Capsule().fill(theme.accent.resolved(scheme).opacity(0.16))
+                        }
+                    }
+                }
+                .overlay {
+                    if r.isMine {
+                        Capsule().strokeBorder(theme.accent.resolved(scheme), lineWidth: 1)
+                    }
+                }
+            }
+        }
+        // The web posture (.reactions margin 3px 2px 0): chips sit BELOW the
+        // bubble with a small gap, hugging its tail edge — the old negative
+        // overlap read as a collision, worst against accent bubbles.
+        .padding(.horizontal, 2)
+        .padding(.top, 3)
+    }
+
+    @ViewBuilder private var bubble: some View {
+        // A message of just a few emoji renders large and bubble-less
+        // (style.css .jumbo-emoji), like the web.
+        if emojiOnlyCount(message.text) > 0 {
+            Text(message.text)
+                .font(.system(size: 44))
+                .padding(.vertical, 2)
+                .help(hoverTime)
+        } else {
+            // Block structure first (fences verbatim, quotes ruled), inline
+            // formatting within p/quote blocks — format.js's exact layering.
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(Self.cachedBlocks(message.text).enumerated()), id: \.offset) { _, block in
+                    blockView(block)
+                }
+            }
+            // Selectable AND right-clickable: the MessageRightClick catcher
+            // above only claims right/ctrl-clicks, so left-drag selection
+            // reaches the text system while our menu owns the context click.
+            .textSelection(.enabled)
+            .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
+            .foregroundStyle(ink)
+            .background(shape.fill(message.mine
+                ? theme.bubbleMe.resolved(scheme)
+                : theme.bubbleThem.resolved(scheme)))
+            // Mac-assed timestamp: hover for the exact time instead of
+            // cluttering every row (the web shows time on demand too).
+            .help(hoverTime)
+        }
+    }
+
+    @ViewBuilder private func blockView(_ block: BlockToken) -> some View {
+        switch block {
+        case .p(let text):
+            Text(richText(text))
+                // The web inherits the browser's 16px default (style.css sets
+                // no body font-size), so 16pt keeps the two feeds identical.
+                .font(.system(size: 16))
+                .lineSpacing(2)
+                .tint(ink) // links inherit the bubble's ink (style.css), underlined
+        case .code(let text, _):
+            // ``` fence — verbatim monospace on the chip background, long
+            // lines scrolling rather than wrapping (.msg .bubble pre).
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text)
+                    .font(.system(size: 13.5, design: .monospaced))
+            }
+            .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ink.opacity(message.mine ? 0.22 : 0.08)))
+        case .quote(let text):
+            // "> " blockquote — quiet left rule, slightly dimmed text.
+            Text(richText(text))
+                .font(.system(size: 16))
+                .lineSpacing(2)
+                .tint(ink)
+                .opacity(0.75)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(ink.opacity(0.35))
+                        .frame(width: 3)
+                }
+        }
+    }
+
+    private var ink: Color {
+        message.mine ? theme.bubbleMeInk.resolved(scheme) : theme.bubbleThemInk.resolved(scheme)
+    }
+
+    private var hoverTime: String {
+        Date(timeIntervalSince1970: TimeInterval(message.at))
+            .formatted(date: .abbreviated, time: .shortened)
+    }
+
+    // A block's text with the web's inline formatting applied — richTokens
+    // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
+    // `code`, ~strikes~ and links render the same in both feeds.
+    // Parse results memoised by text: SwiftUI re-evaluates every visible
+    // bubble's body on any model publish AND builds fresh rows as they
+    // materialise mid-scroll — re-tokenising + rebuilding the AttributedString
+    // each time was a per-frame cost that read as periodic scroll hitching.
+    @MainActor private static var richMemo: [String: AttributedString] = [:]
+    @MainActor private static var blockMemo: [String: [BlockToken]] = [:]
+
+    @MainActor static func cachedBlocks(_ text: String) -> [BlockToken] {
+        if let hit = blockMemo[text] { return hit }
+        if blockMemo.count > 600 { blockMemo.removeAll() } // crude cap; parses are cheap to redo
+        let parsed = blockTokens(text)
+        blockMemo[text] = parsed
+        return parsed
+    }
+
+    private func richText(_ text: String) -> AttributedString {
+        if let hit = Self.richMemo[text] { return hit }
+        if Self.richMemo.count > 600 { Self.richMemo.removeAll() }
+        let built = buildRichText(text)
+        Self.richMemo[text] = built
+        return built
+    }
+
+    private func buildRichText(_ text: String) -> AttributedString {
+        var out = AttributedString()
+        for token in richTokens(text) {
+            switch token {
+            case .text(let s):
+                out += AttributedString(s)
+            case .bold(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: 16, weight: .bold)
+                out += a
+            case .italic(let s):
+                var a = AttributedString(s)
+                a.font = .system(size: 16).italic()
+                out += a
+            case .strike(let s):
+                var a = AttributedString(s)
+                a.strikethroughStyle = .single
+                out += a
+            case .code(let s):
+                // Narrow no-break spaces give the chip its side padding — an
+                // AttributedString background can't pad a run (web: 1px 5px).
+                var a = AttributedString("\u{202F}\(s)\u{202F}")
+                a.font = .system(size: 14.7, design: .monospaced) // 0.92em of 16
+                a.backgroundColor = ink.opacity(message.mine ? 0.22 : 0.08)
+                out += a
+            case .link(let s, let url):
+                var a = AttributedString(s)
+                a.link = url
+                a.underlineStyle = .single
+                a.foregroundColor = ink
+                out += a
+            }
+        }
+        return out
+    }
+
+    // The unfurled OpenGraph card under a bubble with a link — style.css
+    // .lp-card: 280 max, image capped at 150 and cover-cropped, title/desc/host
+    // on the them-bubble background. Clicking opens the link in the browser.
+    private struct LinkPreviewCard: View {
+        let link: URL
+        let theme: ChatTheme
+        let unfurl: (URL) async -> LinkPreview?
+
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.openURL) private var openURL
+        @State private var preview: LinkPreview?
+
+        init(link: URL, theme: ChatTheme, unfurl: @escaping (URL) async -> LinkPreview?,
+             cached: LinkPreview?? = nil) {
+            self.link = link
+            self.theme = theme
+            self.unfurl = unfurl
+            // A resolved cache entry renders SYNCHRONOUSLY — off-screen height
+            // measurement never runs .task, so without this the card would be
+            // invisible to the measuring pass.
+            _preview = State(initialValue: cached ?? nil)
+        }
+
+        var body: some View {
+            // The task must hang off a view that EXISTS pre-fetch — lifecycle
+            // modifiers never fire on an empty view, so a bare `if let` here
+            // silently never unfurled anything. The 1×1 clear placeholder is
+            // the fetch's anchor.
+            Group {
+                if let preview {
+                    card(preview)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+            }
+            .task(id: link) { preview = await unfurl(link) }
+        }
+
+        private func card(_ preview: LinkPreview) -> some View {
+            Button {
+                openURL(preview.url)
+            } label: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if let imageURL = preview.imageURL {
+                                AsyncImage(url: imageURL) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    Color.clear
+                                }
+                                .frame(maxWidth: 280, maxHeight: 150)
+                                .clipped()
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preview.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .lineLimit(2)
+                                if !preview.description.isEmpty {
+                                    Text(preview.description)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Text(preview.url.host() ?? "")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 3)
+                            }
+                            .padding(EdgeInsets(top: 8, leading: 11, bottom: 8, trailing: 11))
+                        }
+                        .frame(maxWidth: 280, alignment: .leading)
+                        .background(theme.bubbleThem.resolved(scheme))
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(.quaternary, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // A download chip for a non-image, non-video attachment — style.css
+    // .file-chip: emoji icon, name + size, bubble colours (me-tinted on own
+    // messages). Tapping downloads (fetch + decrypt happens in the container).
+    private struct FileChip: View {
+        let attachment: Attachment
+        let mine: Bool
+        let theme: ChatTheme
+        let onTap: ((Attachment) -> Void)?
+
+        @Environment(\.colorScheme) private var scheme
+
+        var body: some View {
+            Button { onTap?(attachment) } label: {
+                HStack(spacing: 6) {
+                    Text(fileIcon(attachment.name)).font(.system(size: 22))
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(attachment.name ?? "file")
+                            .font(.system(size: 14))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let size = attachment.size {
+                            Text(formatBytes(size))
+                                .font(.system(size: 12))
+                                .opacity(0.7)
+                        }
+                    }
+                }
+                .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                .frame(maxWidth: 260, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(mine ? theme.bubbleMeInk.resolved(scheme)
+                                      : theme.bubbleThemInk.resolved(scheme))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(mine ? theme.bubbleMe.resolved(scheme)
+                               : theme.bubbleThem.resolved(scheme)))
+                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(attachment.name ?? "file")
+        }
+    }
+
+    // A video attachment: the poster frame (sized like an image) with a play
+    // badge and duration chip — chat.js buildVideoCard's resting state. Tapping
+    // hands the attachment to the container (download for now; in-place
+    // playback without writing plaintext to disk is a follow-up).
+    private struct VideoCard: View {
+        let attachment: Attachment
+        let mine: Bool
+        let theme: ChatTheme
+        let posterSource: AvatarSource?
+        let ringProgress: Double?   // non-nil while this clip downloads
+        let onTap: ((Attachment, CGRect) -> Void)?
+
+        @Environment(\.colorScheme) private var scheme
+        @State private var poster: PlatformImage?
+        // The card's live window frame — the video lightbox zooms out from here.
+        @State private var globalFrame = CGRect.zero
+
+        var body: some View {
+            let box = displaySize()
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.bubbleThem.resolved(scheme))
+                if let poster {
+                    Image(platform: poster)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: box.width, height: box.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                // While the clip downloads, a radial progress ring wraps the
+                // play badge (the web's showVideoRing).
+                Image(systemName: "play.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.white)
+                    .padding(14)
+                    .background(Circle().fill(.black.opacity(0.55)))
+                    .overlay {
+                        if let p = ringProgress {
+                            // Flush with the badge's black disc: the stroke is
+                            // centred on its path, so inset by half the line
+                            // width and the ring's outer edge kisses the rim.
+                            ZStack {
+                                Circle().stroke(.white.opacity(0.3), lineWidth: 3)
+                                Circle()
+                                    .trim(from: 0, to: p)
+                                    .stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .animation(.linear(duration: 0.1), value: p)
+                            }
+                            .padding(1.5)
+                        }
+                    }
+                if let dur = attachment.dur {
+                    Text(formatDuration(dur))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .bottomTrailing)
+                        .padding(8)
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture { onTap?(attachment, globalFrame) }
+            .task(id: attachment.id) {
+                guard poster == nil, let posterSource else { return }
+                poster = await BlobImageLoader.shared.image(posterSource)
+            }
+            .help(attachment.name ?? "video")
+        }
+
+        private func displaySize() -> CGSize {
+            guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
+                return CGSize(width: 260, height: 160)
+            }
+            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            return CGSize(width: Double(w) * scale, height: Double(h) * scale)
+        }
+    }
+
+    // One image attachment, sized exactly like the web (.msg-image + chat.js):
+    // the payload's w/h reserve the final box BEFORE the blob decrypts, so the
+    // feed doesn't jump as photos pop in; capped at 260×320, 18pt corners,
+    // them-bubble placeholder while loading.
+    private struct AttachmentImage: View {
+        let attachment: Attachment
+        let source: AvatarSource?
+        let theme: ChatTheme
+        let onTap: ((Attachment, PlatformImage, CGRect) -> Void)?
+
+        @Environment(\.colorScheme) private var scheme
+        @State private var image: PlatformImage?
+        // The thumbnail's live window frame — the lightbox zooms out from here.
+        @State private var globalFrame = CGRect.zero
+
+        var body: some View {
+            let box = displaySize()
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.bubbleThem.resolved(scheme))
+                if let image {
+                    Image(platform: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: box.width, height: box.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+            }
+            .frame(width: box.width, height: box.height)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture {
+                if let image { onTap?(attachment, image, globalFrame) } // the web's zoom-in click
+            }
+            .task(id: attachment.id) {
+                guard image == nil, let source else { return }
+                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                    image = hit
+                    return
+                }
+                image = await BlobImageLoader.shared.image(source)
+            }
+            .help(attachment.name ?? "photo")
+        }
+
+        // chat.js: scale = min(260/w, 320/h, 1). Unknown dimensions (very old
+        // payloads) get a modest square placeholder rather than a layout jump.
+        private func displaySize() -> CGSize {
+            guard let w = attachment.w, let h = attachment.h, w > 0, h > 0 else {
+                return CGSize(width: 200, height: 200)
+            }
+            let scale = min(260.0 / Double(w), 320.0 / Double(h), 1)
+            return CGSize(width: Double(w) * scale, height: Double(h) * scale)
+        }
+    }
+
+    // The web bubble's signature shape: fully rounded except the corner that
+    // points at the sender (me → bottom-right, them → bottom-left).
+    private var shape: UnevenRoundedRectangle {
+        let r: CGFloat = 18, tail: CGFloat = 6
+        return UnevenRoundedRectangle(
+            cornerRadii: .init(
+                topLeading: r,
+                bottomLeading: message.mine ? r : tail,
+                bottomTrailing: message.mine ? tail : r,
+                topTrailing: r
+            ),
+            style: .continuous
+        )
+    }
+}

@@ -1,0 +1,230 @@
+import Foundation
+import SQLite3
+
+// 🤖 The local message store: every message decrypted ONCE, in the background,
+// at ingest — then the UI reads plaintext rows with indexed queries and the
+// main thread never touches crypto again. Also the foundation search stands on
+// (FTS5 rides along from day one).
+//
+// E2E posture (deliberate, documented like the unfurl exception): the SERVER
+// still only ever sees ciphertext — this database lives on the device, which
+// already holds the keys in its Keychain. The file is OS-protected
+// (complete-until-first-auth, so the store works after unlock exactly like the
+// keys) and EXCLUDED FROM BACKUPS, so plaintext never leaves the device inside
+// an iCloud/iTunes backup.
+//
+// An actor over a serial connection: all statements run off the main actor by
+// construction. sqlite3 is compiled in on both platforms — the same engine the
+// server itself runs on, fittingly.
+public actor MessageStore {
+    public static let shared = MessageStore()
+
+    public struct StoredMessage: Sendable {
+        public let id: Int64
+        public let at: Int64
+        public let edited: Bool
+        public let reactions: [Reaction]
+        public let payload: MessagePayload
+    }
+
+    private var db: OpaquePointer?
+
+    private func open() -> OpaquePointer? {
+        if let db { return db }
+        let dir = (FileManager.default.urls(for: .applicationSupportDirectory,
+                                            in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+            .appendingPathComponent("lchat", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var url = dir.appendingPathComponent("messages.db")
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+                              nil) == SQLITE_OK, let handle else { return nil }
+        exec(handle, "PRAGMA journal_mode=WAL")
+        exec(handle, "PRAGMA synchronous=NORMAL")
+        exec(handle, """
+            CREATE TABLE IF NOT EXISTS messages(
+              instance TEXT NOT NULL,
+              thread   TEXT NOT NULL,
+              id       INTEGER NOT NULL,
+              at       INTEGER NOT NULL,
+              edited   INTEGER NOT NULL DEFAULT 0,
+              reactions TEXT NOT NULL DEFAULT '[]',
+              payload  TEXT NOT NULL,
+              PRIMARY KEY(instance, thread, id)
+            )
+            """)
+        exec(handle, "CREATE INDEX IF NOT EXISTS idx_messages_at ON messages(instance, thread, at, id)")
+        exec(handle, """
+            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
+            USING fts5(text, instance UNINDEXED, thread UNINDEXED, msgid UNINDEXED)
+            """)
+        // Never in a backup; protected at rest like the keys.
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        db = handle
+        return handle
+    }
+
+    private func exec(_ handle: OpaquePointer, _ sql: String) {
+        sqlite3_exec(handle, sql, nil, nil, nil)
+    }
+
+    // ---- ingest -------------------------------------------------------------
+
+    /// Upsert a decrypted batch (history page or a single live frame). Existing
+    /// rows keep their reactions/edited unless the new row carries fresher ones
+    /// (live echoes arrive bare — the same merge rule the in-memory fold used).
+    public func upsert(instance: String, thread: String, _ batch: [StoredMessage]) {
+        guard let handle = open(), !batch.isEmpty else { return }
+        exec(handle, "BEGIN")
+        defer { exec(handle, "COMMIT") }
+        let sql = """
+            INSERT INTO messages(instance, thread, id, at, edited, reactions, payload)
+            VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(instance, thread, id) DO UPDATE SET
+              at=excluded.at,
+              edited=CASE WHEN excluded.edited=1 THEN 1 ELSE messages.edited END,
+              reactions=CASE WHEN excluded.reactions='[]' THEN messages.reactions ELSE excluded.reactions END,
+              payload=excluded.payload
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        let enc = JSONEncoder()
+        for m in batch {
+            sqlite3_reset(stmt)
+            bind(stmt, 1, instance)
+            bind(stmt, 2, thread)
+            sqlite3_bind_int64(stmt, 3, m.id)
+            sqlite3_bind_int64(stmt, 4, m.at)
+            sqlite3_bind_int(stmt, 5, m.edited ? 1 : 0)
+            bind(stmt, 6, (try? enc.encode(m.reactions)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]")
+            bind(stmt, 7, (try? enc.encode(m.payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
+            sqlite3_step(stmt)
+            indexText(handle, instance: instance, thread: thread, id: m.id, text: m.payload.text ?? "")
+        }
+    }
+
+    public func updateReactions(instance: String, thread: String, id: Int64, _ reactions: [Reaction]) {
+        guard let handle = open() else { return }
+        let json = (try? JSONEncoder().encode(reactions))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        run(handle, "UPDATE messages SET reactions=? WHERE instance=? AND thread=? AND id=?") {
+            bind($0, 1, json); bind($0, 2, instance); bind($0, 3, thread)
+            sqlite3_bind_int64($0, 4, id)
+        }
+    }
+
+    public func delete(instance: String, thread: String, id: Int64) {
+        guard let handle = open() else { return }
+        run(handle, "DELETE FROM messages WHERE instance=? AND thread=? AND id=?") {
+            bind($0, 1, instance); bind($0, 2, thread); sqlite3_bind_int64($0, 3, id)
+        }
+        run(handle, "DELETE FROM messages_fts WHERE instance=? AND thread=? AND msgid=?") {
+            bind($0, 1, instance); bind($0, 2, thread); sqlite3_bind_int64($0, 3, id)
+        }
+    }
+
+    private func indexText(_ handle: OpaquePointer, instance: String, thread: String,
+                           id: Int64, text: String) {
+        run(handle, "DELETE FROM messages_fts WHERE instance=? AND thread=? AND msgid=?") {
+            bind($0, 1, instance); bind($0, 2, thread); sqlite3_bind_int64($0, 3, id)
+        }
+        guard !text.isEmpty else { return }
+        run(handle, "INSERT INTO messages_fts(text, instance, thread, msgid) VALUES(?,?,?,?)") {
+            bind($0, 1, text); bind($0, 2, instance); bind($0, 3, thread)
+            sqlite3_bind_int64($0, 4, id)
+        }
+    }
+
+    // ---- reads --------------------------------------------------------------
+
+    /// The newest `limit` messages of a thread (ascending) — the instant open.
+    public func page(instance: String, thread: String, before: Int64? = nil,
+                     limit: Int = 200) -> [StoredMessage] {
+        guard let handle = open() else { return [] }
+        var sql = "SELECT id, at, edited, reactions, payload FROM messages WHERE instance=? AND thread=?"
+        if before != nil { sql += " AND id < ?" }
+        sql += " ORDER BY id DESC LIMIT \(limit)"
+        var out: [StoredMessage] = []
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, thread)
+        if let before { sqlite3_bind_int64(stmt, 3, before) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let m = readRow(stmt) { out.append(m) }
+        }
+        return out.reversed()
+    }
+
+    /// Full-text search across an instance (newest first).
+    public func search(instance: String, query: String, limit: Int = 50)
+        -> [(thread: String, message: StoredMessage)] {
+        guard let handle = open(), !query.isEmpty else { return [] }
+        let sql = """
+            SELECT m.thread, m.id, m.at, m.edited, m.reactions, m.payload
+            FROM messages_fts f JOIN messages m
+              ON m.instance=f.instance AND m.thread=f.thread AND m.id=f.msgid
+            WHERE f.instance=? AND messages_fts MATCH ?
+            ORDER BY m.id DESC LIMIT \(limit)
+            """
+        var out: [(String, StoredMessage)] = []
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, query)
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let thread = sqlite3_column_text(stmt, 0).map({ String(cString: $0) }) else { continue }
+            if let m = readRow(stmt, offset: 1) { out.append((thread, m)) }
+        }
+        return out
+    }
+
+    /// Wipe an instance's rows (sign-out).
+    public func clear(instance: String) {
+        guard let handle = open() else { return }
+        run(handle, "DELETE FROM messages WHERE instance=?") { bind($0, 1, instance) }
+        run(handle, "DELETE FROM messages_fts WHERE instance=?") { bind($0, 1, instance) }
+    }
+
+    // ---- plumbing -----------------------------------------------------------
+
+    private func readRow(_ stmt: OpaquePointer?, offset: Int32 = 0) -> StoredMessage? {
+        let dec = JSONDecoder()
+        guard let payloadText = sqlite3_column_text(stmt, offset + 4)
+            .map({ String(cString: $0) }),
+              let payload = try? dec.decode(MessagePayload.self, from: Data(payloadText.utf8))
+        else { return nil }
+        let reactions = sqlite3_column_text(stmt, offset + 3)
+            .map { String(cString: $0) }
+            .flatMap { try? dec.decode([Reaction].self, from: Data($0.utf8)) } ?? []
+        return StoredMessage(id: sqlite3_column_int64(stmt, offset + 0),
+                             at: sqlite3_column_int64(stmt, offset + 1),
+                             edited: sqlite3_column_int(stmt, offset + 2) == 1,
+                             reactions: reactions,
+                             payload: payload)
+    }
+
+    private func run(_ handle: OpaquePointer, _ sql: String,
+                     _ bindings: (OpaquePointer?) -> Void) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindings(stmt)
+        sqlite3_step(stmt)
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ value: String) {
+        sqlite3_bind_text(stmt, index, value, -1,
+                          unsafeBitCast(-1, to: sqlite3_destructor_type.self)) // SQLITE_TRANSIENT
+    }
+}

@@ -1,0 +1,220 @@
+import Foundation
+
+// A saved instance (workspace) on this device. Identity is per-instance: each
+// instance gets its own ECDH P-256 keypair. The PRIVATE key is the load-bearing
+// secret, so the whole struct lives in the Keychain (InstancesStore) — never
+// UserDefaults. `userPriv` feeds the native ECIES unwrap (Crypto.swift) to open
+// per-thread keys for the sidebar; it is NEVER handed to a webview, which only ever
+// receives a single already-unwrapped thread key.
+public struct SavedInstance: Codable, Identifiable, Equatable {
+    public var origin: String        // scheme://host[:port] — the instance's URL
+    public var deviceToken: String   // transport auth (NOT a decryption key)
+    public var screenName: String    // our display name in this instance
+    public var userPub: String       // base64url raw (uncompressed) P-256 public key
+    public var userPriv: String      // base64url PKCS#8 private key — Keychain only
+    public var myUserId: String = "" // our roster user_id, resolved on first roster load
+    public var groupName: String = ""// cached instance name, for the switcher row
+
+    public init(origin: String, deviceToken: String, screenName: String,
+                userPub: String, userPriv: String,
+                myUserId: String = "", groupName: String = "") {
+        self.origin = origin
+        self.deviceToken = deviceToken
+        self.screenName = screenName
+        self.userPub = userPub
+        self.userPriv = userPriv
+        self.myUserId = myUserId
+        self.groupName = groupName
+    }
+
+    // One identity per instance per device (v1). The origin is the stable handle.
+    public var id: String { origin }
+
+    public var baseURL: URL? { URL(string: origin) }
+
+    /// A human label for the switcher until the real group name loads.
+    public var displayName: String { groupName.isEmpty ? (baseURL?.host ?? "lchat") : groupName }
+
+    /// The server's host (dropping a leading www.), for the switcher subtitle.
+    public var hostLabel: String {
+        let h = baseURL?.host ?? origin
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+    }
+}
+
+// ---- server JSON --------------------------------------------------------
+
+// A thread as the server returns it (GET /api/threads). Opaque blobs only: the
+// server can't read name_blob/last_blob or unwrap `wrapped`.
+public struct ServerThread: Codable {
+    public let id: String
+    public let kind: String          // "self" | "dm" | "group"
+    public var name_blob: String?
+    public var created_at: Int64?
+    public var wrapped: String?      // this user's thread key, wrapped to their pubkey
+    public var members: [String]?
+    public var last_blob: String?
+    public var last_at: Int64?
+    public var avatar: String?
+    public var pinned: Bool?
+    public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
+}
+
+public struct RosterEntry: Codable, Equatable {
+    public let user_id: String
+    public var label: String           // display name; decrypted from label_blob when present
+    public var label_blob: String?     // name encrypted under the instance key (server blanks `label` once set this way)
+    public let public_key: String
+    public var avatar: String?
+    public var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
+    public var kind: String? = nil // "ai" = LLM-backed (AI badge); anything else = deterministic bot
+
+    public var isAgent: Bool { is_agent ?? false }
+    public var isAI: Bool { kind == "ai" }
+}
+
+// GET /api/messages row. The blob is opaque to the server; reactions ride
+// beside it in the clear (a deliberate exception — the server counts and
+// de-duplicates them; see db.go's reactions section) with `mine` resolved for
+// the requesting token. edited_at marks server-side edits.
+public struct ServerMessage: Codable, Identifiable {
+    public let id: Int64
+    public let created_at: Int64
+    public let blob: String
+    public var edited_at: Int64?
+    public var reactions: [Reaction]?
+}
+
+// One emoji's tally on a message. Decodes both server shapes: history rows
+// (ReactionView — has `mine`) and the live "reaction" broadcast (ReactionCount —
+// no `mine`, the fan-out can't know the receiver; the client preserves its own).
+public struct Reaction: Codable, Hashable, Sendable {
+    public var emoji: String
+    public var count: Int
+    public var mine: Bool?
+
+    public var isMine: Bool { mine ?? false }
+}
+
+// ---- decrypted payloads (native decrypts only previews + group names) ----
+
+// The decrypted message body — the full envelope chat.js/shell.js build before
+// encrypt(): the app event ({text, attachments?, replyTo?}) stamped with the
+// sender's `name`, `uid` and `ts` (ms) by the host (shell.js emit), plus an
+// optional content `type` (web/static/message.js — today's messages are
+// untyped; typing hints ride ephemeral frames and never reach storage). The
+// cross-implementation gate for this shape is message-payload-vector.json
+// (generated by test/messageblob.test.mjs).
+public struct MessagePayload: Codable, Equatable, Sendable {
+    public var type: String?    // content type; nil = legacy/untyped chat message
+    public var uid: String?
+    public var name: String?
+    public var text: String?
+    public var ts: Int64?       // sender clock, ms (display uses the server's created_at)
+    public var action: Bool?    // a /me-style app action line, not a bubble
+    public var attachments: [Attachment]?
+    public var replyTo: ReplyRef?
+
+    /// Mirrors web/static/message.js acceptsMessageType: render untyped (legacy)
+    /// and "chat" payloads; skip unknown future kinds rather than mis-render them.
+    public var isRenderableChat: Bool { type == nil || type == "chat" }
+}
+
+// The quoted-message reference riding inside a reply's payload — chat.js builds
+// { id: <server message id>, name, snippet } when the composer stages a reply.
+public struct ReplyRef: Codable, Hashable, Sendable {
+    public var id: Int64?
+    public var name: String?
+    public var snippet: String?
+
+    public init(id: Int64? = nil, name: String? = nil, snippet: String? = nil) {
+        self.id = id
+        self.name = name
+        self.snippet = snippet
+    }
+}
+
+public struct Attachment: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String?
+    public var type: String?
+    public var w: Int?          // image/video dimensions, for layout before the blob loads
+    public var h: Int?
+    public var size: Int64?     // bytes, for the file chip's sub-line
+    public var poster: String?  // video poster frame's blob id
+    public var dur: Double?     // video duration, seconds
+    public var isImage: Bool { type?.hasPrefix("image/") ?? false }
+    public var isVideo: Bool { type?.hasPrefix("video/") ?? false }
+}
+
+// A group's encrypted name payload (threads.name_blob decrypts to this).
+public struct GroupNamePayload: Codable { public var name: String? }
+
+// A self-thread's encrypted name payload. A bare "Notes" self-thread has none (or
+// no `app`); a mini-app thread (To-do, Reminders, …) carries the app id, and —
+// for threads created by newer web clients — its display title, so a new app needs
+// no native change to be labelled correctly. (web: createAppThread in shell.js.)
+public struct AppThreadPayload: Codable { public var app: String?; public var title: String? }
+
+// An unfurled OpenGraph card for a posted URL (GET /api/unfurl — the one
+// deliberate E2E exception: the server sees the URL, never message text).
+public struct LinkPreview: Equatable {
+    public let url: URL
+    public let title: String
+    public let description: String
+    public let imageURL: URL?
+
+    public init(url: URL, title: String, description: String, imageURL: URL?) {
+        self.url = url
+        self.title = title
+        self.description = description
+        self.imageURL = imageURL
+    }
+}
+
+// ---- sidebar view model -------------------------------------------------
+
+// Where a native avatar circle fetches its photo: the encrypted blob id plus the
+// AES key to open it — the instance key for a member's profile photo, the thread
+// key for a group photo — and the transport bits to reach /api/blob. Pure data
+// (no UIKit) so it can ride in the shared model; AvatarLoader turns it into an
+// image. Mirrors avatarFor / threadAvatarFor in web/static/chat.js — the server
+// only ever serves ciphertext, and the key never leaves the device.
+public struct AvatarSource: Equatable {
+    public var blobID: String
+    public var keyB64: String
+    public var baseURL: URL
+    public var token: String
+}
+
+// One row in the native thread sidebar — fully decrypted, ready to render.
+// (ChatThread, not Thread: an unqualified `Thread` from a library would collide
+// with Foundation's in every importing file.)
+public struct ChatThread: Identifiable, Equatable {
+    public let id: String
+    public let kind: String          // "self" | "dm" | "group"
+    public var title: String         // "Notes" / the other person / the group name
+    public var preview: String       // last-message snippet
+    public var lastAt: Int64         // seconds; drives ordering + the relative time
+    public var unread: Bool
+    public var pinned: Bool          // user pinned this chat to the top (set on the web/Mac client)
+    public var hidden: Bool          // user "closed" this chat: dropped from the list, still findable in search
+    public var members: [String]
+    public var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
+    public var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
+    public var isApp = false         // a mini-app self-thread (To-do, …): renders as its webview interface, never a raw native feed
+    public var appId: String?        // the mini-app's id ("todo", "remind", …) when isApp
+    public var glyph: String?        // the app's emoji face for lists/headers (apps have no member photo)
+    public var badge: String?        // list chip: "AI" / "BOT" (a DM with a helper) or "APP" (mini-app thread)
+}
+
+// A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —
+// mirrors previewText in web/static/chat.js.
+public func previewText(kind: String, payload: MessagePayload) -> String {
+    var body = (payload.text ?? "")
+        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    if body.isEmpty, let a = payload.attachments, !a.isEmpty { body = "📷 Photo" }
+    if kind == "group", let n = payload.name, !n.isEmpty { return "\(n): \(body)" }
+    return body
+}

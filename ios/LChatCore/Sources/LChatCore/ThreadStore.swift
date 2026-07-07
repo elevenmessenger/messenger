@@ -7,16 +7,16 @@ import SwiftUI
 // message feed itself is rendered by the webview, handed only the active thread's
 // already-unwrapped key (ThreadStore never gives the webview the private key).
 @MainActor
-final class ThreadStore: ObservableObject {
-    @Published var threads: [Thread] = []
-    @Published var instanceName: String = ""
-    @Published var loading = false
-    @Published var loadError: String?
+public final class ThreadStore: ObservableObject {
+    @Published public var threads: [ChatThread] = []
+    @Published public var instanceName: String = ""
+    @Published public var loading = false
+    @Published public var loadError: String?
 
-    @Published var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
+    @Published public var roster: [RosterEntry] = []  // joined members (for the new-chat picker)
 
-    let instance: SavedInstance
-    private(set) var myUserId: String
+    public let instance: SavedInstance
+    public private(set) var myUserId: String
     private var instanceKeyB64: String?      // for member avatars (optional)
     private var rosterLabels: [String: String] = [:]
 
@@ -25,19 +25,19 @@ final class ThreadStore: ObservableObject {
         return LChatAPI(baseURL: base, token: instance.deviceToken)
     }
 
-    init(instance: SavedInstance) {
+    public init(instance: SavedInstance) {
         self.instance = instance
         self.myUserId = instance.myUserId
     }
 
     /// The unwrapped instance key (base64url), handed to the webview so it can show
     /// member profile photos. nil until loaded / if we haven't been granted it.
-    func instanceKey() -> String? { instanceKeyB64 }
+    public func instanceKey() -> String? { instanceKeyB64 }
 
     /// The photo source for a roster member — their profile photo (instance-key
     /// encrypted), or nil if they have none / we lack the key or address. For the
     /// new-chat picker. Mirrors avatarFor in web/static/chat.js.
-    func avatarSource(for entry: RosterEntry) -> AvatarSource? {
+    public func avatarSource(for entry: RosterEntry) -> AvatarSource? {
         memberAvatar(entry.avatar)
     }
 
@@ -67,7 +67,7 @@ final class ThreadStore: ObservableObject {
         }
     }
 
-    func refresh() async {
+    public func refresh() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
         loading = true
         defer { loading = false }
@@ -108,12 +108,27 @@ final class ThreadStore: ObservableObject {
 
         instanceName = await api.groupName()
 
-        var rows: [Thread] = []
-        for t in await api.threads() {
+        let serverThreads = await api.threads()
+        // The per-thread key unwrap is a P-256 ECDH agreement — milliseconds
+        // EACH, and refresh() fires on any instance activity via the live
+        // sockets. On the main actor that was the remaining intermittent
+        // scroll stall; unwrap the whole batch detached, then fold cheaply.
+        let priv = instance.userPriv
+        let unwrappedKeys: [String: Data] = await Task.detached(priority: .userInitiated) {
+            var out: [String: Data] = [:]
+            for t in serverThreads {
+                guard let wrapped = t.wrapped, !wrapped.isEmpty,
+                      let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: priv)
+                else { continue }
+                out[t.id] = raw
+            }
+            return out
+        }.value
+
+        var rows: [ChatThread] = []
+        for t in serverThreads {
             // No usable key → can't decrypt anything about this thread; skip it.
-            guard let wrapped = t.wrapped, !wrapped.isEmpty,
-                  let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv)
-            else { continue }
+            guard let raw = unwrappedKeys[t.id] else { continue }
             let key = try? GroupKey(rawKey: raw)
             var preview = ""
             var lastMine = false
@@ -135,7 +150,7 @@ final class ThreadStore: ObservableObject {
             SharedThreadKeys.save(threadID: t.id, entry: .init(
                 key: raw, title: threadTitle(t, key: key),
                 origin: instance.origin, group: t.kind == "group"))
-            rows.append(Thread(
+            rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
                 title: threadTitle(t, key: key),
@@ -146,8 +161,15 @@ final class ThreadStore: ObservableObject {
                 hidden: t.hidden ?? false,
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString(),
-                avatar: avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
-                                     members: t.members ?? [], rosterAvatars: rosterAvatars)
+                // App threads show the app's emoji face — a self-thread's
+                // member photo (your own) would be wrong there.
+                avatar: isAppThread(t, key: key) ? nil
+                    : avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
+                                   members: t.members ?? [], rosterAvatars: rosterAvatars),
+                isApp: isAppThread(t, key: key),
+                appId: appId(t, key: key),
+                glyph: appId(t, key: key).map { Self.appGlyphs[$0] ?? "▦" },
+                badge: threadBadge(t, key: key)
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -158,13 +180,13 @@ final class ThreadStore: ObservableObject {
     }
 
     // Pinned chats first, then most-recent activity — mirrors the web list.
-    static func order(_ a: Thread, _ b: Thread) -> Bool {
+    public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
     }
 
     /// Pin or unpin a chat: update locally (re-sorting so it floats/settles), then
     /// tell the server. The flag is per-user and syncs to the user's other devices.
-    func setPinned(_ thread: Thread, _ pinned: Bool) {
+    public func setPinned(_ thread: ChatThread, _ pinned: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].pinned = pinned
         threads.sort(by: Self.order)
@@ -174,7 +196,7 @@ final class ThreadStore: ObservableObject {
     /// Close (hidden=true) or reopen (hidden=false) a chat. ThreadListView hides
     /// closed chats from the default list; the row stays in the store so search can
     /// still surface it. Syncs to the user's other devices via the server flag.
-    func setHidden(_ thread: Thread, _ hidden: Bool) {
+    public func setHidden(_ thread: ChatThread, _ hidden: Bool) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }) else { return }
         threads[i].hidden = hidden
         Task { await api?.setHidden(thread: thread.id, hidden: hidden) }
@@ -182,7 +204,7 @@ final class ThreadStore: ObservableObject {
 
     /// Opening a closed chat reopens it (locally + server) — mirrors the web's
     /// openThread. A no-op for chats that aren't hidden.
-    func reopenIfHidden(_ thread: Thread) {
+    public func reopenIfHidden(_ thread: ChatThread) {
         guard let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].hidden else { return }
         setHidden(threads[i], false)
     }
@@ -191,7 +213,7 @@ final class ThreadStore: ObservableObject {
     // DM, more = group). Generates a fresh thread key, wraps it to every member
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
-    func createChat(memberIDs others: [String], groupName: String?) async -> String? {
+    public func createChat(memberIDs others: [String], groupName: String?) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -232,11 +254,26 @@ final class ThreadStore: ObservableObject {
         return tid
     }
 
+    /// App-level tap for a chat being marked read. The core stays
+    /// platform-neutral: iOS points this at PushManager.clearDelivered (so
+    /// reading a chat clears its delivered notifications, PR #260); the Mac
+    /// has no per-thread notification-centre entries yet.
+    public static var onMarkRead: ((String) -> Void)?
+
     /// Clear a thread's unread state once it's opened.
-    func markRead(_ thread: Thread) {
+    public func markRead(_ thread: ChatThread) {
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
-        PushManager.clearDelivered(thread: thread.id)
+        Self.onMarkRead?(thread.id)
+    }
+
+    /// markRead's toggle partner: wind lastSeen back to just before the newest
+    /// message so the thread reads as unread again. (If the newest message is
+    /// your own, a refresh recomputes it read — "unread" means someone else's
+    /// message awaits.)
+    public func markUnread(_ thread: ChatThread) {
+        ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: max(0, thread.lastAt - 1))
+        if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = true }
     }
 
     // Built-in mini-app display titles, for app-threads created before the title was
@@ -246,6 +283,106 @@ final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
     ]
+
+    // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
+    // in web/static/apps/*.js (keep in sync like appTitles).
+    private static let appGlyphs: [String: String] = [
+        "todo": "✓", "remind": "⏰", "poll": "📊",
+        "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
+    ]
+
+    /// The personal apps a picker can offer (New chat's APPS section) —
+    /// open-or-create via openOrCreateAppThread.
+    public static let personalApps: [(id: String, title: String, glyph: String)] = [
+        ("todo", "To-do", "✓"), ("remind", "Reminders", "⏰"), ("poll", "Poll", "📊"),
+        ("bookmarks", "Bookmarks", "🔖"), ("board", "Whiteboard", "🎨"),
+    ]
+
+    /// Add people to a group: wrap the EXISTING thread key to each newcomer's
+    /// public key and register them (mirrors the web's member sheet). Returns
+    /// the ids actually added.
+    public func addMembers(_ thread: ChatThread, userIDs: [String]) async -> [String] {
+        guard let api, let raw = Data(base64urlEncoded: thread.threadKeyB64) else { return [] }
+        var added: [String] = []
+        for id in userIDs {
+            guard let pub = roster.first(where: { $0.user_id == id })?.public_key,
+                  let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: pub),
+                  await api.addMember(thread: thread.id, userID: id, wrapped: wrapped)
+            else { continue }
+            added.append(id)
+        }
+        if !added.isEmpty { await refresh() }
+        return added
+    }
+
+    /// Change your display name across the instance: encrypted under the
+    /// instance key (the web's publishMyLabel). Callers should also persist
+    /// the new name into the SavedInstance so outgoing payloads carry it.
+    @discardableResult
+    public func setScreenName(_ name: String) async -> Bool {
+        guard let api, let ikB64 = instanceKeyB64,
+              let ik = try? GroupKey(base64url: ikB64),
+              let blob = try? ik.encryptJSON(name) else { return false }
+        let ok = await api.postLabel(labelBlob: blob)
+        if ok { await refresh() }
+        return ok
+    }
+
+    /// Rename a group (encrypted under its own thread key, like the web).
+    @discardableResult
+    public func renameGroup(_ thread: ChatThread, to name: String) async -> Bool {
+        guard let api, let raw = Data(base64urlEncoded: thread.threadKeyB64),
+              let key = try? GroupKey(rawKey: raw),
+              let blob = try? key.encryptJSON(["name": name]) else { return false }
+        let ok = await api.setThreadName(thread: thread.id, nameBlob: blob)
+        if ok { await refresh() }
+        return ok
+    }
+
+    /// The user's personal thread for a mini-app, created on first use —
+    /// mirrors shell.js createAppThread: a `self` thread whose name_blob is
+    /// the ENCRYPTED {app, title}, key wrapped only to us.
+    public func openOrCreateAppThread(app: String, title: String) async -> String? {
+        if let existing = threads.first(where: { $0.appId == app }) { return existing.id }
+        guard let api, !myUserId.isEmpty else { return nil }
+        let raw = ECIES.randomAESKey()
+        guard let key = try? GroupKey(rawKey: raw),
+              let nameBlob = try? key.encryptJSON(["app": app, "title": title]),
+              let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: instance.userPub) else {
+            return nil
+        }
+        guard let tid = await api.createThread(kind: "self", nameBlob: nameBlob,
+                                               members: [["user_id": myUserId, "wrapped": wrapped]]) else {
+            return nil
+        }
+        await refresh()
+        return tid
+    }
+
+    // The list chip beside a thread's title, mirroring the web's badges: APP
+    // for a mini-app thread, AI/BOT for a DM whose other member is a helper
+    // (shell.js agentTag: kind "ai" = AI, otherwise BOT).
+    private func threadBadge(_ t: ServerThread, key: GroupKey?) -> String? {
+        if isAppThread(t, key: key) { return "APP" }
+        guard t.kind == "dm" else { return nil }
+        let other = (t.members ?? []).first { $0 != myUserId } ?? ""
+        guard let entry = roster.first(where: { $0.user_id == other }), entry.isAgent else { return nil }
+        return entry.isAI ? "AI" : "BOT"
+    }
+
+    // A mini-app self-thread: kind "self" whose encrypted name_blob carries an
+    // app id. These render as the app's own webview interface ("Apps stay
+    // WKWebView"), never as a raw native event-log feed.
+    private func appId(_ t: ServerThread, key: GroupKey?) -> String? {
+        guard t.kind == "self", let nb = t.name_blob, !nb.isEmpty, let key,
+              let p = try? key.decryptJSON(AppThreadPayload.self, blob: nb),
+              let app = p.app, !app.isEmpty else { return nil }
+        return app
+    }
+
+    private func isAppThread(_ t: ServerThread, key: GroupKey?) -> Bool {
+        appId(t, key: key) != nil
+    }
 
     private func threadTitle(_ t: ServerThread, key: GroupKey?) -> String {
         switch t.kind {
@@ -280,7 +417,7 @@ final class ThreadStore: ObservableObject {
 
     // "A" / "A & B" / "A, B & C" / "A, B & N more" — keep in lockstep with
     // format.js's autoGroupTitle so a chat is called the same thing everywhere.
-    static func autoGroupTitle(_ names: [String]) -> String {
+    public static func autoGroupTitle(_ names: [String]) -> String {
         switch names.count {
         case 0: return "Group"
         case 1: return names[0]
@@ -293,14 +430,15 @@ final class ThreadStore: ObservableObject {
 
 // Per-thread read state (last-seen message time). Just timestamps — no secrets —
 // so UserDefaults is fine (the keys + private material stay in the Keychain).
-enum ReadState {
+// Public: the iOS screen reads the pre-tap watermark to anchor unreads.
+public enum ReadState {
     private static func key(_ instance: String, _ thread: String) -> String {
         "lchat.seen|\(instance)|\(thread)"
     }
-    static func lastSeen(instance: String, thread: String) -> Int64 {
+    public static func lastSeen(instance: String, thread: String) -> Int64 {
         Int64(UserDefaults.standard.integer(forKey: key(instance, thread)))
     }
-    static func setLastSeen(instance: String, thread: String, at: Int64) {
+    public static func setLastSeen(instance: String, thread: String, at: Int64) {
         UserDefaults.standard.set(Int(at), forKey: key(instance, thread))
     }
 }

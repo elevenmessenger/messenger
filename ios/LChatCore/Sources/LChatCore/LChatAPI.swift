@@ -4,32 +4,37 @@ import Foundation
 // device token rides in the query string (GET) or JSON body (POST), exactly as the
 // web client sends it. The server only ever sees ciphertext, opaque blob ids, and
 // wrapped key blobs it cannot open.
-struct LChatAPI {
-    let baseURL: URL
-    let token: String
+public struct LChatAPI {
+    public let baseURL: URL
+    public let token: String
     private let session = URLSession(configuration: .default)
+
+    public init(baseURL: URL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+    }
 
     // MARK: Identity / roster
 
     /// Registers (idempotently) this device's user public key in the roster.
-    func ensurePubkey(_ publicKey: String) async {
+    public func ensurePubkey(_ publicKey: String) async {
         await postJSON("/api/pubkey", ["token": token, "public_key": publicKey])
     }
 
-    func roster() async -> [RosterEntry] {
+    public func roster() async -> [RosterEntry] {
         struct Resp: Codable { let roster: [RosterEntry]? }
         return (try? await getJSON("/api/roster", Resp.self))?.roster ?? []
     }
 
     // MARK: Threads / keys
 
-    func threads() async -> [ServerThread] {
+    public func threads() async -> [ServerThread] {
         struct Resp: Codable { let threads: [ServerThread]? }
         return (try? await getJSON("/api/threads", Resp.self))?.threads ?? []
     }
 
     /// The caller's wrapped instance key (for member avatars), or nil if not granted.
-    func instanceKeyWrapped() async -> String? {
+    public func instanceKeyWrapped() async -> String? {
         struct Resp: Codable { let wrapped: String? }
         let wrapped = (try? await getJSON("/api/instance-key", Resp.self))?.wrapped
         return (wrapped?.isEmpty ?? true) ? nil : wrapped
@@ -37,7 +42,7 @@ struct LChatAPI {
 
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
-    func messages(thread: String, after: Int64) async -> [ServerMessage] {
+    public func messages(thread: String, after: Int64) async -> [ServerMessage] {
         struct Resp: Codable { let messages: [ServerMessage]? }
         let items = [
             URLQueryItem(name: "token", value: token),
@@ -47,9 +52,21 @@ struct LChatAPI {
         return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
     }
 
+    /// The page of messages immediately older than `before` (ascending) —
+    /// scroll-back pagination, mirroring the web's loadOlder.
+    public func messagesBefore(thread: String, before: Int64) async -> [ServerMessage] {
+        struct Resp: Codable { let messages: [ServerMessage]? }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "thread", value: thread),
+            URLQueryItem(name: "before", value: String(before)),
+        ]
+        return (try? await getJSON("/api/messages", Resp.self, query: items))?.messages ?? []
+    }
+
     /// Creates a thread (self/dm/group) with the per-member wrapped keys. Returns the
     /// new (or, for a deduped DM, existing) thread id. `members` is [{user_id, wrapped}].
-    func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
+    public func createThread(kind: String, nameBlob: String, members: [[String: String]]) async -> String? {
         struct Resp: Codable { let thread_id: String? }
         let body: [String: Any] = ["token": token, "kind": kind, "name_blob": nameBlob, "members": members]
         guard let url = URL(string: "/api/threads", relativeTo: baseURL),
@@ -65,25 +82,47 @@ struct LChatAPI {
 
     /// Pin/unpin a chat for this user — a per-user marker the server syncs across
     /// the user's devices and floats to the top of their list.
-    func setPinned(thread: String, pinned: Bool) async {
+    public func setPinned(thread: String, pinned: Bool) async {
         await postJSON("/api/threads/\(thread)/pinned", ["token": token, "pinned": pinned])
     }
 
     /// Close (hidden=true) / reopen (hidden=false) a chat for this user — a per-user
     /// marker synced across their devices; a closed chat drops off the list.
-    func setHidden(thread: String, hidden: Bool) async {
+    public func setHidden(thread: String, hidden: Bool) async {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
     }
 
+    /// The OpenGraph card for a posted URL — the ONE deliberate E2E exception
+    /// (unfurl.go): the server fetches the page to build the card, so it sees
+    /// the URL (never message text). Returns nil when the fetch failed or the
+    /// page offered nothing worth showing.
+    public func unfurl(_ url: URL) async -> LinkPreview? {
+        struct Resp: Decodable {
+            let url: String?
+            let title: String?
+            let description: String?
+            let image: String?
+            let ok: Bool?
+        }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "url", value: url.absoluteString),
+        ]
+        guard let r = try? await getJSON("/api/unfurl", Resp.self, query: items),
+              r.ok == true, let title = r.title, !title.isEmpty else { return nil }
+        return LinkPreview(url: URL(string: r.url ?? "") ?? url, title: title,
+                           description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
+    }
+
     /// The instance's display name (public; substituted into pages too).
-    func groupName() async -> String {
+    public func groupName() async -> String {
         struct Resp: Codable { let name: String? }
         return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
     }
 
     /// Public per-instance branding: the display name plus whether a server photo
     /// is set. Both are public (shown during add-a-chat, before any key exists).
-    func serverInfo() async -> (name: String, hasAvatar: Bool) {
+    public func serverInfo() async -> (name: String, hasAvatar: Bool) {
         struct Resp: Codable { let name: String?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
         return (r?.name ?? "lchat", r?.avatar ?? false)
@@ -91,7 +130,7 @@ struct LChatAPI {
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
     /// in the clear (no key exists yet at add-a-chat time), so this needs no token.
-    func serverAvatar() async -> Data? {
+    public func serverAvatar() async -> Data? {
         guard let url = URL(string: "/api/server-avatar", relativeTo: baseURL),
               let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
@@ -109,6 +148,28 @@ struct LChatAPI {
         comps.queryItems = query ?? (authed ? [URLQueryItem(name: "token", value: token)] : nil)
         let (data, _) = try await session.data(from: comps.url!)
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// Publish the caller's display name — encrypted under the instance key
+    /// (the server blanks the plaintext label once one is set this way).
+    @discardableResult
+    public func postLabel(labelBlob: String) async -> Bool {
+        await postJSON("api/label", ["token": token, "label_blob": labelBlob])
+    }
+
+    /// Add a member to a thread: their copy of the thread key, wrapped to
+    /// their public key (the server stores a blob it can't open).
+    @discardableResult
+    public func addMember(thread: String, userID: String, wrapped: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/members",
+                       ["token": token, "user_id": userID, "wrapped": wrapped])
+    }
+
+    /// Rename a group: the encrypted {name} blob (thread key), like the web.
+    @discardableResult
+    public func setThreadName(thread: String, nameBlob: String) async -> Bool {
+        await postJSON("api/threads/\(thread)/name",
+                       ["token": token, "name_blob": nameBlob])
     }
 
     @discardableResult
