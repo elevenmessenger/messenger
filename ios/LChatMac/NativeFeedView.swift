@@ -267,6 +267,16 @@ struct NativeFeedView: View {
             }
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
+        // Staged previews FLOAT over the feed, hugging the composer's top edge
+        // (this overlay is applied BEFORE the inset, so its bottom IS the
+        // composer's top) — in the inset they grew it and shoved the feed up.
+        .overlay(alignment: .bottomLeading) {
+            if !staged.isEmpty {
+                stagedChips
+                    .padding(.leading, 14)
+                    .padding(.bottom, 8)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 composer
@@ -572,14 +582,6 @@ struct NativeFeedView: View {
                 composerBanner("Editing message", detail: nil) { cancelEdit() }
             }
             composerRow
-        }
-        // Staged previews FLOAT above the composer as an overlay — putting
-        // them in the inset grew it and shoved the whole feed up.
-        .overlay(alignment: .topLeading) {
-            if !staged.isEmpty {
-                stagedChips
-                    .alignmentGuide(.top) { $0[.bottom] + 8 }
-            }
         }
         .onChange(of: draft) { _, text in
             // Caret-at-end is the common case while typing; caret tracking for
