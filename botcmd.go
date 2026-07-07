@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -21,7 +22,8 @@ func runBotCmd(args []string) {
 
 commands:
   provision   claim an agent invite and write the bot's session file
-  announce    post new changelog entries to the bot's threads (the Announcer)`)
+  announce    post new changelog entries to the bot's threads (the Announcer)
+  run         connect live and answer DMs/@mentions (deterministic command floor)`)
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -29,6 +31,8 @@ commands:
 		runBotProvision(args[1:])
 	case "announce":
 		runBotAnnounce(args[1:])
+	case "run":
+		runBotRun(args[1:])
 	default:
 		die("bot: unknown command %q", args[0])
 	}
@@ -83,6 +87,52 @@ func runBotAnnounce(args []string) {
 		return
 	}
 	a.Run(*poll)
+}
+
+// runBotRun is the live runtime (agent/runtime.mjs's core in Go): connect over
+// WebSocket as one or more provisioned identities and answer whatever triggers
+// them — a DM, or an @mention in a group. Today the brain is the deterministic
+// command floor (slash-commands + a hint), exactly what the Node sidecar
+// answers with no ANTHROPIC_API_KEY; the recipe engine and the model layer
+// plug into the same Handler seam next (docs/bots.md).
+//
+// One process, many bots: each session file on the command line becomes one
+// identity with its own connection, so a single `lchat bot run` replaces a
+// whole sidecar's worth of Node.
+func runBotRun(args []string) {
+	fs := flag.NewFlagSet("bot run", flag.ExitOnError)
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *base == "" {
+		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
+	}
+	paths := fs.Args()
+	if len(paths) == 0 {
+		paths = []string{envOr("LCHAT_SESSION", "session.json")}
+	}
+	for _, path := range paths {
+		sess, err := bot.LoadSession(path)
+		if err != nil {
+			die("bot run: %v", err)
+		}
+		if sess == nil {
+			die("bot run: no session at %s — provision it first (lchat bot provision)", path)
+		}
+		rt := &bot.Runtime{
+			Base:    strings.TrimRight(*base, "/"),
+			Session: sess,
+			Handler: bot.CommandFloor(sess.Name, false),
+			Logf:    log.Printf,
+		}
+		go func() {
+			if err := rt.Run(context.Background()); err != nil {
+				log.Printf("bot run: %s: %v", sess.Name, err)
+			}
+		}()
+	}
+	log.Printf("bot run: %d identity(ies) connecting to %s", len(paths), *base)
+	select {} // run until killed; each runtime reconnects on its own
 }
 
 func runBotProvision(args []string) {

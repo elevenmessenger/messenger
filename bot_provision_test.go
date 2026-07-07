@@ -15,6 +15,13 @@ import (
 // agent" is ticked: derive id + claim_hash from a fresh secret T client-side,
 // then store them via the admin API. Returns T (the link #fragment).
 func mintAgentInviteForTest(t *testing.T, tsURL string) string {
+	return mintInviteForTest(t, tsURL, "TestBot", true)
+}
+
+// mintInviteForTest mints a labelled invite (agent or plain member). The label
+// matters to the runtime tests: it becomes the roster label, which is what the
+// bots-never-talk-to-bots rule matches payload names against.
+func mintInviteForTest(t *testing.T, tsURL, label string, agent bool) string {
 	t.Helper()
 	secret, err := e2ee.RandomSecret()
 	if err != nil {
@@ -25,10 +32,10 @@ func mintAgentInviteForTest(t *testing.T, tsURL string) string {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{
-		"label":      "TestBot",
+		"label":      label,
 		"id":         inv.ID,
 		"claim_hash": inv.ClaimHash,
-		"agent":      true,
+		"agent":      agent,
 	})
 	req, _ := http.NewRequest("POST", tsURL+"/api/admin/key-invites", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer admintok")
