@@ -183,7 +183,7 @@ function askEmail(env, text) {
 function stepPhoto(env) {
   if (env.done("photo")) return stepInvites(env);
   say(env, "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later.");
-  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. Type a message with it if you want to include alt text.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box, or just drag a picture into the chat, and hit send. Type a message with it if you want to include alt text.");
 }
 
 // The photo arrives THROUGH THE CHAT, like sending any picture: the next
@@ -213,7 +213,7 @@ function askPhoto(env, prompt) {
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
-        say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
+        say(env, "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.");
         return arm();
       }
       // The adopt runs INSIDE the step guard: if Skip won the race, the sent

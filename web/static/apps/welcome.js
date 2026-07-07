@@ -194,7 +194,7 @@ function stepPhoto(env, ack) {
     undefined,
     { key: "q-photo" },
   );
-  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. If you type a message with it, I'll keep that as the photo's description. Or skip for now.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box, or just drag a picture into the chat, and hit send. If you type a message with it, I'll keep that as the photo's description. Or skip for now.");
 }
 
 // The photo arrives through the chat, like sending any picture. Unlike the
@@ -222,7 +222,7 @@ function askPhoto(env, prompt) {
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
       if (!img) {
-        say(env, "Send it as a picture — tap the + next to the message box — or tap Skip.");
+        say(env, "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.");
         return arm();
       }
       go(async () => {
