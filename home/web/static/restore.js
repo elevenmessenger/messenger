@@ -50,7 +50,7 @@ function prefetch() {
 
 async function restore() {
   $("restore").disabled = true;
-  setStatus("Waiting for your passkey…");
+  setStatus("Waiting for your passkey…", "busy");
   const { token, credId, prf } = await runLogin(loginBegin);
   if (!prf) {
     setStatus("Signed in, but this browser didn't return a PRF result, so the backup can't be unlocked here.", "error");
@@ -93,7 +93,10 @@ async function restore() {
   const frag = "#lchat_restore=" + encodeURIComponent(bytesToB64url(new TextEncoder().encode(back)));
   setStatus("Unlocked. Taking you back to your chat…", "ok");
   $("actions").classList.add("hidden");
-  location.replace(retOrigin + "/" + frag);
+  // Seal the tile's key badge (→ green check) and hold a short beat before
+  // leaving, so success is legible instead of a flash before the redirect.
+  $("badge").classList.add("sealed");
+  setTimeout(() => location.replace(retOrigin + "/" + frag), 600);
 }
 
 const onError = (err) => {
@@ -109,9 +112,12 @@ const onError = (err) => {
 // ---- boot ---------------------------------------------------------------------
 
 if (!payload) {
-  setStatus("This page was opened without a valid request. Go back to your chat and choose “Restore with passkey”.", "error");
+  setStatus("This page was opened without a valid request. Go back to your chat and choose “Restore with a passkey”.", "error");
   $("actions").classList.add("hidden");
+  $("entry").classList.add("hidden"); // no entry to show — a placeholder tile would mislead
 } else if (!window.PublicKeyCredential) {
+  // The payload is valid, so the tile can still name the chat under the error.
+  $("entry-host").textContent = new URL(payload.ret).host;
   setStatus("This browser doesn't support passkeys.", "error");
   $("actions").classList.add("hidden");
 } else {

@@ -62,7 +62,7 @@ async function saveVault() {
 // ---- create -------------------------------------------------------------------
 
 async function createBackup() {
-  setStatus("create-status", "Waiting for your passkey…");
+  setStatus("create-status", "Waiting for your passkey…", "busy");
   let reg;
   try {
     reg = await runRegister();
@@ -92,7 +92,7 @@ async function createBackup() {
 // ---- restore ------------------------------------------------------------------
 
 async function restore() {
-  setStatus("restore-status", "Waiting for your passkey…");
+  setStatus("restore-status", "Waiting for your passkey…", "busy");
   const { token, credId, prf } = await runLogin();
   state.token = token;
   state.credId = credId;
@@ -166,6 +166,7 @@ async function showDevices() {
       " · last seen " + new Date(d.last_seen * 1000).toLocaleDateString();
     meta.append(small);
     const btn = document.createElement("button");
+    btn.className = "secondary";
     btn.textContent = "Revoke";
     btn.addEventListener("click", () => revokeDevice(d.id).catch(fail("devices-status")));
     li.append(meta, btn);
@@ -177,7 +178,7 @@ async function showDevices() {
 async function revokeDevice(id) {
   // Destructive: needs a FRESH ceremony, not the link token — a stolen token
   // must never be able to lock you out.
-  setStatus("devices-status", "Confirm with your passkey to revoke…");
+  setStatus("devices-status", "Confirm with your passkey to revoke…", "busy");
   const { proof } = await runLogin();
   await apiJSON("/api/devices/" + encodeURIComponent(id), {
     method: "DELETE",
@@ -197,7 +198,7 @@ async function addServer(e) {
   try { new URL(url); } catch { setStatus("vault-status", "That doesn't look like a URL.", "error"); return; }
   vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
   vault.obj.servers.push(name ? { url, name } : { url });
-  setStatus("vault-status", "Saving…");
+  setStatus("vault-status", "Saving…", "busy");
   await saveVault();
   $("add-url").value = "";
   $("add-name").value = "";
