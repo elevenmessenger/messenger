@@ -56,7 +56,12 @@ struct NativeFeedView: View {
         self.mentionAvatar = mentionAvatar
         let members = Set(thread.members)
         self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
+        self.appIntro = thread.appId.flatMap { AppChatProjection.intros[$0] }
     }
+
+    // The companion app's start-of-history intro (chatIntro on the web),
+    // shown above the earliest message once all history is loaded.
+    private let appIntro: String?
 
     // The lightbox lives on MacAppState (RootView overlays it window-wide).
     @EnvironmentObject private var app: MacAppState
@@ -129,6 +134,16 @@ struct NativeFeedView: View {
             // children can overdraw their row freely.
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    if let appIntro, model.ready, model.exhausted || model.messages.isEmpty {
+                        Text(appIntro)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 440)
+                            .padding(.vertical, 28)
+                            .padding(.horizontal, 16)
+                            .frame(maxWidth: .infinity)
+                    }
                     ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
                         row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
                             .id(m.id)
