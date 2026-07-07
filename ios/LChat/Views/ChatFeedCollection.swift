@@ -81,6 +81,16 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
     }
 }
 
+// Self-sizing must stay ENABLED (disabled = reused cells keep stale heights)
+// but its resizes must not ANIMATE — the spring "catch-up" on bubbles was
+// cells animating from estimated to real height. Laying out inside
+// performWithoutAnimation kills the implicit animations wholesale.
+final class FeedCell: UICollectionViewListCell {
+    override func layoutSubviews() {
+        UIView.performWithoutAnimation { super.layoutSubviews() }
+    }
+}
+
 final class ChatFeedController: UIViewController, UICollectionViewDelegate {
     private enum Section { case main }
     static let typingID: Int64 = -1
@@ -96,6 +106,7 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
     private var orderedIDs: [Int64] = []
     // Latest data handed over before viewDidLoad built the collection.
     private var pendingUpdate: ([ChatFeedModel.Message], Bool)?
+    private var contentSizeObservation: NSKeyValueObservation?
     // The first non-empty apply lands at the bottom, unanimated.
     private var initialScrollPending = true
 
@@ -120,7 +131,7 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.delegate = self
         view.addSubview(collectionView)
 
-        let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Int64> {
+        let cell = UICollectionView.CellRegistration<FeedCell, Int64> {
             [weak self] cell, _, id in
             guard let self else { return }
             // List cells default to an OPAQUE systemBackground — clear it, or
@@ -146,6 +157,18 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
             self, selector: #selector(keyboardFrameChanged),
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         applyInsets()
+        // Self-sizing settles AFTER our landing pass — when content grows
+        // while the reader rests at the tail (and isn't touching), keep the
+        // last message flush instead of letting it slide under the composer.
+        contentSizeObservation = collectionView.observe(\.contentSize, options: [.old, .new]) {
+            [weak self] cv, change in
+            guard let self,
+                  let old = change.oldValue?.height, let new = change.newValue?.height,
+                  new != old,
+                  !cv.isTracking, !cv.isDragging, !cv.isDecelerating,
+                  self.isNearBottom else { return }
+            UIView.performWithoutAnimation { self.setOffsetToBottom() }
+        }
         if let (messages, typing) = pendingUpdate {
             pendingUpdate = nil
             update(messages: messages, typingVisible: typing)
