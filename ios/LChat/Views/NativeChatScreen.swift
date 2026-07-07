@@ -47,6 +47,14 @@ struct NativeChatScreen: View {
     // The pre-tap last-seen time; non-nil = this open should anchor unreads.
     @State private var unreadCutoff: Int64?
 
+    // The jumped-to message does the little wave (the Mac feed's Minion) —
+    // danceTick retriggers it even for the same target.
+    @State private var danceID: Int64?
+    @State private var danceTick = 0
+    // A search hit's "open the chat ON this message" request, set by the
+    // chat list before pushing this screen.
+    static var pendingJump: (thread: String, message: Int64)?
+
     @State private var draft = ""
     @State private var caret = 0
     @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
@@ -210,6 +218,24 @@ struct NativeChatScreen: View {
     private func settle(_ proxy: ScrollViewProxy) {
         guard let id = model.messages.last?.id else {
             settled = true // empty chat — nothing to pin
+            return
+        }
+        // A search hit lands ON its message: page history until the target is
+        // loaded, then jump-and-wave (overrides the bottom pin for this open).
+        if let j = Self.pendingJump, j.thread == thread.id {
+            Self.pendingJump = nil
+            settled = true
+            Task {
+                var tries = 0
+                while !model.messages.contains(where: { $0.id == j.message }),
+                      !model.exhausted, tries < 20 {
+                    tries += 1
+                    await model.loadOlder()
+                    try? await Task.sleep(nanoseconds: 550_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                jumpAndWave(j.message, proxy: proxy)
+            }
             return
         }
         // Notification-tap open with unreads: land the first unread at the
@@ -398,9 +424,7 @@ struct NativeChatScreen: View {
                     if m.mine { Spacer(minLength: 40) }
                     MessageBubble(message: m, showSender: isGroup && startsRun,
                                   theme: .named(themeName),
-                                  onJump: { target in
-                                      withAnimation { proxy.scrollTo(target, anchor: .center) }
-                                  },
+                                  onJump: { target in jumpAndWave(target, proxy: proxy) },
                                   blobSource: { model.blobSource($0) },
                                   onImageTap: { att, image, _ in
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
@@ -457,7 +481,47 @@ struct NativeChatScreen: View {
                 }
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
+                // The jump wave, applied AFTER .clipped() so the wag never
+                // beheads at the row edge. Feet planted, tiptoes, eager
+                // side-to-side — the Mac feed's Minion, same keyframes.
+                .keyframeAnimator(initialValue: DancePose(), trigger: danceTick) { view, pose in
+                    let on = m.id == danceID
+                    view
+                        .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
+                        .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
+                } keyframes: { _ in
+                    KeyframeTrack(\.angle) {
+                        CubicKeyframe(0, duration: 0.08)
+                        CubicKeyframe(5, duration: 0.11)
+                        CubicKeyframe(-5, duration: 0.12)
+                        CubicKeyframe(5, duration: 0.12)
+                        CubicKeyframe(-5, duration: 0.12)
+                        CubicKeyframe(4, duration: 0.12)
+                        CubicKeyframe(-3, duration: 0.12)
+                        CubicKeyframe(0, duration: 0.18)
+                    }
+                    KeyframeTrack(\.scale) {
+                        CubicKeyframe(1.04, duration: 0.14)
+                        CubicKeyframe(1.04, duration: 0.63)
+                        CubicKeyframe(1.0, duration: 0.2)
+                    }
+                }
             }
+        }
+    }
+
+    // The wave's animatable channels (wag + tiptoe stretch).
+    private struct DancePose {
+        var angle = 0.0
+        var scale = 1.0
+    }
+
+    // Scroll to a message and wave it — quote-taps and search hits share this.
+    private func jumpAndWave(_ id: Int64, proxy: ScrollViewProxy) {
+        withAnimation { proxy.scrollTo(id, anchor: .center) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            danceID = id
+            danceTick += 1
         }
     }
 

@@ -57,7 +57,10 @@ struct NativeFeedView: View {
         let members = Set(thread.members)
         self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
         self.appIntro = thread.appId.flatMap { AppChatProjection.intros[$0] }
+        self.threadID = thread.id
     }
+
+    private let threadID: String
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -266,8 +269,15 @@ struct NativeFeedView: View {
             .onChange(of: model.ready) { _, ready in
                 guard ready else { return }
                 pinUntilSettled(proxy)
+                consumeJump(proxy)
             }
-            .onAppear { pinUntilSettled(proxy) }
+            // Search hits land on their message: page history until the
+            // target is loaded, then jump-and-wave.
+            .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            .onAppear {
+                pinUntilSettled(proxy)
+                consumeJump(proxy)
+            }
             // Anchor to the bottom BEFORE first layout — a parked/prewarmed
             // model arrives with messages already folded, and the onAppear pin
             // races layout and loses (the land-at-top bug, same as iOS).
@@ -996,6 +1006,24 @@ struct NativeFeedView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             }
             fireQueuedSend() // the batch resolving may release a queued send
+        }
+    }
+
+    // A pending open-on-message request (search): once this feed is the
+    // target and ready, page back until the message is loaded, then wave.
+    private func consumeJump(_ proxy: ScrollViewProxy) {
+        guard let j = app.nativeJump, j.thread == threadID, model.ready else { return }
+        app.nativeJump = nil
+        Task {
+            var tries = 0
+            while !model.messages.contains(where: { $0.id == j.message }),
+                  !model.exhausted, tries < 20 {
+                tries += 1
+                await model.loadOlder()
+                try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000) // let rows land
+            jump(to: j.message, proxy: proxy)
         }
     }
 
