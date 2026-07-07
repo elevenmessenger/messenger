@@ -4171,7 +4171,10 @@ function connectWS() {
       await refreshNamesUI();
       renderThreadList();
       const t = activeId && threads.find((x) => x.id === activeId);
-      if (t && (t.members || []).includes(msg.user_id)) await openThread(activeId);
+      // openThread(activeId) would no-op (the already-open guard), so refresh
+      // the pending card directly: the joiner now has a key, so it clears and
+      // the feed + composer come back.
+      if (t && (t.members || []).includes(msg.user_id)) updatePendingBanner(t);
       return;
     }
     if (msg.type === "instance_key_nudge") {
