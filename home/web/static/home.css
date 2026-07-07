@@ -129,23 +129,6 @@ input:focus-visible { outline: 2px solid var(--accent); border-color: transparen
   .badge { transition: none; }
 }
 
-/* The manage page (/) is a top-aligned column of section cards, not a single
-   centered ceremony card. */
-body.manage { display: block; }
-body.manage main { max-width: 30rem; margin: 0 auto; }
-body.manage h1 { font-family: var(--font-display); font-size: 24px; margin: 8px 0 4px; }
-body.manage .sub { color: var(--muted); margin: 0 0 20px; font-size: 15px; }
-body.manage section {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  padding: 18px;
-  margin-bottom: 14px;
-  box-shadow: 0 6px 20px var(--shadow);
-}
-body.manage section h2 { font-size: 16px; margin: 0 0 4px; font-family: var(--font-display); }
-body.manage section p { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
-
 /* The freshly-created space's "open it" link reads as a primary button. */
 #new-space-result { margin-top: 12px; }
 #new-space-result p { margin: 0 0 10px; }
