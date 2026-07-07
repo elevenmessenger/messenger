@@ -951,22 +951,26 @@ function fillFullNotice(row, spec = {}, opts = {}) {
   }
   if (head.childElementCount) row.appendChild(head);
 
-  const bubble = document.createElement("div");
-  bubble.className = "local-notice-bubble";
-  const body = document.createElement("div");
-  body.className = "local-notice-body";
-  renderNoticeBody(text || "", body);
-  bubble.appendChild(body);
-  // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
-  // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
-  if (spec.img) {
-    const img = document.createElement("img");
-    img.className = "local-notice-img";
-    img.src = spec.img;
-    img.alt = spec.imgAlt || "";
-    bubble.appendChild(img);
+  // A chips-only notice (a persisted bubble's live actions) has no bubble of
+  // its own — the text it belongs to is already in the feed as real history.
+  if (text || spec.img) {
+    const bubble = document.createElement("div");
+    bubble.className = "local-notice-bubble";
+    const body = document.createElement("div");
+    body.className = "local-notice-body";
+    renderNoticeBody(text || "", body);
+    bubble.appendChild(body);
+    // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
+    // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
+    if (spec.img) {
+      const img = document.createElement("img");
+      img.className = "local-notice-img";
+      img.src = spec.img;
+      img.alt = spec.imgAlt || "";
+      bubble.appendChild(img);
+    }
+    row.appendChild(bubble);
   }
-  row.appendChild(bubble);
 
   if (Array.isArray(actions) && actions.length) {
     const chipRow = document.createElement("div");

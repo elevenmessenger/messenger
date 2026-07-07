@@ -158,6 +158,11 @@ async function start() {
 // The pending marker hands the joiner to Eleven's welcome conversation on the
 // app's first load (shell.js maybeStartWelcome), carrying the inviter's
 // suggested name. Local-only — the name suggestion never touches the server.
+// A new invite pasted into an already-open join tab changes only the URL
+// fragment — a same-document navigation, so nothing re-runs and the old
+// card (or error) just sits there. Reload to process the new link.
+addEventListener("hashchange", () => location.reload());
+
 function markWelcomePending(suggested) {
   try {
     localStorage.setItem("lchat_welcome_pending", JSON.stringify({ suggested: suggested || "" }));

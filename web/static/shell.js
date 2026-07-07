@@ -472,6 +472,11 @@ let wsConnected = false; // is the socket open right now? (gates the send button
 let pingTimer = null; // keepalive ping interval while the socket is open
 let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a brief blip
 
+// Custom-app import race: this const must initialize BEFORE route() below runs
+// boot() synchronously, or loadCustomApps hits its own const in the temporal
+// dead zone and every custom app silently skips on a same-tick boot.
+const CUSTOM_APPS_TIMEOUT_MS = 4000;
+
 // If we've just returned from the home server's /restore page, adopt the
 // recovered session before routing (checkRestoreReturn writes it to storage).
 // Otherwise route straight away — the extra tick only happens on a real return.
@@ -499,8 +504,8 @@ function route() {
 // registration (typeOwner, personalApps) is complete when folding starts. A
 // broken or slow custom app must never block or white-screen boot: every
 // import failure is contained to a console.error, and the whole phase races a
-// short timeout so boot proceeds regardless.
-const CUSTOM_APPS_TIMEOUT_MS = 4000;
+// short timeout so boot proceeds regardless. (Its timeout const is declared up
+// by route()'s invocation — see the TDZ note there.)
 async function loadCustomApps() {
   try {
     const load = (async () => {
@@ -2355,9 +2360,19 @@ setChatAppHost({
   // chat (no intro).
   chatIntro: (threadId) => {
     const owner = threadApp[threadId];
-    if (!owner) return null;
-    const a = appByName(owner);
-    return (a && a.chatIntro) || null;
+    if (owner) {
+      const a = appByName(owner);
+      return (a && a.chatIntro) || null;
+    }
+    // A person-to-person DM gets one too, so a brand-new chat isn't a blank
+    // void before the first message (or while a typing indicator runs).
+    const t = threads.find((x) => x.id === threadId);
+    if (t && t.kind === "dm") {
+      const other = (t.members || []).find((uid) => uid !== myUserId);
+      const name = other && rosterLabel(other);
+      if (name) return `This is the start of your chat with ${name}.`;
+    }
+    return null;
   },
   icons: { reply: ICON_REPLY, edit: ICON_EDIT, react: ICON_REACT, trash: ICON_TRASH, x: ICON_X, play: ICON_PLAY, copy: ICON_COPY },
   // Helper-proposed one-tap action chips ("Switch to dark" …): whitelisted,

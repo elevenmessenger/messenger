@@ -13,6 +13,7 @@
 // events make completed steps part of the encrypted transcript (the ✓ action
 // lines you see after a reload), and whose Interface view is a progress card.
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
+import { onceStep, advance, ask, makeSay, sayEvents, sayBubble } from "./eleven.js";
 import { startTour } from "./tutorial.js";
 
 export const app = defineApp({
@@ -22,21 +23,25 @@ export const app = defineApp({
   // The sidebar badges this thread BOT, not APP — it presents as a conversation
   // with Eleven, and the app machinery underneath is an implementation detail.
   senderKind: "bot",
+  chatIntro: "This is the start of your chat with Eleven.",
   // Chat-only: the conversation IS the thread — no Interface view, no toggle.
   // (The old setup progress card was superseded by the Admin panel.)
   chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for the
   // admin on first run (maybeStartSetup in shell.js), and only for them.
   scope: "system",
-  initialState: () => ({ steps: {} }),
+  initialState: () => ({ steps: {}, said: {} }),
   events: {
     // A completed step. `label` is the human line the chat view shows; `value`
     // (optional) remembers the answer, for steps that resume on it.
-    "setup.step": (s, e) => (e.step ? { steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    "setup.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    // Eleven's own lines persist too (via makeSay), so the conversation is
+    // real history after a reload, not just the ✓ action lines.
+    ...sayEvents("setup.say"),
   },
-  // Completed steps project into the chat view as /me-style action lines, so the
-  // transcript survives reloads even though the questions (local notices) don't.
   chatMessage(e) {
+    const line = sayBubble(e, "setup.say");
+    if (line) return line;
     if (e.type !== "setup.step" || !e.label) return null;
     return { text: e.label, action: true };
   },
@@ -63,7 +68,7 @@ export function startSetup(env) {
   // A resumed run (reload, or the round-trip to the passkey page) gets a brief
   // re-greeting instead of the full hello; the steps then skip what's done.
   const resumed = !!bridge.myName();
-  if (resumed) say(env, "Welcome back — let's pick up where we left off.");
+  if (resumed) say(env, "Welcome back — let's pick up where we left off.", null, { local: true });
   spaceInfo()
     .then((info) => {
       env.space = info || {};
@@ -74,53 +79,10 @@ export function startSetup(env) {
     .finally(() => stepName(env, !resumed));
 }
 
-// Replies play through a queue with a brief "Eleven is typing…" beat first —
-// instant answers read as canned, a beat reads as conversation. The beat scales
-// with the reply's length (capped) and the host provides the indicator hook.
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-let sayQueue = Promise.resolve();
-let firstSay = true; // the opener greets faster — you just arrived, Eleven was expecting you
-function say(env, text, actions, extra) {
-  const opener = firstSay;
-  firstSay = false;
-  sayQueue = sayQueue.then(async () => {
-    if (env.typing) {
-      // A beat of "thinking" before the indicator, then typing scaled to the
-      // reply's length, with a little jitter — quick enough not to drag, uneven
-      // enough to read as natural rather than mechanical.
-      await sleep(opener ? 150 : 300 + Math.random() * 250);
-      env.typing(true);
-      const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
-      await sleep(ms * (0.85 + Math.random() * 0.3));
-      env.typing(false);
-    }
-    env.respond({ sender: env.sender, text, actions, ...(extra || {}) });
-  });
-  return sayQueue;
-}
-
-// The same per-step tap guard as the tour: first advancing tap wins. `taken`
-// is readable so a step's chips can render themselves spent once it resolves.
-function onceStep() {
-  const go = (fn) => {
-    if (go.taken) return;
-    go.taken = true;
-    fn();
-  };
-  go.taken = false;
-  return go;
-}
-// An advancing chip: consumes the step; `done` is its past-tense label once
-// tapped ("Skipped"), and stale ties its liveness to the step guard.
-const advance = (go, label, fn, done) => ({ label, done, stale: () => go.taken, run: () => go(fn) });
-
-// Ask a typed question: the next composer message in this thread is the answer.
-// Chips stay live alongside (Keep / Skip), and whichever wins cancels the other.
-function ask(env, go, onText) {
-  awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
-}
+// The paced reply queue, tap guards, and typed-answer helper are shared with
+// the welcome conversation (eleven.js). say() PERSISTS each line as a
+// setup.say event, so the conversation reads back as real history.
+const say = makeSay("setup", "setup.say");
 
 // ---- steps ------------------------------------------------------------------
 
@@ -242,7 +204,7 @@ function askPhoto(env, prompt) {
         "Skipped",
       ),
     ],
-    { hint: "Optional: type alt text for the photo" },
+    { attachHint: "Optional: type alt text for the photo" },
   );
   const arm = () =>
     awaitAnswer(env.threadId, (text, payload) => {
@@ -295,7 +257,7 @@ function stepPhotoPreview(env) {
       ),
       advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its alt text, if you like.")),
     ],
-    { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo" },
+    { img: "/api/server-avatar?t=" + Date.now(), imgAlt: env.photoAlt || "The space photo", local: true },
   );
 }
 

@@ -107,15 +107,30 @@ export function setNoticeTyping(threadId, name, on) {
 // sits where you typed it and never jumps around as the conversation continues.
 // The composer placeholder follows the conversation: a scripted question can
 // carry a `hint` ("Type your name") that replaces "Message" the moment the
-// question renders; the next hint-less notice resets it. Keyed like refreshFeed.
+// question renders, or an `attachHint` ("Optional: describe your photo") that
+// applies only while attachments are staged — a photo question shouldn't
+// relabel the box before there's a photo. Sending resets to "Message"
+// immediately; the next question sets its own. Keyed like refreshFeed.
 const composerHints = new Map();
+const composerAttachHints = new Map();
 const refreshComposerHint = new Map();
 function applyComposerHint(threadId) {
   const fn = refreshComposerHint.get(threadId);
-  if (fn) fn(composerHints.get(threadId) || "");
+  if (fn) fn();
+}
+function clearComposerHint(threadId) {
+  composerHints.set(threadId, "");
+  composerAttachHints.set(threadId, "");
+  applyComposerHint(threadId);
 }
 
 function addLocalNotice(ctx, spec) {
+  composerHints.set(ctx.threadId, spec.hint || "");
+  composerAttachHints.set(ctx.threadId, spec.attachHint || "");
+  applyComposerHint(ctx.threadId);
+  // Hint-only (a persisted question with no chips): the placeholder was the
+  // whole point — don't add an empty row to the feed.
+  if (!spec.text && !spec.img && !(spec.actions && spec.actions.length)) return;
   const msgs = (ctx.getState() && ctx.getState().msgs) || [];
   const maxSid = msgs.length ? msgs[msgs.length - 1].sid : 0;
   const list = localNotices.get(ctx.threadId) || [];
@@ -131,8 +146,6 @@ function addLocalNotice(ctx, spec) {
   // an action chip, a scripted step) — snap to it like a local send, even if
   // they'd scrolled up.
   pinNext.add(ctx.threadId);
-  composerHints.set(ctx.threadId, spec.hint || "");
-  applyComposerHint(ctx.threadId);
   const refresh = refreshFeed.get(ctx.threadId);
   if (refresh) refresh();
 }
@@ -2208,8 +2221,9 @@ function buildSkeleton(el, ctx) {
   field.className = "composer-field";
   const input = document.createElement("textarea");
   input.placeholder = composerHints.get(ctx.threadId) || "Message";
-  refreshComposerHint.set(ctx.threadId, (hint) => {
-    input.placeholder = hint || "Message";
+  refreshComposerHint.set(ctx.threadId, () => {
+    const attach = pending.length ? composerAttachHints.get(ctx.threadId) : "";
+    input.placeholder = attach || composerHints.get(ctx.threadId) || "Message";
   });
   input.rows = 1;
   input.autocomplete = "off";
@@ -2327,6 +2341,7 @@ function buildSkeleton(el, ctx) {
   // uploading, then a thumbnail (image) or a file chip, each with its remove.
   const refreshStaged = () => {
     if (inEmbed) host.native({ staged: pending.length > 0 }); // enables the native send button
+    applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {
@@ -2830,6 +2845,7 @@ function buildSkeleton(el, ctx) {
       input.style.height = "auto";
       refreshSend();
       stopTypingBeat(); // command / edit / send all clear the field — end the beat now
+      clearComposerHint(ctx.threadId); // the question was answered — back to "Message" now, not at the reply
     };
     // /me is the one command that BROADCASTS a real message — an action-style
     // line ("Alice waves"), not a bubble — instead of answering privately, so

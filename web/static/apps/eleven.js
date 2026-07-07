@@ -1,0 +1,95 @@
+// Shared machinery for Eleven's scripted conversations (setup, welcome): the
+// paced reply queue, the per-step tap guards, and PERSISTENT lines — each new
+// line Eleven says is emitted as an app event (encrypted and stored like any
+// thread event) and folds into the chat view as a real bubble, so the
+// conversation survives reloads as history instead of vanishing. Only the
+// action chips and composer hints ride a client-only notice (they need the
+// running script's closures); on a resumed run a line already in history
+// re-arms its chips instantly, with no typing beat and no duplicate bubble.
+import { emitAppEvent, appStateFor, awaitAnswer } from "../apps.js";
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+// The per-step tap guard: first advancing tap (or typed answer) wins. `taken`
+// is readable so a step's chips can render themselves spent once it resolves.
+export function onceStep() {
+  const go = (fn) => {
+    if (go.taken) return;
+    go.taken = true;
+    fn();
+  };
+  go.taken = false;
+  return go;
+}
+
+// An advancing chip: consumes the step; `done` is its past-tense label once
+// tapped ("Skipped"), and stale ties its liveness to the step guard.
+export const advance = (go, label, fn, done) => ({ label, done, stale: () => go.taken, run: () => go(fn) });
+
+// Ask a typed question: the next composer message in this thread is the answer.
+export function ask(env, go, onText) {
+  awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
+}
+
+// makeSay(appName, sayType): build the app's say(env, text, actions, extra).
+// Replies play through a queue with a "thinking" beat, then typing scaled to
+// the reply's length (with jitter, first message quickest). Each line is
+// persisted via a `sayType` event keyed by its text; the app's reducer records
+// the key in state.said and its chatMessage projects the text as a bubble.
+// extra: { hint, attachHint } ride the chips notice (composer placeholder);
+// { local: true } keeps a line client-only (e.g. an image preview).
+export function makeSay(appName, sayType) {
+  let queue = Promise.resolve();
+  let first = true;
+  const said = (env, key) => {
+    const st = appStateFor(env.threadId, appName);
+    return !!(st && st.said && st.said[key]);
+  };
+  return function say(env, text, actions, extra) {
+    const opener = first;
+    first = false;
+    const opts = extra || {};
+    queue = queue.then(async () => {
+      const beat = async () => {
+        if (!env.typing) return;
+        await sleep(opener ? 150 : 300 + Math.random() * 250);
+        env.typing(true);
+        const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
+        await sleep(ms * (0.85 + Math.random() * 0.3));
+        env.typing(false);
+      };
+      if (opts.local) {
+        await beat();
+        env.respond({ sender: env.sender, text, actions, ...opts });
+        return;
+      }
+      if (!said(env, text)) {
+        await beat();
+        await emitAppEvent(env.threadId, { type: sayType, key: text, text, ts: Date.now() });
+        // The bubble lands via the event's own fold; wait for it so the chips
+        // row below can never render above the question it belongs to.
+        for (let i = 0; i < 30 && !said(env, text); i++) await sleep(100);
+      }
+      if ((actions && actions.length) || opts.hint || opts.attachHint) {
+        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint });
+      }
+    });
+    return queue;
+  };
+}
+
+// The reducer entry for a say event and its chat-view projection — one line
+// each in the app's spec: `...sayEvents("welcome.say")` under `events`, and
+// `const line = sayBubble(e, "welcome.say"); if (line) return line;` first in
+// chatMessage.
+export function sayEvents(sayType) {
+  return {
+    [sayType]: (s, e) => (e.key ? { ...s, said: { ...(s.said || {}), [e.key]: true } } : s),
+  };
+}
+export function sayBubble(e, sayType) {
+  if (e.type === sayType && e.text) return { text: e.text };
+  return null;
+}

@@ -1,16 +1,19 @@
 // Joiner onboarding — Eleven welcomes a NEW member the moment they arrive:
-// name, a profile photo, saving their profile behind a passkey, and an
-// invitation to take the tour. Chat-first, like the admin setup conversation
-// (docs/conversational-onboarding.md §4): claiming an invite lands straight in
-// this conversation, no name form, no overlays.
+// saving their access behind a passkey FIRST (so the round-trip back from the
+// ceremony lands mid-conversation with steps still to do, not on "all done"),
+// then name, profile photo, and an invitation to take the tour. Chat-first,
+// like the admin setup conversation (docs/conversational-onboarding.md §4):
+// claiming an invite lands straight in this conversation, no name form.
 //
 // Like setup.js this is a CLIENT-DRIVEN script in Eleven's voice — it must work
 // with no AI and no sidecar (the sidecar's welcome DM stood down in its
-// favour). The tiny "welcome" app exists to give the conversation a home: a
-// chat-only solo thread whose `welcome.step` events are the encrypted
-// transcript and the resume points across reloads and the passkey round-trip.
-// It talks to the same host bridge as setup (setSetupBridge in shell.js).
-import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+// favour). The "welcome" app gives the conversation a home: a chat-only solo
+// thread whose events are the encrypted transcript — Eleven's lines persist as
+// real bubbles (welcome.say, via makeSay) and completed steps as action lines
+// (welcome.step) — and the resume points across reloads and the passkey
+// round-trip. It talks to the same host bridge as setup (setSetupBridge).
+import { defineApp, setupBridge, cancelAnswer, awaitAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { onceStep, advance, ask, makeSay, sayEvents, sayBubble } from "./eleven.js";
 import { startTour } from "./tutorial.js";
 
 export const app = defineApp({
@@ -20,15 +23,19 @@ export const app = defineApp({
   // Presents as a conversation with Eleven (BOT in the sidebar, chat-only
   // surface) — the app machinery underneath is an implementation detail.
   senderKind: "bot",
+  chatIntro: "This is the start of your chat with Eleven.",
   chatOnly: true,
   // System scope: never offered in the Apps menu — the host mounts it for a
   // freshly-joined member (maybeStartWelcome in shell.js), exactly once.
   scope: "system",
-  initialState: () => ({ steps: {} }),
+  initialState: () => ({ steps: {}, said: {} }),
   events: {
-    "welcome.step": (s, e) => (e.step ? { steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    "welcome.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    ...sayEvents("welcome.say"),
   },
   chatMessage(e) {
+    const line = sayBubble(e, "welcome.say");
+    if (line) return line;
     if (e.type !== "welcome.step" || !e.label) return null;
     return { text: e.label, action: true };
   },
@@ -37,6 +44,7 @@ export const app = defineApp({
 // ---- the conversation -------------------------------------------------------
 
 const running = new Set();
+const say = makeSay("welcome", "welcome.say");
 
 // startWelcome(env): env = { threadId, respond, typing, suggested, inviterName,
 // openPendingThread } — the host supplies the notice sink, the typing beat, the
@@ -53,8 +61,11 @@ export function startWelcome(env) {
     return !!(st && st.steps && st.steps[step] && st.steps[step].done);
   };
   env.record = (step, label, value) => emitAppEvent(env.threadId, { type: "welcome.step", step, label, value: value || "" });
-  const resumed = !!bridge.myName();
-  if (resumed) say(env, "Welcome back — let's pick up where we left off.");
+  // A resumed run (reload, or the round-trip back from the passkey page): the
+  // history is real bubbles now, so a brief LOCAL re-greeting is all that's
+  // needed — the steps then skip past whatever's already done.
+  const resumed = env.done("access") || env.done("name") || !!bridge.myName();
+  if (resumed) say(env, "Welcome back — let's pick up where we left off.", null, { local: true });
   spaceInfo()
     .then((info) => {
       env.space = info || {};
@@ -62,55 +73,16 @@ export function startWelcome(env) {
     .catch(() => {
       env.space = {};
     })
-    .finally(() => stepName(env, !resumed));
-}
-
-// The same paced reply queue as setup: a thinking beat, a typing beat scaled to
-// the reply (with jitter), first message quickest.
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-let sayQueue = Promise.resolve();
-let firstSay = true;
-function say(env, text, actions, extra) {
-  const opener = firstSay;
-  firstSay = false;
-  sayQueue = sayQueue.then(async () => {
-    if (env.typing) {
-      await sleep(opener ? 150 : 300 + Math.random() * 250);
-      env.typing(true);
-      const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
-      await sleep(ms * (0.85 + Math.random() * 0.3));
-      env.typing(false);
-    }
-    env.respond({ sender: env.sender, text, actions, ...(extra || {}) });
-  });
-  return sayQueue;
-}
-
-// `taken` is readable so a step's chips render themselves spent once it resolves.
-function onceStep() {
-  const go = (fn) => {
-    if (go.taken) return;
-    go.taken = true;
-    fn();
-  };
-  go.taken = false;
-  return go;
-}
-// An advancing chip: consumes the step; `done` is its past-tense label once
-// tapped ("Skipped"), and stale ties its liveness to the step guard.
-const advance = (go, label, fn, done) => ({ label, done, stale: () => go.taken, run: () => go(fn) });
-
-function ask(env, go, onText) {
-  awaitAnswer(env.threadId, (text) => go(() => onText(text.trim())));
+    .finally(() => stepAccess(env, !resumed));
 }
 
 // ---- steps --------------------------------------------------------------------
 
-function stepName(env, greet) {
-  if (env.done("name") || setupBridge().myName()) return stepPhoto(env);
-  const go = onceStep();
+// The passkey ceremony comes FIRST: it's the one thing that protects everything
+// after it, and the round-trip back from the passkey page re-enters the
+// conversation with the friendlier steps (name, photo) still ahead.
+function stepAccess(env, greet) {
+  const bridge = setupBridge();
   const space = (env.space && env.space.name) || "this space";
   if (greet) {
     // Assume nothing: say what this place IS, who runs it, and what the
@@ -125,11 +97,75 @@ function stepName(env, greet) {
         `Everything here — messages, photos, even names — is locked with keys only members hold, so nobody outside a chat can ever read it. Not the server, and not whoever runs it.`,
     );
   }
+  if (bridge.enrolled() || env.done("access")) {
+    if (!env.done("access")) env.record("access", "Saved your access securely with a passkey", "passkey");
+    return stepName(env);
+  }
+  const go = onceStep();
+  say(
+    env,
+    "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
+      "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.",
+  );
+  say(env, "Shall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on.", [
+    {
+      label: "Save my access (recommended)",
+      stale: () => go.taken,
+      run: () => {
+        bridge.savePasskey(); // web: navigates away; the welcome resumes on return
+        setTimeout(() => {
+          if (!setupBridge().enrolled()) go(() => stepAccessWaiting(env));
+        }, 1500);
+      },
+    },
+    advance(
+      go,
+      "Not now",
+      async () => {
+        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
+        await env.record("access", "Skipped the access backup for now", "skipped");
+        stepName(env, "No problem — I'll nudge you again in a day or so.");
+      },
+      "Skipped",
+    ),
+  ]);
+}
+
+// The stayed-in-place passkey path (the ceremony opened elsewhere).
+function stepAccessWaiting(env) {
+  const go = onceStep();
+  say(env, "I'll wait here while you finish saving the passkey. When you're done, tap Continue.", [
+    advance(go, "Continue", async () => {
+      const label = setupBridge().enrolled()
+        ? "Saved your access securely with a passkey"
+        : "Saved your access with a passkey (in your browser)";
+      await env.record("access", label, "passkey");
+      stepName(env, "Perfect — that's saved. 🔒");
+    }),
+    advance(
+      go,
+      "It didn't work — skip for now",
+      async () => {
+        const bridge = setupBridge();
+        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
+        await env.record("access", "Skipped the access backup for now", "skipped");
+        stepName(env, "No problem — I'll nudge you again in a day or so.");
+      },
+      "Skipped",
+    ),
+  ]);
+}
+
+function stepName(env, ack) {
+  if (env.done("name") || setupBridge().myName()) return stepPhoto(env);
+  const go = onceStep();
   const chips = [];
   if (env.suggested) chips.push(advance(go, `I'm ${env.suggested}`, () => acceptName(env, env.suggested)));
-  say(env, "First things first — what should everyone here call you? Reply with your name.", chips.length ? chips : undefined, { hint: "Type your name" });
+  say(env, (ack ? ack + "\n\n" : "") + "Now — what should everyone here call you? Reply with your name.", chips.length ? chips : undefined, {
+    hint: "Type your name",
+  });
   ask(env, go, (name) => {
-    if (!name) return stepName(env, false);
+    if (!name) return stepName(env);
     acceptName(env, name);
   });
 }
@@ -142,13 +178,13 @@ async function acceptName(env, name) {
 }
 
 function stepPhoto(env, ack) {
-  if (env.done("photo")) return stepProfile(env);
+  if (env.done("photo")) return stepFinish(env);
   say(
     env,
     (ack ? ack + "\n\n" : "") +
       "Want to add a profile photo? Only members of this space can see it — like everything else here, it's encrypted.",
   );
-  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. If you type a message with it, I\u2019ll keep that as the photo\u2019s description. Or skip for now.");
+  askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. If you type a message with it, I'll keep that as the photo's description. Or skip for now.");
 }
 
 // The photo arrives through the chat, like sending any picture. Unlike the
@@ -156,17 +192,22 @@ function stepPhoto(env, ack) {
 // the encryption: the host re-encrypts it under the instance key.
 function askPhoto(env, prompt) {
   const go = onceStep();
-  say(env, prompt, [
-    advance(
-      go,
-      "Skip for now",
-      () => {
-        cancelAnswer(env.threadId);
-        stepProfile(env);
-      },
-      "Skipped",
-    ),
-  ], { hint: "Optional: describe your photo" });
+  say(
+    env,
+    prompt,
+    [
+      advance(
+        go,
+        "Skip for now",
+        () => {
+          cancelAnswer(env.threadId);
+          stepFinish(env, true);
+        },
+        "Skipped",
+      ),
+    ],
+    { attachHint: "Optional: describe your photo" },
+  );
   const arm = () =>
     awaitAnswer(env.threadId, (text, payload) => {
       const img = ((payload && payload.attachments) || []).find((a) => a && a.type && String(a.type).startsWith("image/"));
@@ -184,80 +225,23 @@ function askPhoto(env, prompt) {
           return askPhoto(env, "Send another photo when you're ready, or skip it.");
         }
         await env.record("photo", "set your profile photo");
-        stepProfile(env);
+        stepFinish(env);
       });
     });
   arm();
 }
 
-function stepProfile(env) {
-  const bridge = setupBridge();
-  if (bridge.enrolled()) {
-    if (!env.done("profile")) env.record("profile", "Saved your profile securely with a passkey", "passkey");
-    return stepFinish(env, true);
-  }
-  const go = onceStep();
-  say(
-    env,
-    "One important thing before you dive in. 🔑\n\n" +
-      "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.",
-  );
-  say(env, "Shall we save your profile behind a passkey now? One tap — you'll be brought straight back.", [
-    {
-      label: "Save my profile (recommended)",
-      stale: () => go.taken,
-      run: () => {
-        bridge.savePasskey(); // web: navigates away; welcome resumes on return
-        setTimeout(() => {
-          if (!setupBridge().enrolled()) go(() => stepProfileWaiting(env));
-        }, 1500);
-      },
-    },
-    advance(
-      go,
-      "Not now",
-      async () => {
-        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
-        await env.record("profile", "Skipped the profile backup for now", "skipped");
-        stepFinish(env, false);
-      },
-      "Skipped",
-    ),
-  ]);
-}
-
-// The stayed-in-place passkey path (the ceremony opened elsewhere).
-function stepProfileWaiting(env) {
-  const go = onceStep();
-  say(env, "I'll wait here while you finish saving the passkey. When you're done, tap Continue.", [
-    advance(go, "Continue", async () => {
-      const label = setupBridge().enrolled()
-        ? "Saved your profile securely with a passkey"
-        : "Saved your profile with a passkey (in your browser)";
-      await env.record("profile", label, "passkey");
-      stepFinish(env, true);
-    }),
-    advance(
-      go,
-      "It didn't work — skip for now",
-      async () => {
-        const bridge = setupBridge();
-        if (bridge.deferBackupReminders) bridge.deferBackupReminders();
-        await env.record("profile", "Skipped the profile backup for now", "skipped");
-        stepFinish(env, false);
-      },
-      "Skipped",
-    ),
-  ]);
-}
-
-async function stepFinish(env, backedUp) {
+async function stepFinish(env, skippedPhoto) {
   const bridge = setupBridge();
   if (bridge.markWelcomeDone) bridge.markWelcomeDone();
+  const st = appStateFor(env.threadId, "welcome");
+  const backedUp = bridge.enrolled() || !!(st && st.steps && st.steps.access && st.steps.access.value === "passkey");
   const space = (env.space && env.space.name) || "this space";
   say(
     env,
-    `That's it — you're all set. 🎉 Enjoy ${space}!` + (backedUp ? "" : "\n\nAnd do come back to that profile backup soon."),
+    (skippedPhoto ? "No problem — you can add one anytime from your profile.\n\n" : "") +
+      `That's it — you're all set. 🎉 Enjoy ${space}!` +
+      (backedUp ? "" : "\n\nAnd do come back to that access backup soon."),
   );
   const chips = [];
   if (env.openPendingThread && env.inviterName) {
