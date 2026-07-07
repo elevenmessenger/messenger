@@ -6231,11 +6231,24 @@ function showNoInvite() {
     }
   };
 
-  // Returning member on a fresh browser: offer passkey restore alongside paste.
+  // The one CTA: Sign in (passkey restore via home). The paste form stays
+  // folded behind "Have an invite link?" — still essential for the iOS
+  // Home-Screen app, which can only consume an invite link by pasting it here.
+  const showJoinForm = () => {
+    document.getElementById("join-intro").classList.remove("hidden");
+    document.getElementById("paste-join").classList.remove("hidden");
+    document.getElementById("invite-reveal-row").classList.add("hidden");
+    linkInput.focus();
+  };
+  document.getElementById("invite-reveal").onclick = showJoinForm;
   const restoreRow = document.getElementById("restore-row");
   if (restoreRow && canRestore()) {
     restoreRow.style.display = "";
     document.getElementById("restore-btn").onclick = () => { launchRestore(); };
+  } else {
+    // No home server configured (or the native wrapper, where the ceremony
+    // can't run): the join form is the only door — show it up front.
+    showJoinForm();
   }
 }
 

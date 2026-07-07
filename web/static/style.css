@@ -318,18 +318,24 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .card .row { display: flex; gap: 10px; margin-top: 14px; }
 
-/* Landing branding: the server photo + name above "Join the chat" — plaintext
-   by design (CLAUDE.md branding exception), so a signed-out visitor sees whose
-   door they're at. The photo stays hidden until /api/group confirms one. */
-.join-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 16px; }
-.join-brand-photo { width: 64px; height: 64px; border-radius: 16px; object-fit: cover; }
-.join-brand-name { font-weight: 600; font-size: 15px; }
-/* "Sign in" as a plain link, not a pill — returning members know the word. */
+/* Landing branding: the server photo + name — plaintext by design (CLAUDE.md
+   branding exception), so a signed-out visitor sees whose door they're at.
+   The photo stays hidden until /api/group confirms one. */
+.join-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 6px 0 22px; }
+.join-brand-photo { width: 72px; height: 72px; border-radius: 18px; object-fit: cover; }
+.join-brand-name { font-weight: 650; font-size: 18px; font-family: var(--font-display); }
+/* The single-CTA landing: branding, ONE Sign in button, and the invite-paste
+   form folded behind a quiet text link ("Have an invite link?"). */
+.card.landing { text-align: center; }
+.card.landing .row { justify-content: center; margin-top: 16px; }
+.card.landing #paste-join .row { margin-top: 14px; }
+/* The folded-form reveal — quiet, link-like. */
 .card .signin-link {
   background: none; border: none; padding: 0; font: inherit; font-size: 14px;
-  color: var(--link); text-decoration: underline; text-underline-offset: 2px;
+  color: var(--muted); text-decoration: underline; text-underline-offset: 2px;
   cursor: pointer;
 }
+.card .signin-link:hover { color: var(--link); }
 
 
 
