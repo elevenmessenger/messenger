@@ -41,6 +41,7 @@ async function init() {
   wireUserInvites();
   wireCustomApps();
   wireTestPush();
+  wireCreateAdmin();
   wireCreate();
   wireCreateAgent();
   renderUsers((await res.json()).users || []);
@@ -313,6 +314,18 @@ function wireTestPush() {
 
 // ---- invites & people ---------------------------------------------------
 
+function wireCreateAdmin() {
+  document.getElementById("createAdminForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const label = document.getElementById("adminLabel").value.trim();
+    const minted = await mintInvite(label, null, false, null, true);
+    if (!minted) return;
+    document.getElementById("adminLabel").value = "";
+    showInviteModal(minted.link, label ? `Admin invite for ${label}` : "Admin invite");
+    loadUsers();
+  };
+}
+
 function wireCreate() {
   document.getElementById("createForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -357,7 +370,7 @@ function wireCreateAgent() {
 // Mint a single-use invite: generate the secret T client-side, wrap the group
 // key under it, and store only {id, wrapped} server-side. Pass a userId to
 // re-issue for an existing person (add/recover a device). Returns the link.
-async function mintInvite(label, userId, agent, config) {
+async function mintInvite(label, userId, agent, config, grantsAdmin) {
   // Auth-only invite (threads model): no instance-wide key to wrap — the joiner
   // generates their own user keypair on join. See docs/threads-and-dms.md.
   const T = randomSecret();
@@ -372,6 +385,7 @@ async function mintInvite(label, userId, agent, config) {
     wrapped: "",
     claim_hash: claimHash,
     agent: !!agent,
+    grants_admin: !!grantsAdmin,
     ...(config || {}), // model, system_prompt, docs — agent only
   });
   if (!res.ok) {
