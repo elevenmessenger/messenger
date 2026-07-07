@@ -687,23 +687,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .lp-host { font-size: 11px; color: var(--muted); margin-top: 5px; }
 
-/* composer attachment preview — floats over the feed instead of taking its own
-   band. .composer-float is a zero-height in-flow anchor at the top of the
-   composer stack; the chip row is absolutely anchored to its bottom, so it
-   paints upward over the messages and rises with any banners (reply/edit)
-   that grow the stack. Wrapped rows grow upward too (bottom-anchored). */
-.composer-float { position: relative; height: 0; z-index: 5; }
+/* composer attachment preview. .composer-float is the in-flow anchor at the top
+   of the composer stack; the typeahead drop-up absolutely anchors to it. */
+.composer-float { position: relative; z-index: 5; }
+/* The staging strip occupies real layout space (the feed shrinks above it) —
+   floating it over the feed covered whatever sat at the bottom, including
+   tappable action chips ("Skip for now" became dead text under a thumbnail). */
 .composer-preview {
-  position: absolute;
-  bottom: 8px;
-  left: 16px;
-  right: 16px;
+  padding: 8px 16px 0;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  pointer-events: none; /* the empty row lets feed clicks/scroll through */
 }
-.composer-preview > * { pointer-events: auto; }
 .composer-preview.hidden { display: none; }
 .preview-spinner {
   width: 16px; height: 16px; border-radius: 50%;
@@ -779,10 +774,6 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .action-chip:hover:not(:disabled) { background: var(--bubble-them); }
 .action-chip:disabled { color: var(--muted); cursor: default; }
-/* A chips-only notice row (the live actions under a persisted bubble): tuck it
-   up under the bubble it belongs to instead of floating a full row lower. */
-.local-notice--chips { margin-top: -4px; }
-.local-notice--chips .chip-row { margin-top: 0; }
 /* A spent chip (its step was answered/skipped): a quiet part of the record,
    not something that still looks tappable. */
 .action-chip--spent { background: transparent; border-color: transparent; padding-left: 6px; padding-right: 6px; }
@@ -837,6 +828,11 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .local-notice.appear { animation: none; }
 }
 .local-notice .chip-row { margin-top: 8px; }
+/* A chips-only notice row (the live actions under a persisted bubble): tuck it
+   right up under the bubble it belongs to instead of floating a full row lower.
+   (Doubled class so it outranks the base rules above regardless of order.) */
+.local-notice.local-notice--chips { margin-top: -6px; }
+.local-notice.local-notice--chips .chip-row { margin-top: 0; }
 /* A confirmation is loud only for a while: after ~30s it "blinds up" (its height
    animates down — see collapseNotice) to this compact one-line record
    (glyph · who · what happened · action). */
