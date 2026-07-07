@@ -12,6 +12,10 @@
 <style>
   /* The landing is a single centered card: the Eleven mark, one button, and a
      reassuring line. Your spaces appear only once you've signed in. */
+  /* Center the card + hint as one group. The shared body is a stretch grid
+     (fine for the single-card ceremony pages); with two children here it would
+     otherwise push them to opposite ends of the viewport. */
+  body.landing { align-content: center; }
   .brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 22px; }
   /* The real app icon (web/static/icon-*.png, copied into home's static). The
      PNG is already a rounded superellipse; the radius just cleans the edge. */
@@ -55,7 +59,7 @@
   .addform-label { font-size: .8rem; color: var(--muted); margin: 0; width: 100%; }
 </style>
 </head>
-<body>
+<body class="landing">
 <main class="card">
   <div class="brand">
     <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
