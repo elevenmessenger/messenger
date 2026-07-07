@@ -152,22 +152,42 @@ html, body {
   transition: opacity 0.25s ease;
 }
 .app-loading.hidden { opacity: 0; pointer-events: none; }
-/* The scene-setting one-liners under the spinner: reserved height (no layout
-   hop), easing in and out between lines. */
-.app-loading-msg {
-  min-height: 22px;
-  padding: 0 24px;
-  color: var(--muted);
-  font-size: 15px;
-  text-align: center;
-  opacity: 0;
-  transform: translateY(6px);
-  transition: opacity 0.35s ease, transform 0.35s ease;
+/* The boot clock dial: a pie that sweeps from 1 towards 10 o'clock while
+   loading, then CLICKS to 11 when ready (see shell.js). Ticks via a faint
+   repeating conic; the hub keeps it reading as a dial, not a pie chart. */
+.clock-dial {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  position: relative;
+  background:
+    repeating-conic-gradient(from -1.5deg, var(--border) 0 3deg, transparent 3deg 30deg);
 }
-.app-loading-msg.show { opacity: 1; transform: none; }
+.clock-fill {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--sweep, 30deg), transparent 0);
+}
+.clock-hub {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--border);
+}
+.clock-dial.click { animation: clock-click 0.28s cubic-bezier(0.2, 0.8, 0.2, 1.4); }
+@keyframes clock-click {
+  40% { transform: scale(1.12); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .app-loading-msg { transform: none; transition: opacity 0.35s ease; }
+  .clock-dial.click { animation: none; }
 }
+
 /* The join page's card yields entirely to the full-screen loader while a claim
    is in flight (see showLoader/showCard in join.js). */
 .card.hidden { display: none; }

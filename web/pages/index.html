@@ -55,7 +55,11 @@
 <!-- Full-screen cover shown until the app's first meaningful paint (theme bg is
      already set pre-paint above), so a refresh doesn't flash an empty shell and
      then jump as messages load + scroll. shell.js removes it once ready. -->
-<div id="app-loading" class="app-loading"><div class="spinner" aria-label="Loading"></div></div>
+<div id="app-loading" class="app-loading">
+  <!-- The clock dial: fills like a pie from 1 to 10 while loading, then clicks
+       to 11 (of course) when the app is ready — see startLoadingDial in shell.js. -->
+  <div class="clock-dial" id="clock-dial" role="progressbar" aria-label="Loading"><div class="clock-fill" id="clock-fill"></div><div class="clock-hub"></div></div>
+</div>
 <div id="toast" class="toast"></div>
 
 <!-- The multi-thread shell: a thread list (master) + an open thread (detail).

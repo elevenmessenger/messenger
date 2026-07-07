@@ -477,28 +477,41 @@ let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a bri
 // dead zone and every custom app silently skips on a same-tick boot.
 const CUSTOM_APPS_TIMEOUT_MS = 4000;
 
-// Same TDZ rule for everything boot() touches on its first synchronous tick:
-// these back the scene-setting lines under the boot spinner (see
-// startLoadingMessages / hideLoading below). Lock-and-key voice, shuffled.
-const LOADING_LINES = [
-  "Cutting your keys…",
-  "Checking the locks…",
-  "Drawing the curtains…",
-  "Sound-proofing the room…",
-  "Rolling out the welcome mat…",
-  "Sweeping for eavesdroppers… all clear.",
-  "Locking the server out of your messages…",
-  "Making copies of your key… just kidding. Never.",
-  "Building walls only you can see through…",
-  "Warming up a private corner of the internet…",
-  "Hanging the “members only” sign…",
-  "Teaching the server to forget…",
-  "Bolting the back door…",
-  "Scrambling everything, beautifully…",
-];
-let loadingMsgEl = null;
-let loadingMsgShownAt = 0;
-const loadingMsgTimers = [];
+// The boot clock dial (see index.html): the pie sweeps from 1 o'clock (30°)
+// asymptotically towards 10 (300°) while loading — fast at first, easing off,
+// never arriving — then hideLoading CLICKS it to 11 (330°). All declared above
+// route()'s synchronous boot() call (the TDZ rule).
+// (Declared above route()'s synchronous boot() call — the TDZ rule.)
+let clockRaf = 0;
+function startLoadingDial() {
+  const fill = document.getElementById("clock-fill");
+  if (!fill) return;
+  const t0 = Date.now();
+  const tick = () => {
+    const t = (Date.now() - t0) / 1000;
+    const sweep = 30 + 270 * (1 - Math.exp(-t / 2.5));
+    fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
+    clockRaf = requestAnimationFrame(tick);
+  };
+  clockRaf = requestAnimationFrame(tick);
+}
+function clickDialToEleven() {
+  const fill = document.getElementById("clock-fill");
+  if (!fill) return 0;
+  cancelAnimationFrame(clockRaf);
+  const dial = document.getElementById("clock-dial");
+  const from = parseFloat(getComputedStyle(fill).getPropertyValue("--sweep")) || 300;
+  const t0 = Date.now();
+  const snap = () => {
+    const k = Math.min(1, (Date.now() - t0) / 140);
+    const ease = 1 - (1 - k) * (1 - k) * (1 - k); // decisive, not floaty
+    fill.style.setProperty("--sweep", (from + (330 - from) * ease).toFixed(1) + "deg");
+    if (k < 1) requestAnimationFrame(snap);
+  };
+  requestAnimationFrame(snap);
+  if (dial) dial.classList.add("click");
+  return 430; // let the click land before the fade
+}
 
 // If we've just returned from the home server's /restore page, adopt the
 // recovered session before routing (checkRestoreReturn writes it to storage).
@@ -549,7 +562,7 @@ async function loadCustomApps() {
 
 async function boot() {
   try {
-    startLoadingMessages();
+    startLoadingDial();
     await loadCustomApps();
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
@@ -603,47 +616,17 @@ async function boot() {
   }
 }
 
-// Fun one-liners under the boot spinner — a fresh member's first load takes a
-// few seconds (claiming, key exchange, opening Eleven's welcome), and that wait
-// is a chance to set the scene. Lock-and-key voice, never jargon; shuffled so
-// most people see a different sequence.
-function startLoadingMessages() {
-  const cover = document.getElementById("app-loading");
-  if (!cover) return;
-  const lines = [...LOADING_LINES].sort(() => Math.random() - 0.5);
-  let i = 0;
-  const el = document.createElement("div");
-  el.className = "app-loading-msg";
-  cover.appendChild(el);
-  loadingMsgEl = el;
-  const show = () => {
-    el.textContent = lines[i++ % lines.length];
-    el.classList.add("show");
-    loadingMsgShownAt = Date.now();
-    loadingMsgTimers.push(setTimeout(hide, 2100)); // hold long enough to read
-  };
-  const hide = () => {
-    el.classList.remove("show");
-    loadingMsgTimers.push(setTimeout(show, 400)); // ease out, breathe, ease in
-  };
-  // A fast boot (returning member, warm caches) reveals before this fires —
-  // they keep the plain spinner instead of a one-word flash of story.
-  loadingMsgTimers.push(setTimeout(show, 550));
-}
-
 // Fade out and remove the full-screen loading cover (shown until the app's first
 // meaningful paint). Idempotent — safe to call from any entry path. If a loading
 // line is mid-display, the reveal waits until it's been readable (≥1.1s).
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  const readable =
-    loadingMsgEl && loadingMsgEl.classList.contains("show") ? Math.max(0, 1100 - (Date.now() - loadingMsgShownAt)) : 0;
+  const clicked = clickDialToEleven(); // the dial clicks to 11 — let it land
   setTimeout(() => {
-    loadingMsgTimers.forEach(clearTimeout);
     el.classList.add("hidden");
     setTimeout(() => el.remove(), 250); // after the CSS fade
-  }, readable);
+  }, clicked);
 }
 
 // Embed bootstrap: render a single thread's feed for the native shell. Skips the
