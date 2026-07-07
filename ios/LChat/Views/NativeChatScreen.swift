@@ -103,7 +103,7 @@ struct NativeChatScreen: View {
             Avatar(name: thread.title, size: 54, source: thread.avatar)
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1)
-            VStack(spacing: 1) {
+            VStack(spacing: 0) {
                 Text(thread.title)
                     .font(.headline)
                     .lineLimit(1)
@@ -115,10 +115,8 @@ struct NativeChatScreen: View {
                         .lineLimit(1)
                 }
             }
-            // The two-line group pill needs more air than the DM one-liner —
-            // the stats line was pressed against the capsule's curve.
-            .padding(.horizontal, memberStats != nil ? 18 : 12)
-            .padding(.vertical, memberStats != nil ? 8 : 4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
             .floatingGlass(in: Capsule())
         }
         .frame(maxWidth: .infinity)
@@ -132,22 +130,8 @@ struct NativeChatScreen: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                chatHeader
-                    .background(GeometryReader { g in
-                        Color.clear
-                            .onAppear { headerHeight = g.size.height }
-                            .onChange(of: g.size.height) { _, h in headerHeight = h }
-                    })
-            }
-            .safeAreaInset(edge: .bottom) {
-                composerCluster
-                    .background(GeometryReader { g in
-                        Color.clear
-                            .onAppear { composerHeight = g.size.height }
-                            .onChange(of: g.size.height) { _, h in composerHeight = h }
-                    })
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
+            .safeAreaInset(edge: .bottom) { composerCluster }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
@@ -202,85 +186,302 @@ struct NativeChatScreen: View {
 
     // ---- feed --------------------------------------------------------------
 
-    // The UIKit container's collaborators: gesture/download state the cells
-    // observe, the controller handle for jumps, and the row closures.
-    @StateObject private var feedUI = FeedUIState()
-    @State private var feedBox = FeedControllerBox()
-    // Measured chrome heights, fed to the controller as content insets.
-    @State private var headerHeight: CGFloat = 60
-    @State private var composerHeight: CGFloat = 52
+    // Once the feed has landed, arriving messages spring up from beneath the
+    // composer; gated so opening a chat never animates the whole history in.
+    @State private var landed = false
+    // The feed stays invisible until the pin sequence has run.
+    @State private var settled = false
 
-    private var feedContext: FeedRowContext {
-        FeedRowContext(
-            isGroup: isGroup,
-            canEdit: { model.canEdit($0) },
-            blobSource: { model.blobSource($0) },
-            onImageTap: { att, image, _ in
-                viewerImage = IdentifiedImage(id: att.id, image: image)
-            },
-            onVideoTap: { playVideo($0) },
-            onReply: { startReply($0) },
-            onEdit: { startEdit($0) },
-            onDelete: { model.deleteMessage($0) },
-            onReact: { model.toggleReaction($0, emoji: $1) },
-            unfurl: { await model.unfurl($0) },
-            peekUnfurl: { model.cachedUnfurl($0) },
-            onJump: { feedBox.controller?.jump(to: $0) })
+    private func settle(_ proxy: ScrollViewProxy) {
+        guard let id = model.messages.last?.id else {
+            settled = true // empty chat — nothing to pin
+            return
+        }
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        // Tight: every pin cancels an in-progress user scroll, so this window
+        // is exactly the "scrolling feels dead" period — keep it minimal.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if model.messages.last?.id == id {
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
     }
 
     private var feed: some View {
-        // Full-bleed: the feed scrolls behind the glass header and composer.
-        // The chrome is MEASURED (header + composer heights via geometry
-        // probes; device insets from the ignoring reader — it reports device
-        // values only) and the controller composes them with the keyboard,
-        // which it tracks itself.
         GeometryReader { geo in
-            ChatFeedCollection(messages: model.messages,
-                               typingVisible: !model.typing.isEmpty,
-                               topInset: geo.safeAreaInsets.top + headerHeight,
-                               bottomSafe: geo.safeAreaInsets.bottom,
-                               bottomBar: composerHeight,
-                               ui: feedUI,
-                               context: feedContext,
-                               box: feedBox,
-                               onLoadOlder: { Task { await model.loadOlder() } })
-        }
-        .ignoresSafeArea()
-            .onChange(of: model.typing) { _, names in
-                feedUI.typingLabel = names.isEmpty
-                    ? nil : .some(isGroup ? typingSummary(names) : nil)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
+                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                            .id(m.id)
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .opacity))
+                            .onAppear {
+                                // `settled` gate: the opening pin-jump
+                                // transiently materialises top rows, and each
+                                // spurious page prepend churned layout so hard
+                                // scrolling felt dead for seconds after open.
+                                guard settled, i < 8, model.ready, !model.exhausted else { return }
+                                Task { await model.loadOlder() }
+                            }
+                    }
+                    // The web's typing bubble: bouncing dots in the feed,
+                    // them-side (the composer-cluster text line clipped the
+                    // bubble beneath it).
+                    if !model.typing.isEmpty {
+                        HStack(spacing: 0) {
+                            TypingBubble(theme: .classic,
+                                         label: isGroup ? typingSummary(model.typing) : nil)
+                            Spacer(minLength: 40)
+                        }
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
+                        .transition(.opacity)
+                    }
+                    // Fixed-height pin target: scrollTo(lastRow) computes
+                    // against the row's ESTIMATED height while unmaterialised,
+                    // landing a tall final message one message short.
+                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
+                }
+                .padding(.vertical, 6)
+                // Short chats read from the TOP: without this the bottom
+                // anchor bottom-aligns content shorter than the viewport.
+                .frame(minHeight: geo.size.height, alignment: .top)
+                // Keyed on the LAST id: new arrivals animate, history prepends
+                // (which change the first id, not the last) don't.
+                .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
+                           value: model.messages.last?.id)
+                // Inside the content, so the probe's superview chain passes
+                // through the real UIScrollView.
+                .background(ScrollViewIntrospect { scroll in
+                    scroll.keyboardDismissMode = .interactive
+                })
             }
-            .onChange(of: model.messages.last?.id) { _, _ in
+            // Anchor to the bottom BEFORE first layout — a prewarmed model
+            // arrives with its messages already folded, and a scrollTo in
+            // onAppear races layout and loses (the land-at-top bug). The
+            // anchor also keeps the newest message pinned as content grows.
+            .defaultScrollAnchor(.bottom)
+            // Force-scroll only for your OWN send — for everyone else's
+            // messages defaultScrollAnchor(.bottom) already keeps the feed
+            // pinned when you're at the bottom and leaves you alone when
+            // you're reading history.
+            .onChange(of: model.messages.last?.id) { _, id in
+                // Pin for your own send — and for ANY arrival while the
+                // keyboard is up: composing means you're at the conversation's
+                // tail, and the bottom anchor doesn't hold through keyboard
+                // insets, so replies were landing hidden behind the keyboard.
+                if id != nil, model.messages.last?.mine == true || composerFocused {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
                 // The open, foregrounded chat is being read — arrivals here
-                // must not accrue an unread badge. (Scroll behaviour lives in
-                // the controller now: pin when near bottom or own send.)
+                // must not accrue an unread badge.
                 if scenePhase == .active,
                    let t = store.threads.first(where: { $0.id == thread.id }), t.unread {
                     store.markRead(t)
                 }
             }
-            .onAppear {
-                #if DEBUG
-                HitchLogger.shared.start()
-                #endif
+            // Staggered re-pins: rows materialise with their real (often
+            // taller) heights after the first jump, which can leave the feed
+            // a message short of the bottom.
+            .onChange(of: model.ready) { _, ready in
+                if ready { settle(proxy) }
             }
-            .opacity(model.ready ? 1 : 0)
+            // The typing bubble appearing while you compose should be seen —
+            // same keyboard-inset blind spot as arrivals.
+            .onChange(of: model.typing.isEmpty) { _, empty in
+                if !empty, composerFocused {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
+            // The keyboard rising should lift the feed with it — the last
+            // message lands above the composer, not behind the keyboard. Two
+            // pins: one as the animation starts, one after it settles.
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
+            .onAppear {
+                // A parked model is ready immediately — onChange(ready) never
+                // fires on a revisit, so settle from here too.
+                if model.ready { settle(proxy) }
+                // Arm the arrival animation only after the opening render has
+                // settled (parked models are ready immediately).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
+            }
+            // The feed reveals only once history has folded AND the pins have
+            // run — the reader finds the chat already at the bottom, never
+            // watching it snap there. Cold loads show the loader meanwhile.
+            .opacity(model.ready && settled ? 1 : 0)
             .overlay {
                 if !model.ready {
                     ProgressView()
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: model.ready)
+            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
+        }
+        }
     }
 
-    // The download ring lives in FeedUIState now — only the watching cells
-    // re-render on progress, not the whole screen.
+    @ViewBuilder
+    private func row(_ m: ChatFeedModel.Message, previous: ChatFeedModel.Message?,
+                     proxy: ScrollViewProxy) -> some View {
+        let sep = timeSeparator(at: m.at, previous: previous?.at)
+        let startsRun = sep != nil || previous?.name != m.name
+        VStack(spacing: 0) {
+            if let sep {
+                separator(sep, at: m.at)
+            }
+            if m.action {
+                Text(m.text)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 14)
+            } else {
+                HStack(spacing: 0) {
+                    if m.mine { Spacer(minLength: 40) }
+                    MessageBubble(message: m, showSender: isGroup && startsRun,
+                                  onJump: { target in
+                                      withAnimation { proxy.scrollTo(target, anchor: .center) }
+                                  },
+                                  blobSource: { model.blobSource($0) },
+                                  onImageTap: { att, image, _ in
+                                      viewerImage = IdentifiedImage(id: att.id, image: image)
+                                  },
+                                  onVideoTap: { att, _ in playVideo(att) },
+                                  downloading: videoDownload,
+                                  actions: MessageActions(
+                                      canEdit: model.canEdit(m),
+                                      onReply: { startReply(m) },
+                                      onEdit: { startEdit(m) },
+                                      onDelete: { model.deleteMessage(m.id) },
+                                      onCopy: { UIPasteboard.general.string = m.text },
+                                      onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                                  unfurl: { await model.unfurl($0) })
+                    if !m.mine { Spacer(minLength: 40) }
+                }
+                // Web-parity breathing room: a touch more air between bubbles,
+                // more still at run starts.
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
+                // Swipe-right quick-reply: the bubble follows the finger, a
+                // reply arrow fades in behind it, and a past-threshold release
+                // starts the reply (the web's touch gesture). Mine-side
+                // bubbles also shift left with the times peek.
+                .offset(x: (replyDrag[m.id] ?? 0) - (m.mine ? timesReveal : 0))
+                .overlay(alignment: .leading) {
+                    let drag = replyDrag[m.id] ?? 0
+                    if drag > 0 {
+                        // REVEALED by the swipe: the arrow rides in from
+                        // behind the bubble's edge, tracking the finger —
+                        // not parked at the margin waiting.
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
+                                                        : AnyShapeStyle(.tertiary))
+                            .opacity(Double(min(1, drag / 44)))
+                            .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
+                            .offset(x: drag - 40)
+                            .allowsHitTesting(false)
+                    }
+                }
+                // The times peek (Messages): dragging left slides a time in at
+                // the trailing edge — landing INSIDE the viewport with a
+                // margin — springing back on release.
+                .overlay(alignment: .trailing) {
+                    Text(chatTime(m.at))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .padding(.trailing, 10)
+                        .offset(x: max(0, Self.timesGutter - timesReveal))
+                        .opacity(timesReveal / Self.timesGutter)
+                        .allowsHitTesting(false)
+                }
+                .simultaneousGesture(rowSwipe(m))
+                .clipped()
+            }
+        }
+    }
+
+    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
+    // (with a haptic at the threshold), leftward = peek the times. Vertical
+    // drags stay the scroll's.
+    @State private var timesReveal: CGFloat = 0
+    @State private var replyDrag: [Int64: CGFloat] = [:]
+    @State private var replyArmed = false
+    static let timesGutter: CGFloat = 64
+    static let bottomSentinel = "bottom-sentinel"
+
+    private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
+        // A higher engage distance + stronger horizontal dominance: the swipe
+        // must never contend with vertical scrolling (it read as scroll jank,
+        // worst with the keyboard up).
+        DragGesture(minimumDistance: 18)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
+                if v.translation.width > 0 {
+                    let drag = min(72, v.translation.width * 0.6)
+                    replyDrag[m.id] = drag
+                    if drag >= 40, !replyArmed {
+                        replyArmed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                } else {
+                    timesReveal = min(Self.timesGutter, -v.translation.width)
+                }
+            }
+            .onEnded { _ in
+                if (replyDrag[m.id] ?? 0) >= 40 { startReply(m) }
+                replyArmed = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                    replyDrag[m.id] = 0
+                    timesReveal = 0
+                }
+            }
+    }
+
+    private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
+        Group {
+            if sep == .dated {
+                Text(chatDayLabel(seconds)).bold() + Text(" \(chatTime(seconds))")
+            } else {
+                Text(chatTime(seconds))
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        // More air above a separator than below — it belongs to the messages
+        // that follow it, not the ones before.
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+
+    // The clip currently downloading + its 0…1 progress — the card's radial
+    // ring, same as the Mac.
+    @State private var videoDownload: (id: String, progress: Double)?
+
     private func playVideo(_ att: Attachment) {
-        guard feedUI.videoDownload == nil else { return }
-        feedUI.videoDownload = (att.id, 0)
+        guard videoDownload == nil else { return }
+        videoDownload = (att.id, 0)
         Task {
-            let data = await model.blobData(att) { p in feedUI.videoDownload = (att.id, p) }
-            feedUI.videoDownload = nil
+            let data = await model.blobData(att) { p in videoDownload = (att.id, p) }
+            videoDownload = nil
             guard let data else { return }
             let loader = MemoryVideoAsset(data: data, mimeType: att.type)
             let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
@@ -761,5 +962,51 @@ private struct VideoViewer: View {
             if dismissOffset != 0 { dismissOffset = dismissOffset > 0 ? 900 : -900 }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
+    }
+}
+import SwiftUI
+import UIKit
+
+// 🤖 Reaches the UIScrollView underneath a SwiftUI ScrollView to set UIKit-only
+// behaviour (keyboardDismissMode = .interactive: the keyboard tracks the finger
+// AND the list keeps scrolling — SwiftUI's .scrollDismissesKeyboard(.interactively)
+// freezes the scroll while the keyboard moves). The probe sits in the content;
+// its superview chain passes through the scroll view.
+private struct ScrollViewIntrospect: UIViewRepresentable {
+    let configure: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let probe = UIView()
+        probe.isUserInteractionEnabled = false
+        DispatchQueue.main.async { apply(from: probe) }
+        return probe
+    }
+
+    func updateUIView(_ probe: UIView, context: Context) {
+        DispatchQueue.main.async { apply(from: probe) }
+    }
+
+    private func apply(from probe: UIView) {
+        // Up first (probe inside the scroll content), then down from the top —
+        // covers both content and background placements.
+        var view: UIView? = probe.superview
+        var top: UIView = probe
+        while let v = view {
+            if let scroll = v as? UIScrollView {
+                configure(scroll)
+                return
+            }
+            top = v
+            view = v.superview
+        }
+        if let scroll = Self.descendantScrollView(of: top) { configure(scroll) }
+    }
+
+    private static func descendantScrollView(of view: UIView) -> UIScrollView? {
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView { return scroll }
+            if let found = descendantScrollView(of: sub) { return found }
+        }
+        return nil
     }
 }
