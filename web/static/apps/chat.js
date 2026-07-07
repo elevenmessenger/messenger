@@ -2070,6 +2070,10 @@ function buildYouTubeCard(yt) {
     frame.src = `https://www.youtube-nocookie.com/embed/${yt.id}?autoplay=1&rel=0` + (yt.start ? `&start=${yt.start}` : "");
     frame.allow = "autoplay; encrypted-media; fullscreen; picture-in-picture";
     frame.allowFullscreen = true;
+    // The app-wide Referrer-Policy is no-referrer, but YouTube rejects
+    // referrer-less embeds (error 153, "Video player configuration error").
+    // Send just the origin for this iframe -- never the page path.
+    frame.referrerPolicy = "origin";
     frame.title = "YouTube video";
     btn.replaceWith(frame);
   };
