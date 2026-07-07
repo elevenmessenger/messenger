@@ -6,18 +6,16 @@
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
 <title>Sign in with Eleven</title>
+<link rel="icon" type="image/png" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-512.png">
 <link rel="stylesheet" href="/static/home.css">
 <style>
   /* The landing is a single centered card: the Eleven mark, one button, and a
      reassuring line. Your spaces appear only once you've signed in. */
   .brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 22px; }
-  .brand-mark {
-    width: 64px; height: 64px; border-radius: 18px;
-    display: grid; place-items: center;
-    background: var(--accent); color: var(--accent-ink);
-    font-family: var(--font-display); font-weight: 800; font-size: 28px;
-    letter-spacing: -0.03em;
-  }
+  /* The real app icon (web/static/icon-*.png, copied into home's static). The
+     PNG is already a rounded superellipse; the radius just cleans the edge. */
+  .brand-mark { width: 64px; height: 64px; border-radius: 15px; display: block; }
   .brand-word {
     font-family: var(--font-display); font-weight: 800;
     font-size: 26px; letter-spacing: -0.02em;
@@ -54,7 +52,7 @@
 <body>
 <main class="card">
   <div class="brand">
-    <div class="brand-mark" aria-hidden="true">11</div>
+    <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
     <div class="brand-word">Eleven</div>
   </div>
 
@@ -90,7 +88,7 @@
     <form class="addform" id="add-form">
       <p class="addform-label">Or add a space you already have a link for:</p>
       <input id="add-name" placeholder="Name" autocomplete="off">
-      <input id="add-url" placeholder="https://family.luan.chat" autocomplete="off" required>
+      <input id="add-url" placeholder="https://your-space.example.com" autocomplete="off" required>
       <button type="submit" class="secondary">Add</button>
     </form>
     <p class="status" id="vault-status"></p>
