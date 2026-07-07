@@ -123,7 +123,9 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
-| `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. |
+| `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
+| `defaultCommand` |  | The name of a `local` command that plain, non-slash text typed into the app's thread runs (To-do's `"/add"`). Only honoured while no bot member is in the thread. |
+| `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -155,6 +157,34 @@ Not every full-pane thread surface should be an app, though — a pending (not-y
 joined) DM shows a waiting card instead of the chat app's pane, but that's a
 host-level concern, not a fourth scope. See `docs/mini-apps-architecture.html`
 §5 for why, and the design question to revisit once the classic feed is retired.
+
+### Local & default commands
+
+A command is **global** by default: it's in the `/` typeahead of every thread,
+and (for a personal app) routes into your app-thread from wherever you typed it —
+that's `/todo`, the *routing* verb. Mark a command `local: true` and it becomes an
+**in-thread** verb instead: it resolves — and appears in the typeahead — only
+inside the app's own thread, never elsewhere, so short names like `/add` can't
+collide across apps. In its own thread the local commands lead the typeahead and
+the app's global aliases drop out as redundant.
+
+`defaultCommand` names a local command that **plain text runs**: with no bot
+member in the thread, typing `buy milk` into To-do's chat is `/add buy milk` —
+because sending a chat message no one can answer is a dead end, the message
+becomes the action instead. Three rules keep this honest:
+
+- **Advertise it.** Set `composerPlaceholder` (and write your `chatIntro` to
+  say "just type") — implicit routing a user can't see is magic, not delight.
+- **It steps aside for an LLM.** The gate is "no bot member here"
+  (`defaultCommandFor`): if a bot later joins the thread, plain text goes back
+  to being a real message for it to answer, and your commands become things it
+  can invoke on the user's behalf.
+- **Personal app-threads only.** A shared app in a group chat must never eat
+  plain messages — those are real conversation. Slash text never falls through
+  to the default either: a leading `/` always means "command".
+
+A default-command thread is text-only: the composer hides its attach affordances
+(there's no one to read a file), and they return if a bot joins.
 
 ## The events map & the reducer
 

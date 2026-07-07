@@ -1,0 +1,1 @@
+🤖 Adding a to-do is now as easy as typing it: open your To-do chat and just write "buy milk" — no /todo needed, it goes straight onto your list. The message box says so ("Add a to-do…"), and typing / in there now shows the commands that actually work in that chat. (/todo still works from any other conversation.)

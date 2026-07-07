@@ -39,19 +39,23 @@ export const app = defineApp({
     "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
+    // The global routing verb: /todo typed in ANY chat files into your app-thread.
     "/todo": {
       desc: "Add a to-do",
       args: "<task>",
-      run: (args, ctx) => {
-        const text = args.trim();
-        if (!text) return ctx.reply({ text: "Usage: /todo <task> — e.g. /todo buy milk" });
-        ctx.emit({ type: "todo.add", id: ctx.id(), text });
-        // `short` is the terse one-liner the reply calms down to (~30s): "To-do
-        // added “…”", vs. the loud "Added “…” to your to-do list." card.
-        ctx.reply({ text: `Added “${text}” to your to-do list.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
-      },
+      run: (args, ctx) => addTodo(args, ctx, "/todo"),
+    },
+    // The in-thread verb — and the DEFAULT: plain text typed into the To-do chat
+    // runs /add, so "buy milk" just becomes a to-do (see defaultCommand below).
+    "/add": {
+      desc: "Add a to-do",
+      args: "<task>",
+      local: true,
+      run: (args, ctx) => addTodo(args, ctx, "/add"),
     },
   },
+  defaultCommand: "/add",
+  composerPlaceholder: "Add a to-do…",
 
   // Adding a to-do reads as an action in the chat history (a /me-style line);
   // done/reopen/remove happen in the Interface view and carry no text, so they
@@ -63,7 +67,7 @@ export const app = defineApp({
 
   // The empty-state intro shown the first time you open this bot's chat.
   chatIntro:
-    "This is the start of your chat history with To-do. Type /todo Something to add a to-do — e.g. /todo buy milk. You can see, add, and check off to-dos in the Interface view.",
+    "This is the start of your chat history with To-do. Just type something to add it as a to-do — e.g. buy milk. You can see, add, and check off to-dos in the Interface view.",
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
@@ -253,6 +257,18 @@ export const app = defineApp({
     });
   },
 });
+
+// The one add-a-to-do core both verbs share — /todo from anywhere, /add (and
+// plain typed text, via defaultCommand) in the app's own thread. `verb` only
+// shapes the usage line a bare command gets back.
+function addTodo(args, ctx, verb) {
+  const text = args.trim();
+  if (!text) return ctx.reply({ text: `Usage: ${verb} <task> — e.g. ${verb} buy milk` });
+  ctx.emit({ type: "todo.add", id: ctx.id(), text });
+  // `short` is the terse one-liner the reply calms down to (~30s): "To-do
+  // added “…”", vs. the loud "Added “…” to your to-do list." card.
+  ctx.reply({ text: `Added “${text}” to your to-do list.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
+}
 
 // The completed section's expand state, per app-thread (module scope so it
 // survives repaints and re-renders — it's transient UI, not fold state).

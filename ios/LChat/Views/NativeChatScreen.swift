@@ -97,6 +97,13 @@ struct NativeChatScreen: View {
         return store.roster.contains { members.contains($0.user_id) && $0.isAgent }
     }
 
+    // The app-thread's default command (To-do: plain text adds a to-do) — the
+    // web's defaultCommandFor, so both composers route identically. Nil for a
+    // normal chat, an app with no default, or once a bot member is present.
+    private var defaultCommand: AppDefaultCommand.Spec? {
+        AppDefaultCommand.spec(appID: thread.appId, hasBot: hasBot)
+    }
+
     // "2 members, 1 bot, 2 AI agents" — the web group header's subtitle.
     private var memberStats: String? {
         guard isGroup else { return nil }
@@ -638,27 +645,33 @@ struct NativeChatScreen: View {
     // (GrowingTextView), and it shares one glass capsule with the send button.
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                Button { showPhotoPicker = true } label: {
-                    Label("Photo or Video", systemImage: "photo")
+            // A default-command thread is text-only — with no one to read a
+            // file, an attachment is a dead end, so the affordance goes (the
+            // web composer hides its attach button the same way).
+            if defaultCommand == nil {
+                Menu {
+                    Button { showPhotoPicker = true } label: {
+                        Label("Photo or Video", systemImage: "photo")
+                    }
+                    Button { showFilePicker = true } label: {
+                        Label("File", systemImage: "doc")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .floatingGlass(in: Circle())
                 }
-                Button { showFilePicker = true } label: {
-                    Label("File", systemImage: "doc")
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .floatingGlass(in: Circle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             HStack(alignment: .bottom, spacing: 6) {
                 // sendOnReturn: false — touch Enter newlines, the send button
                 // sends (the shouldSend rule).
                 ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
-                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft,
-                              onPasteImage: { stageImageData($0) },
+                              placeholder: defaultCommand?.placeholder ?? "Message",
+                              sendOnReturn: false, onSend: sendDraft,
+                              onPasteImage: { if defaultCommand == nil { stageImageData($0) } },
                               onEditLast: {
                                   if let last = model.messages.last(where: { $0.mine && !$0.action }) {
                                       startEdit(last)
@@ -732,6 +745,15 @@ struct NativeChatScreen: View {
             case .help, .sendAsMessage:
                 break
             }
+        }
+        // Default-command thread (To-do): plain text — or its own local verb,
+        // "/add buy milk" — becomes the app event instead of a chat message
+        // nobody reads. Mirrors the web composer + apps.js defaultCommandFor;
+        // other slash text still falls through to a normal send, like the web.
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           let eventText = AppDefaultCommand.route(draft, spec: dc) {
+            if model.sendAppEvent(type: dc.eventType, text: eventText) { draft = "" }
+            return
         }
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""

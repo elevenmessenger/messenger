@@ -16,6 +16,9 @@ import {
   setAppThreadResolver,
   setHostBridge,
   setCurrentUser,
+  setThreadHasBot,
+  setThreadOwner,
+  defaultCommandFor,
   setToast,
   messageActionsFor,
   notifyLive,
@@ -190,6 +193,92 @@ await test("/help is answered privately (client-side); other bot commands pass t
   // the composer (chat.js) handles it directly via parseMeCommand, since (unlike
   // every other command) it broadcasts a real message rather than replying privately.
   assert.ok(cat.some((c) => c.name === "/me" && c.bot === false));
+});
+
+// ---- local commands + the default command --------------------------------
+
+// todo's /add is `local: true` — it exists only inside the To-do thread. Stub the
+// thread-owner lookup the way shell.js injects its threadApp map.
+setThreadOwner((id) => (id === "todoThread" ? "todo" : null));
+
+await test("a local command resolves only in its app's own thread", () => {
+  const inThread = parseCommand("/add buy milk", "todoThread");
+  assert.equal(inThread.name, "/add");
+  assert.equal(inThread.args, "buy milk");
+  assert.equal(inThread.app, todoApp);
+  assert.equal(inThread.local, true);
+  // Elsewhere (or with no thread context) /add is just an unknown verb.
+  assert.equal(parseCommand("/add buy milk", "chatX").app, null);
+  assert.equal(parseCommand("/add buy milk").app, null);
+});
+
+await test("a local command is never in the global catalog, and leads its thread's", () => {
+  const everywhere = commandCatalog();
+  assert.ok(!everywhere.some((c) => c.name === "/add"), "/add stays out of other threads");
+  assert.ok(everywhere.some((c) => c.name === "/todo"));
+  const here = commandCatalog("todoThread");
+  assert.equal(here[0].name, "/add", "local commands lead in the owning thread");
+  // The app's global routing alias is redundant noise in its own thread.
+  assert.ok(!here.some((c) => c.name === "/todo"));
+  // Other apps' global commands still work from anywhere, so they stay listed.
+  assert.ok(here.some((c) => c.name === "/remind"));
+});
+
+await test("runCommand runs a local command in place — no routing, no echo reply", async () => {
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  // Resolver poisoned: a local command must NOT consult it (it targets where you are).
+  setAppThreadResolver(async () => {
+    throw new Error("local commands never route");
+  });
+  assert.equal(runCommand("/add buy milk", "todoThread", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "todoThread");
+  assert.equal(sent[0].event.type, "todo.add");
+  assert.equal(sent[0].event.text, "buy milk");
+  // In the app's own thread the event lands as a visible action line, so the
+  // private confirmation is suppressed (same rule as /todo typed in-thread).
+  assert.equal(replies.length, 0);
+});
+
+await test("an unknown command in an app-thread is answered by the app persona", () => {
+  const replies = [];
+  assert.equal(runCommand("/blahblah", "todoThread", (r) => replies.push(r)), true);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].sender.name, "To-do");
+  assert.match(replies[0].text, /isn't a command/);
+});
+
+await test("defaultCommandFor: To-do's thread runs /add; other threads have none", () => {
+  const dc = defaultCommandFor("todoThread");
+  assert.ok(dc);
+  assert.equal(dc.name, "/add");
+  assert.equal(dc.app, todoApp);
+  assert.ok(dc.app.composerPlaceholder, "the composer must advertise the routing");
+  assert.equal(defaultCommandFor("chatX"), null);
+});
+
+await test("defaultCommandFor steps aside when a bot member is present", () => {
+  // With an LLM in the thread, plain text is a real message for it to answer.
+  setThreadHasBot((id) => id === "todoThread");
+  assert.equal(defaultCommandFor("todoThread"), null);
+  setThreadHasBot(null);
+  assert.ok(defaultCommandFor("todoThread"));
+});
+
+await test("plain text through the default command becomes a to-do (the composer flow)", async () => {
+  const sent = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  // What chat.js does for non-slash text in a default-command thread:
+  const dc = defaultCommandFor("todoThread");
+  assert.equal(runCommand(dc.name + " " + "buy milk", "todoThread"), true);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].event.type, "todo.add");
+  assert.equal(sent[0].event.text, "buy milk");
 });
 
 // ---- type ownership (derived from each app's events map) ----------------
