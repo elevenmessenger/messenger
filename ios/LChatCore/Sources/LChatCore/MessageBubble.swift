@@ -296,24 +296,60 @@ public struct MessageBubble: View {
                 .padding(.vertical, 2)
                 .help(hoverTime)
         } else {
-            Text(richText)
+            // Block structure first (fences verbatim, quotes ruled), inline
+            // formatting within p/quote blocks — format.js's exact layering.
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(blockTokens(message.text).enumerated()), id: \.offset) { _, block in
+                    blockView(block)
+                }
+            }
+            // Selectable AND right-clickable: the MessageRightClick catcher
+            // above only claims right/ctrl-clicks, so left-drag selection
+            // reaches the text system while our menu owns the context click.
+            .textSelection(.enabled)
+            .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
+            .foregroundStyle(ink)
+            .background(shape.fill(message.mine
+                ? theme.bubbleMe.resolved(scheme)
+                : theme.bubbleThem.resolved(scheme)))
+            // Mac-assed timestamp: hover for the exact time instead of
+            // cluttering every row (the web shows time on demand too).
+            .help(hoverTime)
+        }
+    }
+
+    @ViewBuilder private func blockView(_ block: BlockToken) -> some View {
+        switch block {
+        case .p(let text):
+            Text(richText(text))
                 // The web inherits the browser's 16px default (style.css sets
                 // no body font-size), so 16pt keeps the two feeds identical.
                 .font(.system(size: 16))
                 .lineSpacing(2)
                 .tint(ink) // links inherit the bubble's ink (style.css), underlined
-                // Selectable AND right-clickable: the MessageRightClick catcher
-                // above only claims right/ctrl-clicks, so left-drag selection
-                // reaches the text system while our menu owns the context click.
-                .textSelection(.enabled)
-                .padding(EdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13))
-                .foregroundStyle(ink)
-                .background(shape.fill(message.mine
-                    ? theme.bubbleMe.resolved(scheme)
-                    : theme.bubbleThem.resolved(scheme)))
-                // Mac-assed timestamp: hover for the exact time instead of
-                // cluttering every row (the web shows time on demand too).
-                .help(hoverTime)
+        case .code(let text, _):
+            // ``` fence — verbatim monospace on the chip background, long
+            // lines scrolling rather than wrapping (.msg .bubble pre).
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(text)
+                    .font(.system(size: 13.5, design: .monospaced))
+            }
+            .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ink.opacity(message.mine ? 0.22 : 0.08)))
+        case .quote(let text):
+            // "> " blockquote — quiet left rule, slightly dimmed text.
+            Text(richText(text))
+                .font(.system(size: 16))
+                .lineSpacing(2)
+                .tint(ink)
+                .opacity(0.75)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(ink.opacity(0.35))
+                        .frame(width: 3)
+                }
         }
     }
 
@@ -326,12 +362,12 @@ public struct MessageBubble: View {
             .formatted(date: .abbreviated, time: .shortened)
     }
 
-    // The message text with the web's inline formatting applied — richTokens
+    // A block's text with the web's inline formatting applied — richTokens
     // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
     // `code`, ~strikes~ and links render the same in both feeds.
-    private var richText: AttributedString {
+    private func richText(_ text: String) -> AttributedString {
         var out = AttributedString()
-        for token in richTokens(message.text) {
+        for token in richTokens(text) {
             switch token {
             case .text(let s):
                 out += AttributedString(s)

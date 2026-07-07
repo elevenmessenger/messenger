@@ -68,6 +68,54 @@ final class RichTextTests: XCTestCase {
         XCTAssertEqual(links("https://example.com/a_b_c"), ["https://example.com/a_b_c"])
     }
 
+    // ---- blockTokens — the eight cases from test/format.test.mjs ----------
+
+    func testBlockPlainTextIsOneUntouchedBlock() {
+        XCTAssertEqual(blockTokens("hello\n\nworld"), [.p("hello\n\nworld")])
+        XCTAssertEqual(blockTokens(""), [.p("")])
+    }
+
+    func testBlockFencedCodeMarkersVerbatim() {
+        XCTAssertEqual(blockTokens("look:\n```\nif (a > b) { *notBold* }\n```\nnice"), [
+            .p("look:"), .code("if (a > b) { *notBold* }", lang: ""), .p("nice"),
+        ])
+    }
+
+    func testBlockFenceCapturesLanguage() {
+        XCTAssertEqual(blockTokens("```js\nconst x = 1;\n```"),
+                       [.code("const x = 1;", lang: "js")])
+    }
+
+    func testBlockUnterminatedFenceRunsToEnd() {
+        XCTAssertEqual(blockTokens("```\nline one\nline two"),
+                       [.code("line one\nline two", lang: "")])
+    }
+
+    func testBlockInlineBackticksAreNotAFence() {
+        XCTAssertEqual(blockTokens("```js``` opens a fence"),
+                       [.p("```js``` opens a fence")])
+    }
+
+    func testBlockConsecutiveQuoteLinesMerge() {
+        XCTAssertEqual(blockTokens("> two roads diverged\n> in a yellow wood\nso true"), [
+            .quote("two roads diverged\nin a yellow wood"), .p("so true"),
+        ])
+    }
+
+    func testBlockBareQuoteContinuesAsBlankLine() {
+        XCTAssertEqual(blockTokens("> first\n>\n> second"), [.quote("first\n\nsecond")])
+    }
+
+    func testBlockMidLineAngleIsNotAQuote() {
+        XCTAssertEqual(blockTokens("5 > 3 and 2 > 1"), [.p("5 > 3 and 2 > 1")])
+    }
+
+    func testBlockBlankLinesAroundBlocksDropped() {
+        XCTAssertEqual(blockTokens("intro\n\n> quoted\n\noutro"), [
+            .p("intro"), .quote("quoted"), .p("outro"),
+        ])
+    }
+
     func testEmojiOnlyCount() {
         XCTAssertEqual(emojiOnlyCount("👍"), 1)
         XCTAssertEqual(emojiOnlyCount("😀😂"), 2)

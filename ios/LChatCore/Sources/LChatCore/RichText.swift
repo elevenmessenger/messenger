@@ -126,6 +126,79 @@ public func richTokens(_ text: String) -> [RichToken] {
     }
 }
 
+// ---- block-level structure (format.js blockTokens) -------------------------
+
+/// One block of a message, parsed BEFORE inline formatting so markers inside a
+/// fence stay verbatim: normal text, a ``` fence (rendered verbatim), or a run
+/// of "> " quote lines (markers stripped, still inline-formatted).
+public enum BlockToken: Equatable {
+    case p(String)
+    case code(String, lang: String)
+    case quote(String)
+}
+
+private let fenceRE = try! NSRegularExpression(pattern: "^\\s*```(.*)$")
+private let quoteRE = try! NSRegularExpression(pattern: "^\\s*> ?(.*)$")
+
+private func match(_ re: NSRegularExpression, _ line: String) -> String? {
+    let ns = line as NSString
+    guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
+    return ns.substring(with: m.range(at: 1))
+}
+
+/// format.js blockTokens, ported line-for-line (the eight parity cases from
+/// test/format.test.mjs run in RichTextTests).
+public func blockTokens(_ text: String) -> [BlockToken] {
+    let lines = text.components(separatedBy: "\n")
+    // Fast path: no block markers anywhere — one plain block, text untouched.
+    if !lines.contains(where: { match(fenceRE, $0) != nil || match(quoteRE, $0) != nil }) {
+        return [.p(text)]
+    }
+    var blocks: [BlockToken] = []
+    var plain: [String] = []
+    func flush(beforeBlock: Bool) {
+        // Trim blank lines that only exist to separate text from a block.
+        if !blocks.isEmpty { while let f = plain.first, f.trimmingCharacters(in: .whitespaces).isEmpty { plain.removeFirst() } }
+        if beforeBlock { while let l = plain.last, l.trimmingCharacters(in: .whitespaces).isEmpty { plain.removeLast() } }
+        if !plain.isEmpty { blocks.append(.p(plain.joined(separator: "\n"))) }
+        plain = []
+    }
+    var i = 0
+    while i < lines.count {
+        // An opening fence's info string never contains a backtick — that's an
+        // inline-code line ("```js``` opens a fence"), not a block.
+        if let info = match(fenceRE, lines[i]), !info.contains("`") {
+            flush(beforeBlock: true)
+            var body: [String] = []
+            i += 1
+            while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces) != "```" {
+                body.append(lines[i])
+                i += 1
+            }
+            i += 1 // skip the closing fence; an unterminated fence runs to the end
+            blocks.append(.code(body.joined(separator: "\n"),
+                                lang: info.trimmingCharacters(in: .whitespaces)))
+            continue
+        }
+        if let first = match(quoteRE, lines[i]) {
+            flush(beforeBlock: true)
+            var body = [first]
+            i += 1
+            while i < lines.count, let q = match(quoteRE, lines[i]) {
+                body.append(q)
+                i += 1
+            }
+            blocks.append(.quote(body.joined(separator: "\n")))
+            continue
+        }
+        plain.append(lines[i])
+        i += 1
+    }
+    flush(beforeBlock: false)
+    if blocks.isEmpty { blocks.append(.p("")) }
+    return blocks
+}
+
 /// format.js emojiOnlyCount: 1–3 emoji (and nothing else) → their count, else 0.
 /// Drives the web's jumbo-emoji treatment (large, bubble-less).
 public func emojiOnlyCount(_ text: String) -> Int {
