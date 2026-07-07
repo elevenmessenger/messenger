@@ -337,7 +337,7 @@ public struct MessageBubble: View {
             }
             // Yours only — the accent ring sits flush at the pill edge (no halo).
             .overlay {
-                if r.isMine { Capsule().strokeBorder(theme.accent.resolved(scheme), lineWidth: 1.5) }
+                if r.isMine { Capsule().strokeBorder(theme.accent.resolved(scheme), lineWidth: 1) }
             }
             .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.06), radius: 1, y: 0.5)
         }
