@@ -280,7 +280,8 @@ struct NativeFeedView: View {
                         .padding(4)
                 }
             }
-            .background(.bar)
+            // No material slab: staged previews/banners float over the feed —
+            // the .bar background grew with them and curtained the chat below.
         }
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it.
