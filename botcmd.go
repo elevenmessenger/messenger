@@ -137,7 +137,10 @@ func runBotRun(args []string) {
 			Session:     sess,
 			SessionPath: path,
 			Recipe:      recipe,
-			Logf:        log.Printf,
+			// With a key the bots upgrade to conversational AI (and badge AI);
+			// without one they run the deterministic floor and badge BOT.
+			AIKey: strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+			Logf:  log.Printf,
 		}
 		go func() {
 			if err := eng.Run(context.Background()); err != nil {

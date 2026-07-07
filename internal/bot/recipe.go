@@ -58,10 +58,15 @@ type Rule struct {
 // the session file it configures.
 func RecipePathFor(sessionPath string) string { return sessionPath + ".recipe.json" }
 
-// DefaultRecipe is a bot with no recipe file: answer the command floor when
-// addressed — exactly the keyless Node sidecar's behaviour.
+// DefaultRecipe is a bot with no recipe file: when addressed, answer the
+// command floor, and let the model take anything that isn't a command —
+// exactly the Node sidecar's behaviour with and without an ANTHROPIC_API_KEY
+// (the model rule falls through harmlessly when there's no key).
 func DefaultRecipe() *Recipe {
-	return &Recipe{Rules: []Rule{{On: "message", Action: "commands"}}}
+	return &Recipe{Rules: []Rule{
+		{On: "message", Action: "commands"},
+		{On: "message", Action: "model"},
+	}}
 }
 
 // LoadRecipe reads and validates a recipe file. A missing file returns
@@ -104,9 +109,9 @@ func (r *Recipe) validate() error {
 				return fmt.Errorf("rule %d: unknown match %q", i, rule.Match)
 			}
 			switch rule.Action {
-			case "commands":
+			case "commands", "model":
 				if rule.Text != "" {
-					return fmt.Errorf("rule %d: commands takes no text", i)
+					return fmt.Errorf("rule %d: %s takes no text", i, rule.Action)
 				}
 			case "reply":
 				if rule.Text == "" {
@@ -164,11 +169,12 @@ func (r *Recipe) Watches() bool {
 
 // handler folds the message rules into the Runtime's Handler seam. First
 // matching rule acts. A "commands" rule that was addressed but got a
-// non-command lets later rules try, then falls back to the no-AI hint — the
-// same UX as the plain command floor.
-func (r *Recipe) handler(botName string, aiEnabled bool) func(Incoming) (Reply, bool) {
+// non-command lets later rules try; if nothing else acts, an addressed
+// message falls back to the no-AI hint (only without a model — with one, a
+// failed model call stays silent, like the Node runtime).
+func (r *Recipe) handler(botName string, aiEnabled bool) func(*ThreadCtx, Incoming) (Reply, bool) {
 	strip := mentionStripper(botName)
-	return func(in Incoming) (Reply, bool) {
+	return func(tc *ThreadCtx, in Incoming) (Reply, bool) {
 		sawCommands := false
 		for _, rule := range r.Rules {
 			if rule.On != "message" {
@@ -192,9 +198,14 @@ func (r *Recipe) handler(botName string, aiEnabled bool) func(Incoming) (Reply, 
 				sawCommands = true // not a command — later rules may still act
 			case "reply":
 				return Reply{Text: strings.ReplaceAll(rule.Text, "{name}", in.Sender)}, true
+			case "model":
+				if rep, ok := tc.ModelReply(); ok {
+					return rep, true
+				}
+				// No brain, or the call failed — later rules may still act.
 			}
 		}
-		if sawCommands && in.Triggered {
+		if sawCommands && in.Triggered && !aiEnabled {
 			return Reply{Text: degradeText}, true
 		}
 		return Reply{}, false
@@ -209,7 +220,12 @@ type Engine struct {
 	Session     *Session
 	SessionPath string // for the announce state file (StatePathFor)
 	Recipe      *Recipe
-	Logf        func(format string, args ...any)
+	// AIKey is the ANTHROPIC_API_KEY (empty = deterministic-only: model rules
+	// fall through, the bot badges BOT, and nothing ever leaves the box).
+	AIKey string
+	// Ready, if set, is forwarded to the Runtime (called once the bot is live).
+	Ready func()
+	Logf  func(format string, args ...any)
 }
 
 func (e *Engine) Run(ctx context.Context) error {
@@ -223,7 +239,9 @@ func (e *Engine) Run(ctx context.Context) error {
 	rt := &Runtime{
 		Base:    e.Base,
 		Session: e.Session,
-		Handler: e.Recipe.handler(e.Session.Name, false),
+		Handler: e.Recipe.handler(e.Session.Name, e.AIKey != ""),
+		AIKey:   e.AIKey,
+		Ready:   e.Ready,
 		Logf:    e.Logf,
 	}
 	return rt.Run(ctx)

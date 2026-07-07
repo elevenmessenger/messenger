@@ -70,13 +70,23 @@ are skipped.
 - **`reply`** — post `text` in the thread, with `{name}` replaced by the
   sender's name. Deterministic, no model call — per `docs/bots.md`, a fixed
   template is often the *best* form for a nudge. Message rules only.
+- **`model`** — phrase the reply with Claude (the runtime's model layer,
+  `internal/bot/brain.go`): builds context from thread history, calls the
+  Messages API with the layered system prompt + chip tools, posts the result.
+  Needs `ANTHROPIC_API_KEY` (the bot then badges `ai`); with no key it falls
+  through to later rules, so a recipe reads the same with or without a brain.
+  This is the one action that sends text to a provider — hence its place in a
+  watcher matters (below). Message rules only.
 - **`announce`** — post fresh changelog entries to every thread the bot is in
   (the full Announcer behaviour, including the silent first-run baseline).
   Changelog rules only.
 
-Planned, not in v1: a `model` action (phrase the response with the LLM — the
-runtime's model layer), a `schedule` trigger, and a private-DM nudge variant.
-Each lands as a schema addition with its own review, per the boundary above.
+The **default recipe** (no file) is `commands` then `model`: answer a command
+when addressed, else let the brain reply — exactly the Node sidecar with and
+without a key.
+
+Planned, not in v1: a `schedule` trigger and a private-DM nudge variant. Each
+lands as a schema addition with its own review, per the boundary above.
 
 ## Watchers are loud
 
@@ -87,7 +97,7 @@ message"* at startup), and the consent story rides on it: adding a watcher to
 a group is the consent moment, and the admin console should show the flag
 wherever the bot appears. Detection stays in the sidecar — with a
 deterministic `reply` action, a watched message **never leaves the box at
-all**; when the `model` action exists, only *matches* ever reach the provider.
+all**; with a `model` action, only *matches* ever reach the provider.
 
 ## Execution
 

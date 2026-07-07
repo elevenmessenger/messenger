@@ -30,23 +30,103 @@ import (
 type Runtime struct {
 	Base    string
 	Session *Session
-	// Handler decides the response to a message that triggered the bot.
-	// Return ok=false to stay silent.
-	Handler func(Incoming) (Reply, bool)
-	// Kind is what we self-declare to the server so the UI badges us honestly:
-	// "bot" (deterministic, the default) or "ai" (model brain present).
-	Kind string
-	Logf func(format string, args ...any)
+	// Handler decides the response to a message. The ThreadCtx gives it the
+	// thread's services (history, typing, the model brain); return ok=false to
+	// stay silent.
+	Handler func(*ThreadCtx, Incoming) (Reply, bool)
+	// AIKey is the ANTHROPIC_API_KEY. Set, the runtime self-declares kind "ai"
+	// and the model brain (brain.go) is live; empty, the bot is deterministic
+	// and badges "bot".
+	AIKey string
+	// Ready, if set, is called once each time the runtime finishes connecting —
+	// right before it starts reading frames, so a supervisor (or a test) knows
+	// the bot is live and will receive broadcasts.
+	Ready func()
+	Logf  func(format string, args ...any)
 
 	client  *http.Client
+	ai      *anthropicClient
 	keys    map[string]threadEntry
 	cursors map[string]int64 // threadId -> last message id we've processed
 	agents  map[string]bool  // roster labels of ALL agents — never reply to one
 	mention *regexp.Regexp
+	bare    *regexp.Regexp // bare-name mention, for listen mode "name"
+
+	// Console-managed config (loadConfig, re-fetched each connect).
+	persona string
+	model   string
+	docs    string
+	listen  string
 
 	wmu  sync.Mutex // coder/websocket allows one concurrent writer
 	conn *websocket.Conn
 }
+
+// ThreadCtx hands a Handler the thread's services: decrypted history, the
+// typing indicator, and the model brain — everything a reply path needs
+// beyond the triggering message itself.
+type ThreadCtx struct {
+	rt   *Runtime
+	ID   string
+	Kind string // "dm" or "group"
+	key  []byte
+}
+
+// HistoryMsg is one decrypted message from the thread's recent history.
+type HistoryMsg struct {
+	ID          int64
+	Name        string
+	Text        string
+	Mine        bool // authored by this bot (by payload name)
+	ActionCount int  // chips the message carried (history truthfulness — brain.go)
+}
+
+// History returns the thread's latest messages, oldest first, decrypted.
+// Undecryptable or non-chat payloads are skipped.
+func (tc *ThreadCtx) History(limit int) ([]HistoryMsg, error) {
+	var ml struct {
+		Messages []struct {
+			ID   int64  `json:"id"`
+			Blob string `json:"blob"`
+		} `json:"messages"`
+	}
+	path := fmt.Sprintf("/api/messages?thread=%s&limit=%d", url.QueryEscape(tc.ID), limit)
+	if err := tc.rt.get(path, &ml); err != nil {
+		return nil, err
+	}
+	var out []HistoryMsg
+	for _, m := range ml.Messages {
+		var p struct {
+			Type    string           `json:"type"`
+			Name    string           `json:"name"`
+			Text    string           `json:"text"`
+			Actions []map[string]any `json:"actions"`
+		}
+		if e2ee.DecryptJSON(tc.key, m.Blob, &p) != nil || p.Type != "" {
+			continue
+		}
+		out = append(out, HistoryMsg{
+			ID: m.ID, Name: p.Name, Text: p.Text,
+			Mine: p.Name == tc.rt.Session.Name, ActionCount: len(p.Actions),
+		})
+	}
+	return out, nil
+}
+
+// Typing sends a best-effort "…is typing" beat (expiry seconds; 0 clears it
+// now). Same relay-only ephemeral chat.typing shape the live chat engine uses.
+func (tc *ThreadCtx) Typing(expiry int) {
+	blob, err := e2ee.EncryptJSON(tc.key, map[string]any{"type": "chat.typing", "name": tc.rt.Session.Name, "expiry": expiry})
+	if err != nil {
+		return
+	}
+	tc.rt.send(map[string]any{"type": "msg", "thread_id": tc.ID, "ephemeral": true, "blob": blob})
+}
+
+// ModelReply asks the model brain for a conversational reply (recipes reach it
+// via the "model" action). ok=false when there's no API key, the call fails,
+// or the reply is empty — the caller stays silent or falls through.
+func (tc *ThreadCtx) ModelReply() (Reply, bool) { return tc.rt.modelReply(tc) }
 
 // Incoming is one decrypted chat message. The Runtime hands the Handler every
 // person-authored message it can read (that's what lets watcher recipes exist);
@@ -80,8 +160,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
-	if r.Kind == "" {
-		r.Kind = "bot"
+	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
+	if r.AIKey != "" {
+		r.ai = newAnthropicClient(r.AIKey)
 	}
 	backoff := time.Second
 	for {
@@ -117,11 +198,12 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 	r.conn = conn
 	defer func() { r.conn = nil }()
 
-	// Same setup as the Node runtime's ws.on("open"): learn the roster's bots,
-	// unwrap thread keys, declare what we are, then backfill anything missed.
-	// Order matters only in that declareKind is a visible "connected and caught
-	// up to here" signal; the cursor gate makes catchUp vs live frames safe in
-	// any interleaving.
+	// Same setup as the Node runtime's ws.on("open"): pull console config,
+	// learn the roster's bots, unwrap thread keys, declare what we are, then
+	// backfill anything missed. Order matters only in that declareKind is a
+	// visible "connected and caught up to here" signal; the cursor gate makes
+	// catchUp vs live frames safe in any interleaving.
+	r.loadConfig()
 	r.loadAgents()
 	r.loadThreads()
 	r.declareKind()
@@ -144,6 +226,9 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 		}
 	}()
 
+	if r.Ready != nil {
+		r.Ready()
+	}
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
@@ -227,12 +312,13 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if r.Handler == nil {
 		return
 	}
-	rep, ok := r.Handler(Incoming{
+	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key}
+	rep, ok := r.Handler(tc, Incoming{
 		ThreadID:  threadID,
 		Kind:      entry.kind,
 		Sender:    p.Name,
 		Text:      p.Text,
-		Triggered: r.triggered(entry.kind, p.Text),
+		Triggered: r.triggered(tc, p.Text),
 	})
 	if !ok {
 		return
@@ -240,14 +326,22 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	r.postReply(threadID, entry.key, rep)
 }
 
-// triggered: DMs always address the bot; groups only on an explicit @Name. The
-// Node runtime's listen-mode "name" (bare-name + classifier) needs the model
-// brain, so it arrives with the model layer.
-func (r *Runtime) triggered(kind, text string) bool {
-	if kind == "dm" {
+// triggered decides whether the bot was addressed. DMs always; groups on an
+// explicit @Name. Listen mode "name" (console config) also counts a bare-name
+// mention — but a bare name is ambiguous (people talk *about* a bot as often
+// as *to* it), so it must additionally pass the model classifier, which means
+// the mode does nothing without an API key.
+func (r *Runtime) triggered(tc *ThreadCtx, text string) bool {
+	if tc.Kind == "dm" {
 		return true
 	}
-	return r.mention.MatchString(text)
+	if r.mention.MatchString(text) {
+		return true
+	}
+	if r.listen == "name" && r.ai != nil && r.bare.MatchString(text) {
+		return r.isAddressed(tc)
+	}
+	return false
 }
 
 // postReply encrypts and sends one reply payload — the same wire shape the Node
@@ -382,10 +476,15 @@ func (r *Runtime) catchUp() {
 	}
 }
 
-// declareKind self-reports what we are so the UI badges us honestly. Re-declared
-// on every connect, best-effort.
+// declareKind self-reports what we are so the UI badges us honestly: "ai"
+// when the model brain is available, else "bot" (deterministic). Re-declared
+// on every connect, so toggling the key flips the badge with no admin action.
 func (r *Runtime) declareKind() {
-	body, _ := json.Marshal(map[string]string{"token": r.Session.Token, "kind": r.Kind})
+	kind := "bot"
+	if r.ai != nil {
+		kind = "ai"
+	}
+	body, _ := json.Marshal(map[string]string{"token": r.Session.Token, "kind": kind})
 	resp, err := r.client.Post(r.Base+"/api/bot-config", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		r.logf("declareKind: %v", err)
