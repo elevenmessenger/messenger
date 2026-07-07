@@ -28,7 +28,6 @@ struct NativeChatView: View {
 
     @State private var search = ""
     @State private var showNewChat = false
-    @AppStorage("useWebApp") private var useWebApp = false
     // The list is user-resizable (drag the divider); below the threshold it
     // collapses to an avatar-only rail. Width persists across launches.
     @AppStorage("macChatListWidth") private var listWidth = 300.0
@@ -484,7 +483,6 @@ struct NativeChatView: View {
                         requestNotifications()
                     }
                     Divider()
-                    Button("Open Web App") { useWebApp = true }
                     Button("Refresh") { Task { await store.refresh() } }
                 } label: {
                     Image(systemName: "ellipsis")

@@ -12,10 +12,6 @@ struct RootView: View {
     // Chats whose webview has been created. Once opened, a webview stays mounted
     // (just hidden) so switching back is instant — no reload / loader.
     @State private var activated: Set<SavedChat.ID> = []
-    // View ▸ Use Web App: fall back to the full web client — still the only
-    // home for mini-apps, admin, profile editing and joining. Off = the native
-    // takeover surface for any instance with a native identity.
-    @AppStorage("useWebApp") private var useWebApp = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -77,7 +73,7 @@ struct RootView: View {
                         // instance holds its native identity; the webview runs
                         // it otherwise (which is also how a fresh join gets its
                         // identity extracted in the first place).
-                        if !useWebApp, let inst = nativeInstance(for: chat) {
+                        if let inst = nativeInstance(for: chat) {
                             NativeChatView(instance: inst, isActive: chat.id == app.selection)
                                 .id(inst.id)
                         } else {

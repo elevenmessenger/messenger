@@ -24,7 +24,6 @@ extension Logger {
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = MacAppState()
-    @AppStorage("useWebApp") private var useWebApp = false
 
     init() {
         // Match the web feed's text rendering: style.css sets
@@ -73,13 +72,6 @@ struct LChatMacApp: App {
                     Button(app.serverName(chat)) { app.selection = chat.id }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
-            }
-            // The takeover escape hatch: the full web client, still the home
-            // of mini-apps, admin, profile editing and joining.
-            CommandGroup(after: .sidebar) {
-                Toggle("Use Web App", isOn: $useWebApp)
-                    .keyboardShortcut("w", modifiers: [.command, .option])
-                Divider()
             }
             // Sits right below "About Eleven" in the app menu.
             CommandGroup(after: .appInfo) {

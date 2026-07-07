@@ -6,7 +6,6 @@ import SwiftUI
 // server button slides in the server drawer (see RootView). The ThreadStore does
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
-    @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
@@ -153,15 +152,9 @@ struct ThreadListView: View {
         // feed — the native mirror of the web's prebuild. Which cache depends on
         // which surface will render: parked ChatFeedModels for the native feed
         // (folded messages + live socket), webviews otherwise.
-        if nativeFeedIOS {
-            NativeFeedModelCache.shared.warm(instance: store.instance,
-                                             threads: store.threads.filter { !$0.hidden },
-                                             myUserId: store.myUserId)
-        } else {
-            FeedWebCache.shared.warm(instance: store.instance,
-                                     threads: Array(store.threads.prefix(FeedWebCache.prewarmCount)),
-                                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-        }
+        NativeFeedModelCache.shared.warm(instance: store.instance,
+                                         threads: store.threads.filter { !$0.hidden },
+                                         myUserId: store.myUserId)
     }
 }
 
@@ -174,7 +167,6 @@ struct ThreadDestination: View {
     // iOS adoption of the native feed (docs/native-chat.md), behind the server
     // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
     // default until parity.
-    @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {
@@ -199,7 +191,7 @@ struct ThreadDestination: View {
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
         // Mini-app threads always take the webview surface — the app's own
         // interface — whatever the native-feed flag says.
-        if nativeFeedIOS, !t.isApp {
+        if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
