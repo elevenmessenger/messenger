@@ -209,12 +209,20 @@ struct NativeChatScreen: View {
     }
 
     private var feed: some View {
-        ChatFeedCollection(messages: model.messages,
-                           typingVisible: !model.typing.isEmpty,
-                           ui: feedUI,
-                           context: feedContext,
-                           box: feedBox,
-                           onLoadOlder: { Task { await model.loadOlder() } })
+        // Full-bleed: the feed scrolls behind the glass header and composer;
+        // the proxy reports the insets being ignored (header + composer +
+        // keyboard) and the controller applies them as content insets.
+        GeometryReader { geo in
+            ChatFeedCollection(messages: model.messages,
+                               typingVisible: !model.typing.isEmpty,
+                               topInset: geo.safeAreaInsets.top,
+                               bottomInset: geo.safeAreaInsets.bottom,
+                               ui: feedUI,
+                               context: feedContext,
+                               box: feedBox,
+                               onLoadOlder: { Task { await model.loadOlder() } })
+                .ignoresSafeArea()
+        }
             .onChange(of: model.typing) { _, names in
                 feedUI.typingLabel = names.isEmpty
                     ? nil : .some(isGroup ? typingSummary(names) : nil)

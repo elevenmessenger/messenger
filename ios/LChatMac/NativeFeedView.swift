@@ -510,7 +510,9 @@ struct NativeFeedView: View {
                     .opacity(timesReveal / Self.timeGutter)
             }
         }
-        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 10,
+        // Leading 14 aligns the bubbles' left gutter with the chat header's
+        // (its avatar sits at 14pt).
+        .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
                             bottom: 2, trailing: 10))
         // The jumped-to bubble waves for attention — feet planted, up on its
         // tiptoes, an eager side-to-side wag held for a few beats before it

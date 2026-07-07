@@ -104,8 +104,33 @@ struct ThreadListView: View {
         .padding()
     }
 
+    // One instance-wide socket keeps the LIST live (the Mac sidebar's trick):
+    // the hub fans every thread's frames to any member connection, so stored-
+    // message activity — including a brand-new member's first message —
+    // debounce-refreshes the list without waiting for a pull.
+    @State private var liveSocket: ChatSocket?
+    @State private var refreshPending = false
+
+    private func startLive() {
+        guard liveSocket == nil, let base = store.instance.baseURL else { return }
+        let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
+        socket?.onFrame = { frame in
+            guard frame.ephemeral != true,
+                  ["msg", "edit", "delete"].contains(frame.type) else { return }
+            guard !refreshPending else { return }
+            refreshPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                refreshPending = false
+                Task { await store.refresh() }
+            }
+        }
+        socket?.start()
+        liveSocket = socket
+    }
+
     private func load() async {
         await store.refresh()
+        startLive()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
         // Warm the top chats off-screen so tapping one attaches an already-built
         // feed — the native mirror of the web's prebuild. Which cache depends on

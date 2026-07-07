@@ -22,7 +22,7 @@ final class FeedUIState: ObservableObject {
     @Published var videoDownload: (id: String, progress: Double)?
     @Published var typingLabel: String??  // nil = hidden; .some(nil) = bubble, no label (DM)
     var replyArmed = false
-    static let timesGutter: CGFloat = 64
+    static let timesGutter: CGFloat = 48
 }
 
 // Everything a row needs from the screen/model — plain closures, captured once.
@@ -49,6 +49,12 @@ final class FeedControllerBox {
 struct ChatFeedCollection: UIViewControllerRepresentable {
     var messages: [ChatFeedModel.Message]
     var typingVisible: Bool
+    // The feed runs FULL-BLEED (behind the glass header and composer); SwiftUI
+    // hands the real safe-area insets in (header + composer + keyboard) and
+    // the controller applies them as content insets — messages scroll behind
+    // the glass but rest clear of it.
+    var topInset: CGFloat
+    var bottomInset: CGFloat
     let ui: FeedUIState
     let context: FeedRowContext
     let box: FeedControllerBox
@@ -65,6 +71,7 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
 
     func updateUIViewController(_ c: ChatFeedController, context ctx: Context) {
         c.rowContext = context
+        c.setInsets(top: topInset, bottom: bottomInset)
         c.update(messages: messages, typingVisible: typingVisible)
     }
 }
@@ -99,12 +106,18 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.backgroundColor = .clear
         collectionView.allowsSelection = false
         collectionView.keyboardDismissMode = .interactive
+        // Insets come from SwiftUI (setInsets) — UIKit must not stack its own
+        // safe-area adjustment on top.
+        collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.delegate = self
         view.addSubview(collectionView)
 
         let cell = UICollectionView.CellRegistration<UICollectionViewListCell, Int64> {
             [weak self] cell, _, id in
             guard let self else { return }
+            // List cells default to an OPAQUE systemBackground — clear it, or
+            // the full-bleed feed reads as slabs behind the glass chrome.
+            cell.backgroundConfiguration = .clear()
             if id == Self.typingID {
                 cell.contentConfiguration = UIHostingConfiguration {
                     FeedTypingRow(ui: self.ui)
@@ -121,9 +134,6 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
             cv.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: id)
         }
 
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow),
-                                               name: UIResponder.keyboardWillShowNotification,
-                                               object: nil)
         if let (messages, typing) = pendingUpdate {
             pendingUpdate = nil
             update(messages: messages, typingVisible: typing)
@@ -219,10 +229,26 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         collectionView.scrollToItem(at: ip, at: .centeredVertically, animated: true)
     }
 
-    // The keyboard rising lifts the feed when the reader is at the tail.
-    @objc private func keyboardWillShow(_ note: Notification) {
-        guard isNearBottom else { return }
-        DispatchQueue.main.async { [weak self] in self?.scrollToBottom(animated: true) }
+    // SwiftUI's safe-area insets (header + composer + KEYBOARD — its avoidance
+    // animates the bottom inset frame by frame). When the reader is at the
+    // tail, the offset shifts by exactly the inset delta each frame, so the
+    // feed stays glued to the composer through the whole keyboard ride.
+    private var currentTop: CGFloat = 0
+    private var currentBottom: CGFloat = 0
+
+    func setInsets(top: CGFloat, bottom: CGFloat) {
+        guard isViewLoaded, top != currentTop || bottom != currentBottom else { return }
+        let bottomDelta = bottom - currentBottom
+        let wasNearBottom = isNearBottom
+        currentTop = top
+        currentBottom = bottom
+        collectionView.contentInset = UIEdgeInsets(top: top + 6, left: 0,
+                                                   bottom: bottom + 6, right: 0)
+        collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(top: top, left: 0,
+                                                                    bottom: bottom, right: 0)
+        if wasNearBottom, bottomDelta > 0 {
+            collectionView.contentOffset.y += bottomDelta
+        }
     }
 
     // Scroll-back: nearing the top asks for the previous page (the model
@@ -282,22 +308,26 @@ private struct FeedRow: View {
                               onCopy: { UIPasteboard.general.string = m.text },
                               onReact: { context.onReact(m.id, $0) }),
                           unfurl: context.unfurl)
+                // Anchored to the BUBBLE's leading edge (it rides along as the
+                // bubble slides), not the screen edge — matters for your own
+                // right-aligned bubbles.
+                .overlay(alignment: .leading) {
+                    let drag = ui.replyDrag[m.id] ?? 0
+                    if drag > 0 {
+                        Image(systemName: "arrowshape.turn.up.left.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint)
+                                                        : AnyShapeStyle(.tertiary))
+                            .opacity(Double(min(1, drag / 44)))
+                            .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
+                            .offset(x: -34)
+                            .allowsHitTesting(false)
+                    }
+                }
             if !m.mine { Spacer(minLength: 40) }
         }
         .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12, bottom: 3, trailing: 12))
         .offset(x: (ui.replyDrag[m.id] ?? 0) - (m.mine ? ui.timesReveal : 0))
-        .overlay(alignment: .leading) {
-            let drag = ui.replyDrag[m.id] ?? 0
-            if drag > 0 {
-                Image(systemName: "arrowshape.turn.up.left.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(drag >= 40 ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                    .opacity(Double(min(1, drag / 44)))
-                    .scaleEffect(drag >= 40 ? 1 : 0.7 + 0.3 * min(1, drag / 40))
-                    .offset(x: drag - 40)
-                    .allowsHitTesting(false)
-            }
-        }
         .overlay(alignment: .trailing) {
             Text(chatTime(m.at))
                 .font(.system(size: 11))
