@@ -16,6 +16,9 @@ import {
 import {
   apiJSON, beginLogin, runLogin, fetchBlob, putBlob,
 } from "/static/backup-core.js";
+import {
+  partitionServers, toggleStar, moveInGroup,
+} from "/static/serverlist.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -138,7 +141,7 @@ function signOut() {
   $("vault").classList.add("hidden");
   $("space-section").classList.add("hidden");
   $("new-space-result").classList.add("hidden");
-  $("server-list").textContent = "";
+  $("spaces").textContent = "";
   $("signed-out").classList.remove("hidden");
   $("reassure").classList.remove("hidden");
   $("signin").disabled = false;
@@ -153,26 +156,99 @@ function showVault() {
   $("reassure").classList.add("hidden");
   $("vault").classList.remove("hidden");
   if (spacesEnabled) $("space-section").classList.remove("hidden");
-  const list = $("server-list");
-  list.textContent = "";
+
+  const box = $("spaces");
+  box.textContent = "";
   const servers = vault.obj.servers || [];
   if (!servers.length) {
-    const li = document.createElement("li");
-    li.className = "empty";
-    li.textContent = "No spaces saved yet — save one from its chat page and it'll appear here.";
-    list.append(li);
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "No spaces saved yet — save one from its chat page and it'll appear here.";
+    box.append(p);
+    return;
   }
-  for (const s of servers) {
-    const li = document.createElement("li");
-    const name = document.createElement("a");
-    name.className = "name";
-    name.href = s.url;
-    name.textContent = s.name || new URL(s.url).host;
-    const url = document.createElement("span");
-    url.className = "url";
-    url.textContent = s.url;
-    li.append(name, url);
-    list.append(li);
+  // Two independently-sorted lists: Starred (→ the app's rail) and the rest
+  // (→ a "more" affordance). Headings appear only once something's starred.
+  const { starred, others } = partitionServers(servers);
+  if (starred.length) {
+    box.append(sectionHeading("Starred"), serverList(starred));
+    if (others.length) box.append(sectionHeading("More"));
+  }
+  if (others.length) box.append(serverList(others));
+}
+
+function sectionHeading(text) {
+  const h = document.createElement("div");
+  h.className = "spaces-head";
+  h.textContent = text;
+  return h;
+}
+
+function serverList(group) {
+  const ul = document.createElement("ul");
+  ul.className = "servers";
+  group.forEach((s, i) => ul.append(serverRow(s, i, group.length)));
+  return ul;
+}
+
+function serverRow(s, idxInGroup, groupLen) {
+  const li = document.createElement("li");
+
+  const star = document.createElement("button");
+  star.type = "button";
+  star.className = "star" + (s.starred ? " on" : "");
+  star.textContent = s.starred ? "★" : "☆";
+  star.setAttribute("aria-label", s.starred ? "Unstar " + (s.name || s.url) : "Star " + (s.name || s.url));
+  star.addEventListener("click", () => { applyServers(toggleStar(vault.obj.servers, s.url)); });
+
+  const main = document.createElement("div");
+  main.className = "srv-main";
+  const name = document.createElement("a");
+  name.className = "name";
+  name.href = s.url;
+  name.textContent = s.name || new URL(s.url).host;
+  const url = document.createElement("span");
+  url.className = "url";
+  url.textContent = s.url;
+  main.append(name, url);
+
+  const moves = document.createElement("div");
+  moves.className = "moves";
+  const up = moveButton("↑", "Move up", idxInGroup === 0, () => applyServers(moveInGroup(vault.obj.servers, s.url, -1)));
+  const down = moveButton("↓", "Move down", idxInGroup === groupLen - 1, () => applyServers(moveInGroup(vault.obj.servers, s.url, +1)));
+  moves.append(up, down);
+
+  li.append(star, main, moves);
+  return li;
+}
+
+function moveButton(glyph, label, disabled, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "move";
+  b.textContent = glyph;
+  b.setAttribute("aria-label", label);
+  b.disabled = disabled;
+  if (!disabled) b.addEventListener("click", onClick);
+  return b;
+}
+
+// applyServers swaps in a new servers array (star/reorder returns a fresh one),
+// re-renders immediately (optimistic), then persists to the backup in the
+// background with inline feedback.
+function applyServers(next) {
+  vault.obj.servers = next;
+  showVault();
+  persistVault();
+}
+
+async function persistVault() {
+  vaultStatus("Saving…", "busy");
+  try {
+    await saveVault();
+    vaultStatus("Saved.", "ok");
+  } catch (e) {
+    vaultStatus(e.message || "Couldn't save your changes.", "error");
   }
 }
 
