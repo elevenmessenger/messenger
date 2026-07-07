@@ -2917,7 +2917,11 @@ async function maybeStartWelcome() {
     // "Say hi" chip.
     let inviterName = "";
     let openPendingThread = null;
-    const dm = pendingJoinThread && threads.find((t) => t.id === pendingJoinThread);
+    // The captured marker survives one load only — on a mid-welcome reload,
+    // fall back to the joiner's (sole) person-DM, which is the same thread.
+    const dm =
+      (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
+      threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
     if (dm) {
       const other = (dm.members || []).find((uid) => uid !== myUserId);
       const entry = other && roster.find((x) => x.user_id === other);

@@ -170,6 +170,7 @@ function stepName(env, ack) {
   if (env.suggested) chips.push(advance(go, `I'm ${env.suggested}`, () => acceptName(env, env.suggested)));
   say(env, (ack ? ack + "\n\n" : "") + "First things first — what should folks here call you? Reply with your name.", chips.length ? chips : undefined, {
     hint: "Type your name",
+    key: "q-name",
   });
   ask(env, go, (name) => {
     if (!name) return stepName(env);
@@ -190,6 +191,8 @@ function stepPhoto(env, ack) {
     env,
     (ack ? ack + "\n\n" : "") +
       "Want to add a profile photo? Only members of this space can see it — like everything else here, it's encrypted.",
+    undefined,
+    { key: "q-photo" },
   );
   askPhoto(env, "Send me a photo — tap the + next to the message box and hit send. If you type a message with it, I'll keep that as the photo's description. Or skip for now.");
 }
@@ -277,6 +280,8 @@ async function stepFinish(env, skippedPhoto) {
     (skippedPhoto ? "No problem — you can add one anytime from your profile.\n\n" : "") +
       `That's it — you're all set. 🎉 Enjoy ${space}!` +
       (backedUp ? "" : "\n\nAnd do come back to that access backup soon."),
+    undefined,
+    { key: "q-finish" },
   );
   const chips = [];
   if (env.openPendingThread && env.inviterName) {

@@ -125,6 +125,8 @@ function stepGroup(env, ack) {
     env,
     (ack ? ack + "\n\n" : "") +
       "Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.",
+    undefined,
+    { key: "q-group" },
   );
   say(
     env,

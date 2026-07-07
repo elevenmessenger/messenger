@@ -51,6 +51,10 @@ export function makeSay(appName, sayType) {
     const opener = first;
     first = false;
     const opts = extra || {};
+    // Steps that fold an ack into their question ("Lovely to meet you! …")
+    // pass a stable key, so a resumed run recognises the question even though
+    // its ack prefix differs — otherwise the variant re-emits as a duplicate.
+    const key = opts.key || text;
     queue = queue.then(async () => {
       const beat = async () => {
         if (!env.typing) return;
@@ -65,17 +69,17 @@ export function makeSay(appName, sayType) {
         env.respond({ sender: env.sender, text, actions, ...opts });
         return;
       }
-      if (!said(env, text)) {
+      if (!said(env, key)) {
         await beat();
         // The transport drops emits while the socket is still connecting (a
         // boot-time race the very first line always runs into) — keep retrying
         // until the fold confirms the bubble landed, then let the chips row
         // below render under the question it belongs to.
-        for (let attempt = 0; attempt < 8 && !said(env, text); attempt++) {
-          await emitAppEvent(env.threadId, { type: sayType, key: text, text, ts: Date.now() });
-          for (let i = 0; i < 15 && !said(env, text); i++) await sleep(100);
+        for (let attempt = 0; attempt < 8 && !said(env, key); attempt++) {
+          await emitAppEvent(env.threadId, { type: sayType, key, text, ts: Date.now() });
+          for (let i = 0; i < 15 && !said(env, key); i++) await sleep(100);
         }
-        if (!said(env, text)) {
+        if (!said(env, key)) {
           // Persistence failed outright (offline?) — the member still sees the
           // line, as a client-only notice; a later run re-says it for keeps.
           env.respond({ sender: env.sender, text, actions, ...opts });
