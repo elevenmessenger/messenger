@@ -202,15 +202,11 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
 
     private let measuringHost = UIHostingController<AnyView>(rootView: AnyView(EmptyView()))
     private var heightCache: [Int64: CGFloat] = [:]
-    private var measuredWidth: CGFloat = 0
+    private var lastLayoutWidth: CGFloat = 0
 
     private func rowHeight(for id: Int64) -> CGFloat {
         let width = collectionView.bounds.width
         guard width > 0 else { return 60 }
-        if width != measuredWidth {
-            heightCache.removeAll() // rotation / pane change re-measures
-            measuredWidth = width
-        }
         if let hit = heightCache[id] { return hit }
         let row: AnyView
         if id == Self.typingID {
@@ -237,11 +233,20 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
         return CGSize(width: collectionView.bounds.width, height: rowHeight(for: id))
     }
 
-    // Rotations / split-width changes invalidate every measurement.
+    // Width is the measurement's foundation: the first REAL width unblocks
+    // any deferred data (items sized against a zero-width first pass bunched
+    // and overlapped at the top), and later changes (rotation, pane resize)
+    // flush every cached height and re-lay the whole feed.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if collectionView.bounds.width != measuredWidth, measuredWidth > 0 {
-            collectionView.collectionViewLayout.invalidateLayout()
+        let width = collectionView.bounds.width
+        guard width > 0, width != lastLayoutWidth else { return }
+        lastLayoutWidth = width
+        heightCache.removeAll()
+        collectionView.collectionViewLayout.invalidateLayout()
+        if let (messages, typing) = pendingUpdate {
+            pendingUpdate = nil
+            update(messages: messages, typingVisible: typing)
         }
     }
 
@@ -253,7 +258,9 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
     }
 
     func update(messages: [ChatFeedModel.Message], typingVisible: Bool) {
-        guard isViewLoaded, dataSource != nil else {
+        // No layout before the width is real — zero-width sizing produced
+        // garbage frames that lingered as overlapping cells.
+        guard isViewLoaded, dataSource != nil, collectionView.bounds.width > 0 else {
             pendingUpdate = (messages, typingVisible)
             return
         }
