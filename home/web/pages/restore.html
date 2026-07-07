@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
-<title>Get back into your chat</title>
+<title>Signing in</title>
 <link rel="stylesheet" href="/static/home.css">
 </head>
 <body>
@@ -25,13 +25,17 @@
     <div class="name" id="entry-host"></div>
   </div>
 
-  <h1>Get back into your chat</h1>
-  <p class="sub">Unlock your saved key with your passkey — your face or
-    fingerprint — to sign back in on this device. Not even this server can see
-    inside your backup.</p>
+  <h1>Signing in…</h1>
+  <p class="sub">Use your passkey — your face or fingerprint. Not even this
+    server can see inside your backup.</p>
 
-  <div class="actions" id="actions">
-    <button id="restore">Unlock with passkey</button>
+  <!-- The user already chose "Sign in" on their chat's page, so the ceremony
+       starts on load — this page is a loading screen, not a second decision.
+       The button is the fallback for a blocked/cancelled prompt (restore.js
+       reveals it), and there is deliberately NO create-a-passkey path here:
+       this flow is sign-IN only (keys are created during onboarding/enrol). -->
+  <div class="actions hidden" id="actions">
+    <button id="restore">Sign in</button>
   </div>
 
   <!-- Inline status only — never a floating toast (product-wide rule). -->

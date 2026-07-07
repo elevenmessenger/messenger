@@ -45,7 +45,7 @@ const retOrigin = payload ? new URL(payload.ret).origin : null;
 // Ceremony options are pre-fetched (Safari activation — see the enrol page).
 let loginBegin = null;
 function prefetch() {
-  beginLogin().then((v) => { loginBegin = v; }).catch(() => { loginBegin = null; });
+  return beginLogin().then((v) => { loginBegin = v; }).catch(() => { loginBegin = null; });
 }
 
 async function restore() {
@@ -105,6 +105,9 @@ const onError = (err) => {
   } else {
     setStatus((err && err.message) || String(err), "error");
   }
+  // Reveal the retry button — the auto-run keeps it hidden until it's needed
+  // (a cancelled sheet, or a browser that refuses a no-gesture ceremony).
+  $("actions").classList.remove("hidden");
   $("restore").disabled = false;
   prefetch(); // spent options — refresh for a retry
 };
@@ -122,6 +125,11 @@ if (!payload) {
   $("actions").classList.add("hidden");
 } else {
   $("entry-host").textContent = new URL(payload.ret).host;
-  prefetch();
   $("restore").addEventListener("click", () => restore().catch(onError));
+  // The user already clicked "Sign in" on the instance — run the ceremony
+  // immediately; this page is a loading screen. If the browser refuses a
+  // no-gesture ceremony (Safari can, as NotAllowedError) or the sheet is
+  // cancelled, onError reveals the button so one tap retries with real
+  // user activation.
+  prefetch().then(() => restore()).catch(onError);
 }

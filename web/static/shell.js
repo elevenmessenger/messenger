@@ -6161,6 +6161,17 @@ function parseLink(text) {
 function showNoInvite() {
   hideLoading();
   app.appendChild(tpl("noinvite-tpl"));
+  // Public branding: reveal the server photo once /api/group confirms one is
+  // set (the name is already substituted server-side). Same flag join.js uses.
+  fetch("/api/group").then((r) => r.json()).then((g) => {
+    if (g && g.avatar) {
+      const img = document.getElementById("join-brand-photo");
+      if (!img) return;
+      img.alt = g.avatar_alt || "";
+      img.src = "/api/server-avatar";
+      img.classList.remove("hidden");
+    }
+  }).catch(() => {});
   const linkInput = document.getElementById("link");
   const nameInput = document.getElementById("name");
   const err = document.getElementById("join-err");
