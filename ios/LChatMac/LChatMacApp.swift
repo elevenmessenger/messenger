@@ -298,6 +298,45 @@ final class MacAppState: ObservableObject {
         }
     }
 
+    // ---- starring (rail = stars only; the rest fold under "More") ----------
+
+    /// Star state lives on the shared SavedInstance (the same record iOS uses and
+    /// the home vault syncs) — a chat is starred iff its native identity is.
+    func isStarred(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.first { $0.origin == origin }?.isStarred ?? false
+    }
+
+    /// A chat can be starred once its native identity exists (extracted on first
+    /// open). Before that there's nothing durable to pin the flag to.
+    func canStar(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.contains { $0.origin == origin }
+    }
+
+    /// Star or unstar a chat: flip the flag on its SavedInstance and reposition
+    /// BOTH lists with the vault's toggleStar semantics (star → end of the starred
+    /// group, unstar → top of the rest), so the rail, iOS, and home stay in step.
+    func toggleStar(_ chat: SavedChat) {
+        guard let origin = chat.origin?.absoluteString,
+              let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
+        var flipped = instances[i]
+        flipped.starred = flipped.isStarred ? nil : true
+        let starredInst = instances.filter { $0.origin != origin && $0.isStarred }
+        let otherInst = instances.filter { $0.origin != origin && !$0.isStarred }
+        instances = starredInst + [flipped] + otherInst
+        InstancesStore.save(instances)
+        // The rail renders from `chats` — mirror the same boundary move there.
+        // (isStarred reads the just-updated instances, so partitioning is fresh.)
+        if let j = chats.firstIndex(where: { $0.id == chat.id }) {
+            let moved = chats.remove(at: j)
+            let starredChats = chats.filter { isStarred($0) }
+            let otherChats = chats.filter { !isStarred($0) }
+            chats = starredChats + [moved] + otherChats
+            MacChatsStore.save(chats)
+        }
+    }
+
     // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
     // at the hovered chat's slot. Call persistChats() when the drop lands.
     func reorder(_ dragging: SavedChat, over target: SavedChat) {
