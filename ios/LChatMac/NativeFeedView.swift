@@ -352,8 +352,10 @@ struct NativeFeedView: View {
         // Drop-to-attach: files dragged from the Finder stage exactly like the
         // + button's picks (downscale/allowlist/encrypt), with the web's
         // drop-overlay highlight while hovering.
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            guard defaultCommand == nil else { return false } // text-only surface
+        // In a default-command thread (text-only surface) the type list is
+        // empty, so the feed is NOT a drop target — no "Drop to attach"
+        // highlight inviting a drop that would only be refused.
+        .onDrop(of: defaultCommand == nil ? [.fileURL] : [], isTargeted: $dropTargeted) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
@@ -719,9 +721,11 @@ struct NativeFeedView: View {
             }
             TextField(defaultCommand?.placeholder ?? "Message", text: $draft, axis: .vertical)
                 // Paste an image (or a copied file) straight onto the draft -
-                // it stages as an upload, like the web composer's paste.
-                .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
-                    if defaultCommand == nil { handlePaste(providers) }
+                // it stages as an upload, like the web composer's paste. In a
+                // default-command thread the type list is empty, so ⌘V is NOT
+                // claimed here and the field's normal text paste still works.
+                .onPasteCommand(of: defaultCommand == nil ? [.png, .jpeg, .tiff, .image, .fileURL] : []) { providers in
+                    handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
@@ -870,14 +874,16 @@ struct NativeFeedView: View {
                 break // fall through — a bot answers /help and bot commands
             }
         }
-        // Default-command thread (To-do): plain text — or its own local verb,
-        // "/add buy milk" — becomes the app event instead of a chat message
-        // nobody reads. Mirrors the web composer + apps.js defaultCommandFor;
-        // other slash text still falls through to a normal send, like the web.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
-           let eventText = AppDefaultCommand.route(draft, spec: dc) {
-            if model.sendAppEvent(type: dc.eventType, text: eventText) { draft = "" }
-            return
+        // Default-command thread (To-do): plain text — or one of its own verbs,
+        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
+        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // The routing contract is shared with iOS via routeDefaultCommand.
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
+            switch model.routeDefaultCommand(draft, spec: dc) {
+            case .sent: draft = ""; return
+            case .kept: return // bare verb or down socket — draft stays put
+            case .notHandled: break
+            }
         }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.
