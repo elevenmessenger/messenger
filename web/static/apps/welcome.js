@@ -62,10 +62,12 @@ export function startWelcome(env) {
   };
   env.record = (step, label, value) => emitAppEvent(env.threadId, { type: "welcome.step", step, label, value: value || "" });
   // A resumed run (reload, or the round-trip back from the passkey page): the
-  // history is real bubbles now, so a brief LOCAL re-greeting is all that's
-  // needed — the steps then skip past whatever's already done.
+  // history is real bubbles now, so a brief re-greeting is all that's needed —
+  // the steps then skip past whatever's already done. The passkey RETURN gets
+  // its own richer ack in stepAccess, so it skips the generic line here.
   const resumed = env.done("access") || env.done("name") || !!bridge.myName();
-  if (resumed) say(env, "Welcome back — let's pick up where we left off.", null, { local: true });
+  const passkeyReturn = bridge.enrolled() && !env.done("access");
+  if (resumed && !passkeyReturn) say(env, "Welcome back — let's pick up where we left off.", null, { local: true });
   spaceInfo()
     .then((info) => {
       env.space = info || {};
@@ -98,7 +100,12 @@ function stepAccess(env, greet) {
     );
   }
   if (bridge.enrolled() || env.done("access")) {
-    if (!env.done("access")) env.record("access", "Saved your access securely with a passkey", "passkey");
+    if (!env.done("access")) {
+      // Just back from the passkey ceremony: acknowledge it worked, then move
+      // on — a separate bubble, so the ack lands before the next question.
+      env.record("access", "Saved your access securely with a passkey", "passkey");
+      say(env, "Great — welcome back. 🔒 Now that your access is secure, let's continue.");
+    }
     return stepName(env);
   }
   const go = onceStep();
@@ -160,7 +167,7 @@ function stepName(env, ack) {
   const go = onceStep();
   const chips = [];
   if (env.suggested) chips.push(advance(go, `I'm ${env.suggested}`, () => acceptName(env, env.suggested)));
-  say(env, (ack ? ack + "\n\n" : "") + "Now — what should everyone here call you? Reply with your name.", chips.length ? chips : undefined, {
+  say(env, (ack ? ack + "\n\n" : "") + "First things first — what should folks here call you? Reply with your name.", chips.length ? chips : undefined, {
     hint: "Type your name",
   });
   ask(env, go, (name) => {

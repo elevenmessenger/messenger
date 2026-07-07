@@ -4143,16 +4143,20 @@ function connectWS() {
       return;
     }
     if (msg.type === "instance_key_nudge") {
-      // A member lacks the instance key. If we hold it, (re-)wrap it to whoever's
-      // missing it so they can decrypt names + photos (and publish their own).
-      // Reload the roster first: the nudger is often a brand-new joiner who isn't
-      // in our cached roster yet, so without this we'd skip the very person asking.
-      if (instanceKeyB64) {
+      // A member lacks the instance key. The nudge carries their id + public
+      // key, so wrap straight to THEM — our own roster view (connections) may
+      // not include a fresh joiner we share no thread with yet, which used to
+      // silently skip the very person asking.
+      if (instanceKeyB64 && msg.user_id && msg.public_key) {
         try {
+          const wrapped = await wrapThreadKey(instanceKeyB64, msg.public_key);
+          await fetch("/api/instance-key", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token: session.token, grants: [{ user_id: msg.user_id, wrapped }] }),
+          });
           await loadRoster();
-          const ik = await (await fetch(`/api/instance-key?token=${encodeURIComponent(session.token)}`)).json();
-          await grantInstanceKeyTo(ik.have || []);
-          await refreshNamesUI(); // the reload may have added the new joiner to our roster
+          await refreshNamesUI(); // the joiner may be new to our roster too
         } catch {}
       }
       return;

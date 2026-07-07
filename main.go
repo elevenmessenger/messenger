@@ -1092,7 +1092,17 @@ func (s *Server) nudgeInstanceKey(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a member")
 		return
 	}
-	out, _ := json.Marshal(map[string]any{"type": "instance_key_nudge"})
+	// Carry who's asking and their public key: a holder's own roster view
+	// (connections) may not include the nudger at all — a fresh joiner shares
+	// no thread with most members — so holders wrap to this key directly.
+	msg := map[string]any{"type": "instance_key_nudge"}
+	if uid, ok := s.db.deviceTokenUser(token); ok {
+		if pub := s.db.userPublicKey(uid); pub != "" {
+			msg["user_id"] = uid
+			msg["public_key"] = pub
+		}
+	}
+	out, _ := json.Marshal(msg)
 	s.hub.broadcast <- outbound{data: out} // members:nil → everyone
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

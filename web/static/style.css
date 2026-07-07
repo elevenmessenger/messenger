@@ -781,7 +781,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .action-chip:disabled { color: var(--muted); cursor: default; }
 /* A chips-only notice row (the live actions under a persisted bubble): tuck it
    up under the bubble it belongs to instead of floating a full row lower. */
-.local-notice--chips { margin-top: -2px; }
+.local-notice--chips { margin-top: -4px; }
+.local-notice--chips .chip-row { margin-top: 0; }
 /* A spent chip (its step was answered/skipped): a quiet part of the record,
    not something that still looks tappable. */
 .action-chip--spent { background: transparent; border-color: transparent; padding-left: 6px; padding-right: 6px; }
