@@ -291,5 +291,289 @@
       },
       "note": "Both implementations should treat missing uid as valid and fall back to name-based matching for reply attribution."
     }
+  ],
+  "todo_vectors": [
+    {
+      "name": "todo_add",
+      "description": "Add a to-do item (checked off = false by default).",
+      "event": {
+        "type": "todo.add",
+        "id": "todo-1",
+        "text": "buy milk",
+        "name": "Alice"
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_chat_projection": {
+        "text": "added \"buy milk\"",
+        "action": true
+      }
+    },
+    {
+      "name": "todo_done",
+      "description": "Check off a to-do (mark as done with a timestamp for the grace period animation).",
+      "event": {
+        "type": "todo.done",
+        "id": "todo-1",
+        "ts": 1700000000000
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": true,
+            "doneAt": 1700000000000,
+            "by": "Alice"
+          }
+        ]
+      },
+      "note": "doneAt drives the grace-period animation (stays visible ~750ms with a depleting ring, then tucks into Completed). No chat projection for done/reopen/remove (only add shows as an action line)."
+    },
+    {
+      "name": "todo_reopen",
+      "description": "Uncheck a to-do (mark as not done, clear the doneAt timestamp).",
+      "event": {
+        "type": "todo.reopen",
+        "id": "todo-1"
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": true,
+            "doneAt": 1700000000000,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      }
+    },
+    {
+      "name": "todo_remove",
+      "description": "Delete a to-do item permanently.",
+      "event": {
+        "type": "todo.remove",
+        "id": "todo-1"
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          },
+          {
+            "id": "todo-2",
+            "text": "call mum",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-2",
+            "text": "call mum",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      }
+    },
+    {
+      "name": "todo_grace_period_partition",
+      "description": "Grace period: active (not done or recently checked within 750ms) vs. archived (done + >750ms ago).",
+      "note": "This is derived in render from Date.now() and doneAt, never by a timer mutating state. Native should implement the same partitioning logic: a done item with doneAt > (now - 750ms) stays in 'active', others move to 'Completed' section.",
+      "constants": {
+        "TODO_GRACE_MS": 750
+      }
+    }
+  ],
+  "remind_vectors": [
+    {
+      "name": "remind_add",
+      "description": "Add a reminder with a future due time (sid = server schedule id, empty if offline).",
+      "event": {
+        "type": "remind.add",
+        "id": "remind-1",
+        "text": "call plumber",
+        "when": 1700003600000,
+        "ts": 1700000000000,
+        "sid": "sch-abc123"
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "remind-1",
+            "text": "call plumber",
+            "when": 1700003600000,
+            "ts": 1700000000000,
+            "sid": "sch-abc123",
+            "fired": false,
+            "firedAt": 0
+          }
+        ]
+      },
+      "note": "Items are sorted by `when` (soonest first). `sid` is the server's scheduled-message id; empty string if scheduling failed (client falls back to best-effort firing). `when` is absolute epoch ms. No chat projection (reminders are silent in chat)."
+    },
+    {
+      "name": "remind_fire",
+      "description": "A scheduled reminder fires (delivered at the due time, either by server schedule or client best-effort).",
+      "event": {
+        "type": "remind.fire",
+        "id": "remind-1",
+        "notice": {
+          "title": "⏰ Reminder",
+          "body": "call plumber"
+        },
+        "ts": 1700003600000
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "remind-1",
+            "text": "call plumber",
+            "when": 1700003600000,
+            "ts": 1700000000000,
+            "sid": "sch-abc123",
+            "fired": false,
+            "firedAt": 0
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "remind-1",
+            "text": "call plumber",
+            "when": 1700003600000,
+            "ts": 1700000000000,
+            "sid": "sch-abc123",
+            "fired": true,
+            "firedAt": 1700003600000
+          }
+        ]
+      },
+      "expected_chat_projection": {
+        "text": "⏰ Reminder: call plumber",
+        "action": false
+      },
+      "note": "`notice` has the title + body shown by push/toast (the text the user sees on alert). `firedAt` is the server delivery time (for grace-period animation, same 750ms linger-then-tuck as todo). When this event lands in the chat thread, it's surfaced as a message (not an action line) with the title+body from the notice."
+    },
+    {
+      "name": "remind_done",
+      "description": "Dismiss a reminder (removes it from the list; if unfired, also cancels the server schedule via the sid).",
+      "event": {
+        "type": "remind.done",
+        "id": "remind-1"
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "remind-1",
+            "text": "call plumber",
+            "when": 1700003600000,
+            "ts": 1700000000000,
+            "sid": "sch-abc123",
+            "fired": false,
+            "firedAt": 0
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": []
+      },
+      "note": "If `fired=false` and `sid` is set, the client sends an unschedule request to cancel the server's scheduled remind.fire. If the cancel races the delivery, the late remind.fire folds onto a missing id (a no-op)."
+    },
+    {
+      "name": "remind_grace_period_partition",
+      "description": "Grace period: active (unfired or recently fired within 750ms) vs. archived (fired + >750ms ago).",
+      "note": "Like todo, this is derived in render from Date.now() and firedAt, never by a timer. Native should partition: unfired items + recently-fired (firedAt > now - 750ms) stay visible; older fired reminders move to 'Previous reminders' section.",
+      "constants": {
+        "REMIND_GRACE_MS": 750
+      }
+    },
+    {
+      "name": "remind_multiple_sorted",
+      "description": "Multiple reminders are kept sorted by `when` (soonest first), regardless of add order.",
+      "event_sequence": [
+        {
+          "type": "remind.add",
+          "id": "remind-1",
+          "text": "late one",
+          "when": 1700010000000,
+          "ts": 1700000000000,
+          "sid": "sch-abc123"
+        },
+        {
+          "type": "remind.add",
+          "id": "remind-2",
+          "text": "early one",
+          "when": 1700003600000,
+          "ts": 1700000100000,
+          "sid": "sch-def456"
+        }
+      ],
+      "expected_final_state": {
+        "items": [
+          {
+            "id": "remind-2",
+            "text": "early one",
+            "when": 1700003600000,
+            "ts": 1700000100000,
+            "sid": "sch-def456",
+            "fired": false,
+            "firedAt": 0
+          },
+          {
+            "id": "remind-1",
+            "text": "late one",
+            "when": 1700010000000,
+            "ts": 1700000000000,
+            "sid": "sch-abc123",
+            "fired": false,
+            "firedAt": 0
+          }
+        ]
+      },
+      "note": "The list is re-sorted on every remind.add, so the order is always soonest-first regardless of user input order."
+    }
   ]
 }

@@ -297,6 +297,36 @@ Both test suites validate against these vectors:
 
 **Watch for:** timestamp handling (web uses `meta.ts`, native reads `ts` + `created_at`), reaction mine-flag semantics (live broadcast vs. load-time history), edited flag updates, and uid attribution fallbacks (uid-less legacy messages).
 
+**Extended to app-threads:** Todo and Reminders follow the same pattern.
+- `test/event-vectors.json` includes `todo_vectors` and `remind_vectors`
+- `test/event-vectors.test.mjs` tests fold handlers for both apps (web side)
+- `ios/.../TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` (native side — tests fail initially, pass as you implement)
+
+## App-thread events: todo & remind contract
+
+Both apps are personal (one thread per user), so native implementations don't exist yet—the vectors serve as the spec.
+
+**To-do app** (web/static/apps/todo.js):
+- State: `{ items: [{ id, text, done, doneAt, by }] }`
+- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`
+- Grace period: done items linger ~750ms with a depleting ring, then tuck into "Completed"
+- Chat projection: `/todo X` shows as an action line; done/reopen/remove are silent
+
+**Reminders app** (web/static/apps/remind.js):
+- State: `{ items: [{ id, text, when, ts, sid, fired, firedAt }] }`
+- Events: `remind.add` (text, when=absolute epoch ms, sid=server schedule id), `remind.fire` (notice + timestamp), `remind.done`
+- Sorting: items always sorted by `when` (soonest first)
+- Grace period: fired reminders linger ~750ms, then tuck into "Previous reminders"
+- Offline fallback: if `sid` is empty, scheduling failed; UI renders a warning and ticker fires client-side
+- Chat projection: `remind.fire` shows as a message (title + body from notice); add/done are silent
+
+**Native implementation guidance:**
+- Use the vectors as the spec; tests initially fail (that's the point)
+- Implement fold handlers for each app that match web side exactly (use vectors as golden truth)
+- Partition logic (grace period, sorting) is derived in render, not a timer—never mutate state on a clock
+- For todo: doneAt > (now - 750ms) stays active; for remind: same but firedAt
+- Tests document idempotence (duplicate adds deduped), text preservation (unicode safe), sorting, and partition rules
+
 ## Build & test
 
 ```sh

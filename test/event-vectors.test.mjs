@@ -65,6 +65,62 @@ function testChatDeleteFold(state, event) {
   return { msgs: state.msgs.filter((m) => m.sid !== event.msgId) };
 }
 
+// Todo app fold handlers (web/static/apps/todo.js)
+function addItem(items, item) {
+  if (items.some((i) => i.id === item.id)) return items;
+  return [...items, item];
+}
+
+function updateItem(items, id, updates) {
+  return items.map((i) => (i.id === id ? { ...i, ...updates } : i));
+}
+
+function removeItem(items, id) {
+  return items.filter((i) => i.id !== id);
+}
+
+function testTodoAddFold(state, event) {
+  const text = typeof event.text === "string" ? event.text : "";
+  if (!text || !event.id) return state;
+  return { items: addItem(state.items, { id: event.id, text, done: false, doneAt: 0, by: event.name || "" }) };
+}
+
+function testTodoDoneFold(state, event) {
+  return { items: updateItem(state.items, event.id, { done: true, doneAt: event.ts || 0 }) };
+}
+
+function testTodoReopenFold(state, event) {
+  return { items: updateItem(state.items, event.id, { done: false, doneAt: 0 }) };
+}
+
+function testTodoRemoveFold(state, event) {
+  return { items: removeItem(state.items, event.id) };
+}
+
+// Remind app fold handlers (web/static/apps/remind.js)
+function testRemindAddFold(state, event) {
+  if (!event.id || !event.text || !event.when) return state;
+  const items = addItem(state.items, {
+    id: event.id,
+    text: event.text,
+    when: event.when,
+    ts: event.ts || 0,
+    sid: event.sid || "",
+    fired: false,
+    firedAt: 0,
+  });
+  items.sort((a, b) => a.when - b.when);
+  return { items };
+}
+
+function testRemindFireFold(state, event) {
+  return { items: updateItem(state.items, event.id, { fired: true, firedAt: event.ts || 0 }) };
+}
+
+function testRemindDoneFold(state, event) {
+  return { items: removeItem(state.items, event.id) };
+}
+
 // Test each vector
 let passes = 0;
 let fails = 0;
@@ -173,6 +229,119 @@ vectors.vectors.forEach((vector) => {
       assert.strictEqual(result.msgs[0].sid, msgId - 1, "first message preserved");
       assert.strictEqual(result.msgs[1].sid, msgId + 1, "last message preserved");
       assert(!result.msgs.some((m) => m.sid === msgId), "deleted message should not be present");
+    });
+  }
+});
+
+// Test todo vectors
+vectors.todo_vectors.forEach((vector) => {
+  if (vector.name === "todo_add") {
+    test(`todo.add: ${vector.name} — folds correctly`, () => {
+      const state = { items: [] };
+      const event = vector.event;
+      const result = testTodoAddFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item");
+      const item = result.items[0];
+      assert.strictEqual(item.id, vector.expected_state_update.items[0].id, "id should match");
+      assert.strictEqual(item.text, vector.expected_state_update.items[0].text, "text should match");
+      assert.strictEqual(item.done, false, "done should be false");
+      assert.strictEqual(item.doneAt, 0, "doneAt should be 0");
+      assert.strictEqual(item.by, vector.expected_state_update.items[0].by, "by should match");
+    });
+  }
+
+  if (vector.name === "todo_done") {
+    test(`todo.done: ${vector.name} — marks as done with timestamp`, () => {
+      const state = { items: vector.initial_state.items };
+      const event = vector.event;
+      const result = testTodoDoneFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item");
+      const item = result.items[0];
+      assert.strictEqual(item.done, true, "done should be true");
+      assert.strictEqual(item.doneAt, vector.expected_state_update.items[0].doneAt, "doneAt should match");
+    });
+  }
+
+  if (vector.name === "todo_reopen") {
+    test(`todo.reopen: ${vector.name} — unmarks as done`, () => {
+      const state = { items: vector.initial_state.items };
+      const event = vector.event;
+      const result = testTodoReopenFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item");
+      const item = result.items[0];
+      assert.strictEqual(item.done, false, "done should be false");
+      assert.strictEqual(item.doneAt, 0, "doneAt should be 0");
+    });
+  }
+
+  if (vector.name === "todo_remove") {
+    test(`todo.remove: ${vector.name} — deletes item`, () => {
+      const state = { items: vector.initial_state.items };
+      const event = vector.event;
+      const result = testTodoRemoveFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item left");
+      assert.strictEqual(result.items[0].id, "todo-2", "remaining item should be todo-2");
+    });
+  }
+});
+
+// Test remind vectors
+vectors.remind_vectors.forEach((vector) => {
+  if (vector.name === "remind_add") {
+    test(`remind.add: ${vector.name} — folds correctly`, () => {
+      const state = { items: [] };
+      const event = vector.event;
+      const result = testRemindAddFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item");
+      const item = result.items[0];
+      assert.strictEqual(item.id, vector.expected_state_update.items[0].id, "id should match");
+      assert.strictEqual(item.text, vector.expected_state_update.items[0].text, "text should match");
+      assert.strictEqual(item.when, vector.expected_state_update.items[0].when, "when should match");
+      assert.strictEqual(item.sid, vector.expected_state_update.items[0].sid, "sid should match");
+      assert.strictEqual(item.fired, false, "fired should be false");
+    });
+  }
+
+  if (vector.name === "remind_fire") {
+    test(`remind.fire: ${vector.name} — marks as fired`, () => {
+      const state = { items: vector.initial_state.items };
+      const event = vector.event;
+      const result = testRemindFireFold(state, event);
+
+      assert.strictEqual(result.items.length, 1, "should have one item");
+      const item = result.items[0];
+      assert.strictEqual(item.fired, true, "fired should be true");
+      assert.strictEqual(item.firedAt, vector.expected_state_update.items[0].firedAt, "firedAt should match");
+    });
+  }
+
+  if (vector.name === "remind_done") {
+    test(`remind.done: ${vector.name} — removes reminder`, () => {
+      const state = { items: vector.initial_state.items };
+      const event = vector.event;
+      const result = testRemindDoneFold(state, event);
+
+      assert.strictEqual(result.items.length, 0, "should have no items");
+    });
+  }
+
+  if (vector.name === "remind_multiple_sorted") {
+    test(`remind.multiple_sorted: ${vector.name} — keeps items sorted by when`, () => {
+      let state = { items: [] };
+      for (const e of vector.event_sequence) {
+        state = testRemindAddFold(state, e);
+      }
+
+      assert.strictEqual(state.items.length, 2, "should have two items");
+      assert.strictEqual(state.items[0].id, "remind-2", "first item should be remind-2 (soonest)");
+      assert.strictEqual(state.items[1].id, "remind-1", "second item should be remind-1 (latest)");
+      assert.strictEqual(state.items[0].when, 1700003600000, "first should be soonest");
+      assert.strictEqual(state.items[1].when, 1700010000000, "second should be latest");
     });
   }
 });
