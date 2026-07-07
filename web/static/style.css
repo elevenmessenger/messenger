@@ -1446,7 +1446,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 }
 .pending-card {
   width: 100%;
-  max-width: 480px;
+  max-width: 580px; /* wide enough that a typical invite link fits on one line */
   text-align: center;
   padding: 28px 24px;
   border: 1px solid var(--border);
@@ -1461,7 +1461,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   margin: 8px 0 6px;
 }
 .pending-card p { margin: 0 0 16px; font-size: 15px; color: var(--muted); }
-.pending-card .key-box { margin: 0 0 16px; text-align: left; background: var(--panel); }
+/* The link well hugs the link (centered), so it wraps only when the pane is
+   genuinely too narrow for one line. */
+.pending-card .key-box {
+  width: fit-content; max-width: 100%;
+  margin: 0 auto 16px; text-align: left; background: var(--panel);
+}
 .pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
