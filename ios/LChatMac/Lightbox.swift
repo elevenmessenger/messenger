@@ -53,6 +53,7 @@ struct LightboxOverlay: View {
                                 .lineLimit(1)
                             Button("Done") { close() }
                                 .keyboardShortcut(.cancelAction)
+                                .arrowCursor()
                         }
                         .padding(.bottom, 14)
                     }
@@ -134,6 +135,7 @@ struct VideoLightboxOverlay: View {
                                 .lineLimit(1)
                             Button("Done") { close() }
                                 .keyboardShortcut(.cancelAction)
+                                .arrowCursor()
                         }
                         .padding(.bottom, 14)
                     }
@@ -163,6 +165,82 @@ struct VideoLightboxOverlay: View {
         item.player.pause()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() }
+    }
+}
+
+extension View {
+    // Buttons over the lightbox scrim inherit the I-beam from the text system
+    // beneath; pin the arrow while hovering (SwiftUI's pointerStyle needs
+    // macOS 15 — this is the 14-compatible spelling).
+    func arrowCursor() -> some View {
+        onHover { inside in
+            if inside { NSCursor.arrow.push() } else { NSCursor.pop() }
+        }
+    }
+}
+
+// A clicked YouTube card, lifted into the lightbox.
+struct YouTubeLightboxItem: Identifiable {
+    let videoID: String
+    let start: Int
+    let sourceFrame: CGRect
+    var id: String { videoID }
+}
+
+// The YouTube lightbox: the same zoom-out-of-the-bubble over black, hosting
+// the shared embed (YouTubeEmbedView) at 16:9 capped to the viewport.
+struct YouTubeLightboxOverlay: View {
+    let item: YouTubeLightboxItem
+    let onClose: () -> Void
+
+    @State private var shown = false
+    private let margin: CGFloat = 48
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(shown ? 0.82 : 0)
+                    .onTapGesture { close() }
+
+                let target = targetRect(in: geo.size)
+                let src = item.sourceFrame
+                YouTubeEmbedView(id: item.videoID, start: item.start)
+                    .frame(width: shown ? target.width : src.width,
+                           height: shown ? target.height : src.height)
+                    .clipShape(RoundedRectangle(cornerRadius: shown ? 8 : 18, style: .continuous))
+                    .shadow(color: .black.opacity(shown ? 0.5 : 0), radius: 30, y: 8)
+                    .position(x: shown ? target.midX : src.midX,
+                              y: shown ? target.midY : src.midY)
+
+                if shown {
+                    VStack {
+                        Spacer()
+                        Button("Done") { close() }
+                            .keyboardShortcut(.cancelAction)
+                            .arrowCursor()
+                            .padding(.bottom, 14)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { shown = true }
+        }
+    }
+
+    // 16:9 at the largest size the viewport allows (with margin) — YouTube has
+    // no "natural size" worth honouring beyond its aspect.
+    private func targetRect(in viewport: CGSize) -> CGRect {
+        let w = min(viewport.width - margin * 2, (viewport.height - margin * 2) * 16 / 9)
+        let h = w * 9 / 16
+        return CGRect(x: (viewport.width - w) / 2, y: (viewport.height - h) / 2, width: w, height: h)
+    }
+
+    private func close() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { shown = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onClose() } // webview tears down with the view
     }
 }
 

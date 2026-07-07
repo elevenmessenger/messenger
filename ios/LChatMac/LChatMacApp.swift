@@ -160,6 +160,7 @@ final class MacAppState: ObservableObject {
     // spawned it.
     @Published var lightbox: LightboxItem?
     @Published var videoLightbox: VideoLightboxItem?
+    @Published var youtubeLightbox: YouTubeLightboxItem?
 
     // Selecting a chat records it as most-recently-accessed (for the palette).
     @Published var selection: SavedChat.ID? {

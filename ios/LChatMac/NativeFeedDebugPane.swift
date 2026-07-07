@@ -383,7 +383,11 @@ private struct FeedList: View {
                                                         mimeType: att.type, isImage: att.isImage,
                                                         fetch: { await model.blobData(att) })
                           },
-                          unfurl: { url in await model.unfurl(url) })
+                          unfurl: { url in await model.unfurl(url) },
+                          onYouTube: { videoID, start, frame in
+                              app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
+                                                                        sourceFrame: frame)
+                          })
                 // A FIXED-width stage for the bubble (it aligns to its side
                 // within), sized as if the gutter were always present. Only
                 // YOUR bubbles slide (explicit offset) when times reveal —

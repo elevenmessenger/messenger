@@ -77,6 +77,9 @@ public struct MessageBubble: View {
     public let actions: MessageActions?
     /// Makes a photo/video card draggable out to the Finder (decrypt-on-drop).
     public let dragItem: ((Attachment) -> AttachmentDragItem?)?
+    /// A YouTube card was clicked — the container lifts the player into the
+    /// lightbox (nil = the card plays in place, like the web).
+    public let onYouTube: ((String, Int, CGRect) -> Void)?
     /// Unfurl a URL into a link-preview card (cached by the feed model).
     public let unfurl: ((URL) async -> LinkPreview?)?
 
@@ -91,7 +94,8 @@ public struct MessageBubble: View {
                 downloading: (id: String, progress: Double)? = nil,
                 actions: MessageActions? = nil,
                 dragItem: ((Attachment) -> AttachmentDragItem?)? = nil,
-                unfurl: ((URL) async -> LinkPreview?)? = nil) {
+                unfurl: ((URL) async -> LinkPreview?)? = nil,
+                onYouTube: ((String, Int, CGRect) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
         self.theme = theme
@@ -104,6 +108,7 @@ public struct MessageBubble: View {
         self.actions = actions
         self.dragItem = dragItem
         self.unfurl = unfurl
+        self.onYouTube = onYouTube
     }
 
 
@@ -143,7 +148,7 @@ public struct MessageBubble: View {
             // click-to-play card; any other link gets the unfurl preview.
             if let link = firstLink(message.text) {
                 if let yt = youtubeId(link) {
-                    YouTubeCard(id: yt.id, start: yt.start)
+                    YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
                 } else if let unfurl {
                     LinkPreviewCard(link: link, theme: theme, unfurl: unfurl)
                 }

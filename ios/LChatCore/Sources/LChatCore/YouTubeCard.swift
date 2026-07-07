@@ -9,12 +9,18 @@ import WebKit
 public struct YouTubeCard: View {
     public let id: String
     public let start: Int
+    /// When set, clicking hands (id, start, card frame in window coords) to
+    /// the container — the Mac zooms the player up into the lightbox. When
+    /// nil, the embed swaps in place (the web's behaviour).
+    public let onPlay: ((String, Int, CGRect) -> Void)?
 
     @State private var playing = false
+    @State private var globalFrame = CGRect.zero
 
-    public init(id: String, start: Int) {
+    public init(id: String, start: Int, onPlay: ((String, Int, CGRect) -> Void)? = nil) {
         self.id = id
         self.start = start
+        self.onPlay = onPlay
     }
 
     private var width: CGFloat { 340 }
@@ -23,10 +29,14 @@ public struct YouTubeCard: View {
     public var body: some View {
         Group {
             if playing {
-                YouTubeEmbed(url: embedURL)
+                YouTubeEmbedView(id: id, start: start)
             } else {
                 Button {
-                    playing = true
+                    if let onPlay {
+                        onPlay(id, start, globalFrame)
+                    } else {
+                        playing = true
+                    }
                 } label: {
                     ZStack {
                         Color.black
@@ -47,7 +57,28 @@ public struct YouTubeCard: View {
             }
         }
         .frame(width: width, height: height)
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { globalFrame = g.frame(in: .global) }
+                .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+        })
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+/// The playable embed, shell + iframe — public so the Mac lightbox can host
+/// the same player the inline card uses.
+public struct YouTubeEmbedView: View {
+    public let id: String
+    public let start: Int
+
+    public init(id: String, start: Int) {
+        self.id = id
+        self.start = start
+    }
+
+    public var body: some View {
+        YouTubeEmbed(url: embedURL)
     }
 
     private var embedURL: URL {
@@ -57,6 +88,22 @@ public struct YouTubeCard: View {
     }
 }
 
+// The embed must live in an iframe on a page with a real https origin — loading
+// the embed URL as the top-level document gives the player no parent origin and
+// it refuses with "Error 153: Video player configuration error". This shell +
+// baseURL is exactly the situation the web feed's iframe is in.
+func youtubeEmbedHTML(_ embedURL: URL) -> String {
+    """
+    <!doctype html><html><head><meta name="viewport" content="initial-scale=1">
+    <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+    iframe{border:0;width:100%;height:100%}</style></head>
+    <body><iframe src="\(embedURL.absoluteString)"
+      allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe></body></html>
+    """
+}
+
+let youtubeEmbedBase = URL(string: "https://www.youtube-nocookie.com")!
+
 // The minimal embed host — inline playback only, no navigation surface.
 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
 private struct YouTubeEmbed: NSViewRepresentable {
@@ -65,7 +112,7 @@ private struct YouTubeEmbed: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let web = WKWebView(frame: .zero, configuration: embedConfig())
         web.setValue(false, forKey: "drawsBackground")
-        web.load(URLRequest(url: url))
+        web.loadHTMLString(youtubeEmbedHTML(url), baseURL: youtubeEmbedBase)
         return web
     }
 
@@ -78,7 +125,7 @@ private struct YouTubeEmbed: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let web = WKWebView(frame: .zero, configuration: embedConfig())
         web.isOpaque = false
-        web.load(URLRequest(url: url))
+        web.loadHTMLString(youtubeEmbedHTML(url), baseURL: youtubeEmbedBase)
         return web
     }
 

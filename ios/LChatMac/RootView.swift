@@ -55,6 +55,11 @@ struct RootView: View {
                 VideoLightboxOverlay(item: item) { app.videoLightbox = nil }
             }
         }
+        .overlay {
+            if let item = app.youtubeLightbox {
+                YouTubeLightboxOverlay(item: item) { app.youtubeLightbox = nil }
+            }
+        }
     }
 
     // The native-feed debug pane for the selected server — needs its extracted
