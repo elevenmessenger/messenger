@@ -310,20 +310,11 @@ struct NativeFeedView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 0) {
-                composer
-                // Transient feedback only (downloads, upload errors) — no
-                // permanent status line.
-                if let busyText {
-                    Text(busyText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(4)
-                }
-            }
-            // No material slab: staged previews/banners float over the feed —
-            // the .bar background grew with them and curtained the chat below.
+            // The material band lives on the input row INSIDE `composer`, never
+            // on this whole inset: staged previews/banners float transparent
+            // above it, so the band can't grow and curtain the chat (the
+            // failure that got the original full-inset .bar slab removed).
+            composer
         }
         // Track the feed's window frame so the swipe monitor only claims
         // scroll events that happen over it.
@@ -583,7 +574,24 @@ struct NativeFeedView: View {
             if editingID != nil {
                 composerBanner("Editing message", detail: nil) { cancelEdit() }
             }
-            composerRow
+            VStack(spacing: 0) {
+                composerRow
+                // Transient feedback only (downloads, upload errors) — no
+                // permanent status line.
+                if let busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            // iMessage-style: the input row rides ONE translucent band, so the
+            // feed shows through it as material blur instead of fully-legible
+            // text (worst in dark mode). Only the row — the typeahead/banners
+            // above stay transparent floaters.
+            .background(.bar)
         }
         .onChange(of: draft) { _, text in
             // Caret-at-end is the common case while typing; caret tracking for
