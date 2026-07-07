@@ -229,6 +229,18 @@ const RUN_END = 0.86;          // 1..10 live in the first 86% of the slot; 11 pa
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 
+// resolveColor turns a CSS variable into a canvas-usable "rgb(…)": assigning it
+// to a real element's `color` is what makes the browser fully resolve it
+// (light-dark() included) before we read it back.
+function resolveColor(varName) {
+  const el = document.createElement("span");
+  el.style.color = `var(${varName})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
+
 // ---- dust (stepDust, lifted from shell.js) ------------------------------------
 let dust = null;
 function initDust() {
@@ -238,12 +250,14 @@ function initDust() {
   canvas.width = w * dpr; canvas.height = h * dpr;
   const g = canvas.getContext("2d");
   g.scale(dpr, dpr);
-  const css = getComputedStyle(document.documentElement);
   // Dust must contrast with the floor it sits on: dark specks (muted) on a light
   // background, LIGHT specks (ink) on a dark one — muted-on-dark all but vanishes.
+  // NB: reading a custom property directly returns the RAW `light-dark(…)` token,
+  // which canvas can't parse (fillStyle silently stays black) — resolve it through
+  // a real `color` property instead.
   const darkMode = matchMedia("(prefers-color-scheme: dark)").matches;
-  const ink = css.getPropertyValue(darkMode ? "--ink" : "--muted").trim();
-  const accent = css.getPropertyValue("--accent").trim();
+  const ink = resolveColor(darkMode ? "--ink" : "--muted");
+  const accent = resolveColor("--accent");
   const parts = Array.from({ length: P.motes }, () => ({
     x: Math.random() * w, y: h - 2 - Math.random() * 2, vx: 0, vy: 0,
     r: 0.8 + Math.random() * 2.1,

@@ -495,6 +495,17 @@ const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 1
 // canvas is full-height so nothing clips them.
 let dust = null;
 const DUST_GRAVITY = 0.62; // heavy, so hops are snappy
+// resolveThemeColor turns a CSS variable into a canvas-usable "rgb(…)": assigning
+// it to a real element's `color` is what makes the browser fully resolve it
+// (light-dark() included) before we read it back.
+function resolveThemeColor(varName) {
+  const el = document.createElement("span");
+  el.style.color = `var(${varName})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
 function initDust() {
   const canvas = document.getElementById("amp-dust");
   if (!canvas || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -506,15 +517,18 @@ function initDust() {
   const g = canvas.getContext("2d");
   if (!g) return;
   g.scale(dpr, dpr);
-  const css = getComputedStyle(document.documentElement);
   // Dust must contrast with the floor it sits on: dark specks (muted) on a light
   // background, LIGHT specks (ink) on a dark one — muted-on-dark all but
   // vanishes. Judge dark by the RESOLVED page background (the user's theme +
   // color-scheme decide it, not the OS media query alone).
+  // NB: reading a custom property directly returns the RAW `light-dark(…)` token,
+  // which canvas fillStyle can't parse (it silently stays black — the dust was
+  // black in every theme). resolveThemeColor() resolves through a real `color`
+  // property instead.
   const bgRGB = ((getComputedStyle(document.body).backgroundColor || "").match(/\d+/g) || []).map(Number);
   const darkMode = bgRGB.length >= 3 && 0.299 * bgRGB[0] + 0.587 * bgRGB[1] + 0.114 * bgRGB[2] < 128;
-  const ink = (css.getPropertyValue(darkMode ? "--ink" : "--muted") || "#888").trim();
-  const accent = (css.getPropertyValue("--accent") || "#7c7cf4").trim();
+  const ink = resolveThemeColor(darkMode ? "--ink" : "--muted") || "#888";
+  const accent = resolveThemeColor("--accent") || "#7c7cf4";
   const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
     x: Math.random() * w,
     y: h - 2 - Math.random() * 2,
