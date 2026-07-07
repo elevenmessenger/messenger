@@ -529,6 +529,17 @@ private struct FeedList: View {
                     .frame(width: 26, height: 26)
             }
         }
+        // Video thumbs wear a small play badge so they read as clips.
+        .overlay(alignment: .bottomLeading) {
+            if !s.isImage {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white)
+                    .padding(4)
+                    .background(Circle().fill(.black.opacity(0.55)))
+                    .padding(4)
+            }
+        }
         .overlay(alignment: .topTrailing) { unstageButton(s).offset(x: 7, y: -7) }
         .padding(.top, 7) // room for the overlapping ✕
         .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
@@ -784,6 +795,17 @@ private struct FeedList: View {
             entry.preview = PlatformImage(data: thumb.bytes)
         }
         staged.append(entry)
+        if isVideo {
+            // Poster thumbnails arrive async — the chip upgrades from ring-only
+            // to a real frame the moment extraction lands.
+            let entryID = entry.id
+            Task {
+                if let poster = await videoPosterImage(data: data, mimeType: type?.preferredMIMEType),
+                   let i = staged.firstIndex(where: { $0.id == entryID }) {
+                    staged[i].preview = poster
+                }
+            }
+        }
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].progress = p

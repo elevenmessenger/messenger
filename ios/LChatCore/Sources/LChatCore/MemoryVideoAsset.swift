@@ -1,6 +1,11 @@
 import Foundation
 import AVFoundation
 import UniformTypeIdentifiers
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+import AppKit
+#else
+import UIKit
+#endif
 
 // Plays a decrypted video WITHOUT writing plaintext to disk: an AVURLAsset on
 // a custom scheme whose resource loader serves byte ranges straight from the
@@ -10,6 +15,23 @@ import UniformTypeIdentifiers
 //
 // NB: AVAssetResourceLoader holds its delegate WEAKLY — whoever presents the
 // player must keep this loader alive for the asset's lifetime.
+/// A poster frame for a clip held in memory (staged-chip previews, and
+/// anything else that wants a quick look at second zero) — the same in-memory
+/// loader the player uses, so the plaintext never touches disk.
+public func videoPosterImage(data: Data, mimeType: String?,
+                             maxDim: Double = 288) async -> PlatformImage? {
+    let loader = MemoryVideoAsset(data: data, mimeType: mimeType)
+    let generator = AVAssetImageGenerator(asset: loader.makeAsset())
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: maxDim, height: maxDim)
+    guard let cg = try? await generator.image(at: .zero).image else { return nil }
+    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    #else
+    return UIImage(cgImage: cg)
+    #endif
+}
+
 public final class MemoryVideoAsset: NSObject, AVAssetResourceLoaderDelegate {
     private let data: Data
     private let utiType: String
