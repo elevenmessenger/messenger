@@ -18,7 +18,9 @@
   --shadow: light-dark(rgba(20, 30, 80, 0.10), rgba(0, 0, 0, 0.55));
   --danger: light-dark(#c2410c, #f0936b);
   --ok: light-dark(#237a41, #58b97e); /* dark enough for AA on the panel at status size */
-  --font-display: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, system-ui, sans-serif;
+  /* Plain SF (system), not the rounded variant — the rounded display face read
+     as toy-like at heading sizes and was explicitly voted off the page. */
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 * { box-sizing: border-box; }
