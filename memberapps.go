@@ -1,0 +1,216 @@
+package main
+
+// Member-built mini-apps: apps written BY members (usually by asking a bot —
+// see docs/member-apps.md), as opposed to the admin-installed custom_apps.
+// The two tiers differ in trust, and everything here follows from that:
+//
+//   - custom_apps are CODE the admin chose to ship: plaintext, served as ES
+//     modules, run in the page with full trust (customapps.go).
+//   - member_apps are USER CONTENT: the { source, manifest } document is
+//     encrypted under the instance key before it reaches us, stored as an
+//     opaque blob under a random id, and NEVER served as an executable. The
+//     client decrypts it and runs it only inside an opaque-origin sandboxed
+//     iframe (web/static/sandbox.js) — the code can't touch keys, tokens,
+//     the page DOM, or the network.
+//
+// So the server learns nothing about a member app beyond (random id, author,
+// size, times) — the same class of metadata a message row leaks. Deploying
+// and listing are member-token-gated; overwriting is author-only; deleting is
+// author-or-admin, which is the moderation lever ("an admin can pull any
+// member app without being able to read it").
+
+import (
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+// memberAppID is the deploy slug: client-minted, random, and meaningless by
+// design (an app's real name lives inside the encrypted blob). The pattern is
+// strict enough to double as an injection/path guard.
+var memberAppID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{5,47}$`)
+
+const (
+	// maxMemberAppBytes caps one encrypted { source, manifest } blob. Mini-apps
+	// are single files (the largest compiled-in one is ~100 KB); base64 plus
+	// encryption overhead still fits comfortably in 1 MB.
+	maxMemberAppBytes = 1 << 20
+	// maxMemberApps bounds the table so the endpoint can't be used as bulk
+	// storage. Generous: it's a cap per *instance*, and instances are small
+	// groups.
+	maxMemberApps = 200
+)
+
+// listMemberAppsHandler returns every deployed member app, encrypted blobs
+// included — clients decrypt with the instance key and register each app in
+// the sandbox at boot. Member-token-gated: unlike the custom-app manifest
+// (plaintext names ≈ branding), these blobs are member content, so only
+// members may fetch them, exactly like messages.
+func (s *Server) listMemberAppsHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.tokenOK(r.URL.Query().Get("token")) {
+		httpError(w, http.StatusForbidden, "invalid token")
+		return
+	}
+	apps, err := s.db.listMemberApps()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+}
+
+// putMemberAppHandler deploys (or updates) a member app. Any member may
+// deploy a new id; only the original author may overwrite an existing one —
+// an app another member relies on can't be swapped out from under them by a
+// third party. (Admins moderate by deletion, not by overwrite: they can't
+// author content they can't read.)
+func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !memberAppID.MatchString(id) {
+		httpError(w, http.StatusBadRequest, "app id must be 6-48 lowercase letters, digits, and dashes")
+		return
+	}
+	var body struct {
+		Token string `json:"token"`
+		Blob  string `json:"blob"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberAppBytes+4096)).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "invalid token")
+		return
+	}
+	if strings.TrimSpace(body.Blob) == "" || len(body.Blob) > maxMemberAppBytes {
+		httpError(w, http.StatusBadRequest, "blob missing or too large")
+		return
+	}
+	existing, exists, err := s.db.getMemberApp(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if exists && existing.AuthorID != uid {
+		httpError(w, http.StatusForbidden, "only the author may update this app")
+		return
+	}
+	if !exists {
+		if n, err := s.db.countMemberApps(); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		} else if n >= maxMemberApps {
+			httpError(w, http.StatusForbidden, "member app limit reached")
+			return
+		}
+	}
+	if err := s.db.putMemberApp(id, body.Blob, uid); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Same signal the admin console's installs use: connected clients reload
+	// and re-fetch both app tiers.
+	s.broadcastAppsChanged()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// deleteMemberAppHandler removes a member app: the author retiring their own,
+// or an admin moderating one they can't read. Token rides in the query (like
+// the other member DELETEs); admin auth rides the Authorization header (like
+// every admin route).
+func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	app, exists, err := s.db.getMemberApp(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
+	authorised := member && exists && app.AuthorID == uid
+	if !authorised && !s.adminBearer(r) {
+		httpError(w, http.StatusForbidden, "author or admin required")
+		return
+	}
+	if !exists {
+		httpError(w, http.StatusNotFound, "no such app")
+		return
+	}
+	if _, err := s.db.deleteMemberApp(id); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	s.broadcastAppsChanged()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// serveAppSandbox serves the sandbox frame document — the cage member-app
+// code runs in. The chat page embeds it as
+// <iframe src="/app-sandbox" sandbox="allow-scripts">, which gives the
+// document an OPAQUE origin: no cookies, no storage, no reach into the parent
+// page. This handler supplies the second half of the containment, the
+// document's own CSP:
+//
+//   - default-src/connect-src 'none' — no fetch/XHR/WebSocket/beacon to
+//     anywhere, so nothing the app computes can leave (its only channel is
+//     the audited postMessage bridge to the host page);
+//   - script-src 'nonce-…' 'unsafe-eval' — exactly one script runs from this
+//     response (the trusted runtime, inlined below), and the runtime may eval
+//     the member app's source. App code can't inject <script src> even to our
+//     own origin (no nonce), so it can't smuggle data into request paths;
+//   - img-src data: blob: / style-src 'unsafe-inline' — apps draw freely from
+//     data they already have, but can't load remote subresources.
+//
+// The page must be embeddable by the chat page (and only by it), so it
+// overrides the global X-Frame-Options: DENY with SAMEORIGIN and pins
+// frame-ancestors 'self'. It is served ungated like the rest of the static
+// shell — it contains only the runtime, never app code or member data; those
+// arrive over postMessage from a client that already holds the keys.
+func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
+	runtime, err := webFS.ReadFile("web/static/sandbox-frame.js")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "sandbox runtime missing")
+		return
+	}
+	nonce := cspNonce()
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; "+
+			"script-src 'nonce-"+nonce+"' 'unsafe-eval'; "+
+			"style-src 'unsafe-inline'; "+
+			"img-src data: blob:; "+
+			"font-src data:; "+
+			"media-src data: blob:; "+
+			"connect-src 'none'; "+
+			"frame-src 'none'; object-src 'none'; base-uri 'none'; "+
+			"form-action 'none'; frame-ancestors 'self'")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN") // override the global DENY
+	w.Header().Set("X-DNS-Prefetch-Control", "off")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	// The runtime is inlined (not <script src>) so the whole document is one
+	// response — no CORS dance for an opaque-origin module fetch, and the nonce
+	// covers exactly this script. sandbox-frame.js must never contain the
+	// literal "</script" (pinned by TestSandboxFrameInlinable).
+	w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8">` +
+		`<meta name="referrer" content="no-referrer">` +
+		`<style>html,body{margin:0;padding:0;height:100%}</style></head><body>` +
+		`<script type="module" nonce="` + nonce + `">` + string(runtime) +
+		`</script></body></html>`))
+}
+
+// adminBearer is requireAdmin's check without the error write, for handlers
+// where admin is one of several ways in rather than the gate.
+func (s *Server) adminBearer(r *http.Request) bool {
+	const p = "Bearer "
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, p) {
+		return false
+	}
+	bearer := strings.TrimSpace(strings.TrimPrefix(h, p))
+	if s.db.checkAdmin(bearer) {
+		return true
+	}
+	uid, ok := s.db.deviceTokenUser(bearer)
+	return ok && s.db.userRole(uid) == "admin"
+}

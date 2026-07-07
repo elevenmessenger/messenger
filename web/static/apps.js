@@ -435,6 +435,26 @@ export function appStateFor(threadId, appName) {
   return threadStore(threadId).get(appName);
 }
 
+// installMemberAppState swaps a sandboxed member app's frame-reported fold in
+// as the proxy's value (sandbox.js; docs/member-apps.md). The proxy's store
+// state is { v, vUpTo, pend }: `v` is the app's real folded state as reported
+// by its sandbox frame through message id `vUpTo`, `pend` the events queued
+// since. The swap is horizon-neutral — v+trimmed-pend represents exactly the
+// same fold as before, just pre-reduced — so it deliberately does NOT touch
+// maxFolded/foldedIds; it only re-dirties the thread so the snapshot debounce
+// persists the compacted form. Gated on the memberApp marker: this doorway
+// exists for sandbox proxies alone.
+export function installMemberAppState(threadId, appName, value, upTo) {
+  const app = appByName(appName);
+  if (!app || !app.memberApp) return;
+  const states = threadStore(threadId);
+  const prev = states.get(appName) || {};
+  const pend = (prev.pend || []).filter((p) => p && p.meta && p.meta.id > upTo);
+  states.set(appName, { v: value, vUpTo: upTo || 0, pend });
+  dirty.add(threadId);
+  scheduleSnapshotSave(threadId);
+}
+
 // foldEvent routes a decrypted app-event payload into its owning app's reducer and
 // stores the new state. Returns the owning app (so the caller can refresh its
 // surface / render an inline line), or null if no app owns the type OR this exact

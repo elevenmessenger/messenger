@@ -1,0 +1,523 @@
+package bot
+
+// The app-builder: the create_app tool that closes the loop "ask a bot for an
+// app in chat → the app is deployed to this instance's Apps menu". The flow
+// stays inside the trust model (docs/member-apps.md):
+//
+//   1. The conversational brain interviews the member and calls create_app
+//      with a spec. The tool call is an EXECUTOR (unlike the chip tools): the
+//      sidecar itself runs the build.
+//   2. A dedicated generation call writes the single-file app module against
+//      the instance's own sandboxed authoring guide (fetched from
+//      /api/member-app-guide at connect, so bot and server can't disagree).
+//   3. The source is statically validated here (imports, forbidden APIs, one
+//      defineApp, namespaced event types) and regenerated on failure. This is
+//      a QUALITY gate — the browser sandbox is the security boundary; a bad
+//      app that slipped through would still be caged.
+//   4. { source, manifest } is encrypted under the INSTANCE KEY — the bot is
+//      an ordinary E2EE member and unwraps its own copy — and PUT to
+//      /api/member-apps with the bot's member token. The server stores an
+//      opaque blob under a random id; it never sees the app's name or code.
+//
+// Updates reuse the same tool with app_id: the bot decrypts the existing app,
+// checks the manifest's owner (the member who asked for it) against the
+// requester, and refuses otherwise — the server's author gate covers the
+// bot's own deploys; requester ownership is enforced here where the plaintext
+// lives.
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"lchat/internal/e2ee"
+)
+
+const (
+	maxAppSourceBytes = 256 * 1024
+	maxAppBuildTries  = 3
+	appBuildMaxTokens = 16384
+)
+
+var (
+	appNameRe  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
+	appIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{5,47}$`)
+	importRe   = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']`)
+	nameFieldRe = regexp.MustCompile(`name\s*:\s*["']([a-z0-9-]+)["']`)
+	fenceRe    = regexp.MustCompile("(?s)```(?:js|javascript)?\\s*\n(.*?)```")
+)
+
+// allowedAppImports mirrors ALLOWED_IMPORTS in web/static/sandbox-frame.js —
+// the sandbox SDK surface (drift-pinned by TestAppImportsMatchSandbox).
+var allowedAppImports = []string{
+	"defineApp", "addItem", "updateItem", "removeItem",
+	"partitionByGrace", "DONE_GRACE_MS", "keyedList",
+}
+
+// forbiddenAppTokens are scanned on comment/string-stripped source. Advisory
+// quality gate (the sandbox blocks all of this at runtime): an app reaching
+// for any of these is wrong per the guide's hard constraints, so the build
+// loop regenerates instead of shipping something that half-works.
+var forbiddenAppTokens = []string{
+	"fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon",
+	"localStorage", "sessionStorage", "indexedDB", "document.cookie",
+	"window.parent", "window.top", "postMessage", "importScripts",
+	"eval(", "new Function", "innerHTML", "setInterval(",
+}
+
+// memberAppManifest is the plaintext half of a member-app blob — everything
+// the client proxy needs to register the app without running its code. It
+// rides INSIDE the encrypted blob, so none of it is server-visible.
+type memberAppManifest struct {
+	V     int      `json:"v"`
+	Name  string   `json:"name"`
+	Title string   `json:"title"`
+	Glyph string   `json:"glyph"`
+	Scope string   `json:"scope"`
+	Types []string `json:"types"`
+	// Owner is the requesting member's user id — the update gate this file
+	// enforces. By is their display name, for the client's "Built by …" byline.
+	Owner string `json:"owner,omitempty"`
+	By    string `json:"by,omitempty"`
+}
+
+type memberAppDoc struct {
+	Source   string            `json:"source"`
+	Manifest memberAppManifest `json:"manifest"`
+}
+
+// createAppTool is the tool the conversational brain may call. Only offered
+// when the instance served us the authoring guide (replyTools in brain.go).
+func createAppTool() anthTool {
+	return anthTool{
+		Name: "create_app",
+		Description: "Build a small personal mini-app for THIS member and deploy it to this chat's Apps " +
+			"menu (or update one you built earlier). The app is theirs alone — a private tool like a " +
+			"tracker, list, counter, or tiny game — and runs sandboxed. Before calling, make sure you " +
+			"understand what they want (at most one or two clarifying questions: the core thing being " +
+			"tracked and its lifecycle). Then call with a precise spec. The build takes about a minute " +
+			"and you will post the result to the thread when it finishes — your accompanying text should " +
+			"just say you've started.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"app_id": map[string]any{
+					"type":        "string",
+					"description": "ONLY when updating an app you built earlier in this conversation — its id from your earlier reply. Omit to create a new app.",
+				},
+				"name": map[string]any{
+					"type":        "string",
+					"description": "Short lowercase identifier: letters, digits, dashes; starts with a letter; max 24 chars. e.g. \"habits\"",
+				},
+				"title": map[string]any{
+					"type":        "string",
+					"description": "Human name shown in the Apps list, max 40 chars. e.g. \"Habit Tracker\"",
+				},
+				"glyph": map[string]any{
+					"type":        "string",
+					"description": "One emoji used as the app's avatar. e.g. \"🌱\"",
+				},
+				"spec": map[string]any{
+					"type": "string",
+					"description": "A precise build specification: the core entity and its lifecycle (one event " +
+						"type per transition), what the surface shows and in what order, the interactions " +
+						"(forms/buttons), the empty state, and any time-based behaviour (schedules/notices).",
+				},
+			},
+			"required": []any{"name", "title", "glyph", "spec"},
+		},
+	}
+}
+
+type appBuildReq struct {
+	AppID string
+	Name  string
+	Title string
+	Glyph string
+	Spec  string
+}
+
+// parseAppBuildReq validates the model's tool input — same rules the client
+// proxy applies to a manifest, enforced before we spend a build on it.
+func parseAppBuildReq(input map[string]any) (appBuildReq, error) {
+	str := func(k string) string { v, _ := input[k].(string); return strings.TrimSpace(v) }
+	req := appBuildReq{
+		AppID: str("app_id"), Name: str("name"), Title: str("title"),
+		Glyph: str("glyph"), Spec: str("spec"),
+	}
+	if !appNameRe.MatchString(req.Name) {
+		return req, fmt.Errorf("app name must be lowercase letters/digits/dashes, starting with a letter (got %q)", req.Name)
+	}
+	if req.Title == "" || len(req.Title) > 40 {
+		return req, fmt.Errorf("title must be 1-40 characters")
+	}
+	if req.Glyph == "" || len(req.Glyph) > 16 {
+		return req, fmt.Errorf("glyph must be one emoji")
+	}
+	if req.Spec == "" || len(req.Spec) > 4000 {
+		return req, fmt.Errorf("spec must be 1-4000 characters")
+	}
+	if req.AppID != "" && !appIDRe.MatchString(req.AppID) {
+		return req, fmt.Errorf("bad app_id")
+	}
+	return req, nil
+}
+
+// stripJS drops comments and string/template contents so token scans don't
+// trip on prose — the Go twin of the strip pass in tools/check-app.mjs and
+// web/static/sandbox-frame.js.
+func stripJS(code string) string {
+	var out strings.Builder
+	i, n := 0, len(code)
+	for i < n {
+		c := code[i]
+		var c2 byte
+		if i+1 < n {
+			c2 = code[i+1]
+		}
+		if c == '/' && c2 == '/' {
+			for i < n && code[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && c2 == '*' {
+			i += 2
+			for i+1 < n && !(code[i] == '*' && code[i+1] == '/') {
+				i++
+			}
+			i += 2
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			q := c
+			i++
+			for i < n && code[i] != q {
+				if code[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+			out.WriteByte(q)
+			out.WriteByte(q)
+			continue
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
+}
+
+// validateMemberAppSource checks a generated module against the guide's
+// mechanical rules and extracts its event types. An empty problems slice
+// means deployable.
+func validateMemberAppSource(name, src string) (types []string, problems []string) {
+	if len(src) > maxAppSourceBytes {
+		return nil, []string{fmt.Sprintf("source too large (%d bytes)", len(src))}
+	}
+	stripped := stripJS(src)
+
+	if c := strings.Count(stripped, "defineApp("); c != 1 {
+		problems = append(problems, fmt.Sprintf("must call defineApp exactly once (found %d calls)", c))
+	}
+
+	// Imports: every statement must pull allowed names from "../apps.js".
+	legal := 0
+	for _, m := range importRe.FindAllStringSubmatch(src, -1) {
+		if m[2] != "../apps.js" {
+			problems = append(problems, fmt.Sprintf("import from %q — only \"../apps.js\" is allowed", m[2]))
+			continue
+		}
+		legal++
+		for _, part := range strings.Split(m[1], ",") {
+			bare := strings.TrimSpace(strings.Split(strings.TrimSpace(part), " as ")[0])
+			if bare == "" {
+				continue
+			}
+			ok := false
+			for _, a := range allowedAppImports {
+				if bare == a {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				problems = append(problems, fmt.Sprintf("%q is not an allowed import (allowed: %s)", bare, strings.Join(allowedAppImports, ", ")))
+			}
+		}
+	}
+	// Any import the legal pattern didn't consume (side-effect imports,
+	// dynamic import(), namespace imports) is a violation.
+	if extra := len(regexp.MustCompile(`(^|[^.\w$])import\b`).FindAllString(stripped, -1)) - legal; extra > 0 {
+		problems = append(problems, `imports must be exactly: import { … } from "../apps.js"`)
+	}
+
+	for _, tok := range forbiddenAppTokens {
+		if strings.Contains(stripped, tok) {
+			hint := ""
+			if tok == "setInterval(" {
+				hint = " (use ctx.interval)"
+			}
+			if tok == "innerHTML" {
+				hint = " (build DOM with createElement/textContent)"
+			}
+			problems = append(problems, fmt.Sprintf("forbidden API %q%s", strings.TrimSuffix(tok, "("), hint))
+		}
+	}
+
+	// The app must register under the requested name.
+	if m := nameFieldRe.FindStringSubmatch(src); m == nil || m[1] != name {
+		problems = append(problems, fmt.Sprintf("defineApp's name field must be %q", name))
+	}
+
+	// Event types: every quoted "<name>.…" literal. A superset is harmless
+	// (extra types just route nowhere), but zero types means no events map.
+	typeRe := regexp.MustCompile(`["'](` + regexp.QuoteMeta(name) + `\.[a-z0-9_.-]{1,48})["']`)
+	seen := map[string]bool{}
+	for _, m := range typeRe.FindAllStringSubmatch(src, -1) {
+		seen[m[1]] = true
+	}
+	for t := range seen {
+		types = append(types, t)
+	}
+	sort.Strings(types)
+	if len(types) == 0 {
+		problems = append(problems, fmt.Sprintf("no event types found — the events map keys must be quoted strings prefixed %q", name+"."))
+	}
+	if len(types) > 64 {
+		problems = append(problems, "too many event types (max 64)")
+	}
+	return types, problems
+}
+
+// extractCodeBlock pulls the module out of the model's reply: the largest
+// fenced code block (the reply should be nothing else, but be forgiving).
+func extractCodeBlock(text string) string {
+	best := ""
+	for _, m := range fenceRe.FindAllStringSubmatch(text, -1) {
+		if len(m[1]) > len(best) {
+			best = m[1]
+		}
+	}
+	return strings.TrimSpace(best)
+}
+
+// runAppBuild is the whole pipeline, run on its own goroutine so a ~minute of
+// generation never blocks the bot's other threads. It posts its own result
+// (or failure) to the thread when done.
+func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, requesterUID string) {
+	// Keep the "…is typing" beat alive for the whole build.
+	stop := make(chan struct{})
+	go func() {
+		tc.Typing(15)
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				tc.Typing(15)
+			case <-stop:
+				tc.Typing(0)
+				return
+			}
+		}
+	}()
+	defer close(stop)
+
+	fail := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		r.logf("app build %q: %s", req.Name, msg)
+		r.postReply(tc.ID, tc.key, Reply{Text: "I couldn't finish building that app — " + msg + " Feel free to ask me to try again."})
+	}
+
+	// The instance key first: without it there is nothing to deploy under, so
+	// fail before spending a generation call.
+	instKey, err := r.instanceKey()
+	if err != nil {
+		fail(fmt.Sprintf("I don't hold this space's shared key yet (%v). It's granted automatically when a member has the app open — try again in a minute.", err))
+		return
+	}
+
+	// Update path: fetch + decrypt the existing app, enforce requester
+	// ownership, pin the name (renaming would orphan its event types).
+	prevSource := ""
+	if req.AppID != "" {
+		doc, err := r.fetchMemberApp(req.AppID, instKey)
+		if err != nil {
+			fail(fmt.Sprintf("I couldn't load the app to update (%v).", err))
+			return
+		}
+		if doc.Manifest.Owner != "" && doc.Manifest.Owner != requesterUID {
+			fail("that app was built for someone else — they'd need to ask me themselves.")
+			return
+		}
+		prevSource = doc.Source
+		req.Name = doc.Manifest.Name
+	}
+
+	source, types, err := r.generateApp(req, prevSource)
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+
+	manifest := memberAppManifest{
+		V: 1, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
+		Scope: "personal", Types: types, Owner: requesterUID, By: requester,
+	}
+	blob, err := e2ee.EncryptJSON(instKey, memberAppDoc{Source: source, Manifest: manifest})
+	if err != nil {
+		fail(fmt.Sprintf("encryption failed (%v).", err))
+		return
+	}
+
+	id := req.AppID
+	verb := "updated"
+	if id == "" {
+		var buf [6]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			fail("couldn't mint an app id.")
+			return
+		}
+		id = "app-" + hex.EncodeToString(buf[:])
+		verb = "built"
+	}
+	if err := r.putMemberApp(id, blob); err != nil {
+		fail(fmt.Sprintf("the deploy was rejected (%v).", err))
+		return
+	}
+	r.logf("app build %q: deployed as %s (%d types, %d bytes)", req.Name, id, len(types), len(source))
+	r.postReply(tc.ID, tc.key, Reply{Text: fmt.Sprintf(
+		"✨ %s %s — %s it from the ＋ New chat menu, under Apps. If it isn't there yet, a quick reload brings it in.\n"+
+			"Want changes? Just describe them here. (app id: %s)",
+		req.Title+" "+req.Glyph, verb, map[bool]string{true: "reopen", false: "open"}[verb == "updated"], id)})
+}
+
+// generateApp is the dedicated build call (+ regenerate-on-validation-failure
+// loop). Returns the validated source and its event types.
+func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []string, error) {
+	if r.ai == nil || r.appGuide == "" {
+		return "", nil, fmt.Errorf("app building isn't available right now.")
+	}
+	system := []anthBlock{
+		{Type: "text", Text: "You write single-file member apps for an end-to-end encrypted messenger, " +
+			"following this authoring guide exactly:\n\n" + r.appGuide,
+			CacheControl: &anthCache{Type: "ephemeral"}},
+	}
+	ask := fmt.Sprintf("Build a member app.\n\nname: %s\ntitle: %s\nglyph: %s\n\nSpecification:\n%s\n\n"+
+		"Reply with ONLY the complete JavaScript module in a single fenced code block. No prose outside the fence.",
+		req.Name, req.Title, req.Glyph, req.Spec)
+	if prevSource != "" {
+		ask = fmt.Sprintf("Update an existing member app (name: %s, title: %s, glyph: %s). Current source:\n\n```js\n%s\n```\n\n"+
+			"Requested changes:\n%s\n\nKeep the same app name and keep existing event types working (old events will be re-folded "+
+			"by the new code). Reply with ONLY the complete updated module in a single fenced code block.",
+			req.Name, req.Title, req.Glyph, prevSource, req.Spec)
+	}
+	msgs := []anthMessage{{Role: "user", Content: ask}}
+
+	for try := 1; ; try++ {
+		resp, err := r.ai.create(anthRequest{
+			Model:     r.model,
+			MaxTokens: appBuildMaxTokens,
+			System:    system,
+			Thinking:  adaptiveThinking(r.model),
+			Messages:  msgs,
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("the build call failed (%v).", err)
+		}
+		source := extractCodeBlock(resp.text())
+		var problems []string
+		var types []string
+		if source == "" {
+			problems = []string{"reply contained no fenced code block"}
+		} else {
+			types, problems = validateMemberAppSource(req.Name, source)
+		}
+		if len(problems) == 0 {
+			return source, types, nil
+		}
+		r.logf("app build %q try %d: %s", req.Name, try, strings.Join(problems, "; "))
+		if try >= maxAppBuildTries {
+			return "", nil, fmt.Errorf("the generated code kept violating the app rules (%s).", strings.Join(problems, "; "))
+		}
+		msgs = append(msgs,
+			anthMessage{Role: "assistant", Content: resp.text()},
+			anthMessage{Role: "user", Content: "That module violates the authoring rules:\n- " +
+				strings.Join(problems, "\n- ") +
+				"\n\nFix every problem and reply again with ONLY the complete corrected module in a single fenced code block."})
+	}
+}
+
+// instanceKey fetches and unwraps this bot's copy of the instance key (the
+// all-members content key member apps are sealed under). Same wrap format as
+// a thread key.
+func (r *Runtime) instanceKey() ([]byte, error) {
+	var ik struct {
+		Wrapped string `json:"wrapped"`
+	}
+	if err := r.get("/api/instance-key", &ik); err != nil {
+		return nil, err
+	}
+	if ik.Wrapped == "" {
+		return nil, fmt.Errorf("no wrapped copy for this bot")
+	}
+	keyB64, err := e2ee.UnwrapThreadKey(ik.Wrapped, r.Session.UserPriv)
+	if err != nil {
+		return nil, err
+	}
+	return e2ee.ImportKey(keyB64)
+}
+
+// fetchMemberApp loads and decrypts one deployed member app by id.
+func (r *Runtime) fetchMemberApp(id string, instKey []byte) (*memberAppDoc, error) {
+	var list struct {
+		Apps []struct {
+			ID   string `json:"id"`
+			Blob string `json:"blob"`
+		} `json:"apps"`
+	}
+	if err := r.get("/api/member-apps", &list); err != nil {
+		return nil, err
+	}
+	for _, a := range list.Apps {
+		if a.ID != id {
+			continue
+		}
+		var doc memberAppDoc
+		if err := e2ee.DecryptJSON(instKey, a.Blob, &doc); err != nil {
+			return nil, fmt.Errorf("can't decrypt app %s", id)
+		}
+		return &doc, nil
+	}
+	return nil, fmt.Errorf("no app with id %s", id)
+}
+
+// putMemberApp deploys the encrypted blob with the bot's member token.
+func (r *Runtime) putMemberApp(id, blob string) error {
+	body, err := json.Marshal(map[string]string{"token": r.Session.Token, "blob": blob})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest("PUT", r.Base+"/api/member-apps/"+id, strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("server %d", resp.StatusCode)
+	}
+	return nil
+}

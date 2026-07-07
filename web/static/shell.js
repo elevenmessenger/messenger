@@ -93,6 +93,7 @@ import { startSetup } from "/static/apps/setup.js"; // the first-run setup conve
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
+import { loadMemberApps } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -711,6 +712,26 @@ async function loadCustomApps() {
   }
 }
 
+// Member-built apps (sandbox.js): fetch + decrypt + register the sandboxed
+// proxies. Time-boxed like loadCustomApps — registration is a boot dependency
+// (thread rendering + live folds need the proxies), but a slow fetch must
+// never hold the whole app hostage. No-op until the instance key is here.
+async function loadMemberAppsNow() {
+  try {
+    const load = loadMemberApps({
+      token: session.token,
+      instanceKey,
+      authorName: (uid) => {
+        const l = rosterLabel(uid);
+        return l === "Someone" ? "" : l;
+      },
+    });
+    await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
+  } catch (e) {
+    console.error("member apps skipped:", e);
+  }
+}
+
 async function boot() {
   try {
     startLoadingDial();
@@ -729,6 +750,11 @@ async function boot() {
     ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
+    // Member-built apps are sealed under the instance key, so they can only
+    // register now (a late-arriving key retries from onInstanceKeyReady).
+    // Before renderApp + connectWS on purpose: their threads and live events
+    // need the proxies in the registry.
+    await loadMemberAppsNow();
     // Names are encrypted under the instance key, which is only ready now — decrypt
     // the roster and publish our own (new joiner, or migrating an old plaintext name).
     await decryptRosterLabels();
@@ -799,6 +825,9 @@ async function bootEmbed() {
         instanceKey = await importKey(embed.instanceKey);
       } catch {}
     }
+    // The native shell can land straight in a member app's thread too — the
+    // sandboxed proxies must be registered before the render below.
+    await loadMemberAppsNow();
     const tid = embed.threadId;
     threadKeyB64[tid] = embed.threadKey;
     threadKeys[tid] = await importKey(embed.threadKey);
@@ -1460,6 +1489,8 @@ async function refreshNamesUI() {
 async function onInstanceKeyReady() {
   if (!instanceKey) return;
   await decryptRosterLabels();
+  // Member apps couldn't decrypt at boot without the key — register them now.
+  await loadMemberAppsNow();
   await publishMyLabel();
   await refreshNamesUI();
   refreshAvatars();

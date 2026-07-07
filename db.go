@@ -371,6 +371,19 @@ CREATE TABLE IF NOT EXISTS custom_apps (
   version    INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
+);
+-- Member-built mini-apps (memberapps.go): unlike custom_apps, this IS user
+-- content, so the blob is client-encrypted under the instance key —
+-- { source, manifest } sealed before it reaches us. The id is a random slug,
+-- so the server never learns the app's name, code, or author-chosen anything;
+-- author_id records which member deployed it (the update/delete gate).
+CREATE TABLE IF NOT EXISTS member_apps (
+  id         TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -2420,6 +2433,88 @@ func (db *DB) listCustomApps() ([]CustomApp, error) {
 // deleteCustomApp uninstalls an app; reports whether it existed.
 func (db *DB) deleteCustomApp(name string) (bool, error) {
 	res, err := db.sql.Exec("DELETE FROM custom_apps WHERE name = ?", name)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ---- member apps (memberapps.go) -----------------------------------------
+//
+// Member-built apps: one instance-key-encrypted { source, manifest } blob per
+// app, keyed by a random id. The server can't open the blob; author_id is the
+// deploying member (bots deploy on a requester's behalf under their own id).
+
+// MemberApp is one deployed member app as the member API returns it — the blob
+// rides along because only clients can decrypt it; there is no metadata to
+// list separately.
+type MemberApp struct {
+	ID        string `json:"id"`
+	Blob      string `json:"blob,omitempty"`
+	AuthorID  string `json:"author_id"`
+	Version   int    `json:"version"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// putMemberApp deploys or updates a member app. Update keeps the original
+// author_id (ownership never transfers) and bumps version.
+func (db *DB) putMemberApp(id, blob, authorID string) error {
+	now := time.Now().Unix()
+	_, err := db.sql.Exec(
+		"INSERT INTO member_apps(id, blob, author_id, version, created_at, updated_at) VALUES(?, ?, ?, 1, ?, ?) "+
+			"ON CONFLICT(id) DO UPDATE SET blob = excluded.blob, "+
+			"version = member_apps.version + 1, updated_at = excluded.updated_at",
+		id, blob, authorID, now, now,
+	)
+	return err
+}
+
+// getMemberApp returns one member app (ok=false if none).
+func (db *DB) getMemberApp(id string) (MemberApp, bool, error) {
+	var a MemberApp
+	err := db.sql.QueryRow(
+		"SELECT id, blob, author_id, version, updated_at FROM member_apps WHERE id = ?", id,
+	).Scan(&a.ID, &a.Blob, &a.AuthorID, &a.Version, &a.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return MemberApp{}, false, nil
+	}
+	if err != nil {
+		return MemberApp{}, false, err
+	}
+	return a, true, nil
+}
+
+// listMemberApps returns every deployed member app, blobs included, oldest
+// first so client registration order is stable across devices.
+func (db *DB) listMemberApps() ([]MemberApp, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, blob, author_id, version, updated_at FROM member_apps ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MemberApp{}
+	for rows.Next() {
+		var a MemberApp
+		if err := rows.Scan(&a.ID, &a.Blob, &a.AuthorID, &a.Version, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// countMemberApps is the deploy cap check.
+func (db *DB) countMemberApps() (int, error) {
+	var n int
+	err := db.sql.QueryRow("SELECT COUNT(*) FROM member_apps").Scan(&n)
+	return n, err
+}
+
+// deleteMemberApp removes a member app; reports whether it existed.
+func (db *DB) deleteMemberApp(id string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM member_apps WHERE id = ?", id)
 	if err != nil {
 		return false, err
 	}

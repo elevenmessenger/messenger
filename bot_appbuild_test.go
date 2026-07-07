@@ -1,0 +1,187 @@
+package main
+
+// End-to-end test of the app-builder loop (internal/bot/appbuild.go +
+// memberapps.go): a member asks the bot for an app in a DM; the (fake) model
+// answers with a create_app tool call, the sidecar generates the module on a
+// second call, validates it, encrypts { source, manifest } under the instance
+// key, and deploys it via PUT /api/member-apps — all against the real router.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"lchat/internal/bot"
+	"lchat/internal/e2ee"
+)
+
+// scriptedAnthropic returns a different canned response per call, in order;
+// the last one repeats. Each entry is a content list.
+func scriptedAnthropic(t *testing.T, responses ...[]map[string]any) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		i := calls
+		calls++
+		mu.Unlock()
+		if i >= len(responses) {
+			i = len(responses) - 1
+		}
+		json.NewEncoder(w).Encode(map[string]any{"content": responses[i], "stop_reason": "end_turn"})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const builtNotesApp = "```js\n" + `import { defineApp, addItem, removeItem } from "../apps.js";
+
+export const app = defineApp({
+  name: "notes",
+  title: "Quick Notes",
+  glyph: "📝",
+  initialState: () => ({ items: [] }),
+  events: {
+    "notes.add": (s, e) => (e.id && e.text ? { items: addItem(s.items, { id: e.id, text: e.text }) } : s),
+    "notes.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+  },
+  render(state, el, ctx) {
+    for (const it of ((state && state.items) || [])) {
+      const row = document.createElement("div");
+      row.textContent = it.text;
+      el.appendChild(row);
+    }
+  },
+});
+` + "\n```"
+
+func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
+	fakeAI := scriptedAnthropic(t,
+		// Call 1 — the conversational turn: ack text + the create_app call.
+		[]map[string]any{
+			{"type": "text", "text": "On it — building Quick Notes now."},
+			{"type": "tool_use", "name": "create_app", "input": map[string]any{
+				"name": "notes", "title": "Quick Notes", "glyph": "📝",
+				"spec": "a personal notes list: add a note via a form, remove with an × button",
+			}},
+		},
+		// Call 2 — the dedicated build call: the module, fenced.
+		[]map[string]any{{"type": "text", "text": builtNotesApp}},
+	)
+	t.Setenv("ANTHROPIC_BASE_URL", fakeAI.URL)
+
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	claude := provisionNamed(t, ts.URL, "Claude", true)
+	dmID, dmKey := createThreadKind(t, ts.URL, s, "dm", owner, claude)
+	ownerUID, _ := s.db.deviceTokenUser(owner.Token)
+	claudeUID, _ := s.db.deviceTokenUser(claude.Token)
+
+	// Grant the instance key to the bot the way a member's client would:
+	// wrapped to the bot's roster pubkey, posted with the member's token.
+	instKey, err := e2ee.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := e2ee.WrapThreadKey(e2ee.B64uEncode(instKey), claude.UserPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, _ := json.Marshal(map[string]any{
+		"token":  owner.Token,
+		"grants": []map[string]string{{"user_id": claudeUID, "wrapped": wrapped}},
+	})
+	if resp, err := http.Post(ts.URL+"/api/instance-key", "application/json", bytes.NewReader(grant)); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("grant instance key: %v %d", err, resp.StatusCode)
+	}
+
+	dir := t.TempDir()
+	sessionPath := dir + "/claude.session.json"
+	if err := claude.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: claude, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipe(), AIKey: "test-key",
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+	awaitReady(t, ready)
+
+	// Ask for the app — with the sender uid the live client injects, so the
+	// deployed manifest records the requester as its owner.
+	blob, err := e2ee.EncryptJSON(dmKey, map[string]any{
+		"name": owner.Name, "uid": ownerUID, "text": "Can you build me a little notes app?", "ts": time.Now().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"thread_id": dmID, "blob": blob})
+	if resp, err := http.Post(ts.URL+"/api/messages?token="+owner.Token, "application/json", bytes.NewReader(body)); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("post ask: %v %d", err, resp.StatusCode)
+	}
+
+	// The deploy lands (the build runs on its own goroutine).
+	waitFor(t, "member app deployed", func() bool {
+		apps, _ := s.db.listMemberApps()
+		return len(apps) == 1
+	})
+	apps, _ := s.db.listMemberApps()
+	if apps[0].AuthorID != claudeUID {
+		t.Fatalf("app author should be the bot: %+v", apps[0])
+	}
+	if !strings.HasPrefix(apps[0].ID, "app-") {
+		t.Fatalf("unexpected app id %q", apps[0].ID)
+	}
+
+	// The blob decrypts (with the instance key) to the module + a manifest
+	// naming the requester as owner.
+	var doc struct {
+		Source   string `json:"source"`
+		Manifest struct {
+			V     int      `json:"v"`
+			Name  string   `json:"name"`
+			Title string   `json:"title"`
+			Glyph string   `json:"glyph"`
+			Scope string   `json:"scope"`
+			Types []string `json:"types"`
+			Owner string   `json:"owner"`
+			By    string   `json:"by"`
+		} `json:"manifest"`
+	}
+	if err := e2ee.DecryptJSON(instKey, apps[0].Blob, &doc); err != nil {
+		t.Fatalf("decrypt deployed blob: %v", err)
+	}
+	if !strings.Contains(doc.Source, "defineApp") {
+		t.Fatal("deployed source isn't the module")
+	}
+	m := doc.Manifest
+	if m.V != 1 || m.Name != "notes" || m.Title != "Quick Notes" || m.Glyph != "📝" || m.Scope != "personal" {
+		t.Fatalf("bad manifest: %+v", m)
+	}
+	if fmt.Sprint(m.Types) != "[notes.add notes.remove]" {
+		t.Fatalf("bad manifest types: %v", m.Types)
+	}
+	if m.Owner != ownerUID || m.By != "Owner" {
+		t.Fatalf("manifest owner should be the requester: %+v", m)
+	}
+
+	// The thread got the ack, then the deploy confirmation with the app id.
+	waitFor(t, "confirmation reply", func() bool { return len(botReplies(t, s, dmID, dmKey, "Claude")) >= 2 })
+	replies := botReplies(t, s, dmID, dmKey, "Claude")
+	if !strings.Contains(replies[0].Text, "On it") {
+		t.Fatalf("first reply should be the ack: %+v", replies[0])
+	}
+	if !strings.Contains(replies[1].Text, apps[0].ID) {
+		t.Fatalf("confirmation should carry the app id for later updates: %+v", replies[1])
+	}
+}

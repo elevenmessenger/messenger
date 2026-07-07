@@ -64,7 +64,7 @@ var changelogFS embed.FS
 // The static checker the guide's delivery step points at rides along the same
 // way (GET /api/check-app.mjs), so an author without the repo can still run it.
 //
-//go:embed docs/building-apps.md tools/check-app.mjs
+//go:embed docs/building-apps.md docs/building-member-apps.md tools/check-app.mjs
 var appGuideFS embed.FS
 
 type Server struct {
@@ -322,6 +322,13 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/apps", s.listCustomAppsHandler)
 	mux.HandleFunc("PUT /api/admin/apps/{name}", s.putCustomAppHandler)
 	mux.HandleFunc("DELETE /api/admin/apps/{name}", s.deleteCustomAppHandler)
+	// Member-built apps (memberapps.go): instance-key-encrypted blobs the client
+	// runs only inside the sandbox frame below. Deploying is member-gated.
+	mux.HandleFunc("GET /api/member-apps", s.listMemberAppsHandler)
+	mux.HandleFunc("PUT /api/member-apps/{id}", s.putMemberAppHandler)
+	mux.HandleFunc("DELETE /api/member-apps/{id}", s.deleteMemberAppHandler)
+	// The sandbox frame document: an opaque-origin cage for member-app code.
+	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
@@ -417,6 +424,7 @@ func (s *Server) handler() http.Handler {
 	// binary — never instance data — so, like /api/version, it isn't token-gated:
 	// the whole point is that an external LLM can be pointed straight at it.
 	mux.HandleFunc("GET /api/app-guide", s.getAppGuide)
+	mux.HandleFunc("GET /api/member-app-guide", s.getMemberAppGuide)
 	mux.HandleFunc("GET /api/check-app.mjs", s.getAppChecker)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
@@ -519,7 +527,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// <video> is refused. Without this it falls back to default-src 'self'.
 				"media-src 'self' blob:; "+
 				"connect-src 'self'; "+
-				"frame-src https://www.youtube-nocookie.com; "+
+				// 'self' admits exactly one same-origin frame: /app-sandbox, the
+				// opaque-origin cage member apps run in (memberapps.go).
+				"frame-src 'self' https://www.youtube-nocookie.com; "+
 				"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// Inject the configurable group name (HTML-escaped — it's admin-set) and the
@@ -638,6 +648,20 @@ func (s *Server) getChangelog(w http.ResponseWriter, r *http.Request) {
 // appGuideFS comment for why this endpoint is deliberately public.
 func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 	b, err := appGuideFS.ReadFile("docs/building-apps.md")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "guide unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Write(b)
+}
+
+// getMemberAppGuide serves the sandboxed-tier authoring guide — what the
+// assistant bot's create_app tool builds against (it fetches this exact
+// endpoint, so bot and instance can never disagree on the rules), and what a
+// member points an outside LLM at. Public like /api/app-guide.
+func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
+	b, err := appGuideFS.ReadFile("docs/building-member-apps.md")
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "guide unavailable")
 		return

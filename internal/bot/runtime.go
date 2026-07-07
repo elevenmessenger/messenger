@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -58,6 +59,10 @@ type Runtime struct {
 	model   string
 	docs    string
 	listen  string
+	// The instance's sandboxed-app authoring guide (GET /api/member-app-guide,
+	// fetched each connect). Non-empty enables the create_app tool — the bot
+	// builds against the instance's own rules, so the two can never disagree.
+	appGuide string
 
 	wmu  sync.Mutex // coder/websocket allows one concurrent writer
 	conn *websocket.Conn
@@ -71,6 +76,10 @@ type ThreadCtx struct {
 	ID   string
 	Kind string // "dm" or "group"
 	key  []byte
+	// Who sent the triggering message — the app-builder records the requester
+	// (SenderUID gates later updates to their app; see appbuild.go).
+	Sender    string
+	SenderUID string
 }
 
 // HistoryMsg is one decrypted message from the thread's recent history.
@@ -280,6 +289,7 @@ type chatPayload struct {
 	Type string `json:"type"`
 	Name string `json:"name"`
 	Text string `json:"text"`
+	UID  string `json:"uid"`
 }
 
 // processMsg decrypts one message, advances the thread cursor, and replies if
@@ -329,7 +339,7 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if r.Handler == nil {
 		return
 	}
-	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key}
+	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key, Sender: p.Name, SenderUID: p.UID}
 	rep, ok := r.Handler(tc, Incoming{
 		ThreadID:  threadID,
 		Kind:      entry.kind,
@@ -530,6 +540,23 @@ func (r *Runtime) get(path string, out any) error {
 		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// getText fetches a plain-text (ungated) endpoint — the authoring guide.
+func (r *Runtime) getText(path string) (string, error) {
+	resp, err := r.client.Get(r.Base + path)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func (r *Runtime) logf(format string, args ...any) {
