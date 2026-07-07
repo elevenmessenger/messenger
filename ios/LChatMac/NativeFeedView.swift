@@ -571,8 +571,15 @@ struct NativeFeedView: View {
             if editingID != nil {
                 composerBanner("Editing message", detail: nil) { cancelEdit() }
             }
-            if !staged.isEmpty { stagedChips }
             composerRow
+        }
+        // Staged previews FLOAT above the composer as an overlay — putting
+        // them in the inset grew it and shoved the whole feed up.
+        .overlay(alignment: .topLeading) {
+            if !staged.isEmpty {
+                stagedChips
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }
+            }
         }
         .onChange(of: draft) { _, text in
             // Caret-at-end is the common case while typing; caret tracking for
