@@ -8,6 +8,12 @@ fragility banner — phases 1–3a shipped) and the `/tutorial` mini-app
 (`web/static/apps/tutorial.js`), whose client-driven, in-Eleven's-voice pattern
 this design generalises.
 
+> **Follow-on: `conversation-scripts.md`.** With iOS/Mac moving to fully
+> native rendering, these conversations become **flows-as-data** interpreted
+> by a per-platform engine (web first, Swift when the native surfaces land),
+> so one script definition serves every client. The flows and trust
+> boundaries described here are unchanged — only where the step logic lives.
+
 ## Goals
 
 Two onboarding moments, one shape for both:
