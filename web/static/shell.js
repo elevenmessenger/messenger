@@ -536,7 +536,7 @@ function clickDialToEleven() {
   // up to the minimum), hold a beat, SNAP to eleven, then glow — shaking harder
   // all the way, easing off as the glow fades.
   const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
-  const beat = 260;
+  const beat = 520; // sit at 10 a moment — let the anticipation build
   const snap = 170;
   const settle = 110;
   const hold = 240; // eleven, lit, for a breath
