@@ -47,6 +47,10 @@ type FetchSpec struct {
 type PostSpec struct {
 	To     string      `json:"to,omitempty"` // "" == "dms"
 	Notice *NoticeSpec `json:"notice,omitempty"`
+	// Card exposes the card tool: the model may compose one card (validated
+	// against the shared schema, card.go) that rides the posted result and
+	// renders natively on web and iOS/Mac. The text stays the plain fallback.
+	Card bool `json:"card,omitempty"`
 }
 
 // NoticeSpec rides on the posted result so closed clients show a proper
@@ -118,6 +122,22 @@ func taskTools(t *TaskSpec) []anthTool {
 			})
 		}
 	}
+	if t.Post != nil && t.Post.Card {
+		tools = append(tools, anthTool{
+			Name: "card",
+			Description: "Attach a card — a small structured document rendered natively — to your posted " +
+				"result. Call at most once, alongside (not instead of) your final text, which stays the " +
+				"plain-text fallback. card is {schema: 1, blocks: [...]}; blocks: " +
+				`{b:"heading", text, sub?} · {b:"text", text} · {b:"item", text, source?, url?} · ` +
+				`{b:"list", items: [string]} · {b:"kv", rows: [[key, value]]} · {b:"divider"} · ` +
+				`{b:"section", title?, blocks: [...non-section blocks]} · {b:"chips", chips: [{label, url}]}.`,
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"card": map[string]any{"type": "object"}},
+				"required":   []any{"card"},
+			},
+		})
+	}
 	return tools
 }
 
@@ -146,6 +166,7 @@ func (r *Runtime) runTask(rule *Rule) {
 
 	calls := 0
 	var final string
+	var card map[string]any
 	for {
 		resp, err := r.ai.create(anthRequest{
 			Model:     model,
@@ -175,7 +196,7 @@ func (r *Runtime) runTask(rule *Rule) {
 		messages = append(messages, anthMessage{Role: "assistant", Content: resp.Content})
 		var results []anthBlock
 		for _, u := range uses {
-			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: r.runTaskTool(t, u)})
+			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: r.runTaskTool(t, u, &card)})
 		}
 		messages = append(messages, anthMessage{Role: "user", Content: results})
 	}
@@ -183,12 +204,13 @@ func (r *Runtime) runTask(rule *Rule) {
 		r.logf("task: empty result — nothing posted")
 		return
 	}
-	r.postTaskResult(t, final)
+	r.postTaskResult(t, final, card)
 }
 
 // runTaskTool executes one tool_use block. Errors become the result text —
-// the model should know a source failed and say so, not hallucinate around it.
-func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock) string {
+// the model should know a source failed (or a card was malformed) and fix or
+// say so, not hallucinate around it.
+func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock, card *map[string]any) string {
 	switch u.Name {
 	case "fetch":
 		rawURL, _ := u.Input["url"].(string)
@@ -200,6 +222,16 @@ func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock) string {
 			body = body[:maxToolResultChars] + "\n[truncated]"
 		}
 		return body
+	case "card":
+		if t.Post == nil || !t.Post.Card {
+			return "unknown tool"
+		}
+		normalized, err := normalizeCard(u.Input["card"])
+		if err != nil {
+			return "card invalid: " + err.Error() // the model retries with a fix
+		}
+		*card = normalized // at most one card; the latest valid one wins
+		return "card attached"
 	default:
 		return "unknown tool"
 	}
@@ -214,11 +246,15 @@ func (r *Runtime) taskSystemPrompt(t *TaskSpec) string {
 		"Your standing task:\n" + t.Prompt
 }
 
-// postTaskResult delivers the finished text to the task's post target.
-func (r *Runtime) postTaskResult(t *TaskSpec, text string) {
+// postTaskResult delivers the finished text (and any composed card) to the
+// task's post target.
+func (r *Runtime) postTaskResult(t *TaskSpec, text string, card map[string]any) {
 	payload := map[string]any{"name": r.Session.Name, "text": text, "ts": time.Now().UnixMilli()}
 	if t.Post != nil && t.Post.Notice != nil {
 		payload["notice"] = map[string]any{"title": t.Post.Notice.Title, "body": t.Post.Notice.Body}
+	}
+	if card != nil {
+		payload["card"] = card
 	}
 	for _, id := range r.dmThreads() {
 		key, ok := r.threadKey(id)

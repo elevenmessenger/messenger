@@ -54,9 +54,20 @@ func TestBotEngineScheduledTask(t *testing.T) {
 	defer feed.Close()
 	feedURL := feed.URL + "/feed.xml"
 
+	// Call 1: fetch the feed. Call 2: attach a BAD card (must bounce with a
+	// validation error the model can read) and a good one. Call 3: final text.
 	claude := newScriptedAnthropic(t,
 		map[string]any{"content": []map[string]any{
 			{"type": "tool_use", "id": "tu_1", "name": "fetch", "input": map[string]any{"url": feedURL}},
+		}, "stop_reason": "tool_use"},
+		map[string]any{"content": []map[string]any{
+			{"type": "tool_use", "id": "tu_2", "name": "card", "input": map[string]any{"card": map[string]any{
+				"schema": 1, "blocks": []map[string]any{{"b": "hologram"}}}}},
+			{"type": "tool_use", "id": "tu_3", "name": "card", "input": map[string]any{"card": map[string]any{
+				"schema": 1, "blocks": []map[string]any{
+					{"b": "heading", "text": "Morning news"},
+					{"b": "item", "text": "Budget talks resume", "source": "RTÉ"},
+				}}}},
 		}, "stop_reason": "tool_use"},
 		map[string]any{"content": []map[string]any{
 			{"type": "text", "text": "Morning! One story today: budget talks resume."},
@@ -80,7 +91,8 @@ func TestBotEngineScheduledTask(t *testing.T) {
 			"prompt": "Fetch the feed and post a one-line summary.",
 			"tools":  []string{"fetch"},
 			"fetch":  map[string]any{"allow": []string{feed.URL}},
-			"post":   map[string]any{"to": "dms", "notice": map[string]any{"title": "🌅 Morning news", "body": "Your summary is ready"}},
+			"post": map[string]any{"to": "dms", "card": true,
+				"notice": map[string]any{"title": "🌅 Morning news", "body": "Your summary is ready"}},
 		},
 	}}}
 	raw, _ := json.Marshal(recipe)
@@ -110,15 +122,20 @@ func TestBotEngineScheduledTask(t *testing.T) {
 	}
 
 	// The loop really round-tripped: request 2 carried a tool_result whose
-	// content is the fetched feed body.
+	// content is the fetched feed body, and request 3 carried the card
+	// validation bounce ("card invalid") plus the acceptance.
 	claude.mu.Lock()
 	defer claude.mu.Unlock()
-	if len(claude.requests) < 2 {
-		t.Fatalf("expected 2 model calls, got %d", len(claude.requests))
+	if len(claude.requests) < 3 {
+		t.Fatalf("expected 3 model calls, got %d", len(claude.requests))
 	}
 	second, _ := json.Marshal(claude.requests[1]["messages"])
 	if !strings.Contains(string(second), "tool_result") || !strings.Contains(string(second), "Budget talks resume") {
 		t.Fatalf("second call missing the fetched tool_result: %s", second)
+	}
+	third, _ := json.Marshal(claude.requests[2]["messages"])
+	if !strings.Contains(string(third), "card invalid") || !strings.Contains(string(third), "card attached") {
+		t.Fatalf("third call missing the card bounce + acceptance: %s", third)
 	}
 	// A task run must badge the bot AI (usesModel counts task rules).
 	uid, _ := s.db.deviceTokenUser(dawn.Token)
@@ -128,8 +145,8 @@ func TestBotEngineScheduledTask(t *testing.T) {
 		t.Fatalf("task bot should badge ai, got %q", kind)
 	}
 
-	// The notice rode inside the ciphertext: decrypt the posted payload and
-	// check it directly (botReplies only surfaces text/actions).
+	// The notice and the (valid) card rode inside the ciphertext: decrypt the
+	// posted payload and check directly (botReplies only surfaces text/actions).
 	msgs, _ := s.db.messagesAfter(dmID, 0, 50)
 	found := false
 	for _, m := range msgs {
@@ -138,12 +155,19 @@ func TestBotEngineScheduledTask(t *testing.T) {
 			Notice *struct {
 				Title string `json:"title"`
 			} `json:"notice"`
+			Card *struct {
+				Schema int              `json:"schema"`
+				Blocks []map[string]any `json:"blocks"`
+			} `json:"card"`
 		}
-		if e2ee.DecryptJSON(dmKey, m.Blob, &p) == nil && p.Name == "Dawn" && p.Notice != nil && p.Notice.Title == "🌅 Morning news" {
+		if e2ee.DecryptJSON(dmKey, m.Blob, &p) == nil && p.Name == "Dawn" &&
+			p.Notice != nil && p.Notice.Title == "🌅 Morning news" &&
+			p.Card != nil && p.Card.Schema == 1 && len(p.Card.Blocks) == 2 &&
+			p.Card.Blocks[0]["text"] == "Morning news" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("posted result did not carry the notice")
+		t.Fatal("posted result did not carry the notice + the validated card")
 	}
 }
