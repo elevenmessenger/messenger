@@ -239,7 +239,10 @@ function initDust() {
   const g = canvas.getContext("2d");
   g.scale(dpr, dpr);
   const css = getComputedStyle(document.documentElement);
-  const ink = css.getPropertyValue("--muted").trim();
+  // Dust must contrast with the floor it sits on: dark specks (muted) on a light
+  // background, LIGHT specks (ink) on a dark one — muted-on-dark all but vanishes.
+  const darkMode = matchMedia("(prefers-color-scheme: dark)").matches;
+  const ink = css.getPropertyValue(darkMode ? "--ink" : "--muted").trim();
   const accent = css.getPropertyValue("--accent").trim();
   const parts = Array.from({ length: P.motes }, () => ({
     x: Math.random() * w, y: h - 2 - Math.random() * 2, vx: 0, vy: 0,
@@ -539,6 +542,7 @@ bind("hold", "hold"); bind("shake", "shake"); bind("crank", "crank");
 bind("kick", "kick", (v) => v.toFixed(2)); bind("motes", "motes"); bind("build", "build");
 
 addEventListener("resize", initDust);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", initDust);
 initDust();
 rafId = requestAnimationFrame(tick);
 </script>
