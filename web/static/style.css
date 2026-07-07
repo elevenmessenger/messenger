@@ -1448,13 +1448,20 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   width: 100%;
   max-width: 480px;
   text-align: center;
-  padding: 22px 20px;
+  padding: 28px 24px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 24px; /* the onboarding-card radius — same family as join */
   background: var(--bubble-them);
 }
-.pending-card p { margin: 0 0 14px; font-size: 15px; color: var(--muted); }
-.pending-card .key-box { margin: 0 0 14px; text-align: left; }
+.pending-card .pending-avatar { margin: 0 auto 4px; }
+.pending-card .pending-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 20px;
+  margin: 8px 0 6px;
+}
+.pending-card p { margin: 0 0 16px; font-size: 15px; color: var(--muted); }
+.pending-card .key-box { margin: 0 0 16px; text-align: left; background: var(--panel); }
 .pending-card .row { justify-content: center; gap: 10px; flex-wrap: wrap; }
 .linkish.danger { color: var(--danger); }
 
