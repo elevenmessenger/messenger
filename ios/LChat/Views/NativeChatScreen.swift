@@ -19,7 +19,12 @@ import UniformTypeIdentifiers
 struct NativeChatScreen: View {
     let instance: SavedInstance
     let thread: ChatThread
-    @ObservedObject var store: ThreadStore
+    // Deliberately NOT @ObservedObject: the hitch log showed every ThreadStore
+    // publish (mark-reads, refreshes, any bot activity) re-rendering the whole
+    // feed — 34-88ms stalls mid-scroll. This screen only needs point-in-time
+    // reads (roster for the typeahead, thread state for the ⋮ menu) and calls
+    // methods; the feed itself renders from its own ChatFeedModel.
+    let store: ThreadStore
     @ObservedObject private var model: ChatFeedModel
 
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
@@ -263,9 +268,10 @@ struct NativeChatScreen: View {
             // anchor also keeps the newest message pinned as content grows.
             .defaultScrollAnchor(.bottom)
             #if DEBUG
-            // Hitch-hunt breadcrumbs (temporary, with HitchLogger).
+            // Hitch-hunt breadcrumb (temporary, with HitchLogger). NB: no
+            // store.objectWillChange here — onReceive itself subscribes, which
+            // would reintroduce the very re-renders we just removed.
             .onReceive(model.objectWillChange) { _ in HitchLogger.shared.note("model publish") }
-            .onReceive(store.objectWillChange) { _ in HitchLogger.shared.note("store publish") }
             #endif
             // Force-scroll only for your OWN send — for everyone else's
             // messages defaultScrollAnchor(.bottom) already keeps the feed
