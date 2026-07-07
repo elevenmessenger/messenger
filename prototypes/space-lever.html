@@ -54,6 +54,10 @@
     padding: 28px; width: min(440px, calc(100vw - 32px));
     box-shadow: 0 12px 40px var(--shadow); text-align: center;
     will-change: transform;
+    /* The card is an instrument, not a document: a drag that wanders off the
+       fader must never start selecting the headline mid-slide. */
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
   }
   h1 { font-size: 23px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; margin: 4px 0 6px; }
   p.sub { color: var(--muted); font-size: 14px; margin: 0 0 22px; }
