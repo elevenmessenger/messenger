@@ -85,6 +85,21 @@
     </section>
 
     <section>
+      <h2>Member-made bots</h2>
+      <p class="sub" style="margin:0 0 8px">
+        Members can ask Eleven to create a personal bot ("make me a bot that&hellip;") —
+        each is a real end-to-end encrypted member that lives only in its owner's
+        chats, capped at 3 per member. You see who owns what below and can pause any
+        bot instantly; what a bot says and does stays encrypted, like everything else.
+      </p>
+      <label class="toggle-row">
+        <input type="checkbox" id="memberBots" />
+        <span>Let members create bots</span>
+      </label>
+      <div id="memberBotList" style="margin-top:10px"></div>
+    </section>
+
+    <section>
       <h2>Add an agent</h2>
       <p class="sub" style="margin:0 0 8px">Adds an AI bot as a member. This mints a one-time link the agent sidecar uses to set up the bot's identity; it then appears in chats as a member with a BOT badge. The sidecar for this instance must be running.</p>
       <form id="agentForm" autocomplete="off">

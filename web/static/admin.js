@@ -39,6 +39,7 @@ async function init() {
   wireGroupName();
   wireServerAvatar();
   wireUserInvites();
+  wireMemberBots();
   wireCustomApps();
   wireTestPush();
   wireCreateAdmin();
@@ -63,6 +64,90 @@ async function wireUserInvites() {
     }
     toast(box.checked ? "Members can now invite people" : "Only you can invite now");
   };
+}
+
+// ---- member-made bots -----------------------------------------------------
+// The oversight panel: the master toggle, and every member-created bot with
+// its owner, activity, and a kill switch. All server-visible metadata — a
+// bot's charter and messages are ciphertext, like everyone's.
+
+async function wireMemberBots() {
+  const box = document.getElementById("memberBots");
+  try {
+    const { member_bots } = await (await api("GET", "/api/admin/settings")).json();
+    box.checked = !!member_bots;
+  } catch {}
+  box.onchange = async () => {
+    const res = await api("POST", "/api/admin/settings", { member_bots: box.checked });
+    if (!res.ok) {
+      box.checked = !box.checked; // revert on failure
+      return toast("Couldn't save that");
+    }
+    toast(box.checked ? "Members can now create bots" : "Bot creation is off (existing bots keep running)");
+  };
+  renderMemberBots();
+}
+
+async function renderMemberBots() {
+  const list = document.getElementById("memberBotList");
+  list.textContent = "";
+  let bots = [];
+  try {
+    bots = (await (await api("GET", "/api/admin/agents")).json()).bots || [];
+  } catch {}
+  if (!bots.length) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.margin = "0";
+    p.textContent = "No member-made bots yet.";
+    list.appendChild(p);
+    return;
+  }
+  for (const b of bots) {
+    const row = document.createElement("div");
+    row.className = "user-row";
+    const meta = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = b.label;
+    meta.appendChild(name);
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    // Owners' names are end-to-end encrypted, so the id is all the server —
+    // and this console — can show.
+    sub.textContent =
+      `owner ${(b.owner_user_id || "").slice(0, 8)} · ${b.threads} chat(s) · ${b.messages} message(s)` +
+      (b.disabled ? " · PAUSED" : "");
+    meta.appendChild(sub);
+    row.appendChild(meta);
+
+    const pause = document.createElement("button");
+    pause.textContent = b.disabled ? "Resume" : "Pause";
+    pause.onclick = async () => {
+      const res = await api("POST", `/api/admin/agents/${encodeURIComponent(b.user_id)}/enabled`, {
+        enabled: !!b.disabled,
+      });
+      if (!res.ok) return toast("Couldn't change that");
+      toast(b.disabled ? `${b.label} resumed` : `${b.label} paused`);
+      renderMemberBots();
+    };
+    row.appendChild(pause);
+
+    const rm = document.createElement("button");
+    rm.textContent = "Remove";
+    rm.className = "danger";
+    rm.onclick = async () => {
+      if (!confirm(`Remove ${b.label}? Its chats with its owner end for good.`)) return;
+      const res = await fetch(`/api/agents/${encodeURIComponent(b.user_id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) return toast("Couldn't remove it");
+      toast(`${b.label} removed`);
+      renderMemberBots();
+    };
+    row.appendChild(rm);
+    list.appendChild(row);
+  }
 }
 
 // ---- this space (name + optional administrator identity) ----------------

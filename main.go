@@ -96,6 +96,16 @@ type Server struct {
 	// reading on any one of them — not just the exact device they're on.
 	active      sync.Map
 	activeUsers sync.Map
+	// Per-token write throttling (ratelimit.go) — lazily built so the two
+	// Server constructors need no change.
+	rl     *rateLimiter
+	rlOnce sync.Once
+}
+
+// allowWrite spends one write from the caller's rate bucket (ratelimit.go).
+func (s *Server) allowWrite(token string) bool {
+	s.rlOnce.Do(func() { s.rl = newRateLimiter() })
+	return s.rl.allow(token)
 }
 
 func main() {
@@ -336,9 +346,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
-	// Member-made bots (agents.go): vetted-agent minting + owner/admin delete.
+	// Member-made bots (agents.go): vetted-agent minting + owner/admin delete,
+	// plus the admin's oversight list and per-bot kill switch.
 	mux.HandleFunc("POST /api/agents", s.postAgent)
 	mux.HandleFunc("DELETE /api/agents/{id}", s.deleteAgent)
+	mux.HandleFunc("GET /api/admin/agents", s.getAdminAgents)
+	mux.HandleFunc("POST /api/admin/agents/{id}/enabled", s.setAgentEnabled)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
 	mux.HandleFunc("POST /api/threads/{id}/name", s.postThreadName)
 	mux.HandleFunc("POST /api/threads/{id}/avatar", s.postThreadAvatar)
@@ -718,6 +731,10 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
 		httpError(w, http.StatusForbidden, "invalid invite")
+		return
+	}
+	if !s.allowWrite(token) {
+		httpError(w, http.StatusTooManyRequests, "slow down")
 		return
 	}
 	// Cap the body before decoding so a valid-token holder can't force a huge

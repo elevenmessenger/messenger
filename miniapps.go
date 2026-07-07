@@ -70,6 +70,10 @@ func (s *Server) postSchedule(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "not a thread member")
 		return
 	}
+	if !s.allowWrite(in.Token) {
+		httpError(w, http.StatusTooManyRequests, "slow down")
+		return
+	}
 	if in.Blob == "" || len(in.Blob) > maxBlobBytes {
 		httpError(w, http.StatusBadRequest, "bad blob")
 		return

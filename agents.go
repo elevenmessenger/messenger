@@ -153,6 +153,61 @@ func (s *Server) checkAdminHeader(r *http.Request) bool {
 	return false
 }
 
+// ---- admin oversight -------------------------------------------------------
+
+// MemberBot is the admin console's view of one member-made bot — all
+// server-visible metadata, no content (charters are ciphertext).
+type MemberBot struct {
+	UserID    string `json:"user_id"`
+	Label     string `json:"label"`
+	Owner     string `json:"owner_user_id"`
+	CreatedAt int64  `json:"created_at"`
+	Disabled  bool   `json:"disabled"`
+	Threads   int    `json:"threads"`
+	Messages  int    `json:"messages"`
+}
+
+// getAdminAgents lists every member-made bot: label, owner, activity counts,
+// and the kill-switch state. Admin-token or role-admin gated.
+func (s *Server) getAdminAgents(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	bots, err := s.db.listMemberBots()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bots": bots, "enabled": s.db.memberBotsEnabled()})
+}
+
+// setAgentEnabled is the per-bot kill switch: {enabled: false} makes every
+// one of the bot's device tokens stop authenticating immediately (REST and
+// the per-frame WS re-check alike); {enabled: true} restores the same
+// session, so the sidecar reconnects with no re-provisioning.
+func (s *Server) setAgentEnabled(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if _, isBot := s.db.memberAgentOwner(id); !isBot {
+		httpError(w, http.StatusNotFound, "no such bot")
+		return
+	}
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.Enabled == nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setUserDisabled(id, !*body.Enabled); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": *body.Enabled})
+}
+
 // ---- db helpers ----------------------------------------------------------
 
 // isAgentUser reports whether a user id is any kind of agent.
@@ -226,6 +281,40 @@ func (db *DB) createMemberAgent(label, ownerID, publicKey string) (string, strin
 		return "", "", err
 	}
 	return id, token, tx.Commit()
+}
+
+func (db *DB) setUserDisabled(userID string, disabled bool) error {
+	v := 0
+	if disabled {
+		v = 1
+	}
+	_, err := db.sql.Exec("UPDATE users SET disabled = ? WHERE id = ?", v, userID)
+	return err
+}
+
+func (db *DB) listMemberBots() ([]MemberBot, error) {
+	rows, err := db.sql.Query(`
+		SELECT u.id, u.label, u.created_for, u.created_at, COALESCE(u.disabled, 0),
+		  (SELECT COUNT(*) FROM thread_members m WHERE m.user_id = u.id),
+		  (SELECT COUNT(*) FROM messages msg WHERE msg.author_hash = u.id)
+		FROM users u
+		WHERE COALESCE(u.is_agent, 0) = 1 AND COALESCE(u.created_for, '') != ''
+		ORDER BY u.created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bots := []MemberBot{}
+	for rows.Next() {
+		var b MemberBot
+		var disabled int
+		if err := rows.Scan(&b.UserID, &b.Label, &b.Owner, &b.CreatedAt, &disabled, &b.Threads, &b.Messages); err != nil {
+			return nil, err
+		}
+		b.Disabled = disabled == 1
+		bots = append(bots, b)
+	}
+	return bots, rows.Err()
 }
 
 // deleteMemberAgent tears a member bot down: tokens, memberships, its

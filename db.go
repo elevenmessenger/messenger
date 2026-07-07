@@ -416,6 +416,9 @@ CREATE TABLE IF NOT EXISTS custom_apps (
 		// view hang off it. Plaintext, but it's social graph (the class the
 		// server already sees), never content.
 		"ALTER TABLE users ADD COLUMN created_for TEXT",
+		// The kill switch: a disabled user's device tokens stop authenticating
+		// (deviceTokenValid). Used for member bots today; deliberately generic.
+		"ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -954,7 +957,11 @@ func (db *DB) deleteDeviceToken(token string) error {
 
 func (db *DB) deviceTokenValid(token string) bool {
 	var x int
-	return db.sql.QueryRow("SELECT 1 FROM device_tokens WHERE token_hash = ?", hashToken(token)).Scan(&x) == nil
+	// A disabled user (the member-bot kill switch, agents.go) fails the check
+	// everywhere at once: REST, uploads, and the WS re-check on every frame.
+	return db.sql.QueryRow(`
+		SELECT 1 FROM device_tokens d JOIN users u ON u.id = d.user_id
+		WHERE d.token_hash = ? AND COALESCE(u.disabled, 0) = 0`, hashToken(token)).Scan(&x) == nil
 }
 
 // deviceTokenUser returns the user a device token belongs to (for self-service
