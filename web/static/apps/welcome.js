@@ -73,7 +73,10 @@ function makeVerb(env) {
       case "openPendingThread":
         return env.openPendingThread && env.openPendingThread();
       case "startTour":
-        return startTour(env.respond, env.typing);
+        // Reached by "Take the tour" at the end of the welcome — the user has
+        // just been talking to Eleven, so skip the tour's own "fancy a tour?"
+        // greeting and go straight in.
+        return startTour(env.respond, env.typing, { skipIntro: true });
       default:
         throw new Error(`welcome: unknown verb ${name}`);
     }

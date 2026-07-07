@@ -184,6 +184,9 @@ export default {
         // this space's key to theirs (keys-home).
         { if: "bridge.fromHome", goto: "keys-home" },
       ],
+      // The passkey ceremony returns asynchronously (a redirect back from the
+      // home server); auto-detect that return and advance without a manual tap.
+      settle: { when: "bridge.enrolled" },
       bubbles: [
         {
           text:
@@ -218,6 +221,9 @@ export default {
           goto: "finish",
         },
       ],
+      // Auto-detect the return from the home server's passkey ceremony (same as
+      // the keys step above) so the user is carried on without tapping Continue.
+      settle: { when: "bridge.enrolled" },
       bubbles: [
         {
           text:

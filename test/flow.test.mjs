@@ -13,7 +13,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, myName = "", envExtra = {} } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, fromHome = false, myName = "", envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -24,6 +24,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, myName = "", envExtr
     pendingDelays: [],
     doneSteps: { ...done },
     enrolled,
+    fromHome,
     myName,
   };
   h.env = {
@@ -31,7 +32,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, myName = "", envExtr
     respond: () => {},
     typing: null,
     sender: { name: "Eleven", kind: "bot" },
-    bridge: { myName: () => h.myName, enrolled: () => h.enrolled },
+    bridge: { myName: () => h.myName, enrolled: () => h.enrolled, fromHome: () => h.fromHome },
     space: { name: "Old Name", nameSet: false },
     onEnd: () => (h.ended = true),
   };
@@ -154,12 +155,14 @@ await test("setup: the full first-run transcript, happy path with detours", asyn
   await h.tap("Only me");
   assert.ok(h.verbLog.find((v) => v[0] === "setUserInvites" && v[1] === false));
   assert.ok(h.transcript.find((t) => /Now the most important thing of all/.test(t.text)));
-  await h.tap("Save a passkey (recommended)");
+  await h.tap("Sign in");
   assert.ok(h.verbLog.find((v) => v[0] === "savePasskey"));
 
-  // The probe fires with no enrolment → the stayed-in-place waiting step.
-  assert.equal(h.pendingDelays[0].ms, 1500);
-  h.pendingDelays[0].fn();
+  // The probe fires with no enrolment → the stayed-in-place waiting step. (The
+  // step also arms a background settle poll; target the probe by its interval.)
+  const keysProbe = h.pendingDelays.find((d) => d.ms === 1500);
+  assert.ok(keysProbe, "the Sign in probe schedules a 1500ms check");
+  keysProbe.fn();
   await tick();
   assert.match(h.lastText(), /I'll wait here while you finish/);
 
@@ -233,6 +236,32 @@ await test("setup: already enrolled — keys short-circuits with the once-only a
   assert.equal(h2.transcript.some((t) => /safely backed up/.test(t.text)), false);
 });
 
+await test("setup: from-home key step + settle auto-detects the enrolment return", async () => {
+  const h = harness({
+    myName: "Paul",
+    fromHome: true, // arrived from the Eleven sign-in page → the keys-home variant
+    done: { name: true, group: true, email: true, photo: true, invites: true },
+  });
+  runFlow(SETUP_FLOW, h.env, h.io);
+  await tick();
+
+  // fromHome routes to keys-home ("add to your passkey"), not the from-scratch pitch.
+  assert.ok(h.transcript.find((t) => /Last thing — the key/.test(t.text)), "keys-home shown");
+  assert.equal(h.transcript.some((t) => /Now the most important thing of all/.test(t.text)), false);
+
+  // The ceremony returns asynchronously: enrolment lands, and the settle poll —
+  // NOT a manual "Continue" tap — carries the flow on to finish.
+  const settle = h.pendingDelays.find((d) => d.ms === 700);
+  assert.ok(settle, "keys-home arms a settle poll while it waits");
+  h.enrolled = true;
+  settle.fn();
+  await tick();
+  await tick();
+  assert.deepEqual(h.records.at(-1), { step: "keys-home", label: "Saved your credentials securely with a passkey", value: "passkey" });
+  assert.ok(h.transcript.find((t) => /safely backed up behind your passkey. ✅/.test(t.text)));
+  assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"), "reached finish without a tap");
+});
+
 await test("engine: template + condition mini-language", () => {
   const env = { vars: { x: "hi" }, space: { name: "" }, __ack: "A" };
   assert.equal(renderText(env, "{vars.x} {space.name|fallback}"), "hi fallback");
@@ -271,9 +300,11 @@ await test("welcome: invited fresh join — passkey probe, suggested name, photo
   assert.match(h.transcript[0].text, /locked with keys only members hold/);
 
   // Passkey first; the ceremony stays put → probe routes to the waiting step.
+  // (The step also arms a background settle poll; target the probe by interval.)
   await h.tap("Save my access (recommended)");
-  assert.equal(h.pendingDelays[0].ms, 1500);
-  h.pendingDelays[0].fn();
+  const accessProbe = h.pendingDelays.find((d) => d.ms === 1500);
+  assert.ok(accessProbe, "the Save-my-access probe schedules a 1500ms check");
+  accessProbe.fn();
   await tick();
   assert.match(h.lastText(), /I'll wait here while you finish/);
   h.enrolled = true;

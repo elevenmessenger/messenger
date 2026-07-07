@@ -22,9 +22,13 @@ registerFloorCommand("/tutorial", {
   run: (_args, _threadId, reply) => startTour(reply),
 });
 
-// startTour(respond): respond(spec) appends one Eleven notice to the current feed.
-// Both entry points supply their own respond bound to the thread you're in.
-export function startTour(respond, typing) {
+// startTour(respond, typing, opts): respond(spec) appends one Eleven notice to
+// the current feed. Both entry points supply their own respond bound to the
+// thread you're in. opts.skipIntro jumps past the tour's own "Hi, fancy a tour?"
+// greeting straight into it — used when a conversation's "Take the tour" chip
+// already asked (the user has just been talking to Eleven; a fresh /tutorial
+// keeps the greeting).
+export function startTour(respond, typing, opts = {}) {
   const bot = defaultBot();
   // With a typing hook (the setup/welcome conversations pass theirs), each tour
   // reply gets a short beat first — same voice, same rhythm as Eleven's script.
@@ -52,12 +56,15 @@ export function startTour(respond, typing) {
   };
   // Fetch the space name + administrator identity, then open — but never block the
   // tour on it: if the read fails, we degrade to a nameless "this space".
+  // skipIntro drops straight into the tour proper (in the Eleven DM, exactly as
+  // the greeting's "Show me around" would have); otherwise it opens with the
+  // greeting.
   spaceInfo()
     .then((info) => {
       env.space = info || {};
     })
     .catch(() => {})
-    .finally(() => stepWelcome(env));
+    .finally(() => (opts.skipIntro ? toElevenDm(env, () => stepSpace(env)) : stepWelcome(env)));
 }
 
 // A per-step guard: the first advancing tap wins, later taps are ignored. The
