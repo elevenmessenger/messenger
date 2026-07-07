@@ -536,7 +536,7 @@ function clickDialToEleven() {
   // up to the minimum), hold a beat, SNAP to eleven, then glow — shaking harder
   // all the way, easing off as the glow fades.
   const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
-  const beat = 520; // sit at 10 a moment — let the anticipation build
+  const beat = 850; // sit at 10, trembling — let the anticipation really build
   const eleven = 620; // AT eleven the shake goes wild (this IS the loudest it goes)
   const bow = 330; // …and it fades out still rattling, before the chat appears
   const CRANKED = 2.3; // shake multiplier at 11 — well past the 10 tremble
