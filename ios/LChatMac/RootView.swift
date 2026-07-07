@@ -454,15 +454,21 @@ struct CommandPalette: View {
     private func chatRow(_ c: PaletteChat, highlighted: Bool) -> some View {
         rowShell(highlighted: highlighted, action: { pick(.chat(c)) }) {
             statusDot(current: c.active)
-            Text(c.glyph ?? chatInitials(c.name))
-                .font(.system(size: 16, weight: .semibold))
-                .lineLimit(1).minimumScaleFactor(0.6)
-                .foregroundStyle(c.glyph == nil ? .white : .primary)
-                .frame(width: 38, height: 38)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(c.glyph == nil
-                        ? Color(hue: app.hue(for: c.id), saturation: 0.55, brightness: 0.78)
-                        : Color.secondary.opacity(0.18)))
+            // The native surface knows each chat's real (decrypted) photo —
+            // show it; glyph/initials remain the webview path's fallback.
+            if let avatar = app.nativeChats.first(where: { $0.id == c.id })?.avatar {
+                NativeChatView.ThreadAvatar(title: c.name, source: avatar, size: 38)
+            } else {
+                Text(c.glyph ?? chatInitials(c.name))
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                    .foregroundStyle(c.glyph == nil ? .white : .primary)
+                    .frame(width: 38, height: 38)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(c.glyph == nil
+                            ? Color(hue: app.hue(for: c.id), saturation: 0.55, brightness: 0.78)
+                            : Color.secondary.opacity(0.18)))
+            }
             Text(c.name).font(.system(size: 16, weight: .semibold))
         }
     }

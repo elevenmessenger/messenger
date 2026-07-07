@@ -173,6 +173,7 @@ final class MacAppState: ObservableObject {
         let id: String
         let title: String
         let glyph: String?
+        let avatar: AvatarSource? // the chat's real photo, when we hold the key
     }
 
     // Selecting a chat records it as most-recently-accessed (for the palette).

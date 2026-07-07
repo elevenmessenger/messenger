@@ -94,7 +94,7 @@ struct NativeChatView: View {
         guard isActive else { return }
         app.nativeChatsOwner = instance.id
         app.nativeChats = store.threads.filter { !$0.hidden }.map {
-            .init(id: $0.id, title: $0.title, glyph: nil)
+            .init(id: $0.id, title: $0.title, glyph: nil, avatar: $0.avatar)
         }
     }
 
