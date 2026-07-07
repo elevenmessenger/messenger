@@ -1018,11 +1018,12 @@ struct NativeFeedView: View {
         Task {
             var tries = 0
             while !model.messages.contains(where: { $0.id == j.message }),
-                  !model.exhausted, tries < 20 {
+                  !model.exhausted, tries < 8 {
                 tries += 1
                 await model.loadOlder()
                 try? await Task.sleep(nanoseconds: 550_000_000) // loadOlder's cooldown
             }
+            guard model.messages.contains(where: { $0.id == j.message }) else { return }
             try? await Task.sleep(nanoseconds: 150_000_000) // let rows land
             jump(to: j.message, proxy: proxy)
         }

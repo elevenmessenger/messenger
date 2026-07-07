@@ -27,19 +27,19 @@ public struct JumpWave: ViewModifier {
             } keyframes: { _ in
                 KeyframeTrack(\.angle) {      // a gentle side-to-side wag…
                     CubicKeyframe(0, duration: 0.10)
-                    CubicKeyframe(2.0, duration: 0.14)
-                    CubicKeyframe(-2.0, duration: 0.16)
-                    CubicKeyframe(1.4, duration: 0.16)
-                    CubicKeyframe(-0.8, duration: 0.16)
-                    CubicKeyframe(0, duration: 0.22)
+                    CubicKeyframe(1.2, duration: 0.15)
+                    CubicKeyframe(-1.2, duration: 0.17)
+                    CubicKeyframe(0.8, duration: 0.17)
+                    CubicKeyframe(-0.4, duration: 0.17)
+                    CubicKeyframe(0, duration: 0.24)
                 }
                 KeyframeTrack(\.sway) {       // …with the body following
                     CubicKeyframe(0, duration: 0.10)
-                    CubicKeyframe(3, duration: 0.14)
-                    CubicKeyframe(-3, duration: 0.16)
-                    CubicKeyframe(2, duration: 0.16)
-                    CubicKeyframe(-1, duration: 0.16)
-                    CubicKeyframe(0, duration: 0.22)
+                    CubicKeyframe(1.6, duration: 0.15)
+                    CubicKeyframe(-1.6, duration: 0.17)
+                    CubicKeyframe(1.0, duration: 0.17)
+                    CubicKeyframe(-0.5, duration: 0.17)
+                    CubicKeyframe(0, duration: 0.24)
                 }
             }
     }

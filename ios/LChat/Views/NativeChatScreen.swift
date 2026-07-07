@@ -245,13 +245,16 @@ struct NativeChatScreen: View {
             Self.pendingJump = nil
             settled = true
             Task {
+                // Bounded: a hit deeper than ~8 pages stays un-jumped rather
+                // than risking a watchdog-length layout storm.
                 var tries = 0
                 while !model.messages.contains(where: { $0.id == j.message }),
-                      !model.exhausted, tries < 20 {
+                      !model.exhausted, tries < 8 {
                     tries += 1
                     await model.loadOlder()
                     try? await Task.sleep(nanoseconds: 550_000_000)
                 }
+                guard model.messages.contains(where: { $0.id == j.message }) else { return }
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 jumpAndWave(j.message, proxy: proxy)
             }
@@ -511,7 +514,16 @@ struct NativeChatScreen: View {
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
     private func jumpAndWave(_ id: Int64, proxy: ScrollViewProxy) {
-        withAnimation { proxy.scrollTo(id, anchor: .center) }
+        // Animated only for NEAR jumps: animating across hundreds of lazily
+        // estimated rows is a main-thread layout storm (the post-search
+        // watchdog kill); far targets snap instantly, then wave.
+        let distance = model.messages.count
+            - (model.messages.firstIndex { $0.id == id } ?? model.messages.count)
+        if distance <= 60 {
+            withAnimation { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             danceID = id
             danceTick += 1
