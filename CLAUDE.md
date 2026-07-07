@@ -262,34 +262,35 @@ open with the note itself) carry the 🤖 on their first line.
 
 ## 🤖 Cross-platform event contract (web ↔ native)
 
-Chat events must be identical on web (chat.js) and native (iOS/Mac). The **event vectors** (`test/event-vectors.json`) document the contract and are tested on both sides, so any drift is caught on PR.
+Chat events must be identical on web (chat.js) and native (iOS/Mac). The **event vectors** (in `test/event-vectors/`) document the contract and are tested on both sides, so any drift is caught on PR.
 
 **The problem:** The web folds events into chat.js via `chat.msg` / `chat.react` / `chat.edit` / `chat.delete` fold handlers; native deserializes `MessagePayload` + `Reaction` from WebSocket frames and stores them. Without an authoritative spec, both could drift.
 
-**The solution:** A shared JSON vector file lists every event type (plain text, attachments, replies, reactions, edits, deletes, legacy messages, etc.) with:
+**The solution:** Shared JSON vector files (one per app) list every event type with:
 - The decrypted payload shape
 - The server frame metadata
-- The expected fold event (what chat.js must produce)
-- The expected native fields (what MessagePayload must hold)
+- The expected fold event (what the web handler must produce)
+- The expected native fields (what native structures must hold)
 
 Both test suites validate against these vectors:
-- **Web:** `test/event-vectors.test.mjs` — feeds each payload + meta to the fold handlers, asserts output matches `expected_fold_event`
-- **Native:** `ios/.../EventVectorTests.swift` — deserializes each payload, asserts MessagePayload fields match expected shapes
+- **Web:** `test/event-vectors.test.mjs` — feeds each payload + meta to the fold handlers, asserts output matches expected state
+- **Native:** `ios/.../EventVectorTests.swift` + `TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` — deserialize payloads, assert state structures match expected shapes
 
 **Maintaining the contract:**
 
-1. **When you change chat.js fold handlers** (`app.hostEvents` in `web/static/apps/chat.js`):
+1. **When you change a web app's fold handlers** (e.g., `app.hostEvents` in `web/static/apps/chat.js`):
    - Run `npm test` to ensure vectors still pass
-   - If the handler changes what it produces, update `test/event-vectors.json`'s `expected_fold_event` + re-run tests
+   - If the handler changes what it produces, update the app's vector file in `test/event-vectors/` + re-run tests
    - If the change is a bug fix, add a note in the vector's `note` field
+   - Example: changing `chat.js` → update `test/event-vectors/chat.json`
 
-2. **When you change MessagePayload or Reaction** (`ios/.../Models.swift`):
-   - Update `EventVectorTests.swift` if the decode rules changed
+2. **When you change a native structure** (e.g., `MessagePayload` in `ios/.../Models.swift`):
+   - Update the relevant test file if the decode rules changed (e.g., `EventVectorTests.swift`)
    - Run iOS tests; they validate the native side still matches vectors
    - If native and web have diverged, that's a test failure — fix both sides in the same PR
 
-3. **When you add a new message feature** (e.g., a new field in the payload):
-   - Add a vector entry in `test/event-vectors.json` (plain, with attachments, etc. as needed)
+3. **When you add a new feature to an app** (e.g., a new field in message payload or todo text):
+   - Add a vector entry in the appropriate file in `test/event-vectors/` (e.g., `test/event-vectors/chat.json`)
    - Add a test case to both web and native test files
    - Run both test suites before landing the PR
 
@@ -298,8 +299,8 @@ Both test suites validate against these vectors:
 **Watch for:** timestamp handling (web uses `meta.ts`, native reads `ts` + `created_at`), reaction mine-flag semantics (live broadcast vs. load-time history), edited flag updates, and uid attribution fallbacks (uid-less legacy messages).
 
 **Extended to app-threads:** Todo and Reminders follow the same pattern.
-- `test/event-vectors.json` includes `todo_vectors` and `remind_vectors`
-- `test/event-vectors.test.mjs` tests fold handlers for both apps (web side)
+- `test/event-vectors/todo.json` and `test/event-vectors/remind.json` include app-specific vectors
+- `test/event-vectors.test.mjs` tests fold handlers for all apps (web side)
 - `ios/.../TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` (native side — tests fail initially, pass as you implement)
 
 ## App-thread events: todo & remind contract
