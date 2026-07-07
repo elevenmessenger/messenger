@@ -263,7 +263,7 @@ async function stepPhotoPreview(env) {
         },
         "Kept",
       ),
-      advance(go, "Use a different photo", () => askPhoto(env, "Send me another photo, then — with a message for its description, if you like.")),
+      advance(go, "Use a different photo", () => askPhoto(env, "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like a description. 📷")),
     ],
     url ? { img: url, imgAlt: "Your profile photo", imgRound: true, local: true } : { local: true },
   );
