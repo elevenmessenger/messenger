@@ -225,8 +225,10 @@ function showWelcome(kind, onContinue) {
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Sign in here in the browser";
   } else if (kind === "adopt") {
+    const groupName = document.title.replace("You're invited to ", "");
+    card.querySelector("#welcome-title").textContent = `You're already in ${groupName}`;
     card.querySelector("#welcome-sub").textContent =
-      "You're already in this chat on this device — continue to open the new conversation.";
+      "Continue to open the new conversation on this device.";
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Continue";
   } else if (kind === "adopt-admin") {
@@ -339,29 +341,20 @@ async function adoptExisting(id, threadKeyB64, existing) {
 }
 
 // adoptAdminExisting claims an admin-granting invite on an existing account,
-// promoting the existing member to admin. Since the admin invite uses /claim
-// (not /adopt, which expects a wrapped thread key), we need to claim it and
-// then update the session with the new token.
+// promoting the existing member to admin without creating a new user account.
 async function adoptAdminExisting(id, existing) {
   try {
     const r = await (
-      await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
+      await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ claim_secret: inviteClaimSecret }),
+        body: JSON.stringify({ token: existing.token, wrapped: "", claim_secret: inviteClaimSecret }),
       })
     ).json();
     if (!r.ok) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
-    // Update session with the new token (claiming the invite returns a fresh token).
-    const session = {
-      token: r.token,
-      userPub: existing.userPub,
-      userPriv: existing.userPriv,
-      name: existing.name,
-    };
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    // Token stays the same (existing session is preserved). Just redirect back to app.
     await plugIn();
     location.href = "/";
   } catch {

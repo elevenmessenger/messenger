@@ -2041,11 +2041,31 @@ func (s *Server) adoptKeyInvite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "no user for token")
 		return
 	}
+	// Check if this is an admin invite (no wrapped payload needed for admin invites).
+	id := r.PathValue("id")
+	ki, found, err := s.db.getKeyInvite(id)
+	if err != nil || !found {
+		httpError(w, http.StatusForbidden, "invite unavailable")
+		return
+	}
+	if ki.GrantsAdmin {
+		// Admin invite: promote the existing user to admin.
+		if ok, err := s.db.adoptAdminInvite(id, uid, body.ClaimSecret); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		} else if !ok {
+			httpError(w, http.StatusForbidden, "invite unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	// DM invite: wrapped key is required.
 	if body.Wrapped == "" || len(body.Wrapped) > 4096 {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	threadID, ok, err := s.db.adoptUserInvite(r.PathValue("id"), uid, body.Wrapped, body.ClaimSecret)
+	threadID, ok, err := s.db.adoptUserInvite(id, uid, body.Wrapped, body.ClaimSecret)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return

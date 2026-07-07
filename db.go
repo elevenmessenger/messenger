@@ -807,6 +807,36 @@ func (db *DB) setInviteGrantsAdmin(id string) error {
 	return err
 }
 
+// adoptAdminInvite claims an admin-granting invite on an existing member's
+// account, promoting them to admin without creating a new user. Returns ok=false
+// (no error) if the invite is unknown, used, expired, or has invalid claim secret.
+func (db *DB) adoptAdminInvite(inviteID, existingUserID, claimSecret string) (bool, error) {
+	ki, found, err := db.getKeyInvite(inviteID)
+	if err != nil || !found || ki.Used || ki.Expired || !ki.GrantsAdmin {
+		return false, err
+	}
+	if !validClaimSecret(ki.ClaimHash, claimSecret) {
+		return false, nil
+	}
+	// Mark the invite as used and promote the existing user to admin.
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE key_invites SET used_at = ? WHERE id = ? AND used_at IS NULL", time.Now().Unix(), inviteID)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil // already claimed
+	}
+	if err := setUserRoleTx(tx, existingUserID, "admin"); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // claimKeyInvite marks an unused, unexpired invite as used (single-use) and mints
 // a device token for its user. Returns the plaintext token (shown once). ok=false
 // (no error) if the invite is unknown, used, expired, or lost a claim race.
@@ -879,6 +909,12 @@ func (db *DB) userRole(id string) string {
 
 func (db *DB) setUserRole(id, role string) error {
 	_, err := db.sql.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
+	return err
+}
+
+// setUserRoleTx sets a user's role within a transaction (for atomic operations).
+func setUserRoleTx(tx *sql.Tx, id, role string) error {
+	_, err := tx.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
 	return err
 }
 
