@@ -65,7 +65,7 @@ await test("sealBlob → openBlob round-trips via a PRF-derived KEK", async () =
   const prf = fakePRF();
   const kek = await kekFromPRF(prf);
   const dek = await generateDEK();
-  const obj = { v: 1, servers: [{ url: "https://family.luan.chat", name: "Family" }] };
+  const obj = { v: 1, servers: [{ url: "https://family.example.com", name: "Family" }] };
   const sealed = await sealBlob(obj, dek, { "cred-1": await wrapDEK(dek, kek) });
 
   const { keys } = unpackBlob(sealed);
@@ -86,7 +86,7 @@ await test("envelope wraps the DEK per credential: each of 2 KEKs can open", asy
   const prfA = fakePRF();
   const prfB = fakePRF();
   const dek = await generateDEK();
-  const obj = { v: 1, servers: [{ url: "https://test.luan.chat" }] };
+  const obj = { v: 1, servers: [{ url: "https://test.example.com" }] };
   const sealed = await sealBlob(obj, dek, {
     "cred-a": await wrapDEK(dek, await kekFromPRF(prfA)),
     "cred-b": await wrapDEK(dek, await kekFromPRF(prfB)),

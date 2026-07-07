@@ -19,8 +19,8 @@
 set -euo pipefail
 
 INSTANCE="${1:?usage: deploy/miren/agent.sh <instance>}"
-: "${LCHAT_BASE:?set LCHAT_BASE (e.g. https://test-bots.luan.chat)}"
-CLUSTER="${MIREN_CLUSTER:-luanchat}"
+: "${LCHAT_BASE:?set LCHAT_BASE (e.g. https://test-bots.example.com)}"
+CLUSTER="${MIREN_CLUSTER:-mycluster}"
 APP="${INSTANCE}-bot"
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"

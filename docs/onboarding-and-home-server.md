@@ -224,7 +224,7 @@ Two mechanisms, deliberately ranked:
   serves `/.well-known/apple-app-site-association`. Invite links on associated
   domains open straight into the app — full URL, fragment included — and fall
   back to the web welcome page when the app's absent. Limitation: the
-  associated-domains entitlement is a static list (`*.luan.chat` + named
+  associated-domains entitlement is a static list (`*.example.com` + named
   custom domains); arbitrary custom domains can't join it. (WebAuthn Related
   Origin Requests could stretch things later; parked.)
 - **Custom scheme `elevenmessenger://` (explicit fallback).** One-line

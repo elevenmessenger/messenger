@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The instance base URL, e.g. https://test.luan.chat. WS base is derived
+// The instance base URL, e.g. https://test.example.com. WS base is derived
 // (https -> wss, http -> ws).
 export const BASE = (process.env.LCHAT_BASE || "").replace(/\/$/, "");
 export const WS_BASE = BASE.replace(/^http/, "ws");
@@ -33,7 +33,7 @@ export const SESSION_PATH =
 
 export function requireBase() {
   if (!BASE) {
-    console.error("Set LCHAT_BASE to your instance URL, e.g. https://test.luan.chat");
+    console.error("Set LCHAT_BASE to your instance URL, e.g. https://test.example.com");
     process.exit(1);
   }
 }

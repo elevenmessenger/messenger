@@ -235,11 +235,11 @@ TOKEN=$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
 
 # 3. Deploy (pass the token as a plain -e env var) and attach the domain:
 miren deploy -e LCHAT_DB=/data/lchat.db -e "LCHAT_ADMIN_TOKEN=$TOKEN"
-miren route set group.luan.chat lchat
-# Your admin URL is then: https://group.luan.chat/admin#token=$TOKEN
+miren route set group.example.com lchat
+# Your admin URL is then: https://group.example.com/admin#token=$TOKEN
 ```
 
-Then point DNS for `group.luan.chat` at the cluster (a CNAME to the
+Then point DNS for `group.example.com` at the cluster (a CNAME to the
 `*.miren.systems` hostname Miren prints, or an A record to the server IP). Once
 DNS resolves, Miren provisions TLS automatically.
 
@@ -248,14 +248,14 @@ DNS resolves, Miren provisions TLS automatically.
 keys, group name) all survive. **Do not `miren app delete` to update** — that
 deletes the disk and wipes everything; use it only to intentionally reset.
 
-**More instances from one repo:** `./deploy/miren.sh <name> <name>.luan.chat`
+**More instances from one repo:** `./deploy/miren.sh <name> <name>.example.com`
 gives each its own app + disk + token + route (re-run it to update an instance;
 it preserves that instance's data too).
 
 Your admin URL is then:
 
 ```
-https://group.luan.chat/admin#token=<ADMIN_TOKEN>
+https://group.example.com/admin#token=<ADMIN_TOKEN>
 ```
 
 > WebSockets: the live feed uses a standard HTTP upgrade on `/ws`. Miren's
@@ -303,7 +303,7 @@ hands the server only ciphertext — exactly like the browser does.
 
 ```sh
 # text as an argument
-tools/lchat-post.mjs --host https://group.luan.chat \
+tools/lchat-post.mjs --host https://group.example.com \
   --token "$TOKEN" --priv "$PRIV" --thread "$TID" "deploy finished ✅"
 
 # or pipe it in, with a custom screen name (config via env)

@@ -1,4 +1,4 @@
-// The enrolment page. An instance (e.g. family.luan.chat) navigates here (same
+// The enrolment page. An instance (e.g. family.example.com) navigates here (same
 // tab) to add itself to the user's passkey-protected backup. Passkeys are bound
 // to THIS origin, so the instance can't run the ceremony — it hands us the
 // server entry (its URL + the user's session) in our URL FRAGMENT, which never

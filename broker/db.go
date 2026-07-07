@@ -12,7 +12,7 @@ import (
 )
 
 // DB holds the broker's only state: the per-instance bearer tokens the admin has
-// minted. Each token's label IS the instance's origin (e.g. "https://test.luan.chat")
+// minted. Each token's label IS the instance's origin (e.g. "https://test.example.com")
 // — used both for logging and as the redirect-relay allowlist, so the relay only
 // ever bounces a code back to an origin an admin has explicitly registered. It
 // stores NO OAuth traffic — no codes, no access tokens ever touch disk. Tokens
@@ -45,7 +45,7 @@ func (db *DB) migrate() error {
 	_, err := db.sql.Exec(`
 CREATE TABLE IF NOT EXISTS instance_tokens (
   id           TEXT PRIMARY KEY,      -- random public handle, used to revoke
-  label        TEXT NOT NULL,         -- the instance ORIGIN (scheme+host), e.g. https://test.luan.chat
+  label        TEXT NOT NULL,         -- the instance ORIGIN (scheme+host), e.g. https://test.example.com
   token_hash   TEXT NOT NULL UNIQUE,  -- sha256(bearer token); the secret itself is never stored
   created_at   INTEGER NOT NULL,
   last_used_at INTEGER

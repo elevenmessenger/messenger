@@ -15,7 +15,7 @@ set -euo pipefail
 
 INSTANCE="${1:?usage: deploy/miren/home.sh <instance> <hostname>}"
 HOST="${2:?usage: deploy/miren/home.sh <instance> <hostname>}"
-CLUSTER="${MIREN_CLUSTER:-luanchat}"
+CLUSTER="${MIREN_CLUSTER:-mycluster}"
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"

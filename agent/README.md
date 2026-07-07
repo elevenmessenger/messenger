@@ -26,7 +26,7 @@ console, its `#fragment` passed once as the matching `*_INVITE` env var.
 | | |
 |---|---|
 | `ANTHROPIC_API_KEY` | The only recurring secret + cost. Every DM and every group @mention is one Claude API call billed to your account (bots in the "name" listen mode also spend a fraction-of-a-cent Haiku call per bare-name mention to decide whether to answer — `LCHAT_CLASSIFIER_MODEL` overrides). |
-| `LCHAT_BASE` | Your instance URL, e.g. `https://test.luan.chat`. |
+| `LCHAT_BASE` | Your instance URL, e.g. `https://test.example.com`. |
 | `LCHAT_INVITE` | **One-time.** The `#fragment` of a `/join/…` link minted in the admin console (tick "This is an agent"). Spent after provisioning. |
 
 Optional: `LCHAT_AGENT_NAME` (default `Claude`), `LCHAT_MODEL` (default
@@ -42,12 +42,12 @@ cd agent
 npm install
 
 # 1. Provision once (creates session.json — the bot's identity; back it up)
-LCHAT_BASE=https://test.luan.chat LCHAT_INVITE='<#fragment from the invite link>' \
+LCHAT_BASE=https://test.example.com LCHAT_INVITE='<#fragment from the invite link>' \
   npm run provision
 
 # 2. Run
 export ANTHROPIC_API_KEY=sk-ant-...
-LCHAT_BASE=https://test.luan.chat npm start
+LCHAT_BASE=https://test.example.com npm start
 ```
 
 Then, in the app, add the agent to a group or start a DM with it. It replies to

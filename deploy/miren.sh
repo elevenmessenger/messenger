@@ -4,7 +4,7 @@
 # no per-instance config files.
 #
 # Usage: ./deploy/miren.sh <instance> <hostname> [admin-token]
-#   ./deploy/miren.sh paja paja.luan.chat
+#   ./deploy/miren.sh paja paja.example.com
 #
 # Miren's app.toml has no variable interpolation, so we template a throwaway copy
 # in a temp dir (unique app name + unique disk name) and deploy from there.
@@ -13,7 +13,7 @@ set -euo pipefail
 INSTANCE="${1:?usage: deploy/miren.sh <instance> <hostname> [admin-token]}"
 HOST="${2:?usage: deploy/miren.sh <instance> <hostname> [admin-token]}"
 TOKEN="${3:-$(openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' | tr -d '=')}"
-CLUSTER="${MIREN_CLUSTER:-luanchat}"
+CLUSTER="${MIREN_CLUSTER:-mycluster}"
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"

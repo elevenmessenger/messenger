@@ -38,7 +38,7 @@ key = "LCHAT_ELEVEN_SESSION"
 value = "/data/eleven-session.json"
 
 # Set at deploy time via `-e` (see deploy/miren/agent.sh), NOT declared here:
-#   LCHAT_BASE              the instance to connect to, e.g. https://test-bots.luan.chat
+#   LCHAT_BASE              the instance to connect to, e.g. https://test-bots.example.com
 #   ANTHROPIC_API_KEY       billing credential — lives only in this app's env
 #   LCHAT_INVITE            one-time invite #fragment; used only on first boot
 #   LCHAT_ANNOUNCER_INVITE  same, for the "Announcer" identity

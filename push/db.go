@@ -44,7 +44,7 @@ func (db *DB) migrate() error {
 	_, err := db.sql.Exec(`
 CREATE TABLE IF NOT EXISTS relay_tokens (
   id           TEXT PRIMARY KEY,      -- random public handle, used to revoke
-  label        TEXT NOT NULL,         -- e.g. "family.luan.chat" — for logs/listing, not auth
+  label        TEXT NOT NULL,         -- e.g. "family.example.com" — for logs/listing, not auth
   token_hash   TEXT NOT NULL UNIQUE,  -- sha256(bearer token); the secret itself is never stored
   created_at   INTEGER NOT NULL,
   last_used_at INTEGER
