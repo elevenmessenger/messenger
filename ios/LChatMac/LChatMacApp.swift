@@ -87,7 +87,13 @@ struct LChatMacApp: App {
             }
         }
         Settings {
-            GeneralSettingsView(updater: appDelegate.updaterController.updater)
+            TabView {
+                MacSettingsView()
+                    .tabItem { Label("General", systemImage: "gearshape") }
+                GeneralSettingsView(updater: appDelegate.updaterController.updater)
+                    .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
+            }
+            .environmentObject(app)
         }
     }
 }

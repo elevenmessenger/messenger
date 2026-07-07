@@ -150,6 +150,13 @@ public struct LChatAPI {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// Publish the caller's display name — encrypted under the instance key
+    /// (the server blanks the plaintext label once one is set this way).
+    @discardableResult
+    public func postLabel(labelBlob: String) async -> Bool {
+        await postJSON("api/label", ["token": token, "label_blob": labelBlob])
+    }
+
     /// Add a member to a thread: their copy of the thread key, wrapped to
     /// their public key (the server stores a blob it can't open).
     @discardableResult

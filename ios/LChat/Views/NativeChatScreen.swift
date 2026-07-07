@@ -87,6 +87,7 @@ struct NativeChatScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("nativeTheme") private var themeName = "classic"
     @State private var avatarPop = false
 
     private var isPinned: Bool {
@@ -233,7 +234,7 @@ struct NativeChatScreen: View {
                     // bubble beneath it).
                     if !model.typing.isEmpty {
                         HStack(spacing: 0) {
-                            TypingBubble(theme: .classic,
+                            TypingBubble(theme: .named(themeName),
                                          label: isGroup ? typingSummary(model.typing) : nil)
                             Spacer(minLength: 40)
                         }
@@ -357,6 +358,7 @@ struct NativeChatScreen: View {
                 HStack(spacing: 0) {
                     if m.mine { Spacer(minLength: 40) }
                     MessageBubble(message: m, showSender: isGroup && startsRun,
+                                  theme: .named(themeName),
                                   onJump: { target in
                                       withAnimation { proxy.scrollTo(target, anchor: .center) }
                                   },

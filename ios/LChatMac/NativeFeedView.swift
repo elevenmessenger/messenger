@@ -39,7 +39,8 @@ struct NativeFeedView: View {
     private let mentionAvatar: (String) -> AvatarSource?
 
     private let isActive: Bool
-    private let theme = ChatTheme.classic
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    private var theme: ChatTheme { .named(themeName) }
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
@@ -465,6 +466,7 @@ struct NativeFeedView: View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 48) }
             MessageBubble(message: m, showSender: isGroup && startsRun,
+                          theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
                           blobSource: { att in model.blobSource(att) },
                           onImageTap: { att, image, frame in

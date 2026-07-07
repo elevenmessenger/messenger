@@ -7,6 +7,7 @@ import SwiftUI
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
     @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
+    @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
@@ -77,9 +78,17 @@ struct ThreadListView: View {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat")
             }
+            // Per-server settings (profile name, theme) — the cog beside search.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Server settings")
+            }
         }
         .sheet(isPresented: $showNew) {
             NewChatView(store: store) { newID in path.append(newID) }
+        }
+        .sheet(isPresented: $showSettings) {
+            ServerSettingsSheet(store: store)
         }
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id)

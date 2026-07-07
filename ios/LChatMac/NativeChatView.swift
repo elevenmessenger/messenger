@@ -34,7 +34,8 @@ struct NativeChatView: View {
     @AppStorage("macChatListWidth") private var listWidth = 300.0
     @State private var dragStartWidth: Double?
     @Environment(\.colorScheme) private var scheme
-    private let theme = ChatTheme.classic
+    @AppStorage("nativeTheme") private var themeName = "classic"
+    private var theme: ChatTheme { .named(themeName) }
 
     private var collapsed: Bool { listWidth < 170 }
 

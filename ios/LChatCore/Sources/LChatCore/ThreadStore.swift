@@ -315,6 +315,19 @@ public final class ThreadStore: ObservableObject {
         return added
     }
 
+    /// Change your display name across the instance: encrypted under the
+    /// instance key (the web's publishMyLabel). Callers should also persist
+    /// the new name into the SavedInstance so outgoing payloads carry it.
+    @discardableResult
+    public func setScreenName(_ name: String) async -> Bool {
+        guard let api, let ikB64 = instanceKeyB64,
+              let ik = try? GroupKey(base64url: ikB64),
+              let blob = try? ik.encryptJSON(name) else { return false }
+        let ok = await api.postLabel(labelBlob: blob)
+        if ok { await refresh() }
+        return ok
+    }
+
     /// Rename a group (encrypted under its own thread key, like the web).
     @discardableResult
     public func renameGroup(_ thread: ChatThread, to name: String) async -> Bool {
