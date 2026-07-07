@@ -488,11 +488,69 @@ let clockRaf = 0;
 let dialT0 = 0;
 let dialSweep = 0;
 const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 10
+// Stage dust: particles resting along the loader's bottom edge that the volume
+// bounces around — still at 1, hopping by 7, popcorn at eleven.
+let dust = null;
+function initDust() {
+  const canvas = document.getElementById("amp-dust");
+  if (!canvas || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = window.innerWidth;
+  const h = 140;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const g = canvas.getContext("2d");
+  if (!g) return;
+  g.scale(dpr, dpr);
+  const css = getComputedStyle(document.documentElement);
+  const ink = (css.getPropertyValue("--muted") || "#888").trim();
+  const accent = (css.getPropertyValue("--accent") || "#7c7cf4").trim();
+  const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
+    x: Math.random() * w,
+    y: h - 2 - Math.random() * 2,
+    vx: 0,
+    vy: 0,
+    r: 0.8 + Math.random() * 2.1,
+    c: Math.random() < 0.18 ? accent : ink,
+    a: 0.3 + Math.random() * 0.5,
+  }));
+  dust = { g, w, h, parts };
+}
+function stepDust(level) {
+  if (!dust) return;
+  const { g, w, h, parts } = dust;
+  g.clearRect(0, 0, w, h);
+  for (const p of parts) {
+    // Volume kicks: both the odds and the violence grow with the level.
+    if (level > 0 && Math.random() < 0.03 + level * 0.22) {
+      p.vy -= (0.6 + Math.random() * 2.8) * level;
+      p.vx += (Math.random() - 0.5) * 1.8 * level;
+    }
+    p.vy += 0.17; // gravity
+    p.y += p.vy;
+    p.x += p.vx;
+    p.vx *= 0.985;
+    if (p.y >= h - 2) {
+      p.y = h - 2;
+      p.vy *= -0.3 * Math.min(1.6, 0.5 + level); // livelier floor when it's loud
+      if (Math.abs(p.vy) < 0.25) p.vy = 0;
+    }
+    if (p.x < -4) p.x += w + 8;
+    else if (p.x > w + 4) p.x -= w + 8;
+    g.globalAlpha = p.a;
+    g.fillStyle = p.c;
+    g.beginPath();
+    g.arc(p.x, p.y, p.r, 0, 7);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
 function dialPaint(knob, fill, body, sweep, shakeScale) {
   fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
   body.style.transform = `rotate(${(-150 + sweep).toFixed(1)}deg)`;
   // Loudness shake: nothing below ~5, building to a visible tremble by 10–11.
   const level = Math.max(0, (sweep - 120) / 180) * (shakeScale == null ? 1 : shakeScale);
+  stepDust(level); // the stage dust dances to the same level
   if (level > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     const a = 1.7 * level;
     knob.style.transform = `translate(${((Math.random() - 0.5) * 2 * a).toFixed(2)}px, ${((Math.random() - 0.5) * 2 * a).toFixed(2)}px) rotate(${((Math.random() - 0.5) * 1.6 * level).toFixed(2)}deg)`;
@@ -513,6 +571,7 @@ function startLoadingDial() {
     num.style.setProperty("--a", -150 + (n - 1) * 30 + "deg");
     knob.appendChild(num);
   }
+  initDust();
   // Pose at 1 BEFORE revealing: paint the first frame, then fade the knob in
   // on the next frame so it never shows unposed.
   dialPaint(knob, fill, body, 0);
