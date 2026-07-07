@@ -136,10 +136,18 @@ async function start() {
     });
   }
 
-  // Setup invite (a fresh instance's first user, who becomes its admin): no name
-  // form — the claim lands straight in the chat view, where the Eleven setup
-  // conversation asks for a name instead. See docs/conversational-onboarding.md.
+  // Setup invite (admin-granting): if already logged in, promote the existing
+  // account. Otherwise, create a new admin account.
   if (info.grants_admin) {
+    const existing = window.__lchatEmbed ? null : loadSession();
+    if (existing && existing.token && existing.userPub && existing.userPriv) {
+      // Already a member: promote to admin on existing account.
+      return showWelcome("adopt-admin", () => {
+        showStatus("Promoting to admin…");
+        adoptAdminExisting(id, existing);
+      });
+    }
+    // New person: no name form — setup conversation will ask in-chat.
     return showWelcome("setup", async () => {
       showStatus("Setting up…");
       const kp = await generateUserKeypair();
@@ -203,6 +211,12 @@ function showWelcome(kind, onContinue) {
       "You're already in this chat on this device — continue to open the new conversation.";
     card.querySelector("#welcome-caveat").remove();
     card.querySelector("#welcome-web").textContent = "Continue";
+  } else if (kind === "adopt-admin") {
+    card.querySelector("#welcome-title").textContent = "Become admin";
+    card.querySelector("#welcome-sub").textContent =
+      "You're already a member on this device. Continue to accept the admin role.";
+    card.querySelector("#welcome-caveat").remove();
+    card.querySelector("#welcome-web").textContent = "Accept";
   } else if (kind === "setup") {
     card.querySelector("#welcome-title").textContent = "Welcome to your new space";
     card.querySelector("#welcome-sub").textContent =
@@ -299,6 +313,27 @@ async function adoptExisting(id, threadKeyB64, existing) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
     if (r.thread_id) localStorage.setItem("lchat_open_thread", r.thread_id);
+    await plugIn();
+    location.href = "/";
+  } catch {
+    showError("Couldn't reach the server. Try again.");
+  }
+}
+
+// adoptAdminExisting claims an admin-granting invite on an existing account,
+// promoting the existing member to admin without creating a new user.
+async function adoptAdminExisting(id, existing) {
+  try {
+    const r = await (
+      await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: existing.token, wrapped: "", claim_secret: inviteClaimSecret }),
+      })
+    ).json();
+    if (!r.ok) {
+      return showError("This invite has been used or is no longer valid. Ask for a new one.");
+    }
     await plugIn();
     location.href = "/";
   } catch {
