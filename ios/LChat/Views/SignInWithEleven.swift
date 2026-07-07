@@ -60,7 +60,7 @@ final class HomeSignInModel: ObservableObject {
             return .failed("This passkey isn't part of your Eleven backup.")
         }
         var added = 0
-        for server in HomeVault.ordered(opened.contents) {
+        for server in opened.contents.servers {   // array order is the master order
             guard !app.instances.contains(where: { $0.origin == server.url }) else { continue }
             app.add(SavedInstance(
                 origin: server.url,

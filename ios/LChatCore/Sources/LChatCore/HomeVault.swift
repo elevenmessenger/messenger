@@ -3,16 +3,18 @@ import Foundation
 
 // 🤖 The decrypted backup's contents + the read/modify/write cycle against the
 // home server. The blob JSON matches the web's exactly:
-//   { v:1, servers: [ { url, name, icon?, order?, credentials:{token,userPub,userPriv,name} } ] }
-// `order` is the one addition (ascending; absent = fall back to array order) so
-// the server list's ORDER syncs between devices, not just its membership.
+//   { v:1, servers:[ { url, name?, starred?, credentials:{token,userPub,userPriv,name?} } ] }
+// The ARRAY ORDER is the master order; `starred` is a per-server boolean. The
+// list renders as a **Starred** group and the rest, each keeping its own relative
+// array order. home/web/static/serverlist.js is the shared contract — these pure
+// helpers mirror it exactly (HomeVaultTests ports its test), so the native rail
+// and the home page sort a member's spaces identically.
 // Writes are last-writer-wins per url with optimistic-concurrency retry.
 public struct HomeVault {
     public struct Server: Codable, Equatable {
         public var url: String
         public var name: String?
-        public var icon: String?
-        public var order: Double?
+        public var starred: Bool?
         public var credentials: Credentials
 
         public struct Credentials: Codable, Equatable {
@@ -21,6 +23,8 @@ public struct HomeVault {
             public var userPriv: String
             public var name: String?
         }
+
+        public var isStarred: Bool { starred ?? false }
     }
 
     public struct Contents: Codable {
@@ -28,13 +32,53 @@ public struct HomeVault {
         public var servers: [Server]
     }
 
-    /// Servers in display order (explicit `order` first, then array order).
-    public static func ordered(_ contents: Contents) -> [Server] {
-        contents.servers.enumerated()
-            .sorted { a, b in
-                (a.element.order ?? Double(a.offset)) < (b.element.order ?? Double(b.offset))
-            }
-            .map(\.element)
+    // ---- pure list helpers (mirror serverlist.js — keep in lockstep) --------
+
+    /// Split into (starred, others), each preserving its own array order.
+    public static func partition(_ servers: [Server]) -> (starred: [Server], others: [Server]) {
+        var starred: [Server] = [], others: [Server] = []
+        for s in servers { if s.isStarred { starred.append(s) } else { others.append(s) } }
+        return (starred, others)
+    }
+
+    /// Flip a server's starred flag AND reposition it: starring sends it to the
+    /// END of the Starred group; unstarring sends it to the TOP of the rest —
+    /// both the boundary between the two groups. Returns a NEW array (never
+    /// mutates the input); an unknown url passes through unchanged.
+    public static func toggleStar(_ servers: [Server], url: String) -> [Server] {
+        guard let target = servers.first(where: { $0.url == url }) else { return servers }
+        var updated = target
+        updated.starred = target.isStarred ? nil : true   // nil ⇒ omitted, like the web's drop
+        let starred = servers.filter { $0.url != url && $0.isStarred }
+        let others = servers.filter { $0.url != url && !$0.isStarred }
+        return starred + [updated] + others
+    }
+
+    /// Swap the entry at `url` with its nearest SAME-GROUP neighbour in `dir`
+    /// (-1 = up, +1 = down), skipping the other group; unchanged if it's already
+    /// at an end of its list. The keyboard-reorder fallback.
+    public static func moveInGroup(_ servers: [Server], url: String, dir: Int) -> [Server] {
+        var arr = servers
+        guard let i = arr.firstIndex(where: { $0.url == url }) else { return arr }
+        let group = arr[i].isStarred
+        var j = i + dir
+        while j >= 0, j < arr.count, arr[j].isStarred != group { j += dir }
+        guard j >= 0, j < arr.count else { return arr }
+        arr.swapAt(i, j)
+        return arr
+    }
+
+    /// Reorder to match `urlsInOrder` (the full top-to-bottom display order);
+    /// entries whose url isn't listed keep their relative order at the end.
+    /// Each entry (with its starred flag + credentials) is preserved.
+    public static func order(_ servers: [Server], urlsInOrder: [String]) -> [Server] {
+        var byUrl = Dictionary(servers.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [Server] = []
+        for url in urlsInOrder {
+            if let s = byUrl.removeValue(forKey: url) { out.append(s) }
+        }
+        for s in servers where byUrl[s.url] != nil { out.append(s) }
+        return out
     }
 
     // ---- open a fetched blob with a PRF output ------------------------------
@@ -68,20 +112,9 @@ public struct HomeVault {
     /// appending at the end.
     public static func upsert(_ contents: inout Contents, _ server: Server) {
         if let i = contents.servers.firstIndex(where: { $0.url == server.url }) {
-            var merged = server
-            merged.order = merged.order ?? contents.servers[i].order
-            contents.servers[i] = merged
+            contents.servers[i] = server
         } else {
             contents.servers.append(server)
-        }
-    }
-
-    /// Apply a new display order (by url) — stamps each server's `order` field.
-    public static func reorder(_ contents: inout Contents, urlsInOrder: [String]) {
-        for (i, url) in urlsInOrder.enumerated() {
-            if let j = contents.servers.firstIndex(where: { $0.url == url }) {
-                contents.servers[j].order = Double(i)
-            }
         }
     }
 }
