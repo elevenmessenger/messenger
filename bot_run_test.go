@@ -397,6 +397,51 @@ func TestBotEngineModelReply(t *testing.T) {
 	if _, ok := block["cache_control"]; !ok {
 		t.Error("system block not marked cacheable")
 	}
+	// Default model is Sonnet, which supports adaptive thinking.
+	if th, _ := fake.lastReq["thinking"].(map[string]any); th["type"] != "adaptive" {
+		t.Errorf("Sonnet reply should send adaptive thinking, got %v", fake.lastReq["thinking"])
+	}
+}
+
+// TestBotEngineModelReplyHaikuNoThinking is the regression guard for the live
+// outage: Haiku 400s on adaptive thinking, so a Haiku bot must send NO thinking
+// field. Same flow as above with LCHAT_MODEL=haiku; asserts the request omits
+// thinking (and still produces a reply).
+func TestBotEngineModelReplyHaikuNoThinking(t *testing.T) {
+	fake := newFakeAnthropic(t, "On it.", nil)
+	t.Setenv("ANTHROPIC_BASE_URL", fake.srv.URL)
+	t.Setenv("LCHAT_MODEL", "claude-haiku-4-5")
+
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	groupID, groupKey := createGroupWith(t, ts.URL, s, owner, eleven)
+
+	dir := t.TempDir()
+	sessionPath := dir + "/eleven.session.json"
+	if err := eleven.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipe(), AIKey: "test-key",
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+	awaitReady(t, ready)
+
+	postAs(t, ts.URL, owner, groupID, groupKey, "@Eleven hello")
+	waitFor(t, "haiku reply", func() bool { return len(botReplies(t, s, groupID, groupKey, "Eleven")) > 0 })
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.lastReq["model"] != "claude-haiku-4-5" {
+		t.Fatalf("expected haiku model, got %v", fake.lastReq["model"])
+	}
+	if _, present := fake.lastReq["thinking"]; present {
+		t.Fatalf("Haiku request must omit thinking, got %v", fake.lastReq["thinking"])
+	}
 }
 
 // TestBotEngineAnnouncerBadge pins the recipe-driven badge: an Announcer run
