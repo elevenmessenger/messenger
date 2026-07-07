@@ -217,7 +217,9 @@ struct NativeChatView: View {
             .hoverCircle()
         }
         .padding(.horizontal, 14)
-        .frame(height: Self.headerHeight)
+        // A hair shorter than the side-head, so its border sits 1pt above the
+        // search box's top edge.
+        .frame(height: Self.headerHeight - 1)
     }
 
     // One menu for every surface a thread shows on: rows, the rail, the header.

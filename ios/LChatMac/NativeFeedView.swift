@@ -165,6 +165,14 @@ struct NativeFeedView: View {
                                 }
                             }
                     }
+                    // The pin target: a fixed-height sentinel BELOW the last
+                    // row. scrollTo(lastRow) computes against the row's
+                    // ESTIMATED height while it's unmaterialised — a tall
+                    // final message lands the feed one message short, and
+                    // every retry redoes the same wrong math. The sentinel's
+                    // height is exact, so "sentinel at the bottom" is always
+                    // truly the bottom.
+                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
             }
@@ -181,11 +189,11 @@ struct NativeFeedView: View {
             // scroll-back for every incoming message made busy groups
             // unreadable.
             .onChange(of: model.messages.last?.id) { old, id in
-                guard let id else { return }
+                guard id != nil else { return }
                 let mine = model.messages.last?.mine == true
                 let nearBottom = old.flatMap { frames.rows[$0]?.minY }
                     .map { $0 < frames.viewport.height + 150 } ?? true
-                if mine || nearBottom { proxy.scrollTo(id, anchor: .bottom) }
+                if mine || nearBottom { proxy.scrollTo(Self.bottomSentinel, anchor: .bottom) }
             }
             // Opening a chat lands at the newest message — and STAYS there:
             // one pin isn't enough, because rows materialise with their real
@@ -275,14 +283,15 @@ struct NativeFeedView: View {
         }
     }
 
-    // Pin to the newest message and VERIFY it landed: the frame store knows
+    static let bottomSentinel = "bottom-sentinel"
+
+    // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
-    // bottom sits at the viewport's bottom or the attempts run out — one pin
-    // computes against pre-materialisation layout and can settle a message
-    // short. Bails if the last message changes underneath (chat moved on).
+    // bottom sits at the viewport's bottom or the attempts run out. Bails if
+    // the last message changes underneath (the chat moved on).
     private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 10) {
         guard let id = model.messages.last?.id else { return }
-        proxy.scrollTo(id, anchor: .bottom)
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         guard attempts > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             guard model.messages.last?.id == id else { return }

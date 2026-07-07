@@ -189,6 +189,10 @@ struct NativeChatScreen: View {
                                 Task { await model.loadOlder() }
                             }
                     }
+                    // Fixed-height pin target: scrollTo(lastRow) computes
+                    // against the row's ESTIMATED height while unmaterialised,
+                    // landing a tall final message one message short.
+                    Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
                 // Keyed on the LAST id: new arrivals animate, history prepends
@@ -211,8 +215,8 @@ struct NativeChatScreen: View {
             // pinned when you're at the bottom and leaves you alone when
             // you're reading history.
             .onChange(of: model.messages.last?.id) { _, id in
-                if let id, model.messages.last?.mine == true {
-                    proxy.scrollTo(id, anchor: .bottom)
+                if id != nil, model.messages.last?.mine == true {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 }
                 // The open, foregrounded chat is being read — arrivals here
                 // must not accrue an unread badge.
@@ -226,11 +230,11 @@ struct NativeChatScreen: View {
             // a message short of the bottom.
             .onChange(of: model.ready) { _, ready in
                 guard ready, let id = model.messages.last?.id else { return }
-                proxy.scrollTo(id, anchor: .bottom)
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 for delay in [0.05, 0.15, 0.35] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                         if model.messages.last?.id == id {
-                            proxy.scrollTo(id, anchor: .bottom)
+                            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                         }
                     }
                 }
@@ -340,6 +344,7 @@ struct NativeChatScreen: View {
     @State private var replyDrag: [Int64: CGFloat] = [:]
     @State private var replyArmed = false
     static let timesGutter: CGFloat = 64
+    static let bottomSentinel = "bottom-sentinel"
 
     private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
         DragGesture(minimumDistance: 14)
