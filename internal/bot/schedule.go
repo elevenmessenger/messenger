@@ -42,6 +42,16 @@ func validateScheduleRule(i int, rule *Rule) error {
 		if rule.Text == "" {
 			return fmt.Errorf("rule %d: reply needs text", i)
 		}
+		if rule.Task != nil {
+			return fmt.Errorf("rule %d: task config belongs to task actions", i)
+		}
+	case "task":
+		if rule.Text != "" {
+			return fmt.Errorf("rule %d: task takes no text (the prompt lives in task.prompt)", i)
+		}
+		if err := validateTaskSpec(i, rule.Task); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("rule %d: unknown schedule action %q", i, rule.Action)
 	}
@@ -166,7 +176,8 @@ func (sc *scheduler) arm(selfID string, key []byte, ruleIdx int, when time.Time)
 
 // fire runs a schedule rule's action. "reply" posts the rule's text into every
 // DM the bot is in — the pre-charter placeholder for "speak to your person"
-// (stage 5 narrows the target to the owner DM).
+// (stage 5 narrows the target to the owner DM). "task" runs the bounded model
+// loop (task.go).
 func (sc *scheduler) fire(rule *Rule) {
 	switch rule.Action {
 	case "reply":
@@ -177,5 +188,7 @@ func (sc *scheduler) fire(rule *Rule) {
 			}
 			sc.rt.postReply(id, key, Reply{Text: rule.Text})
 		}
+	case "task":
+		sc.rt.runTask(rule)
 	}
 }

@@ -41,17 +41,23 @@ type anthBlock struct {
 	// prompt rides every call — see systemBlocks in brain.go).
 	CacheControl *anthCache `json:"cache_control,omitempty"`
 	// tool_use response fields
+	ID    string         `json:"id,omitempty"`
 	Name  string         `json:"name,omitempty"`
 	Input map[string]any `json:"input,omitempty"`
+	// tool_result request fields (the task loop's round-trip, task.go)
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	Content   any    `json:"content,omitempty"`
 }
 
 type anthCache struct {
 	Type string `json:"type"` // "ephemeral"
 }
 
+// anthMessage's content is either a plain string (the conversational path) or
+// a []anthBlock (the task loop's tool_use / tool_result turns).
 type anthMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 type anthTool struct {

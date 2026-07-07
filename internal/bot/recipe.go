@@ -60,6 +60,10 @@ type Rule struct {
 	TZ     string `json:"tz,omitempty"`
 	Repeat string `json:"repeat,omitempty"`
 
+	// Task configures the "task" action (task.go): a bounded model run with a
+	// closed tool set. Schedule rules only.
+	Task *TaskSpec `json:"task,omitempty"`
+
 	re    *regexp.Regexp
 	every time.Duration
 	loc   *time.Location
@@ -101,6 +105,9 @@ func DefaultRecipeFor(name string) *Recipe {
 func (r *Recipe) usesModel() bool {
 	for _, rule := range r.Rules {
 		if rule.On == "message" && rule.Action == "model" {
+			return true
+		}
+		if rule.On == "schedule" && rule.Action == "task" {
 			return true
 		}
 	}
@@ -168,8 +175,8 @@ func (r *Recipe) validate() error {
 			if rule.Every != "" {
 				return fmt.Errorf("rule %d: every belongs to changelog rules", i)
 			}
-			if rule.At != "" || rule.TZ != "" || rule.Repeat != "" {
-				return fmt.Errorf("rule %d: at/tz/repeat belong to schedule rules", i)
+			if rule.At != "" || rule.TZ != "" || rule.Repeat != "" || rule.Task != nil {
+				return fmt.Errorf("rule %d: at/tz/repeat/task belong to schedule rules", i)
 			}
 		case "schedule":
 			if err := validateScheduleRule(i, rule); err != nil {
@@ -184,7 +191,7 @@ func (r *Recipe) validate() error {
 				return fmt.Errorf("rule %d: unknown changelog action %q", i, rule.Action)
 			}
 			if rule.Match != "" || rule.Keyword != "" || rule.Regex != "" || rule.Text != "" ||
-				rule.At != "" || rule.TZ != "" || rule.Repeat != "" {
+				rule.At != "" || rule.TZ != "" || rule.Repeat != "" || rule.Task != nil {
 				return fmt.Errorf("rule %d: changelog rules take only every", i)
 			}
 			rule.every = 5 * time.Minute
