@@ -488,6 +488,28 @@ struct NativeChatView: View {
                 TextField("Search", text: $search)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
+                    // Keyboard-driven typeahead: arrows move the highlight
+                    // through the results panel, Return opens, Esc clears.
+                    .onKeyPress(.downArrow) {
+                        guard searchResultCount > 0 else { return .ignored }
+                        searchSel = min(searchSel + 1, searchResultCount - 1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        guard searchResultCount > 0 else { return .ignored }
+                        searchSel = max(searchSel - 1, 0)
+                        return .handled
+                    }
+                    .onKeyPress(.return) {
+                        guard searching else { return .ignored }
+                        openSearchSelection()
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        guard searching else { return .ignored }
+                        search = ""
+                        return .handled
+                    }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -495,6 +517,124 @@ struct NativeChatView: View {
                 .fill(.primary.opacity(0.06)))
             .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
         }
+    }
+
+    // ---- search typeahead (Messages.app-style dropdown) ----------------------
+
+    @State private var searchHits: [(thread: String, message: MessageStore.StoredMessage)] = []
+    @State private var searchSel = 0
+
+    private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    // Conversations whose TITLE matches — hidden ones included, so search is
+    // still how a closed chat gets found and reopened.
+    private var convoMatches: [ChatThread] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return Array(store.threads.filter { $0.title.lowercased().contains(q) }.prefix(6))
+    }
+
+    // FTS hits mapped back to their threads (newest first, one per row).
+    private var messageMatches: [(thread: ChatThread, message: MessageStore.StoredMessage)] {
+        searchHits.compactMap { hit in
+            store.threads.first { $0.id == hit.thread }.map { ($0, hit.message) }
+        }
+    }
+
+    private var searchResultCount: Int { convoMatches.count + messageMatches.count }
+
+    private func openSearchSelection() {
+        let convos = convoMatches
+        let msgs = messageMatches
+        let sel = min(searchSel, convos.count + msgs.count - 1)
+        guard sel >= 0 else { return }
+        let thread = sel < convos.count ? convos[sel] : msgs[sel - convos.count].thread
+        selectedID = thread.id
+        store.markRead(thread)
+        store.reopenIfHidden(thread)
+        search = ""
+    }
+
+    private var searchPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !convoMatches.isEmpty {
+                Text("Conversations")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
+                ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
+                    searchRow(index: i) {
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, glyph: t.glyph)
+                        Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    }
+                }
+            }
+            if !messageMatches.isEmpty {
+                if !convoMatches.isEmpty { Divider().padding(.vertical, 4) }
+                Text("Messages")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                ForEach(Array(messageMatches.enumerated()), id: \.offset) { i, hit in
+                    searchRow(index: convoMatches.count + i) {
+                        ThreadAvatar(title: hit.thread.title, source: hit.thread.avatar,
+                                     size: 24, glyph: hit.thread.glyph)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(hit.thread.title)
+                                .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            Text((hit.message.payload.name.map { "\($0): " } ?? "")
+                                 + (hit.message.payload.text ?? ""))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            if searchResultCount == 0 {
+                Text("No matches")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+            }
+        }
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(theme.panel.resolved(scheme))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3))
+        .padding(.horizontal, 8)
+        // Debounced FTS against the local store (decrypted at ingest — the
+        // search your SQLite proposal was for).
+        .task(id: search) {
+            searchSel = 0
+            let q = search.trimmingCharacters(in: .whitespaces)
+            guard !q.isEmpty else { searchHits = []; return }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let escaped = "\"" + q.replacingOccurrences(of: "\"", with: "") + "\"*"
+            searchHits = Array(await MessageStore.shared
+                .search(instance: instance.id, query: escaped, limit: 8))
+        }
+    }
+
+    private func searchRow(index: Int, @ViewBuilder content: () -> some View) -> some View {
+        Button {
+            searchSel = index
+            openSearchSelection()
+        } label: {
+            HStack(spacing: 8) { content(); Spacer(minLength: 0) }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(index == searchSel ? theme.accent.resolved(scheme).opacity(0.18)
+                                             : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .onHover { inside in if inside { searchSel = index } }
     }
 
     // One height for the side-head and the chat header, so their bottom edges
@@ -554,6 +694,10 @@ struct NativeChatView: View {
                 }
             }
             .padding(6)
+        }
+        // The typeahead floats over the list, tucked under the search box.
+        .overlay(alignment: .top) {
+            if searching { searchPanel }
         }
     }
 
