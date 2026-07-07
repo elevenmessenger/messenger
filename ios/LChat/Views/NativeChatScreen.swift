@@ -245,8 +245,14 @@ struct NativeChatScreen: View {
             // pinned when you're at the bottom and leaves you alone when
             // you're reading history.
             .onChange(of: model.messages.last?.id) { _, id in
-                if id != nil, model.messages.last?.mine == true {
-                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                // Pin for your own send — and for ANY arrival while the
+                // keyboard is up: composing means you're at the conversation's
+                // tail, and the bottom anchor doesn't hold through keyboard
+                // insets, so replies were landing hidden behind the keyboard.
+                if id != nil, model.messages.last?.mine == true || composerFocused {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
                 }
                 // The open, foregrounded chat is being read — arrivals here
                 // must not accrue an unread badge.
@@ -260,6 +266,15 @@ struct NativeChatScreen: View {
             // a message short of the bottom.
             .onChange(of: model.ready) { _, ready in
                 if ready { settle(proxy) }
+            }
+            // The typing bubble appearing while you compose should be seen —
+            // same keyboard-inset blind spot as arrivals.
+            .onChange(of: model.typing.isEmpty) { _, empty in
+                if !empty, composerFocused {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
             }
             // The keyboard rising should lift the feed with it — the last
             // message lands above the composer, not behind the keyboard. Two
