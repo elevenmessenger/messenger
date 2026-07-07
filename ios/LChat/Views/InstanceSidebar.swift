@@ -105,6 +105,28 @@ struct ServerDrawer: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(signIn.phase == .working)
+                // Minting is deliberately NOT part of Sign in (registering
+                // always creates a new anonymous account — the web dropped the
+                // create-on-sign-in fallback in #323). This is the explicit act
+                // for a device with servers and no Eleven passkey yet.
+                if !app.instances.isEmpty {
+                    Button {
+                        Task {
+                            await signIn.backUp(into: app)
+                            homeSignedIn = HomeSessionStore.load() != nil
+                        }
+                    } label: {
+                        Text("New to Eleven? Back up this device")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(signIn.phase == .working)
+                }
                 // EVERY terminal state renders inline — a silent reset cost us a
                 // debugging round on the first device run.
                 if let status = statusLine {
@@ -129,6 +151,7 @@ struct ServerDrawer: View {
         case .failed(let msg): return msg
         case .noPasskey: return "No Eleven passkey on this device yet."
         case .emptyBackup: return "Signed in — no spaces backed up yet."
+        case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
         case .idle, .working: return nil
         }

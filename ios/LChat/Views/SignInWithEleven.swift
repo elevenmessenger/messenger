@@ -21,6 +21,7 @@ final class HomeSignInModel: ObservableObject {
         case working
         case restored(Int)     // servers added to this device
         case emptyBackup       // signed in, but no servers backed up yet
+        case backedUp(Int)     // fresh passkey minted; N servers sealed into it
         case noPasskey         // no Eleven passkey on this device / account
         case failed(String)
     }
@@ -56,6 +57,47 @@ final class HomeSignInModel: ObservableObject {
     func signOut() {
         HomeSessionStore.clear()
         phase = .idle
+    }
+
+    /// Mint a NEW Eleven passkey and seal this device's servers into a fresh
+    /// backup. Deliberately a separate act from Sign in (home has no account
+    /// discovery — registering always creates a new anonymous account, so it
+    /// must never ride the sign-in button; the web dropped exactly that
+    /// fallback in #323). The PRF output is used in-memory and dropped.
+    func backUp(into app: AppState) async {
+        guard let anchor = Self.keyWindow() else {
+            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            return
+        }
+        phase = .working
+        do {
+            let result = try await HomeAuth(anchor: anchor).register()
+            let contents = HomeVault.Contents(v: 1, servers: app.instances.map { inst in
+                HomeVault.Server(
+                    url: inst.origin,
+                    name: inst.groupName.isEmpty ? nil : inst.groupName,
+                    starred: inst.isStarred ? true : nil,
+                    credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
+                                       userPriv: inst.userPriv, name: inst.screenName))
+            })
+            let sealed = try HomeVault.sealFresh(contents, credentialID: result.credentialID,
+                                                 prf: result.prf)
+            // If-Match "0" claims "no blob yet" — a fresh account always has none.
+            guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
+                                                 ifMatch: "0") != nil else {
+                phase = .failed("Couldn't store the backup — try again.")
+                return
+            }
+            HomeSessionStore.save(HomeSession(token: result.token,
+                                              credentialID: result.credentialID,
+                                              dek: sealed.dek))
+            phase = .backedUp(app.instances.count)
+        } catch let e as ASAuthorizationError {
+            phase = e.code == .canceled ? .idle
+                : .failed("\(e.localizedDescription) (AS \(e.code.rawValue))")
+        } catch {
+            phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
+        }
     }
 
     /// Fetch + open the backup, fold its servers into SavedInstances (skipping
@@ -180,6 +222,9 @@ struct SignInFirstRun: View {
         case .emptyBackup:
             Text("Signed in — no spaces backed up yet. Add one with an invite link.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        case .backedUp(let n):
+            Label("Backed up \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
         case .noPasskey:
             Text("No Eleven passkey on this device yet. Join a space with an invite link, and you can back it up to Eleven from there.")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)

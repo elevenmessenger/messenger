@@ -25,6 +25,13 @@ public struct HomeVault {
             public var userPub: String
             public var userPriv: String
             public var name: String?
+
+            public init(token: String, userPub: String, userPriv: String, name: String? = nil) {
+                self.token = token
+                self.userPub = userPub
+                self.userPriv = userPriv
+                self.name = name
+            }
         }
 
         public var isStarred: Bool { starred ?? false }
@@ -41,6 +48,11 @@ public struct HomeVault {
     public struct Contents: Codable {
         public var v: Int
         public var servers: [Server]
+
+        public init(v: Int = 1, servers: [Server]) {
+            self.v = v
+            self.servers = servers
+        }
     }
 
     // ---- pure list helpers (mirror serverlist.js — keep in lockstep) --------
@@ -113,6 +125,18 @@ public struct HomeVault {
     public static func open(_ bytes: Data, dek: SymmetricKey) throws -> Contents {
         let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
         return try JSONDecoder().decode(Contents.self, from: objJSON)
+    }
+
+    /// A brand-new envelope for a first backup: fresh random DEK, wrapped only
+    /// to this passkey (via its PRF-derived KEK) — the web's createBlobFor.
+    public static func sealFresh(_ contents: Contents, credentialID: String, prf: Data)
+        throws -> (bytes: Data, dek: SymmetricKey) {
+        let dek = SymmetricKey(size: .bits256)
+        let wrapped = try HomeCrypto.wrapDEK(dek, kek: HomeCrypto.kekFromPRF(prf))
+        let objJSON = try JSONEncoder().encode(contents)
+        let bytes = try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek,
+                                            keys: [credentialID: wrapped])
+        return (bytes, dek)
     }
 
     // ---- write back, preserving every other passkey's wrapped DEK -----------
