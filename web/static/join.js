@@ -184,12 +184,17 @@ async function finish(id, name, pub, priv, wrappedSelf = "") {
   }
   if (window.__lchatEmbed) {
     // Native add-instance flow: hand the resolved identity back to the shell, which
-    // moves the private key into the Keychain. Don't navigate — the shell tears the
-    // one-shot join webview down once it has this.
+    // moves the private key into the Keychain (iOS/macOS) or Credential Locker
+    // (Windows). Don't navigate — the shell tears the one-shot join webview down
+    // once it has this. iOS/macOS use the WKWebView "lchat" handler; Windows
+    // (WebView2) uses window.chrome.webview (read via CoreWebView2.WebMessageReceived).
+    const msg = { joined: { token: claim.token, name, userPub: pub, userPriv: priv } };
     try {
-      window.webkit.messageHandlers.lchat.postMessage({
-        joined: { token: claim.token, name, userPub: pub, userPriv: priv },
-      });
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat) {
+        window.webkit.messageHandlers.lchat.postMessage(msg);
+      } else if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage(msg);
+      }
     } catch {}
     return;
   }

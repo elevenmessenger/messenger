@@ -1,0 +1,49 @@
+name: Build Native Windows App
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'windows/**'
+      - '!windows/**/*.md'
+      - 'ios/LChatTests/*.json'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'windows/**'
+      - '!windows/**/*.md'
+      - 'ios/LChatTests/*.json'
+  workflow_dispatch:
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The crypto interop gate is plain net9.0 (no Windows deps), so it runs on Linux —
+  # this is the byte-compatibility check against the shared crypto.js/Swift vectors.
+  crypto-gate:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Run crypto interop tests
+        run: dotnet test windows/Eleven.Tests -c Release
+
+  # The WinUI 3 app builds only on Windows.
+  build:
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Generate placeholder assets
+        run: pwsh windows/tools/gen-assets.ps1
+      - name: Build the app
+        run: dotnet build windows/Eleven/Eleven.csproj -c Release -p:Platform=x64

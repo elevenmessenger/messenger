@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Portable, UI-free core: crypto, models, REST client, sidebar loader. Targets
+       plain net9.0 (no Windows dependency) so it compiles and its crypto is testable
+       on any platform (see ../Eleven.Tests). The WinUI app references this project. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Eleven.Core</RootNamespace>
+    <AssemblyName>Eleven.Core</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

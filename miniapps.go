@@ -255,4 +255,5 @@ func (s *Server) pushScheduled(blob, threadID string) {
 	payload, _ := json.Marshal(map[string]string{"blob": blob, "thread": threadID})
 	s.sendToRecipients(payload, "sched", "", true, set)
 	s.apnsFanOut(threadID, blob, "", true, set)
+	s.wnsFanOut(threadID, blob, "", true, set)
 }
