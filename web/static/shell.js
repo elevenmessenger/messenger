@@ -862,11 +862,24 @@ async function setupInstanceKey() {
     instanceKeyB64 = k.b64;
     await grantInstanceKeyTo([]);
   } else {
-    // It exists but we don't hold a copy yet. Nudge any online holder to wrap it to
-    // us, then poll briefly to pick up the grant — otherwise we'd be stuck on
-    // "Photo syncing…" until a holder next reboots.
+    // It exists but we don't hold a copy yet. Nudge any online holder to wrap it
+    // to us, then poll to pick up the grant — and KEEP re-nudging (on focus, and
+    // on a slow timer) until it lands: the first holder to see a nudge may come
+    // online long after the first poll would have expired, and a keyless member
+    // renders everyone as "Someone" until this succeeds.
+    const nudge = () => {
+      fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
+      pollForInstanceKey(4);
+    };
+    const onFocus = () => (instanceKey ? stopRetry() : nudge());
+    const timer = setInterval(() => (instanceKey ? stopRetry() : nudge()), 60000);
+    const stopRetry = () => {
+      clearInterval(timer);
+      removeEventListener("focus", onFocus);
+    };
+    addEventListener("focus", onFocus);
     fetch(`/api/instance-key/nudge?token=${encodeURIComponent(session.token)}`, { method: "POST" }).catch(() => {});
-    pollForInstanceKey();
+    pollForInstanceKey(24);
   }
 }
 
@@ -1436,7 +1449,16 @@ function renderThreadList() {
       const app = appByName(appName);
       const av = document.createElement("span");
       av.className = "avatar app-avatar";
-      av.textContent = (app && app.glyph) || "▦";
+      // An app can ship an avatar image (Eleven wears the app icon); the glyph
+      // stays the fallback. In-code URLs only — never user content.
+      if (app && app.avatar) {
+        av.style.backgroundImage = `url(${app.avatar})`;
+        av.style.backgroundSize = "cover";
+        av.setAttribute("role", "img");
+        av.setAttribute("aria-label", (app && app.title) || appName);
+      } else {
+        av.textContent = (app && app.glyph) || "▦";
+      }
       row.appendChild(av);
     } else {
       let loader = null;
@@ -1643,8 +1665,10 @@ function paintHeaderAvatar(id) {
   const el = document.getElementById("thread-avatar");
   if (!el) return;
   const t = threads.find((x) => x.id === id);
+  const ownerApp = threadApp[id] && appByName(threadApp[id]);
   let loader;
-  if (t && t.kind === "group") loader = () => threadAvatarFor(id);
+  if (ownerApp && ownerApp.avatar) loader = () => Promise.resolve(ownerApp.avatar); // e.g. Eleven's app icon
+  else if (t && t.kind === "group") loader = () => threadAvatarFor(id);
   else {
     const u = t && t.kind === "self" ? myUserId : t && (t.members || []).find((x) => x !== myUserId);
     loader = () => avatarFor(u);

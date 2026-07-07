@@ -20,6 +20,7 @@ export const app = defineApp({
   name: "setup",
   title: "Eleven",
   glyph: "🕚",
+  avatar: "/static/icon-192.png", // Eleven wears the app icon, not a clock glyph
   // The sidebar badges this thread BOT, not APP — it presents as a conversation
   // with Eleven, and the app machinery underneath is an implementation detail.
   senderKind: "bot",
