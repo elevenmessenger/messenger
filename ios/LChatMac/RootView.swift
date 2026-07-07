@@ -15,6 +15,10 @@ struct RootView: View {
     // Servers ▸ Native Feed (Debug): show the natively-decrypted feed beside the
     // webview to diff the two pipelines (docs/native-chat.md commit 4).
     @AppStorage("nativeFeedDebug") private var nativeFeedDebug = false
+    // View ▸ Use Web App: fall back to the full web client — still the only
+    // home for mini-apps, admin, profile editing and joining. Off = the native
+    // takeover surface for any instance with a native identity.
+    @AppStorage("useWebApp") private var useWebApp = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -83,6 +87,11 @@ struct RootView: View {
         return app.instances.first { $0.origin == origin }
     }
 
+    private func nativeInstance(for chat: SavedChat) -> SavedInstance? {
+        guard let origin = chat.origin?.absoluteString else { return nil }
+        return app.instances.first { $0.origin == origin }
+    }
+
     // Every opened instance stays alive in the ZStack; only the selected one is
     // visible and interactive. A newly-selected instance is added to `activated`,
     // so its webview is created once and then cached (its WebSocket stays live in
@@ -91,9 +100,20 @@ struct RootView: View {
         ZStack {
             ForEach(app.chats) { chat in
                 if activated.contains(chat.id) {
-                    ChatFeedWebView(chat: chat, app: app, isActive: chat.id == app.selection)
-                        .opacity(chat.id == app.selection ? 1 : 0)
-                        .allowsHitTesting(chat.id == app.selection)
+                    Group {
+                        // The takeover: native chat is the main surface once an
+                        // instance holds its native identity; the webview runs
+                        // it otherwise (which is also how a fresh join gets its
+                        // identity extracted in the first place).
+                        if !useWebApp, let inst = nativeInstance(for: chat) {
+                            NativeChatView(instance: inst)
+                                .id(inst.id)
+                        } else {
+                            ChatFeedWebView(chat: chat, app: app, isActive: chat.id == app.selection)
+                        }
+                    }
+                    .opacity(chat.id == app.selection ? 1 : 0)
+                    .allowsHitTesting(chat.id == app.selection)
                 }
             }
             if app.selected == nil {
