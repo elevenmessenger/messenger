@@ -182,6 +182,13 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         }
     }
 
+    // Device insets land once the view attaches — re-derive then, and keep
+    // the tail flush if the bottom grew.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        applyInsets()
+    }
+
     func update(messages: [ChatFeedModel.Message], typingVisible: Bool) {
         guard isViewLoaded, dataSource != nil else {
             pendingUpdate = (messages, typingVisible)
@@ -308,9 +315,12 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
 
     @objc private func keyboardFrameChanged(_ note: Notification) {
         guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
-              isViewLoaded, view.window != nil else { return }
-        let local = view.convert(end, from: nil)
-        let overlap = max(0, view.bounds.maxY - local.minY)
+              isViewLoaded else { return }
+        // Keyboard frames arrive in SCREEN coordinates — compare against the
+        // screen, no window needed (the old window guard silently dropped
+        // every keyboard event: the view wasn't attached yet when it fired).
+        let screenMaxY = view.window?.screen.bounds.maxY ?? UIScreen.main.bounds.maxY
+        let overlap = max(0, screenMaxY - end.minY)
         guard overlap != keyboardOverlap else { return }
         keyboardOverlap = overlap
         let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
@@ -319,11 +329,15 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
 
     private func applyInsets() {
         guard isViewLoaded else { return }
+        // Device bottom inset from UIKit itself — the SwiftUI proxy reported 0
+        // for it (the telemetry's safe=0), leaving bubbles ~34pt under the
+        // composer with no way to scroll clear.
+        let deviceBottom = max(chromeBottomSafe, view.safeAreaInsets.bottom)
         // The composer floats above whichever is taller: home indicator or
         // keyboard.
-        let bottom = chromeBottomBar + max(chromeBottomSafe, keyboardOverlap)
+        let bottom = chromeBottomBar + max(deviceBottom, keyboardOverlap)
         #if DEBUG
-        HitchLogger.shared.note("insets top=\(Int(chromeTop)) safe=\(Int(chromeBottomSafe)) "
+        HitchLogger.shared.note("insets top=\(Int(chromeTop)) safe=\(Int(deviceBottom)) "
             + "bar=\(Int(chromeBottomBar)) kb=\(Int(keyboardOverlap)) "
             + "frameH=\(Int(view.bounds.height)) winH=\(Int(view.window?.bounds.height ?? -1))")
         #endif
