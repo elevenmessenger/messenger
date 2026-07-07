@@ -477,6 +477,29 @@ let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a bri
 // dead zone and every custom app silently skips on a same-tick boot.
 const CUSTOM_APPS_TIMEOUT_MS = 4000;
 
+// Same TDZ rule for everything boot() touches on its first synchronous tick:
+// these back the scene-setting lines under the boot spinner (see
+// startLoadingMessages / hideLoading below). Lock-and-key voice, shuffled.
+const LOADING_LINES = [
+  "Cutting your keys…",
+  "Checking the locks…",
+  "Drawing the curtains…",
+  "Sound-proofing the room…",
+  "Rolling out the welcome mat…",
+  "Sweeping for eavesdroppers… all clear.",
+  "Locking the server out of your messages…",
+  "Making copies of your key… just kidding. Never.",
+  "Building walls only you can see through…",
+  "Warming up a private corner of the internet…",
+  "Hanging the “members only” sign…",
+  "Teaching the server to forget…",
+  "Bolting the back door…",
+  "Scrambling everything, beautifully…",
+];
+let loadingMsgEl = null;
+let loadingMsgShownAt = 0;
+const loadingMsgTimers = [];
+
 // If we've just returned from the home server's /restore page, adopt the
 // recovered session before routing (checkRestoreReturn writes it to storage).
 // Otherwise route straight away — the extra tick only happens on a real return.
@@ -584,25 +607,6 @@ async function boot() {
 // few seconds (claiming, key exchange, opening Eleven's welcome), and that wait
 // is a chance to set the scene. Lock-and-key voice, never jargon; shuffled so
 // most people see a different sequence.
-const LOADING_LINES = [
-  "Cutting your keys…",
-  "Checking the locks…",
-  "Drawing the curtains…",
-  "Sound-proofing the room…",
-  "Rolling out the welcome mat…",
-  "Sweeping for eavesdroppers… all clear.",
-  "Locking the server out of your messages…",
-  "Making copies of your key… just kidding. Never.",
-  "Building walls only you can see through…",
-  "Warming up a private corner of the internet…",
-  "Hanging the “members only” sign…",
-  "Teaching the server to forget…",
-  "Bolting the back door…",
-  "Scrambling everything, beautifully…",
-];
-let loadingMsgEl = null;
-let loadingMsgShownAt = 0;
-const loadingMsgTimers = [];
 function startLoadingMessages() {
   const cover = document.getElementById("app-loading");
   if (!cover) return;

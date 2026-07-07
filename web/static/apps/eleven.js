@@ -56,18 +56,21 @@ export function makeSay(appName, sayType) {
     // its ack prefix differs — otherwise the variant re-emits as a duplicate.
     const key = opts.key || text;
     queue = queue.then(async () => {
+      // The beat turns the indicator ON and holds it a readable moment (≥1s,
+      // scaling with reply length) — but does NOT turn it off: the caller drops
+      // it only once the bubble is actually in the feed, so the list never
+      // collapses and then re-grows between indicator and message.
       const beat = async () => {
         if (!env.typing) return;
         await sleep(opener ? 150 : 300 + Math.random() * 250);
         env.typing(true);
-        // Never a flash: the indicator shows for at least a second (floor
-        // applied after the jitter), scaling up with longer replies.
         const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
         await sleep(Math.max(1000, ms * (0.85 + Math.random() * 0.3)));
-        env.typing(false);
       };
+      const beatOff = () => env.typing && env.typing(false);
       if (opts.local) {
         await beat();
+        beatOff();
         env.respond({ sender: env.sender, text, actions, ...opts });
         return;
       }
@@ -81,6 +84,7 @@ export function makeSay(appName, sayType) {
           await emitAppEvent(env.threadId, { type: sayType, key, text, ts: Date.now() });
           for (let i = 0; i < 15 && !said(env, key); i++) await sleep(100);
         }
+        beatOff(); // the bubble is in the feed (or we're falling back) — indicator off AFTER it lands
         if (!said(env, key)) {
           // Persistence failed outright (offline?) — the member still sees the
           // line, as a client-only notice; a later run re-says it for keeps.
