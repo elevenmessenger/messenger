@@ -841,7 +841,7 @@ function buildReactionsRow(m, ctx) {
     if (!r.count) continue;
     const chip = document.createElement("button");
     chip.className = "reaction-chip" + (myReactions.has(`${m.sid}|${r.emoji}`) ? " mine" : "");
-    chip.textContent = `${r.emoji} ${r.count}`;
+    chip.textContent = r.count > 1 ? `${r.emoji} ${r.count}` : r.emoji;
     chip.onclick = (e) => {
       e.stopPropagation();
       toggleReaction(m.sid, r.emoji, ctx);
