@@ -164,6 +164,14 @@ struct NativeFeedView: View {
             .onChange(of: model.messages.last?.id) { _, id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
             }
+            // Opening a chat lands at the newest message: the initial history
+            // page arriving pins the bottom, again a tick later so it holds
+            // once every row has its real height.
+            .onChange(of: model.ready) { _, ready in
+                guard ready, let id = model.messages.last?.id else { return }
+                proxy.scrollTo(id, anchor: .bottom)
+                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+            }
             .onAppear {
                 if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
@@ -171,11 +179,15 @@ struct NativeFeedView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 composer
-                Text(busyText ?? model.status)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(4)
+                // Transient feedback only (downloads, upload errors) — no
+                // permanent status line.
+                if let busyText {
+                    Text(busyText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(4)
+                }
             }
             .background(.bar)
         }

@@ -12,9 +12,6 @@ struct RootView: View {
     // Chats whose webview has been created. Once opened, a webview stays mounted
     // (just hidden) so switching back is instant — no reload / loader.
     @State private var activated: Set<SavedChat.ID> = []
-    // Servers ▸ Native Feed (Debug): show the natively-decrypted feed beside the
-    // webview to diff the two pipelines (docs/native-chat.md commit 4).
-    @AppStorage("nativeFeedDebug") private var nativeFeedDebug = false
     // View ▸ Use Web App: fall back to the full web client — still the only
     // home for mini-apps, admin, profile editing and joining. Off = the native
     // takeover surface for any instance with a native identity.
@@ -26,10 +23,6 @@ struct RootView: View {
                 .frame(width: 76)
             Divider()
             detail
-            if nativeFeedDebug {
-                Divider()
-                nativeDebugPane
-            }
         }
         .ignoresSafeArea()
         .coordinateSpace(.named(RailTooltip.space))
@@ -64,27 +57,6 @@ struct RootView: View {
                 YouTubeLightboxOverlay(item: item) { app.youtubeLightbox = nil }
             }
         }
-    }
-
-    // The native-feed debug pane for the selected server — needs its extracted
-    // identity (ChatFeedWebView parks one the first time a feed loads).
-    @ViewBuilder private var nativeDebugPane: some View {
-        if let inst = selectedInstance {
-            NativeFeedDebugPane(instance: inst)
-                .id(inst.id) // switching servers rebuilds the pane's store
-        } else {
-            Text("No native identity for this server yet —\nits feed stores one when it loads.")
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(width: 480)
-                .frame(maxHeight: .infinity)
-        }
-    }
-
-    private var selectedInstance: SavedInstance? {
-        guard let origin = app.selected?.origin?.absoluteString else { return nil }
-        return app.instances.first { $0.origin == origin }
     }
 
     private func nativeInstance(for chat: SavedChat) -> SavedInstance? {

@@ -20,10 +20,18 @@ struct NativeChatView: View {
         _store = StateObject(wrappedValue: ThreadStore(instance: instance))
     }
 
+    @State private var search = ""
+    @State private var showNewChat = false
+    @AppStorage("useWebApp") private var useWebApp = false
+
     var body: some View {
         HStack(spacing: 0) {
-            threadList
-                .frame(width: 264)
+            VStack(spacing: 0) {
+                listHeader
+                Divider()
+                threadList
+            }
+            .frame(width: 264)
             Divider()
             feed
         }
@@ -64,12 +72,71 @@ struct NativeChatView: View {
         }
     }
 
+    // ---- the sidebar header (the web's side-head: name, ⋮, new chat, search)
+
+    private var listHeader: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(store.instanceName.isEmpty ? instance.displayName : store.instanceName)
+                    .font(.system(size: 16, weight: .bold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    showNewChat = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .help("New chat")
+                .popover(isPresented: $showNewChat, arrowEdge: .bottom) {
+                    NewChatPopover(store: store) { threadID in
+                        showNewChat = false
+                        selectedID = threadID
+                    }
+                }
+                Menu {
+                    Button("Open Web App") { useWebApp = true }
+                    Divider()
+                    Button("Refresh") { Task { await store.refresh() } }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 22)
+            }
+            // Thread search — like the web's, closed chats surface here too,
+            // so search is also how a closed chat gets found and reopened.
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                TextField("Search", text: $search)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.primary.opacity(0.06)))
+        }
+        .padding(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
+    }
+
     // ---- the thread list ---------------------------------------------------
+
+    private var visibleThreads: [ChatThread] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty { return store.threads.filter { !$0.hidden } }
+        return store.threads.filter { $0.title.lowercased().contains(q) }
+    }
 
     private var threadList: some View {
         ScrollView {
             LazyVStack(spacing: 1) {
-                ForEach(store.threads.filter { !$0.hidden }) { thread in
+                ForEach(visibleThreads) { thread in
                     threadRow(thread)
                 }
             }
@@ -81,6 +148,7 @@ struct NativeChatView: View {
         Button {
             selectedID = t.id
             store.markRead(t)
+            store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
                 ThreadAvatar(title: t.title, source: t.avatar)
@@ -121,6 +189,20 @@ struct NativeChatView: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
+            if t.hidden {
+                Button("Reopen") { store.setHidden(t, false) }
+            } else {
+                Divider()
+                Button("Close") {
+                    store.setHidden(t, true)
+                    if selectedID == t.id {
+                        selectedID = store.threads.first(where: { !$0.hidden && $0.id != t.id })?.id
+                    }
+                }
+            }
+        }
     }
 
     // A chat's face for the list: the decrypted group/person photo, else the

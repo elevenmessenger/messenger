@@ -59,7 +59,7 @@ public final class ChatFeedModel: ObservableObject {
     @Published public private(set) var exhausted = false
     /// True once the first history page is in — the scroll-back trigger must
     /// not fire during initial render.
-    public private(set) var ready = false
+    @Published public private(set) var ready = false
     private var loadingOlder = false
     private var lastOlderLoad = Date.distantPast
 

@@ -24,7 +24,6 @@ extension Logger {
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = MacAppState()
-    @AppStorage("nativeFeedDebug") private var nativeFeedDebug = false
     @AppStorage("useWebApp") private var useWebApp = false
 
     init() {
@@ -81,14 +80,6 @@ struct LChatMacApp: App {
                 Toggle("Use Web App", isOn: $useWebApp)
                     .keyboardShortcut("w", modifiers: [.command, .option])
                 Divider()
-            }
-            // Dev-only surfaces live under their own menu-bar menu, where they're
-            // easy to find and clearly not user features.
-            CommandMenu("Debug") {
-                // The natively-decrypted feed beside the webview (RootView) — the
-                // diffing surface for the native-feed work (docs/native-chat.md).
-                Toggle("Native Feed", isOn: $nativeFeedDebug)
-                    .keyboardShortcut("d", modifiers: [.command, .option])
             }
             // Sits right below "About Eleven" in the app menu.
             CommandGroup(after: .appInfo) {
