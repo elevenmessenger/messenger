@@ -90,15 +90,34 @@ set in the setup conversation; the hostname is just an address, and hostnames
 are public in certificate-transparency logs regardless. User-chosen slugs (or
 custom domains) are a possible later feature, deliberately not v1.
 
+### Addressing (sqids)
+
+A space's subdomain label is **`sqids(id)`** — the sqid of its integer primary
+key in the `spaces` table. So `a4f.<base-domain>` both *is* short and *encodes*
+the id reversibly: `spaceID("a4f")` recovers the id, i.e. "which server this is."
+SQLite supplies the id (`INTEGER PRIMARY KEY AUTOINCREMENT`); Go's `sqids-go`
+does the encoding (lowercase base36, min length 3 so labels grow only as ids do,
+default blocklist so nothing rude is minted, `AUTOINCREMENT` so a torn-down
+space's id — and thus its label — is never reused). Creation reserves the id
+first (quota-checked), turns it into the hostname, then creates the instance;
+there's no wordlist and no collision re-roll, because distinct ids give distinct
+labels by construction.
+
+### Certs + readiness
+
 The base domain (`LCHAT_CLOUD_BASE_DOMAIN`) needs **wildcard DNS** pointing at
-the box. There's no wildcard *certificate* — each space gets its own cert
-(autocert HTTP-01), and provisioning **pre-warms** it: after the instance is
-healthy, `add-instance` completes one TLS handshake to the local router with the
-new host's SNI, which triggers issuance and caches the cert *before* the setup
-link is returned. Without that, the first visitor would race the seconds-long
-on-demand issuance and see a browser "not secure" warning until it lands — the
-wrong first impression for a brand-new space. Pre-warm is best-effort; if it
-fails, the cert still issues on the genuine first hit.
+the box. Certs are per-host (autocert HTTP-01) unless the box is configured for a
+wildcard cert (DNS-01 — see `instance-router.md`). Either way, provisioning
+**confirms readiness through the public path before returning the setup link**:
+after the instance passes its own socket health check, `add-instance` issues an
+HTTPS request *through the local router* (dialed at `:443` with the new host's
+SNI) and waits for a non-5xx reply. That guarantees the moment a human clicks the
+setup link they reach a ready admin sign-on — never a mid-provision error — and,
+on a per-host-cert box, warms the cert as a side effect (the handshake triggers
+issuance) so there's no first-hit "not secure" race. Best-effort: on timeout it
+returns anyway (the instance already health-checked; the public path is a beat
+behind at most). The home UI keeps a spinner up for the whole call, so the
+"Create a new space" button only reveals the link once the space is confirmed up.
 
 A wildcard record also means typo'd or retired subdomains resolve to the
 router. Set the router's `LCHAT_FALLBACK_URL` (e.g. the apex marketing site) so

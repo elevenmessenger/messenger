@@ -20,11 +20,11 @@ import (
 func controlTestEnv(t *testing.T) *Registry {
 	t.Helper()
 
-	oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldWarm := instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, prewarmCert
+	oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldReady := instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, confirmPublicReady
 	t.Cleanup(func() {
-		instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, prewarmCert = oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldWarm
+		instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, confirmPublicReady = oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldReady
 	})
-	prewarmCert = func(string, string) {} // no router to dial in tests
+	confirmPublicReady = func(string, string) {} // no router to dial in tests
 
 	instanceDataDir = t.TempDir()
 	optDir = t.TempDir()
@@ -154,19 +154,19 @@ func TestControldCreatesInstance(t *testing.T) {
 	}
 }
 
-func TestControldPrewarmsCert(t *testing.T) {
+func TestControldConfirmsPublicReady(t *testing.T) {
 	reg := controlTestEnv(t)
-	var warmed string
-	prewarmCert = func(host, addr string) { warmed = host }
+	var confirmed string
+	confirmPublicReady = func(host, addr string) { confirmed = host }
 	srv, token := newTestControld(t, reg, 40)
 
-	if resp := controlCreate(t, srv, token, "warm.example.com"); resp.StatusCode != http.StatusCreated {
+	if resp := controlCreate(t, srv, token, "ready.example.com"); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", resp.StatusCode)
 	}
-	// The cert is warmed for the new host, so the returned setup link works on
-	// first click instead of racing autocert's on-demand issuance.
-	if warmed != "warm.example.com" {
-		t.Errorf("prewarmCert called with %q, want warm.example.com", warmed)
+	// Readiness through the public path is confirmed for the new host before the
+	// setup link is returned, so a click lands on a ready admin sign-on.
+	if confirmed != "ready.example.com" {
+		t.Errorf("confirmPublicReady called with %q, want ready.example.com", confirmed)
 	}
 }
 

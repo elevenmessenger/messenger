@@ -2,15 +2,14 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -202,28 +201,36 @@ func TestCloudRelaysAtCapacity(t *testing.T) {
 	}
 }
 
-func TestCloudRerollsOnHostCollision(t *testing.T) {
-	var calls atomic.Int32
-	ctl := fakeControl(t, func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			writeControlErr(w, http.StatusConflict, "host_exists", "host already exists")
-			return
-		}
-		var req controlCreateReq
-		json.NewDecoder(r.Body).Decode(&req)
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"host": req.Host, "url": "https://" + req.Host, "setup_link": "https://" + req.Host + "/join/setup#S",
-		})
-	})
-	srv, _ := newTestCloud(t, ctl)
+func TestCloudSqidHosts(t *testing.T) {
+	srv, s := newTestCloud(t, okControl(t))
 	tok := mintCaller(t, srv, "home")
 
-	resp := createSpace(t, srv, tok, "user-1")
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("status = %d, want 201 after re-roll", resp.StatusCode)
+	// Each create gets a distinct sqid subdomain that decodes to a fresh,
+	// increasing id — no wordlist, no re-roll. Fresh DB → ids 1, 2, 3…
+	var ids []int64
+	for i := 0; i < s.quota; i++ {
+		resp := createSpace(t, srv, tok, "u")
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create %d: status %d", i, resp.StatusCode)
+		}
+		host, _ := decodeBody(t, resp)["host"].(string)
+		label, _, ok := strings.Cut(host, ".")
+		if !ok {
+			t.Fatalf("host %q has no label", host)
+		}
+		id, ok := spaceID(label)
+		if !ok {
+			t.Fatalf("label %q of host %q is not a canonical sqid", label, host)
+		}
+		ids = append(ids, id)
 	}
-	if calls.Load() != 2 {
-		t.Errorf("control calls = %d, want 2", calls.Load())
+	if ids[0] != 1 {
+		t.Errorf("first space id = %d, want 1", ids[0])
+	}
+	for i := 1; i < len(ids); i++ {
+		if ids[i] <= ids[i-1] {
+			t.Errorf("ids not strictly increasing: %v", ids)
+		}
 	}
 }
 
@@ -278,27 +285,69 @@ func TestCloudAdminTokenLifecycle(t *testing.T) {
 	}
 }
 
-func TestGenerateSlug(t *testing.T) {
-	labelRe := regexp.MustCompile(`^[a-z]+-[a-z]+-[0-9]{2}$`)
-	for i := 0; i < 200; i++ {
-		slug, err := generateSlug()
+func TestCloudDBMigratesOldSpaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cloud.db")
+	// Stand up the ORIGINAL host-PK spaces schema (pre-sqids) with a row, exactly
+	// as a DB provisioned before this change would have.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`
+CREATE TABLE spaces (host TEXT PRIMARY KEY, caller_id TEXT NOT NULL, requester TEXT NOT NULL, created_at INTEGER NOT NULL);
+INSERT INTO spaces(host, caller_id, requester, created_at) VALUES('old.example.com', 'c', 'r', 100);`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	// Reopening through the app migrates the table to the id-keyed schema.
+	db, err := openCloudDB(path)
+	if err != nil {
+		t.Fatalf("openCloudDB (migrate): %v", err)
+	}
+	// The existing row survived (with a fresh id)…
+	spaces, err := db.listSpaces("c", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spaces) != 1 || spaces[0].Host != "old.example.com" {
+		t.Fatalf("after migrate, spaces = %+v, want [old.example.com]", spaces)
+	}
+	// …and new allocations continue past it (ids are AUTOINCREMENT, never reused).
+	id, over, err := db.allocateSpace("c2", "r2", 5)
+	if err != nil || over {
+		t.Fatalf("allocate after migrate: id=%d over=%v err=%v", id, over, err)
+	}
+	if id <= 1 {
+		t.Errorf("new id = %d, want > 1 (the migrated row took id 1)", id)
+	}
+}
+
+func TestSpaceSqidRoundTrip(t *testing.T) {
+	seen := map[string]bool{}
+	for id := int64(1); id <= 1000; id++ {
+		slug, err := spaceSlug(id)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("encode id %d: %v", id, err)
 		}
-		if !labelRe.MatchString(slug) {
-			t.Fatalf("slug %q does not match adjective-noun-NN", slug)
-		}
-		if reservedSlugs[slug] {
-			t.Fatalf("slug %q is reserved", slug)
+		if len(slug) < 3 {
+			t.Errorf("slug %q for id %d is under the 3-char minimum", slug, id)
 		}
 		if !validHost(slug + ".example.com") {
-			t.Fatalf("slug %q makes an invalid host", slug)
+			t.Errorf("slug %q makes an invalid host", slug)
 		}
+		if got, ok := spaceID(slug); !ok || got != id {
+			t.Errorf("round-trip id %d -> %q -> (%d, %v), want (%d, true)", id, slug, got, ok, id)
+		}
+		if seen[slug] {
+			t.Errorf("slug collision at id %d: %q already seen", id, slug)
+		}
+		seen[slug] = true
 	}
-	// No wordlist entry may itself be reserved or collide with sibling services.
-	for _, w := range append(append([]string{}, slugAdjectives...), slugNouns...) {
-		if reservedSlugs[w] {
-			t.Errorf("wordlist entry %q is a reserved slug", w)
+	// Garbage / non-canonical labels don't decode to an id.
+	for _, bad := range []string{"", "!!!", "ABC", "a-b"} {
+		if _, ok := spaceID(bad); ok {
+			t.Errorf("spaceID(%q) decoded, want not-ok", bad)
 		}
 	}
 }
