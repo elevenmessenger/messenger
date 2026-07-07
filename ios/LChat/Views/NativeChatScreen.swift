@@ -103,7 +103,7 @@ struct NativeChatScreen: View {
             Avatar(name: thread.title, size: 54, source: thread.avatar)
                 .scaleEffect(avatarPop ? 1 : 0.7)
                 .zIndex(1)
-            VStack(spacing: 0) {
+            VStack(spacing: 1) {
                 Text(thread.title)
                     .font(.headline)
                     .lineLimit(1)
@@ -115,8 +115,10 @@ struct NativeChatScreen: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            // The two-line group pill needs more air than the DM one-liner —
+            // the stats line was pressed against the capsule's curve.
+            .padding(.horizontal, memberStats != nil ? 18 : 12)
+            .padding(.vertical, memberStats != nil ? 8 : 4)
             .floatingGlass(in: Capsule())
         }
         .frame(maxWidth: .infinity)
