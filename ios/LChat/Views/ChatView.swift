@@ -36,6 +36,9 @@ struct ChatView: View {
     @State private var fullFrame: CGRect = .zero // the full-bleed webview, global coords
     @State private var safeFrame: CGRect = .zero // the safe region between the bars
     @State private var avatarPop = false // header avatar springs to full size once the pane lands
+    // The native typeahead (token under the caret + ranked candidates) —
+    // computed locally, no webview round-trip.
+    @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
     @Environment(\.scenePhase) private var scenePhase
 
     let instance: SavedInstance
@@ -246,15 +249,15 @@ struct ChatView: View {
                 replyBanner(replying)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let ta = bridge.typeahead {
-                typeaheadStrip(ta)
+            if let ta = nativeTypeahead {
+                typeaheadStrip(ta.items)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             composerRow
         }
         .animation(.easeOut(duration: 0.18), value: bridge.replying)
         .animation(.easeOut(duration: 0.18), value: bridge.editing)
-        .animation(.easeOut(duration: 0.12), value: bridge.typeahead)
+        .animation(.easeOut(duration: 0.12), value: nativeTypeahead?.items)
         // The cluster's blank padding consumes taps: a near-miss focuses the
         // input rather than falling through to the feed and closing the keyboard.
         .contentShape(Rectangle())
@@ -274,20 +277,38 @@ struct ChatView: View {
             }
         }
         .onChange(of: text) { _, _ in
-            bridge.updateTypeahead(text: text, caretUTF16: caret)
+            refreshTypeahead()
             bridge.noteTyping(hasText: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .onChange(of: caret) { _, _ in bridge.updateTypeahead(text: text, caretUTF16: caret) }
+        .onChange(of: caret) { _, _ in refreshTypeahead() }
     }
 
-    // Horizontal strip of :emoji / @mention candidates, floating like the rest
-    // of the composer cluster. Tap to splice the pick into the field.
-    private func typeaheadStrip(_ ta: WebBridge.Typeahead) -> some View {
+    // Token detection + ranking run natively (ComposerTypeahead — the same
+    // format.js mirror the Mac uses), caret-aware: the field reports UTF-16,
+    // the tokenizer speaks Characters, so convert at the boundary.
+    private func refreshTypeahead() {
+        let utf16 = min(max(caret, 0), text.utf16.count)
+        let idx = String.Index(utf16Offset: utf16, in: text)
+        let charCaret = text.distance(from: text.startIndex, to: idx)
+        guard let token = composerToken(text, caret: charCaret) else {
+            nativeTypeahead = nil
+            return
+        }
+        let members = Set(thread.members)
+        let hasBot = store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+        let items = typeaheadItems(token, roster: store.roster,
+                                   myUserId: store.myUserId, hasBot: hasBot)
+        nativeTypeahead = items.isEmpty ? nil : (token, items)
+    }
+
+    // Horizontal strip of candidates, floating like the rest of the composer
+    // cluster. Tap to splice the pick into the field.
+    private func typeaheadStrip(_ items: [TypeaheadItem]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(Array(ta.items.enumerated()), id: \.offset) { _, item in
-                    Button { pick(ta, item) } label: {
-                        Text(item.label)
+                ForEach(items) { item in
+                    Button { pick(item) } label: {
+                        Text(chipLabel(item))
                             .font(.subheadline)
                             .lineLimit(1)
                             .padding(.horizontal, 12)
@@ -301,16 +322,29 @@ struct ChatView: View {
         }
     }
 
-    // Replace the token (trigger + typed query) with the pick. Offsets from the
-    // web layer are UTF-16 — splice in that space so emoji upstream don't skew.
-    private func pick(_ ta: WebBridge.Typeahead, _ item: WebBridge.TypeaheadItem) {
-        let units = Array(text.utf16)
-        let start = max(0, min(ta.start, units.count))
-        let end = max(start, min(caret, units.count))
-        let head = String(utf16CodeUnits: Array(units[0..<start]), count: start)
-        let tail = String(utf16CodeUnits: Array(units[end...]), count: units.count - end)
-        text = head + item.insert + tail
-        bridge.typeahead = nil
+    private func chipLabel(_ item: TypeaheadItem) -> String {
+        switch item {
+        case .command(let name, _): return name
+        case .emoji(let glyph, let code): return "\(glyph) :\(code):"
+        case .mention(let name, _): return "@" + name
+        }
+    }
+
+    // Replace the token (trigger + typed query) with the pick — in Character
+    // space, since the native token's offsets are Characters; the caret then
+    // moves to the end of the insert (back in the field's UTF-16 terms).
+    private func pick(_ item: TypeaheadItem) {
+        guard let ta = nativeTypeahead else { return }
+        let chars = Array(text)
+        let utf16 = min(max(caret, 0), text.utf16.count)
+        let charCaret = text.distance(from: text.startIndex,
+                                      to: String.Index(utf16Offset: utf16, in: text))
+        let start = max(0, min(ta.token.start, chars.count))
+        let end = max(start, min(charCaret, chars.count))
+        let head = String(chars[0..<start]) + item.insert
+        text = head + String(chars[end...])
+        caret = head.utf16.count
+        nativeTypeahead = nil
         composerFocused = true
     }
 
@@ -664,40 +698,9 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
             "window.lchatNative && window.lchatNative.cancelEdit && window.lchatNative.cancelEdit()")
     }
 
-    // Composer typeahead (:emoji / @mention): token detection and ranking live
-    // in the web layer (one implementation for all clients); native just renders
-    // the strip and splices the pick into its field. Offsets are UTF-16 on both
-    // sides, so they line up even with emoji already in the text.
-    struct TypeaheadItem: Equatable {
-        let label: String
-        let insert: String
-    }
-    struct Typeahead: Equatable {
-        let start: Int // UTF-16 offset of the token's trigger char
-        let items: [TypeaheadItem]
-    }
-    @Published var typeahead: Typeahead?
-
-    func updateTypeahead(text: String, caretUTF16: Int) {
-        guard let webView,
-              let data = try? JSONSerialization.data(withJSONObject: [text]),
-              let arg = String(data: data, encoding: .utf8) else { return }
-        let js = "window.lchatNative && window.lchatNative.typeahead ? window.lchatNative.typeahead(\(arg)[0], \(caretUTF16)) : null"
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
-            guard let d = result as? [String: Any],
-                  let start = d["start"] as? Int,
-                  let raw = d["items"] as? [[String: Any]] else {
-                self?.typeahead = nil
-                return
-            }
-            let items = raw.compactMap { item -> TypeaheadItem? in
-                guard let label = item["label"] as? String,
-                      let insert = item["insert"] as? String else { return nil }
-                return TypeaheadItem(label: label, insert: insert)
-            }
-            self?.typeahead = items.isEmpty ? nil : Typeahead(start: start, items: items)
-        }
-    }
+    // Composer typeahead: token detection + ranking are NATIVE now
+    // (LChatCore's ComposerTypeahead, the format.js mirror the Mac uses) — the
+    // JS bridge round-trip is gone. ChatView computes candidates itself.
 
     // Mirrors the web composer's per-keystroke typing beat: while there's text we
     // keep this thread's "X is typing…" alive on other members' screens; an emptied
