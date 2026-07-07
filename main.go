@@ -2499,6 +2499,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	// Validate everything before writing anything, so a rejected request never
+	// half-applies (fields are independent config keys, not one transaction).
+	if body.UpdateChannel != nil && !validChannel(*body.UpdateChannel) {
+		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
+		return
+	}
 	if body.UserInvites != nil {
 		if err := s.db.setUsersCanInvite(*body.UserInvites); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
@@ -2516,10 +2522,6 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}
-	}
-	if body.UpdateChannel != nil && !validChannel(*body.UpdateChannel) {
-		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
-		return
 	}
 	if body.UpdateAuto != nil {
 		if err := s.db.setUpdateAuto(*body.UpdateAuto); err != nil {

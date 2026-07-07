@@ -27,9 +27,17 @@ func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 		t.Fatalf("defaults = %+v, want on/on/stable", prefs)
 	}
 
-	// An unknown channel is rejected, and rejected atomically (nothing saved).
-	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_channel":"nightly"}`); resp.StatusCode != http.StatusBadRequest {
+	// An unknown channel is rejected, and rejected atomically — a combined
+	// request must not half-apply its valid fields before the 400.
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"user_invites":true,"update_channel":"nightly"}`); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("bad channel: want 400, got %d", resp.StatusCode)
+	}
+	var check struct {
+		UserInvites bool `json:"user_invites"`
+	}
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&check)
+	if check.UserInvites {
+		t.Fatal("rejected request still flipped user_invites (partial write)")
 	}
 
 	// Partial update: flip auto-update off + move to edge; download untouched.
