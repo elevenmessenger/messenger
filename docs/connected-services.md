@@ -45,6 +45,11 @@ from the broker's `GET /config`, so **a stock instance needs no DNSimple config 
 all**; the broker URL defaults to `connect.elevenmessenger.com`
 (`LCHAT_CONNECT_BROKER_URL` overrides for a self-hosted broker).
 
+The sidecar side is ported to Go (`internal/bot/connect.go` + `dnsimple.go`), so
+`lchat bot run` handles `connect.op`/`connect.oauth` with no Node — same env
+(`LCHAT_CONNECT_BROKER_URL`/`_TOKEN`, `LCHAT_DNSIMPLE_BASE`), same wire shapes.
+`agent/dnsimple.mjs` + `runtime.mjs` remain the reference.
+
 | Compromised | Holds | Usable to an attacker? |
 |---|---|---|
 | Redirect relay (public endpoint) | nothing | single-use codes only → **no** |
