@@ -272,9 +272,11 @@ struct NativeFeedView: View {
         // composer's top) — in the inset they grew it and shoved the feed up.
         .overlay(alignment: .bottomLeading) {
             if !staged.isEmpty {
+                // Forced to the leading edge (the chip row's own 10pt leading
+                // then lines it up with the + button, as on the web).
                 stagedChips
-                    .padding(.leading, 14)
                     .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .safeAreaInset(edge: .bottom) {
