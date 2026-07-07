@@ -84,10 +84,14 @@ function goBack(withNonce) {
 
 // ---- merge one entry into the (possibly new) blob ----------------------------
 
-// Upsert the entry into a servers list by url (last-writer-wins per url).
+// Upsert the entry into a servers list by url (last-writer-wins per url),
+// replacing IN PLACE — enrolment must never shuffle a curated list, and the
+// starred flag survives the upgrade.
 function upsert(servers, entry) {
-  const list = (servers || []).filter((s) => s.url !== entry.url);
-  list.push(entry);
+  const list = (servers || []).slice();
+  const i = list.findIndex((s) => s.url === entry.url);
+  if (i < 0) return [...list, entry];
+  list[i] = list[i].starred ? { ...entry, starred: true } : entry;
   return list;
 }
 
@@ -188,15 +192,18 @@ async function addWithLogin({ token, credId, prf }) {
   }
   const dek = await unwrapDEK(wrapped, kek);
 
-  // If a DIFFERENT entry already exists for this host, adding would overwrite
-  // the credentials the user already trusts. Anyone can open this page with an
-  // arbitrary fragment, so a page that knows the host could try to clobber a
-  // real saved entry with junk — a silent add wouldn't reveal that.
-  // Require an explicit, host-specific replace confirmation. An identical
-  // re-save (same credentials) is a harmless no-op and skips the prompt.
+  // If an entry with DIFFERENT credentials already exists for this host, adding
+  // would overwrite the credentials the user already trusts. Anyone can open
+  // this page with an arbitrary fragment, so a page that knows the host could
+  // try to clobber a real saved entry with junk — a silent add wouldn't reveal
+  // that. Require an explicit, host-specific replace confirmation.
+  // Two cases merge silently instead: an identical re-save (harmless no-op),
+  // and an existing entry with NO credentials — the address-only stub the
+  // create-a-space flow saves. There's nothing to clobber; enrolment upgrades
+  // the stub with this space's key (and its real name).
   let cur = got, opened = await openBlob(got.bytes, dek);
   const existing = (opened.obj.servers || []).find((s) => s.url === payload.entry.url);
-  if (existing && credFingerprint(existing) !== credFingerprint(payload.entry)) {
+  if (existing && existing.credentials && credFingerprint(existing) !== credFingerprint(payload.entry)) {
     const ok = await confirmReplace(existing);
     if (!ok) {
       // The replace prompt replaced the action buttons, so this is terminal:

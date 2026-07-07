@@ -26,6 +26,14 @@ const isStandalone =
 
 const { T, name: fragName } = parseInviteFragment(location.hash.slice(1));
 
+// ?src=home marks a link opened from the person's Eleven sign-in page (the
+// create-a-space flow). Remember it on this origin so the setup conversation's
+// key step can say "add to your passkey" instead of pitching passkeys from
+// scratch. A hint only — nothing downstream trusts it for access.
+if (new URLSearchParams(location.search).get("src") === "home") {
+  try { localStorage.setItem("lchat_from_home", "1"); } catch { /* storage denied: the generic copy shows */ }
+}
+
 // Single-fire guard for the claim: whatever path calls it (button, double tap,
 // Enter), only the first attempt proceeds; the rest are ignored.
 let claimStarted = false;

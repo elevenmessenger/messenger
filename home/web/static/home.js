@@ -508,7 +508,11 @@ function showNewSpaceResult(host, setupLink) {
   if (setupLink) {
     const a = document.createElement("a");
     a.className = "btn-link";
-    a.href = setupLink;
+    // ?src=home tells the space's setup flow this person already holds an
+    // Eleven sign-in, so its key step says "add to your passkey" instead of
+    // pitching passkeys from scratch. Query param, not fragment: the secret
+    // stays alone in the fragment. (Query never carries anything sensitive.)
+    a.href = setupLink.replace("/join/setup#", "/join/setup?src=home#");
     a.target = "_blank";
     a.rel = "noopener";
     a.textContent = "Set up your space →";
