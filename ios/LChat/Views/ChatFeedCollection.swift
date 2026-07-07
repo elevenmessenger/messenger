@@ -257,6 +257,15 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
         DispatchQueue.main.async { [weak self] in self?.applyInsets() }
     }
 
+    // The render window: flow layout sizes EVERY item it knows about up
+    // front, so a 200-message page meant 200 synchronous SwiftUI measurements
+    // at open — the delay-before-scroll. Only the newest slice renders
+    // initially; scroll-back widens the window from the already-loaded array
+    // (no network) before the model fetches older pages.
+    private var windowSize = 60
+    private var allMessages: [ChatFeedModel.Message] = []
+    private var lastTypingVisible = false
+
     func update(messages: [ChatFeedModel.Message], typingVisible: Bool) {
         // No layout before the width is real — zero-width sizing produced
         // garbage frames that lingered as overlapping cells.
@@ -264,8 +273,17 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
             pendingUpdate = (messages, typingVisible)
             return
         }
-        var ids = messages.map(\.id)
+        // A prependful of older history must not shrink the visible window.
+        if allMessages.count > 0, messages.count > allMessages.count,
+           messages.first?.id != allMessages.first?.id {
+            windowSize += messages.count - allMessages.count
+        }
+        allMessages = messages
+        lastTypingVisible = typingVisible
+        let visible = Array(messages.suffix(windowSize))
+        var ids = visible.map(\.id)
         if typingVisible { ids.append(Self.typingID) }
+        let messages = visible
         guard ids != orderedIDs || contentChanged(messages) else { return }
 
         let oldIDs = Set(orderedIDs)
@@ -455,12 +473,18 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate,
         }
     }
 
-    // Scroll-back: nearing the top asks for the previous page (the model
-    // self-gates with its ready/cooldown/exhausted flags).
+    // Scroll-back: nearing the top first WIDENS the render window over
+    // already-loaded messages (instant, anchored like any prepend); only once
+    // the window covers everything loaded does the model fetch older pages.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !initialScrollPending, !orderedIDs.isEmpty,
               scrollView.contentOffset.y < 700 else { return }
-        onLoadOlder?()
+        if windowSize < allMessages.count {
+            windowSize += 60
+            update(messages: allMessages, typingVisible: lastTypingVisible)
+        } else {
+            onLoadOlder?()
+        }
     }
 }
 

@@ -48,13 +48,20 @@ final class HitchLogger {
         guard !pending.isEmpty else { return }
         let text = pending.joined(separator: "\n") + "\n"
         pending.removeAll()
-        if let handle = try? FileHandle(forWritingTo: file) {
-            handle.seekToEndOfFile()
-            handle.write(Data(text.utf8))
-            try? handle.close()
-        } else {
-            try? Data(text.utf8).write(to: file)
+        let file = self.file
+        // Off main — the logger's own synchronous writes were adding stalls
+        // to the very storms it measures.
+        writeQueue.async {
+            if let handle = try? FileHandle(forWritingTo: file) {
+                handle.seekToEndOfFile()
+                handle.write(Data(text.utf8))
+                try? handle.close()
+            } else {
+                try? Data(text.utf8).write(to: file)
+            }
         }
     }
+
+    private let writeQueue = DispatchQueue(label: "hitch-log", qos: .utility)
 }
 #endif

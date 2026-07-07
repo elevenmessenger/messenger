@@ -25,8 +25,27 @@ public enum SharedThreadKeys {
     // entitlement (paid signing). See the go-live notes in ios/README.md.
     private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
+    // Every ThreadStore.refresh re-parks every thread — but a Keychain write
+    // costs 5-50ms ON MAIN, so a busy instance stalled scrolling for hundreds
+    // of ms per refresh. Skip unchanged payloads (the overwhelmingly common
+    // case) and do the real writes off the main thread (Keychain is
+    // thread-safe).
+    private static var savedFingerprints: [String: Int] = [:]
+    private static let fingerprintLock = NSLock()
+    private static let writeQueue = DispatchQueue(label: "shared-thread-keys", qos: .utility)
+
     public static func save(threadID: String, entry: Entry) {
         guard let data = try? JSONEncoder().encode(entry) else { return }
+        let fingerprint = data.hashValue
+        fingerprintLock.lock()
+        let unchanged = savedFingerprints[threadID] == fingerprint
+        if !unchanged { savedFingerprints[threadID] = fingerprint }
+        fingerprintLock.unlock()
+        if unchanged { return }
+        writeQueue.async { write(threadID: threadID, data: data) }
+    }
+
+    private static func write(threadID: String, data: Data) {
         var base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -34,6 +53,7 @@ public enum SharedThreadKeys {
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrAccessGroup as String: accessGroup,
         ]
+        base[kSecAttrAccount as String] = threadID
         var add = base
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
