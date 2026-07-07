@@ -150,6 +150,32 @@ public struct LChatAPI {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    /// Create a member invite (a pending DM + join link): all blobs are
+    /// opaque to the server. Returns (thread_id, nil) or (nil, error text —
+    /// e.g. the admin has inviting turned off).
+    public func createUserInvite(labelBlob: String, id: String, wrapped: String,
+                                 selfWrapped: String, claimHash: String)
+        async -> (threadID: String?, error: String?) {
+        guard let url = URL(string: "api/invites", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "token": token, "label_blob": labelBlob, "id": id,
+                  "wrapped": wrapped, "self_wrapped": selfWrapped,
+                  "claim_hash": claimHash,
+              ]) else { return (nil, "bad request") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (body, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse else { return (nil, "network error") }
+        struct R: Codable { var thread_id: String?; var error: String? }
+        let r = try? JSONDecoder().decode(R.self, from: body)
+        guard http.statusCode == 200, let tid = r?.thread_id else {
+            return (nil, r?.error ?? "invite failed")
+        }
+        return (tid, nil)
+    }
+
     /// Publish the caller's display name — encrypted under the instance key
     /// (the server blanks the plaintext label once one is set this way).
     @discardableResult

@@ -780,10 +780,17 @@ struct NativeFeedView: View {
                 }
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
-                // same courtesy the webview shell extends (focusComposer).
+                // same courtesy the webview shell extends (focusComposer) —
+                // but ONLY from the pane actually on screen (every instance's
+                // pane stays mounted at opacity 0, and their writes were
+                // stealing focus from the visible composer), and never over
+                // an open ⌘K palette (its own handler re-asserts its field).
                 .onReceive(NotificationCenter.default.publisher(
                     for: NSApplication.didBecomeActiveNotification)) { _ in
-                    composerFocused = true
+                    guard isActive, !app.showPalette else { return }
+                    DispatchQueue.main.async {
+                        if !app.showPalette { composerFocused = true }
+                    }
                 }
                 // Focus on open — asserted again a beat later AND when the
                 // feed reveals: a FocusState write in onAppear races the

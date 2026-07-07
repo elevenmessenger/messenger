@@ -105,6 +105,83 @@ struct MembersSheet: View {
     }
 }
 
+// Invite a brand-new person straight into a DM (the web's inviteSomeone):
+// type their name, get the one-time join link (its #fragment carries the
+// secret — never sent to the server).
+struct InviteSomeoneSheet: View {
+    let store: ThreadStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var busy = false
+    @State private var error: String?
+    @State private var link: String?
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Invite someone").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button(link == nil ? "Cancel" : "Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            if let link {
+                Text("Send this link to \(name.trimmingCharacters(in: .whitespaces)) — it's their one-time key into your chat.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(link)
+                    .font(.system(size: 11).monospaced())
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.05)))
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(link, forType: .string)
+                    copied = true
+                } label: {
+                    Label(copied ? "Copied" : "Copy link",
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                TextField("Their name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(create)
+                if let error {
+                    Text(error).font(.system(size: 12)).foregroundStyle(.red)
+                }
+                Button(action: create) {
+                    if busy {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    } else {
+                        Text("Create invite").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+        .tint(ChatTheme.classic.accent.light)
+    }
+
+    private func create() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            let r = await store.inviteSomeone(name: trimmed)
+            busy = false
+            if let l = r.link { link = l } else { error = r.error ?? "Couldn't create the invite." }
+        }
+    }
+}
+
 struct RenameGroupSheet: View {
     let store: ThreadStore
     let thread: ChatThread

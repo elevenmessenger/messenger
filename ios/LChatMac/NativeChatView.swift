@@ -28,6 +28,7 @@ struct NativeChatView: View {
 
     @State private var search = ""
     @State private var showNewChat = false
+    @State private var showInvite = false
     // The list is user-resizable (drag the divider); below the threshold it
     // collapses to an avatar-only rail. Width persists across launches.
     @AppStorage("macChatListWidth") private var listWidth = 300.0
@@ -88,6 +89,9 @@ struct NativeChatView: View {
         }
         .sheet(item: $renameSheetThread) { t in
             RenameGroupSheet(store: store, thread: t)
+        }
+        .sheet(isPresented: $showInvite) {
+            InviteSomeoneSheet(store: store)
         }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id else { return }
@@ -483,6 +487,7 @@ struct NativeChatView: View {
                         requestNotifications()
                     }
                     Divider()
+                    Button("Invite Someone…") { showInvite = true }
                     Button("Refresh") { Task { await store.refresh() } }
                 } label: {
                     Image(systemName: "ellipsis")

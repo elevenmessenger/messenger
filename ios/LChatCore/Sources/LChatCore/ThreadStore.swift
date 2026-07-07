@@ -315,6 +315,33 @@ public final class ThreadStore: ObservableObject {
         return added
     }
 
+    /// Invite a brand-new person straight into a DM (the web's inviteSomeone):
+    /// generate the DM key, wrap it to US (so we hold it) and to the invite
+    /// secret (so the joiner recovers it); the server stores only blobs. The
+    /// secret rides ONLY in the returned link's #fragment.
+    public func inviteSomeone(name: String) async -> (link: String?, error: String?) {
+        guard let api else { return (nil, "not connected") }
+        guard let ikB64 = instanceKeyB64, let ik = try? GroupKey(base64url: ikB64) else {
+            return (nil, "still setting up — try again in a moment")
+        }
+        let t = InviteCrypto.randomSecret()
+        let raw = ECIES.randomAESKey()
+        let b64 = raw.base64urlEncodedString()
+        guard let derived = try? InviteCrypto.derive(t),
+              let selfWrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: instance.userPub),
+              let wrapped = try? derived.wrapKey.encryptJSON(["threadKey": b64]),
+              let labelBlob = try? ik.encryptJSON(name) else {
+            return (nil, "couldn't build the invite")
+        }
+        let r = await api.createUserInvite(labelBlob: labelBlob, id: derived.id,
+                                           wrapped: wrapped, selfWrapped: selfWrapped,
+                                           claimHash: derived.claimHash)
+        guard r.threadID != nil else { return (nil, r.error) }
+        await refresh()
+        let link = instance.origin + "/join/join#" + InviteCrypto.fragment(t, name: name)
+        return (link, nil)
+    }
+
     /// Change your display name across the instance: encrypted under the
     /// instance key (the web's publishMyLabel). Callers should also persist
     /// the new name into the SavedInstance so outgoing payloads carry it.
