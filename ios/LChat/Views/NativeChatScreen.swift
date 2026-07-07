@@ -261,6 +261,18 @@ struct NativeChatScreen: View {
             .onChange(of: model.ready) { _, ready in
                 if ready { settle(proxy) }
             }
+            // The keyboard rising should lift the feed with it — the last
+            // message lands above the composer, not behind the keyboard. Two
+            // pins: one as the animation starts, one after it settles.
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillShowNotification)) { _ in
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                    }
+                }
+            }
             .onAppear {
                 // A parked model is ready immediately — onChange(ready) never
                 // fires on a revisit, so settle from here too.
@@ -372,9 +384,12 @@ struct NativeChatScreen: View {
     static let bottomSentinel = "bottom-sentinel"
 
     private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
-        DragGesture(minimumDistance: 14)
+        // A higher engage distance + stronger horizontal dominance: the swipe
+        // must never contend with vertical scrolling (it read as scroll jank,
+        // worst with the keyboard up).
+        DragGesture(minimumDistance: 18)
             .onChanged { v in
-                guard abs(v.translation.width) > abs(v.translation.height) * 1.2 else { return }
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
                 if v.translation.width > 0 {
                     let drag = min(72, v.translation.width * 0.6)
                     replyDrag[m.id] = drag
