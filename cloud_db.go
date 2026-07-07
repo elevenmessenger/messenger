@@ -220,6 +220,24 @@ func (db *cloudDB) deleteSpaceByID(id int64) error {
 	return err
 }
 
+// spaceOwned reports whether this exact (caller, requester) provisioned host —
+// the ownership check in front of deletion. Nobody can delete a space through
+// the provisioner that the provisioner didn't create for them.
+func (db *cloudDB) spaceOwned(callerID, requester, host string) (int64, bool, error) {
+	var id int64
+	err := db.sql.QueryRow(
+		`SELECT id FROM spaces WHERE caller_id = ? AND requester = ? AND host = ?`,
+		callerID, requester, host,
+	).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
+}
+
 // Space is one provisioned instance in a requester's listing.
 type Space struct {
 	Host      string `json:"host"`
