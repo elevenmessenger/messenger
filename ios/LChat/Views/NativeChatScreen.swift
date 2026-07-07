@@ -200,10 +200,19 @@ struct NativeChatScreen: View {
                     store.markRead(t)
                 }
             }
+            // Staggered re-pins: rows materialise with their real (often
+            // taller) heights after the first jump, which can leave the feed
+            // a message short of the bottom.
             .onChange(of: model.ready) { _, ready in
                 guard ready, let id = model.messages.last?.id else { return }
                 proxy.scrollTo(id, anchor: .bottom)
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+                for delay in [0.05, 0.15, 0.35] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                        if model.messages.last?.id == id {
+                            proxy.scrollTo(id, anchor: .bottom)
+                        }
+                    }
+                }
             }
             .onAppear {
                 // Arm the arrival animation only after the opening render has

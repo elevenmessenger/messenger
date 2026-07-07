@@ -187,17 +187,16 @@ struct NativeFeedView: View {
                     .map { $0 < frames.viewport.height + 150 } ?? true
                 if mine || nearBottom { proxy.scrollTo(id, anchor: .bottom) }
             }
-            // Opening a chat lands at the newest message: the initial history
-            // page arriving pins the bottom, again a tick later so it holds
-            // once every row has its real height.
+            // Opening a chat lands at the newest message — and STAYS there:
+            // one pin isn't enough, because rows materialise with their real
+            // (often taller) heights after the jump and shift the content a
+            // message short. Re-pin until the frame store confirms the last
+            // row is actually flush with the viewport bottom.
             .onChange(of: model.ready) { _, ready in
-                guard ready, let id = model.messages.last?.id else { return }
-                proxy.scrollTo(id, anchor: .bottom)
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+                guard ready else { return }
+                pinUntilSettled(proxy)
             }
-            .onAppear {
-                if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
-            }
+            .onAppear { pinUntilSettled(proxy) }
             // Anchor to the bottom BEFORE first layout — a parked/prewarmed
             // model arrives with messages already folded, and the onAppear pin
             // races layout and loses (the land-at-top bug, same as iOS).
@@ -273,6 +272,24 @@ struct NativeFeedView: View {
                     .padding(8)
                     .allowsHitTesting(false)
             }
+        }
+    }
+
+    // Pin to the newest message and VERIFY it landed: the frame store knows
+    // where the last row actually is, so re-pin (a few frames apart) until its
+    // bottom sits at the viewport's bottom or the attempts run out — one pin
+    // computes against pre-materialisation layout and can settle a message
+    // short. Bails if the last message changes underneath (chat moved on).
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 10) {
+        guard let id = model.messages.last?.id else { return }
+        proxy.scrollTo(id, anchor: .bottom)
+        guard attempts > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            guard model.messages.last?.id == id else { return }
+            if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
+                return // flush (or content shorter than the viewport) — settled
+            }
+            pinUntilSettled(proxy, attempts: attempts - 1)
         }
     }
 
