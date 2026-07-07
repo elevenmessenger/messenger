@@ -1,19 +1,29 @@
 # 🤖 Native chat feed (Mac first)
 
-> Status: **feed + composer at parity in the Debug ▸ Native Feed pane** (all
-> live-verified): every message type renders natively (text with format.js-
-> mirrored rich text + jumbo emoji, reactions, replies with jump, images +
-> zooming lightbox, file chips, video cards with in-memory AVPlayer playback,
-> action lines), and the composer sends everything the web's can — text,
-> images (downscale/EXIF-strip), files, video (native poster extraction) —
-> with upload progress rings, queued-send-behind-uploads, scroll-back
-> pagination, and web-parity text rendering (16px + AppleFontSmoothing=0).
+> Status: **THE TAKEOVER SHIPPED (2026-07-07)** — native chat is the Mac's
+> main surface: NativeChatView = native thread list (sidebar header with
+> search/new-chat/⋮, pin/close context menus, live via an instance-wide
+> socket) beside NativeFeedView (the former debug-pane feed, extracted). The
+> webview is the fallback (View ▸ Use Web App, ⌥⌘W) and still owns mini-apps,
+> admin, profile, joining; identity-less instances fall through to it. Feed
+> parity held from the pane era (all live-verified): every message type +
+> composer with typeahead, uploads/progress, actions (reply/edit/delete/react
+> via the Messages-style right-click NSMenu), Show Times gutter, drag in/out,
+> block formatting, link previews, click-to-play YouTube (iframe-shell embed;
+> plays in the lightbox), scroll-back with mid-viewport anchor restore +
+> 8-rows-early prefetch, and no-flash thread switching via
+> NativeFeedModelCache (parked live models + prewarm — the FeedWebCache rule,
+> now in LChatCore). **iOS adoption started (2026-07-08 overnight)**: the
+> typeahead brain is native in ChatView (no JS round-trip), and
+> NativeChatScreen (shared pieces, phone container) ships behind the server
+> drawer's "Native chat (beta)" toggle — webview ChatView stays the default.
 > Cross-impl gates: thread-key, push-blob, message-payload, attachment-bytes,
-> native→web message, + 12 format.js parity tests. Merged with main 2026-07-06
+> native→web message, + format.js parity incl. blockTokens and youtubeId
 > (note: main's internal/e2ee Go port has its OWN vector corpus — unify in the
-> crypto-spec follow-up). **Next: send-side actions (reply/edit/delete/react),
-> typing indicators, block formatting, link previews — then the takeover**
-> (native thread list, theme following, retire ChatFeedWebView, iOS adoption).
+> crypto-spec follow-up). **Next: iOS parity (Show Times, file export,
+> pinch-zoom, jump wave, native thread list?), themes beyond classic, the
+> NSScrollView container (transactional scroll anchoring), retiring the
+> shell.js dead feed + ChatFeedWebView once the fallback is unneeded.**
 > Branch `native-mac-feed`. This note is the handoff brief.
 > Everything below the top heading is 🤖-authored (see CLAUDE.md authorship).
 
