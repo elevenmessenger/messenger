@@ -110,6 +110,9 @@ async function start() {
     });
   }
   if (payload && payload.threadKey) {
+    // A snapshot of the space description may ride in the sealed payload — the
+    // one place it can render pre-key without the server ever seeing the text.
+    const spaceDesc = typeof payload.spaceDescription === "string" ? payload.spaceDescription : "";
     // User invite: it drops the joiner into a DM with the person who invited them.
     // In the native embed the shell owns identities (Keychain) — never adopt a
     // stray webview session; always run the fresh-person flow and hand back.
@@ -126,22 +129,29 @@ async function start() {
     // in the pending marker). The native add-chat webview keeps the form: it
     // hands a NAMED identity straight back to the shell.
     if (window.__lchatEmbed) {
-      return showWelcome("join", () =>
-        showForm(fragName, async (name) => {
-          showStatus("Setting up…");
-          const kp = await generateUserKeypair();
-          const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-          finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
-        }),
+      return showWelcome(
+        "join",
+        () =>
+          showForm(fragName, async (name) => {
+            showStatus("Setting up…");
+            const kp = await generateUserKeypair();
+            const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+            finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
+          }),
+        spaceDesc,
       );
     }
-    return showWelcome("join", async () => {
-      showStatus("Setting up…");
-      const kp = await generateUserKeypair();
-      const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-      markWelcomePending(fragName);
-      finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
-    });
+    return showWelcome(
+      "join",
+      async () => {
+        showStatus("Setting up…");
+        const kp = await generateUserKeypair();
+        const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+        markWelcomePending(fragName);
+        finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
+      },
+      spaceDesc,
+    );
   }
 
   // Setup invite (admin-granting): if already logged in, promote the existing
@@ -217,7 +227,8 @@ function markWelcomePending(suggested) {
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
 // claimed until a button is pressed. In the native add-chat flow (__lchatEmbed)
 // the person already chose explicitly in the app, so continue straight on.
-function showWelcome(kind, onContinue) {
+// `spaceDesc` is the space's description when the invite carried a snapshot.
+function showWelcome(kind, onContinue, spaceDesc = "") {
   if (window.__lchatEmbed) return onContinue();
   card.classList.add("onboard");
   card.classList.remove("status");
@@ -226,6 +237,11 @@ function showWelcome(kind, onContinue) {
   const tpl = document.getElementById("welcome-tpl");
   card.appendChild(tpl.content.cloneNode(true));
   applyServerPhoto(card);
+  if (spaceDesc) {
+    const d = card.querySelector("#welcome-desc");
+    d.textContent = spaceDesc.slice(0, 600);
+    d.classList.remove("hidden");
+  }
   if (kind === "device") {
     // document.title carries the substituted group name.
     card.querySelector("#welcome-title").textContent = `Sign in to ${document.title} on this device`;

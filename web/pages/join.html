@@ -110,6 +110,10 @@
   <div class="onboard-icon" id="welcome-icon">💬</div>
   <h1 id="welcome-title">You're invited to __GROUP_NAME__</h1>
   <p id="welcome-sub">Private, end-to-end encrypted chat.</p>
+  <!-- The space's own description, when the invite link carries one: it rides
+       inside the link's sealed payload (decrypted with the #fragment secret),
+       so it can render here pre-key while the server only ever stored a blob. -->
+  <p id="welcome-desc" class="welcome-desc hidden"></p>
   <div class="row"><button id="welcome-app">Open in the app</button></div>
   <div class="row"><button id="welcome-store" class="secondary">Get the app</button></div>
   <div class="row"><button id="welcome-web" class="secondary">Continue in the browser</button></div>

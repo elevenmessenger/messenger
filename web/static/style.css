@@ -1594,6 +1594,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    air between it and the button it annotates. (.card selectors so this outranks
    the generic .card p margin rule.) */
 .card .welcome-caveat { font-size: 13px; color: var(--muted); margin: 20px auto 4px; max-width: 42ch; }
+/* the space's own description on the welcome card (from the invite's sealed
+   payload) — quieter than the headline, keeps the author's line breaks */
+.card .welcome-desc { font-size: 14px; color: var(--muted); margin: 0 auto 16px; max-width: 42ch; white-space: pre-wrap; }
 .steps {
   text-align: left;
   color: var(--muted);

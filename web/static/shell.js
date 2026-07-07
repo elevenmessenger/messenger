@@ -911,6 +911,11 @@ async function decryptRosterLabels() {
           e.avatarAlt = await decrypt(instanceKey, e.avatar_alt_blob);
         } catch {}
       }
+      if (e.description_blob) {
+        try {
+          e.about = await decrypt(instanceKey, e.description_blob);
+        } catch {}
+      }
     }),
   );
 }
@@ -932,6 +937,26 @@ async function publishMyLabel() {
     if (me) {
       me.label = session.name;
       me.label_blob = blob;
+    }
+  } catch {}
+}
+
+// Publish our "about me" text, encrypted under the instance key ("" clears it).
+// The server stores only the blob and serves it to our connections, who decrypt
+// it like the display name.
+async function publishMyDescription(text) {
+  if (!instanceKey || !myUserId) return;
+  try {
+    const blob = text ? await encrypt(instanceKey, text) : "";
+    await fetch("/api/description", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, description_blob: blob }),
+    });
+    const me = roster.find((e) => e.user_id === myUserId);
+    if (me) {
+      me.about = text;
+      me.description_blob = blob;
     }
   } catch {}
 }
@@ -986,7 +1011,8 @@ function agentTag(muted, kind) {
 }
 
 // A picker row's name: the label, plus for agents the BOT tag and the admin's
-// one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
+// one-line description (the Helpers catalog blurb — the "what am I adding?"
+// hint), or for a person their own "about me" line (decrypted from the roster).
 function pickerName(e) {
   const nm = document.createElement("span");
   // Name + badge on a centered flex line; the description (if any) sits below.
@@ -997,10 +1023,11 @@ function pickerName(e) {
   line.appendChild(txt);
   if (e.is_agent) line.appendChild(agentTag(false, e.kind));
   nm.appendChild(line);
-  if (e.is_agent && e.description) {
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
     const d = document.createElement("span");
     d.className = "helper-desc";
-    d.textContent = e.description;
+    d.textContent = blurb;
     nm.appendChild(d);
   }
   return nm;
@@ -1091,6 +1118,14 @@ function refreshProfilePhotoBtn() {
   if (b && instanceKey) {
     b.disabled = false;
     b.textContent = "Change photo";
+  }
+  // The "About you" field in the same sheet waits on the key too.
+  const a = document.getElementById("me-about");
+  if (a && instanceKey && a.disabled) {
+    a.disabled = false;
+    a.placeholder = "A line or two about yourself";
+    const e = roster.find((x) => x.user_id === myUserId);
+    if (!a.value) a.value = (e && e.about) || "";
   }
 }
 
@@ -1559,6 +1594,7 @@ function renderApp() {
       closeMenu();
       fn();
     });
+  wireItem("menu-about", showSpaceInfo);
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
@@ -4790,6 +4826,19 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "description") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) {
+        e.description_blob = msg.description_blob;
+        e.about = "";
+        if (msg.description_blob && instanceKey) {
+          try {
+            e.about = await decrypt(instanceKey, msg.description_blob);
+          } catch {}
+        }
+      }
+      return;
+    }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e) {
@@ -5342,7 +5391,17 @@ function showMembers() {
       setPresenceLine(st, entry.presence);
       lbl.appendChild(st);
     }
-    main.appendChild(lbl);
+    // Name (+badge +presence) with their "about me" line stacked beneath.
+    const idcol = document.createElement("span");
+    idcol.style.minWidth = "0";
+    idcol.appendChild(lbl);
+    if (entry && !entry.is_agent && entry.about) {
+      const d = document.createElement("span");
+      d.className = "helper-desc";
+      d.textContent = entry.about;
+      idcol.appendChild(d);
+    }
+    main.appendChild(idcol);
     if (!me)
       main.onclick = async () => {
         backdrop.remove();
@@ -5374,6 +5433,101 @@ function showMembers() {
     list.appendChild(row);
   }
   card.appendChild(list);
+}
+
+// The group info plus the space description, decrypted. The description blob is
+// member-gated on /api/group and encrypted under the instance key — the server
+// never sees the text; without the key yet, `about` stays "".
+async function fetchSpaceInfo() {
+  const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+  let about = "";
+  if (g.description_blob && instanceKey) {
+    try {
+      about = await decrypt(instanceKey, g.description_blob);
+    } catch {}
+  }
+  return { g, about };
+}
+
+// "About this space": the group name, its free-text description, and who runs
+// it. Unlike the name (plaintext branding), the description is content — only
+// members can read it. Role-admins edit it here: their device token passes the
+// admin API, and only a member's browser holds the instance key to encrypt with
+// (the admin console deliberately holds no key, so it can't author this).
+async function showSpaceInfo() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = document.title; // carries the substituted group name
+  card.appendChild(h);
+
+  let info = { g: {}, about: "" };
+  try {
+    info = await fetchSpaceInfo();
+  } catch {}
+
+  const meEntry = roster.find((x) => x.user_id === myUserId);
+  const canEdit = !!(meEntry && meEntry.role === "admin" && instanceKey);
+
+  if (canEdit) {
+    const lbl = document.createElement("label");
+    lbl.className = "field-label";
+    lbl.textContent = "Description";
+    const ta = document.createElement("textarea");
+    ta.rows = 4;
+    ta.maxLength = 500;
+    ta.placeholder = "What is this space? Everyone here — and anyone a member invites — can read this.";
+    ta.value = info.about;
+    card.appendChild(lbl);
+    card.appendChild(ta);
+    const note = document.createElement("p");
+    note.className = "sub";
+    card.appendChild(note);
+    const foot = document.createElement("div");
+    foot.className = "sheet-foot";
+    const cancel = document.createElement("button");
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => backdrop.remove();
+    const save = document.createElement("button");
+    save.textContent = "Save";
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        const text = ta.value.trim().slice(0, 500);
+        const blob = text ? await encrypt(instanceKey, text) : "";
+        const r = await fetch("/api/group-description", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+          body: JSON.stringify({ blob }),
+        });
+        if (!r.ok) throw new Error("save failed");
+        backdrop.remove();
+      } catch {
+        note.textContent = "Couldn't save — try again.";
+        save.disabled = false;
+      }
+    };
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    card.appendChild(foot);
+  } else {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.whiteSpace = "pre-wrap"; // the description keeps its line breaks
+    p.textContent = info.about || (info.g.description_blob ? "Waiting for keys to sync…" : "No description yet.");
+    card.appendChild(p);
+  }
+
+  // Who runs the space (member-gated fields; empty until the admin sets them).
+  const who = info.g.admin_name || "";
+  const mail = info.g.admin_email || "";
+  if (who || mail) {
+    const run = document.createElement("p");
+    run.className = "sub";
+    run.textContent = "Run by " + (who || mail) + (who && mail ? ` (${mail})` : "");
+    card.appendChild(run);
+  }
 }
 
 // Remove another member from the current group (any member may; no key rotation —
@@ -6019,6 +6173,19 @@ async function createThread(otherIds, opts = {}) {
 
 // ---- inviting a new person straight into a DM ---------------------------
 
+// invitePayload builds what an invite link's sealed blob carries: the DM key,
+// plus a snapshot of the space description so the person invited can read what
+// they're joining on the welcome card — before any key exists — while the
+// server still only ever stores ciphertext. A later edit doesn't reach links
+// already minted; that staleness is the price of keeping the server blind.
+async function invitePayload(threadKeyB64) {
+  let spaceDescription = "";
+  try {
+    spaceDescription = (await fetchSpaceInfo()).about;
+  } catch {}
+  return spaceDescription ? { threadKey: threadKeyB64, spaceDescription } : { threadKey: threadKeyB64 };
+}
+
 // inviteSomeone creates a pending DM with a brand-new person plus a link they use
 // to join. The browser generates the DM key, wraps it to us (so we hold it) and
 // encrypts it to the invite secret (so the joiner recovers it) — the server only
@@ -6031,7 +6198,7 @@ async function inviteSomeone(name) {
   if (!me || !me.public_key) throw new Error("your account isn't loaded yet");
   if (!instanceKey) throw new Error("still setting up — try again in a moment");
   const selfWrapped = await wrapThreadKey(b64, me.public_key);
-  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  const wrapped = await encrypt(wrapKey, await invitePayload(b64));
   // The invitee's name is stored encrypted under the instance key (the server never
   // sees it); the plaintext name rides in the invite link's #fragment for pre-fill.
   const labelBlob = await encrypt(instanceKey, name);
@@ -6065,7 +6232,7 @@ async function resendInvite(threadId) {
   const name = rosterLabel(other);
   const T = randomSecret();
   const { id, wrapKey, claimHash } = await deriveInvite(T);
-  const wrapped = await encrypt(wrapKey, { threadKey: b64 });
+  const wrapped = await encrypt(wrapKey, await invitePayload(b64));
   const r = await (
     await fetch("/api/invites", {
       method: "POST",
@@ -6403,6 +6570,24 @@ function editProfile() {
   card.appendChild(label);
   card.appendChild(input);
 
+  // "About you": free text encrypted under the instance key, shown under your
+  // name to the people you chat with. Needs the key to encrypt — until it
+  // arrives the field waits, like the photo button (which already nudges).
+  const meEntry = () => roster.find((x) => x.user_id === myUserId);
+  const aboutLabel = document.createElement("label");
+  aboutLabel.className = "field-label";
+  aboutLabel.textContent = "About you";
+  const about = document.createElement("textarea");
+  about.id = "me-about"; // so refreshProfilePhotoBtn() can enable it live
+  about.rows = 3;
+  about.maxLength = 280;
+  about.placeholder = instanceKey ? "A line or two about yourself" : "Syncing keys…";
+  about.disabled = !instanceKey;
+  const e = meEntry();
+  about.value = (e && e.about) || "";
+  card.appendChild(aboutLabel);
+  card.appendChild(about);
+
   // Away: pins your presence dot to away, so activity doesn't flip it back to
   // online. Applies immediately (server-stored, follows you across devices) —
   // Save is only for the name.
@@ -6471,6 +6656,9 @@ function editProfile() {
       // republish it. The welcome/setup bridge already does the same.
       publishMyLabel();
     }
+    const nextAbout = about.value.trim().slice(0, 280);
+    const cur = meEntry();
+    if (!about.disabled && nextAbout !== ((cur && cur.about) || "")) publishMyDescription(nextAbout);
     backdrop.remove();
   };
   foot.appendChild(cancel);

@@ -358,6 +358,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
+	mux.HandleFunc("POST /api/description", s.postDescription)
+	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
@@ -1271,6 +1273,61 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	// Tell every connected client to refresh this user's avatar (profile photos
 	// are instance-wide). members:nil → broadcast to everyone.
 	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID, "alt_blob": body.AltBlob})
+	s.hub.broadcast <- outbound{data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postDescription sets the caller's own "about me" text, encrypted under the
+// instance key by their client ("" clears it). Opaque here, like the label blob.
+func (s *Server) postDescription(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token           string `json:"token"`
+		DescriptionBlob string `json:"description_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || len(body.DescriptionBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setUserDescriptionBlob(uid, body.DescriptionBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"type": "description", "user_id": uid, "description_blob": body.DescriptionBlob})
+	s.hub.broadcast <- outbound{data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postGroupDescription sets the space's description blob (admin role only — the
+// space's self-portrait is a branding decision, like its name). The text itself
+// is encrypted under the instance key by the admin's own client, so only a
+// role-admin *member* can actually author it; the break-glass admin bearer token
+// passes auth but holds no key to encrypt with. "" clears it.
+func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Blob string `json:"blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || len(body.Blob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setGroupDescriptionBlob(body.Blob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	// Open tabs pick the change up live (they re-decrypt with the instance key).
+	out, _ := json.Marshal(map[string]any{"type": "group_description", "blob": body.Blob})
 	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -2354,6 +2411,11 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	if s.tokenOK(r.URL.Query().Get("token")) {
 		out["admin_name"] = s.db.getAdminName()
 		out["admin_email"] = s.db.getAdminEmail()
+		// The space description is content, not branding: an opaque blob under
+		// the instance key, so it's member-gated here and decrypted client-side.
+		if blob := s.db.getGroupDescriptionBlob(); blob != "" {
+			out["description_blob"] = blob
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
