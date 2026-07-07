@@ -12,6 +12,7 @@ struct MacSettingsView: View {
     @State private var saving = false
     @State private var note: String?
     @State private var selectedInstanceID: String?
+    @FocusState private var nameFocused: Bool
 
     private var instance: SavedInstance? {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
@@ -33,14 +34,20 @@ struct MacSettingsView: View {
                         Text(inst.displayName).tag(Optional(inst.id))
                     }
                 }
+                // No Save button: Return or leaving the field commits an edit
+                // (self-gated on actual changes).
                 TextField("Display name", text: $name)
+                    .focused($nameFocused)
                     .onSubmit(save)
-                HStack {
-                    Button("Save Name", action: save)
-                        .disabled(saving || name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if saving { ProgressView().controlSize(.small) }
-                    if let note {
-                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    .onChange(of: nameFocused) { _, focused in
+                        if !focused { save() }
+                    }
+                if saving || note != nil {
+                    HStack {
+                        if saving { ProgressView().controlSize(.small) }
+                        if let note {
+                            Text(note).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -60,7 +67,7 @@ struct MacSettingsView: View {
     private func save() {
         guard let inst = instance else { return }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, trimmed != inst.screenName, !saving else { return }
         saving = true
         note = nil
         Task {
