@@ -3029,7 +3029,14 @@ async function maybeStartWelcome() {
       const entry = other && roster.find((x) => x.user_id === other);
       inviterName = (entry && entry.label) || "";
       const dmId = dm.id;
-      openPendingThread = () => openThreadById(dmId);
+      openPendingThread = async () => {
+        await openThreadById(dmId);
+        // They tapped "Say hi" — put the cursor where the hi goes.
+        requestAnimationFrame(() => {
+          const ta = document.querySelector(".chatapp-root .composer textarea");
+          if (ta) ta.focus();
+        });
+      };
     }
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({

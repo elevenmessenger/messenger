@@ -289,7 +289,7 @@ async function stepFinish(env, skippedPhoto) {
   } else if (env.openPendingThread) {
     chips.push({ label: "Open your first chat", run: env.openPendingThread });
   }
-  chips.push({ label: "Take the tour", run: () => startTour(env.respond) });
+  chips.push({ label: "Take the tour", run: () => startTour(env.respond, env.typing) });
   say(env, "Where would you like to start?", chips);
   running.delete(env.threadId);
 }

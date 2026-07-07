@@ -394,7 +394,7 @@ async function stepFinish(env, backedUp) {
   );
   say(env, "Where would you like to start?", [
     { label: "Open admin", run: () => openAppThread("admin") },
-    { label: "Take the tour", run: () => startTour(env.respond) },
+    { label: "Take the tour", run: () => startTour(env.respond, env.typing) },
   ]);
   running.delete(env.threadId);
 }

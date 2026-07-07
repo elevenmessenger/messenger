@@ -24,10 +24,26 @@ registerFloorCommand("/tutorial", {
 
 // startTour(respond): respond(spec) appends one Eleven notice to the current feed.
 // Both entry points supply their own respond bound to the thread you're in.
-export function startTour(respond) {
+export function startTour(respond, typing) {
   const bot = defaultBot();
+  // With a typing hook (the setup/welcome conversations pass theirs), each tour
+  // reply gets a short beat first — same voice, same rhythm as Eleven's script.
+  let q = Promise.resolve();
+  const respondWithBeat = !typing
+    ? respond
+    : (spec) => {
+        q = q.then(async () => {
+          if (spec && spec.text) {
+            typing(true);
+            await new Promise((r) => setTimeout(r, Math.min(1400, 550 + (spec.text.length || 0) * 3)));
+            typing(false);
+          }
+          respond(spec);
+        });
+        return q;
+      };
   const env = {
-    respond,
+    respond: respondWithBeat,
     // Speak as Eleven (with its AI/BOT badge) when it's a member here; otherwise
     // still speak as "Eleven" the guide — the tour is a client feature, not a bot.
     sender: bot || { name: "Eleven", kind: "bot" },

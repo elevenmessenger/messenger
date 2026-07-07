@@ -967,6 +967,12 @@ function fillFullNotice(row, spec = {}, opts = {}) {
       img.className = "local-notice-img" + (spec.imgRound ? " local-notice-img--round" : "");
       img.src = spec.img;
       img.alt = spec.imgAlt || "";
+      // The image arrives after the notice was pinned and grows the feed —
+      // re-pin, or everything after it (the next typing row!) hides below the fold.
+      img.onload = () => {
+        const feed = img.closest(".chatapp-feed");
+        if (feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 260) feed.scrollTop = feed.scrollHeight;
+      };
       bubble.appendChild(img);
     }
     row.appendChild(bubble);
