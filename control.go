@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -509,6 +510,12 @@ func runDeploy(args []string) {
 		}
 	}
 
+	unlock, err := acquireDeployLock()
+	if err != nil {
+		die("deploy: %v", err)
+	}
+	defer unlock()
+
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
 		die("deploy: open registry: %v", err)
@@ -544,29 +551,70 @@ func runDeploy(args []string) {
 		}
 
 		// --version: repoint, restart, verify the build took, roll back if not.
-		prev, _ := liveVersion(host) // "" if this instance isn't versioned yet
-		if prev == ver {
-			fmt.Printf("deployed %s (already on %s)\n", host, ver)
-			continue
-		}
-		if err := pointLive(host, ver); err != nil {
+		changed, err := deployHostVersion(reg, rt, unit, ver)
+		if err != nil {
 			die("deploy %s: %v", host, err)
 		}
-		if err := systemctl("restart", unit); err != nil {
-			rollbackLive(host, prev, unit, rt.Socket)
-			die("deploy %s: restart: %v (rolled back)", host, err)
+		if changed {
+			fmt.Printf("deployed %s @ %s\n", host, ver)
+		} else {
+			fmt.Printf("deployed %s (already on %s)\n", host, ver)
 		}
-		if err := waitHealthyVersion(rt.Socket, ver, 20*time.Second); err != nil {
-			fmt.Printf("deploy %s: %v — rolling back to %q\n", host, err, prev)
-			rollbackLive(host, prev, unit, rt.Socket)
-			die("deploy %s: failed health check, rolled back to %q", host, prev)
-		}
-		rt.PrevVersion, rt.Version = prev, ver
-		if err := reg.upsert(*rt); err != nil {
-			die("deploy %s: record version: %v", host, err)
-		}
-		fmt.Printf("deployed %s @ %s\n", host, ver)
 	}
+}
+
+// deployHostVersion is the one per-host apply dance, shared by `deploy
+// --version` and the auto-updater (updater.go): repoint the live symlink at a
+// staged version, restart, verify the instance actually reports that build,
+// roll back on failure, and record current+previous in the registry. Returns
+// changed=false when the host was already on ver.
+//
+// deployHealthTimeout is a var so tests can shrink the failure path's wait.
+var deployHealthTimeout = 20 * time.Second
+
+func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool, err error) {
+	host := rt.Host
+	prev, _ := liveVersion(host) // "" if this instance isn't versioned yet
+	if prev == ver {
+		return false, nil
+	}
+	if err := pointLive(host, ver); err != nil {
+		return false, err
+	}
+	if err := systemctl("restart", unit); err != nil {
+		rollbackLive(host, prev, unit, rt.Socket)
+		return false, fmt.Errorf("restart: %v (rolled back to %q)", err, prev)
+	}
+	if err := waitHealthyVersion(rt.Socket, ver, deployHealthTimeout); err != nil {
+		rollbackLive(host, prev, unit, rt.Socket)
+		return false, fmt.Errorf("failed health check (%v), rolled back to %q", err, prev)
+	}
+	rt.PrevVersion, rt.Version = prev, ver
+	if err := reg.upsert(*rt); err != nil {
+		return true, fmt.Errorf("record version: %v", err)
+	}
+	return true, nil
+}
+
+// acquireDeployLock serialises everything that runs the repoint/restart/
+// health-check dance — deploy, rollback, and the timer-fired `update run` —
+// across processes, so an auto-update can never interleave with an operator's
+// deploy mid-swap. Non-blocking: the second caller gets a clear error rather
+// than silently queueing behind an unknown amount of work.
+func acquireDeployLock() (func(), error) {
+	path := filepath.Join(optDir, ".deploy.lock")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another deploy/rollback/update is running (%s is held)", path)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}, nil
 }
 
 // rollbackLive best-effort restores an instance to prev after a failed

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -50,28 +48,12 @@ func (s *Server) runUpdateChecker() {
 	}
 }
 
-// checkForUpdate fetches and verifies the release manifest, keeping the whole
+// checkForUpdate fetches and verifies the release manifest (the same fetch
+// the box updater runs — fetchReleaseManifest, updater.go), keeping the whole
 // channel map — so an admin switching channels sees that channel's version
 // immediately, without waiting for the next fetch.
 func (s *Server) checkForUpdate() error {
-	pub, err := releasePubKey()
-	if err != nil {
-		return err
-	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(releaseManifestURL)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch manifest: %s", resp.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	m, err := verifyReleaseManifest(pub, raw)
+	m, err := fetchReleaseManifest(releaseManifestURL)
 	if err != nil {
 		return err
 	}
