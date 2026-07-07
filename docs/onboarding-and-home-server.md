@@ -112,6 +112,18 @@ Per user: WebAuthn credential public key(s), one **opaque padded blob**
 device link tokens. No email, no username, no display name. The credential ID
 *is* the identity.
 
+**Blob schema (the decrypted plaintext — the contract every client reads).**
+`{ v: 1, servers: [{ url, name?, starred? }] }`. The `servers` **array order is
+the display order**; each entry may carry `starred: true`. Rendering (web and
+native) partitions it into a **Starred** list and the rest, *each keeping its
+array-order* — so the two lists sort independently: reordering one never
+disturbs the other. Native apps map this straight through — starred spaces
+populate the rail, the rest live behind a "more" affordance. The pure helpers
+(`web/static/serverlist.js`, unit-tested) are the canonical partition/star/move
+logic; keep the native implementations behaviourally identical. Merges on a
+version race are last-writer-wins per `url` (the list is tiny), which can drop a
+concurrent reorder — acceptable until per-entry ordering earns a CRDT.
+
 ### Crypto
 
 - Passkey at RP `home.elevenmessenger.com`, created with the **PRF extension**.

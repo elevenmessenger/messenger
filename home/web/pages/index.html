@@ -41,16 +41,37 @@
   .vault-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
   .vault-head #signout { font-size: .85rem; font-weight: 600; }
   #vault h2 { font-size: 15px; margin: 0 0 4px; font-family: var(--font-display); }
+  /* Section headings: "Starred" and "More" — only shown once some are starred. */
+  .spaces-head {
+    font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
+    color: var(--muted); font-family: var(--font-display); margin: 16px 0 2px;
+  }
+  .spaces-head:first-child { margin-top: 0; }
+  #spaces > p.empty { color: var(--muted); font-size: .9rem; margin: 6px 0 0; }
   ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
-    display: flex; flex-direction: column; gap: 2px;
-    padding: .55rem 0; border-top: 1px solid var(--border);
+    display: flex; flex-direction: row; align-items: center; gap: 10px;
+    padding: .5rem 0; border-top: 1px solid var(--border);
   }
   ul.servers li:first-child { border-top: none; }
+  .srv-main { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   ul.servers li a.name { font-weight: 600; color: var(--ink); text-decoration: none; }
   ul.servers li a.name:hover { text-decoration: underline; }
   ul.servers li .url { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
-  ul.servers li.empty { color: var(--muted); font-size: .9rem; }
+  /* Star toggle: a quiet outline star that fills gold when on. */
+  .star {
+    background: none; border: none; padding: 2px; cursor: pointer;
+    font-size: 18px; line-height: 1; color: var(--muted);
+  }
+  .star.on { color: #f2b705; }
+  .star:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  /* Up/down reorder within a list. */
+  .moves { display: flex; gap: 3px; }
+  .move {
+    background: var(--quiet); border: none; border-radius: 7px;
+    width: 26px; height: 26px; font-size: 13px; line-height: 1; cursor: pointer; color: var(--ink);
+  }
+  .move:disabled { opacity: .35; cursor: default; }
   #space-section { margin-top: 16px; }
   #space-section p.lead { color: var(--muted); font-size: .85rem; margin: 0 0 8px; }
   #new-space { width: 100%; }
@@ -81,7 +102,7 @@
       <h2>Your Eleven spaces</h2>
       <button class="linkish" id="signout">Sign out</button>
     </div>
-    <ul class="servers" id="server-list"></ul>
+    <div id="spaces"></div>
 
     <!-- Create a new space — only where this home server offers provisioning
          (revealed by /api/features) and only once you're signed in. -->
