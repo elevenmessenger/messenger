@@ -12,22 +12,30 @@ import Security
 // flag is a no-op; the data-protection keychain is already the only one.)
 public enum Keychain {
     private static let service = "com.lchat.client"
+    // The app-family keychain group (same as SharedThreadKeys): lets the
+    // share extension read identities to send directly. Writes try the group
+    // first and fall back without it (ad-hoc dev builds lack the entitlement).
+    private static let accessGroup = "J5NDF5PCD8.com.elevenmessenger.messenger.shared"
 
     public static func load<T: Decodable>(_ type: T.Type, account: String) -> T? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let value = try? JSONDecoder().decode(T.self, from: data)
-        else { return nil }
-        return value
+        for withGroup in [true, false] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecUseDataProtectionKeychain as String: true,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            if withGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+            var item: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+               let data = item as? Data,
+               let value = try? JSONDecoder().decode(T.self, from: data) {
+                return value
+            }
+        }
+        return nil
     }
 
     /// Returns whether the item actually landed in the keychain — ad-hoc dev
@@ -42,8 +50,15 @@ public enum Keychain {
             kSecAttrAccount as String: account,
             kSecUseDataProtectionKeychain as String: true,
         ]
+        var grouped = base
+        grouped[kSecAttrAccessGroup as String] = accessGroup
+        SecItemDelete(grouped as CFDictionary)
         SecItemDelete(base as CFDictionary)
-        var add = base
+        var add = grouped
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { return true }
+        add = base
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess

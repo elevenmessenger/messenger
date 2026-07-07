@@ -165,6 +165,8 @@ targets:
     platform: iOS
     sources:
       - path: LChatShare
+    dependencies:
+      - package: LChatCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LCHAT_APP_BUNDLE_ID).share
