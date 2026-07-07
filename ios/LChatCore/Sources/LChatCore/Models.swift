@@ -6,7 +6,7 @@ import Foundation
 // UserDefaults. `userPriv` feeds the native ECIES unwrap (Crypto.swift) to open
 // per-thread keys for the sidebar; it is NEVER handed to a webview, which only ever
 // receives a single already-unwrapped thread key.
-public struct SavedInstance: Codable, Identifiable, Equatable {
+public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public var origin: String        // scheme://host[:port] — the instance's URL
     public var deviceToken: String   // transport auth (NOT a decryption key)
     public var screenName: String    // our display name in this instance
