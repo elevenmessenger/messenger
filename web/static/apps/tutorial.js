@@ -140,7 +140,7 @@ function stepRemind(env) {
   const go = onceStep();
   say(
     env,
-    "And Reminders — for nudging yourself later. Try typing `/remind call mum in 10 minutes` (or `/remind standup at 9:00`). " +
+    "And Reminders — for nudging yourself later. Try typing `/remind me to call mum in 10 minutes` (or `/remind standup at 9:00`). " +
       "It'll message you at the right moment, on every device — and even the reminder's text and time stay private to you.\n\n" +
       "Same as before: give it a go, then pop back to this chat with me whenever you're ready, or tap “Next”.",
     [side("Open Reminders", () => openAppThread("remind")), advance(go, "Next →", () => stepPrivacy(env))],
