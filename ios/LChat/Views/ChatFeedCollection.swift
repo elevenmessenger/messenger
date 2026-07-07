@@ -81,14 +81,51 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
     }
 }
 
-// Self-sizing must stay ENABLED (disabled = reused cells keep stale heights)
-// but its resizes must not ANIMATE — the spring "catch-up" was sibling rows
-// sliding as a cell settles from estimated to real height. The cell subclass
-// alone can't stop the SIBLINGS' slide, so the collection view itself lays
-// out without implicit animations (scrolling is offset-driven, unaffected).
-final class FeedCell: UICollectionViewListCell {
+// The layout that makes scroll-back STABLE: cells self-size from estimates,
+// and when the correction lands ABOVE the viewport, the delta folds into the
+// scroll offset — the rows you're reading never shift ("catch-up" gone). A
+// flow-layout subclass because the compositional list exposes no such hook.
+final class ChatFlowLayout: UICollectionViewFlowLayout {
+    override init() {
+        super.init()
+        minimumLineSpacing = 0
+        minimumInteritemSpacing = 0
+        estimatedItemSize = CGSize(width: 390, height: 60)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func invalidationContext(
+        forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
+        withOriginalAttributes original: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutInvalidationContext {
+        let ctx = super.invalidationContext(forPreferredLayoutAttributes: preferred,
+                                            withOriginalAttributes: original)
+        if let cv = collectionView,
+           original.frame.minY < cv.contentOffset.y + cv.adjustedContentInset.top {
+            ctx.contentOffsetAdjustment.y += preferred.frame.height - original.frame.height
+        }
+        return ctx
+    }
+}
+
+// Full-width self-sizing cells (flow layout would otherwise let hosted
+// SwiftUI content pick its own width), laid out without implicit animations.
+final class FeedCell: UICollectionViewCell {
     override func layoutSubviews() {
         UIView.performWithoutAnimation { super.layoutSubviews() }
+    }
+
+    override func preferredLayoutAttributesFitting(
+        _ layoutAttributes: UICollectionViewLayoutAttributes
+    ) -> UICollectionViewLayoutAttributes {
+        let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
+        let width = layoutAttributes.frame.width
+        let fitted = systemLayoutSizeFitting(
+            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel)
+        attrs.frame.size = CGSize(width: width, height: ceil(fitted.height))
+        return attrs
     }
 }
 
@@ -120,12 +157,8 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        var config = UICollectionLayoutListConfiguration(appearance: .plain)
-        config.showsSeparators = false
-        config.backgroundColor = .clear
-        collectionView = FeedCollectionView(
-            frame: view.bounds,
-            collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
+        collectionView = FeedCollectionView(frame: view.bounds,
+                                            collectionViewLayout: ChatFlowLayout())
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.allowsSelection = false
@@ -189,6 +222,18 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         if let (messages, typing) = pendingUpdate {
             pendingUpdate = nil
             update(messages: messages, typingVisible: typing)
+        }
+    }
+
+    // Keep the flow layout's estimates at the real width so first guesses are
+    // close and rotations re-measure.
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let layout = collectionView.collectionViewLayout as? ChatFlowLayout,
+           layout.estimatedItemSize.width != collectionView.bounds.width,
+           collectionView.bounds.width > 0 {
+            layout.estimatedItemSize.width = collectionView.bounds.width
+            layout.invalidateLayout()
         }
     }
 
