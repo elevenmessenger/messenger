@@ -89,6 +89,8 @@ struct NativeChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("nativeTheme") private var themeName = "classic"
     @State private var avatarPop = false
+    // Whether the bottom sentinel is on screen — gates the scroll pins.
+    @State private var bottomVisible = false
 
     private var isPinned: Bool {
         store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
@@ -243,8 +245,13 @@ struct NativeChatScreen: View {
                     }
                     // Fixed-height pin target: scrollTo(lastRow) computes
                     // against the row's ESTIMATED height while unmaterialised,
-                    // landing a tall final message one message short.
+                    // landing a tall final message one message short. Its
+                    // on-screen-ness gates the pins below: proxy.scrollTo is a
+                    // ~100ms layout stall, and while the sentinel is visible
+                    // the bottom anchor keeps growth pinned for free.
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
+                        .onAppear { bottomVisible = true }
+                        .onDisappear { bottomVisible = false }
                 }
                 .padding(.vertical, 6)
                 // Short chats read from the TOP: without this the bottom
@@ -274,7 +281,10 @@ struct NativeChatScreen: View {
                 // keyboard is up: composing means you're at the conversation's
                 // tail, and the bottom anchor doesn't hold through keyboard
                 // insets, so replies were landing hidden behind the keyboard.
-                if id != nil, model.messages.last?.mine == true || composerFocused {
+                if id != nil, model.messages.last?.mine == true || composerFocused,
+                   !bottomVisible {
+                    // (Skipped when already flush — the anchor holds through
+                    // growth by itself, and the pin is a main-thread stall.)
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                     }
@@ -295,7 +305,10 @@ struct NativeChatScreen: View {
             // The typing bubble appearing while you compose should be seen —
             // same keyboard-inset blind spot as arrivals.
             .onChange(of: model.typing.isEmpty) { _, empty in
-                if !empty, composerFocused {
+                // Same gate: at the bottom the typing bubble slides in under
+                // the anchor with no pin — the pin here was the "little pause
+                // when 'is typing' appears".
+                if !empty, composerFocused, !bottomVisible {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                     }

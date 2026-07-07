@@ -880,9 +880,12 @@ struct NativeFeedView: View {
         .padding(.vertical, 8)
         // Opaque panel card: the banner floats over the feed since the inset
         // lost its .bar slab, and messages/typing showed straight through it.
+        // A stroked edge, NOT a shadow — a shadow inside safeAreaInset made
+        // the hosted scroll content vanish entirely on macOS.
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(theme.panel.resolved(scheme))
-            .shadow(color: .black.opacity(0.10), radius: 4, y: 1))
+            .fill(theme.panel.resolved(scheme)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(.primary.opacity(0.10)))
         .padding(.horizontal, 10)
         .padding(.top, 6)
     }
