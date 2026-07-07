@@ -115,7 +115,7 @@ function prefetch() {
 // user always adds to their one backup instead of accidentally starting a second.
 async function saveSecurely() {
   disable();
-  setStatus("Checking for your saved backup…");
+  setStatus("Checking for your saved backup…", "busy");
   let login;
   try {
     login = await runLogin(loginBegin);
@@ -149,7 +149,7 @@ async function createBlobFor({ token, credId, prf }) {
 // createAndAdd: register a brand-new passkey, then start a backup under it.
 async function createAndAdd() {
   disable();
-  setStatus("Waiting for your passkey…");
+  setStatus("Waiting for your passkey…", "busy");
   let reg;
   try {
     reg = await runRegister(regBegin);
@@ -239,15 +239,16 @@ function offerCreate() {
   setStatus("No saved backup found on this device.");
 
   const create = document.createElement("button");
-  create.className = "primary";
   create.textContent = "Create a new secure backup";
   create.addEventListener("click", () => createAndAdd().catch(onError));
 
   const retry = document.createElement("button");
+  retry.className = "secondary";
   retry.textContent = "I already have a backup — sign in";
   retry.addEventListener("click", () => saveSecurely().catch(onError));
 
   const back = document.createElement("button");
+  back.className = "secondary";
   back.textContent = "Cancel";
   back.addEventListener("click", () => goBack(false));
 
@@ -270,10 +271,10 @@ function confirmReplace(existing) {
       `Replace it with "${payload.entry.name || host}"? Your current saved access for this chat will be overwritten.`;
 
     const replace = document.createElement("button");
-    replace.className = "primary";
     replace.textContent = "Replace saved backup";
 
     const cancel = document.createElement("button");
+    cancel.className = "secondary";
     cancel.textContent = "Keep what I have";
 
     // Disable both so a double-click can't resolve twice; these replaced the
@@ -288,8 +289,11 @@ function confirmReplace(existing) {
 
 function succeed() {
   $("actions").classList.add("hidden");
-  setStatus("Added to your backup. Taking you back to your chat…", "ok");
-  goBack(true); // returns with the one-time nonce so the instance trusts it
+  // Seal the tile's key badge (→ green check) and hold a short beat before
+  // leaving, so success is legible instead of a flash before the redirect.
+  $("badge").classList.add("sealed");
+  setStatus("Saved. Taking you back to your chat…", "ok");
+  setTimeout(() => goBack(true), 700); // returns with the one-time nonce so the instance trusts it
 }
 
 const onError = (err) => {
@@ -314,10 +318,10 @@ const onError = (err) => {
 if (!payload) {
   setStatus("This page was opened without a valid request. Go back to your chat and use the “Back up” button.", "error");
   $("actions").classList.add("hidden");
-} else if (!window.PublicKeyCredential) {
-  setStatus("This browser doesn't support passkeys.", "error");
-  $("actions").classList.add("hidden");
+  $("entry").classList.add("hidden"); // no entry to show — a placeholder tile would mislead
 } else {
+  // The payload is valid, so the tile can name the chat even when the ceremony
+  // can't run (a placeholder "This chat" under an error would mislead).
   const host = new URL(payload.entry.url).host;
   $("entry-name").textContent = payload.entry.name || host;
   $("entry-host").textContent = host;
@@ -325,7 +329,13 @@ if (!payload) {
     const img = $("entry-icon");
     img.src = entryIcon; // validated data:image URI; set via .src, never innerHTML
     img.classList.remove("hidden");
+    $("entry-glyph").classList.add("hidden"); // the photo takes the glyph's spot
   }
+}
+if (payload && !window.PublicKeyCredential) {
+  setStatus("This browser doesn't support passkeys.", "error");
+  $("actions").classList.add("hidden");
+} else if (payload) {
   // Pre-fetch ceremony options now, while the user reads the card — so the click
   // reaches the authenticator inside the gesture (Safari activation, see prefetch).
   prefetch();
@@ -333,6 +343,7 @@ if (!payload) {
 
   // A way back without saving (same-tab navigation replaced the chat).
   const back = document.createElement("button");
+  back.className = "secondary";
   back.textContent = "Cancel";
   back.addEventListener("click", () => goBack(false));
   $("actions").append(back);
