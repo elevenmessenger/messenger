@@ -466,20 +466,42 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     // The off-main variant: a 200-message page is 200 AES-GCM opens + JSON
-    // decodes — done on the main actor (this class's home) it froze the UI on
-    // open, worst during the 5-chat prewarm burst. Decrypt detached, publish
-    // on main.
+    // decodes + Message builds — done on the main actor (this class's home)
+    // it froze the UI on open, worst on long chats and the prewarm burst.
+    // The whole page builds detached; main only merges (dictionary upsert,
+    // ONE sort — per-message fold was a linear search + full re-sort EACH,
+    // the length-scaled stall).
     private func foldPageDetached(_ rows: [ServerMessage]) async {
         guard let key else { return }
-        let payloads = await Task.detached(priority: .userInitiated) {
-            rows.map { (try? key.decryptJSON(MessagePayload.self, blob: $0.blob)) }
+        let myUserId = self.myUserId
+        let screenName = self.instance.screenName
+        let fresh: [Message] = await Task.detached(priority: .userInitiated) {
+            rows.compactMap { row in
+                guard let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
+                      p.isRenderableChat else { return nil }
+                let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+                    ?? (p.name == screenName)
+                return Message(id: row.id, name: p.name ?? "", text: p.text ?? "",
+                               mine: mine, at: row.created_at,
+                               action: p.action ?? false,
+                               edited: (row.edited_at ?? 0) > 0,
+                               attachments: p.attachments ?? [], reply: p.replyTo,
+                               reactions: row.reactions ?? [], raw: p)
+            }
         }.value
         var list = messages
-        for (row, payload) in zip(rows, payloads) {
-            fold(id: row.id, at: row.created_at, payload: payload,
-                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
-                 into: &list)
+        var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
+        for var msg in fresh {
+            if let i = indexByID[msg.id] {
+                if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+                if !msg.edited { msg.edited = list[i].edited }
+                list[i] = msg
+            } else {
+                list.append(msg)
+                indexByID[msg.id] = list.count - 1
+            }
         }
+        list.sort { $0.id < $1.id }
         refreshReplyCounts(&list)
         messages = list
     }
