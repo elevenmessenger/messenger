@@ -23,7 +23,8 @@ func runBotCmd(args []string) {
 commands:
   provision   claim an agent invite and write the bot's session file
   announce    post new changelog entries to the bot's threads (the Announcer)
-  run         connect live and answer DMs/@mentions (deterministic command floor)`)
+  run         run the live sidecar: connect each identity and follow its recipe
+              (command floor + model + connected-services; the standard trio zero-config)`)
 		os.Exit(2)
 	}
 	switch args[0] {

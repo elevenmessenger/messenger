@@ -27,9 +27,19 @@ type connectConfig struct {
 	dnsimple    *dnsimpleClient
 }
 
+// defaultBrokerURL is the shared connect broker; an instance sets only its
+// per-instance LCHAT_CONNECT_BROKER_TOKEN, so the URL defaults here (matching
+// the Node runtime, which defaults it inline). Override with
+// LCHAT_CONNECT_BROKER_URL for a self-hosted broker.
+const defaultBrokerURL = "https://connect.elevenmessenger.com"
+
 func loadConnectConfig() *connectConfig {
+	brokerURL := os.Getenv("LCHAT_CONNECT_BROKER_URL")
+	if brokerURL == "" {
+		brokerURL = defaultBrokerURL
+	}
 	return &connectConfig{
-		brokerURL:   os.Getenv("LCHAT_CONNECT_BROKER_URL"),
+		brokerURL:   brokerURL,
 		brokerToken: os.Getenv("LCHAT_CONNECT_BROKER_TOKEN"),
 		dnsimple:    newDNSimpleClient(os.Getenv("LCHAT_DNSIMPLE_BASE")),
 	}
