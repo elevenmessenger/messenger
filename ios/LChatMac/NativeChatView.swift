@@ -185,7 +185,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 30,
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34,
                          onTap: openAvatarLightbox(named: t.title))
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -217,7 +217,7 @@ struct NativeChatView: View {
             .hoverCircle()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 7)
+        .frame(height: Self.headerHeight)
     }
 
     // One menu for every surface a thread shows on: rows, the rail, the header.
@@ -329,8 +329,8 @@ struct NativeChatView: View {
                     }
                 }
             }
-            .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
-            Divider()
+            .padding(.horizontal, 12)
+            .frame(height: Self.headerHeight)
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
             // Sits right under the header's border.
@@ -346,9 +346,13 @@ struct NativeChatView: View {
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.primary.opacity(0.06)))
-            .padding(EdgeInsets(top: 10, leading: 12, bottom: 8, trailing: 12))
+            .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
         }
     }
+
+    // One height for the side-head and the chat header, so their bottom edges
+    // line up across the divider.
+    static let headerHeight: CGFloat = 60
 
     // Tapping an avatar that has a real photo zooms it into the lightbox
     // (nil-op for initials-only circles).
