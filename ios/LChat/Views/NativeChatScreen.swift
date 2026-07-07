@@ -613,12 +613,19 @@ struct NativeChatScreen: View {
                 }
             }
             Spacer()
+            // A full 44pt target — the bare ~20pt glyph needed several tries.
             Button(action: onCancel) {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 12)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
         .floatingGlass(in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, 10)
     }
