@@ -317,6 +317,91 @@ export const app = defineApp({
       } else flash(photoStatus, "Couldn't remove the photo.");
     };
 
+    // ---- Delegate admin role -------------------------------------------------
+    const delegateSec = section("Delegate admin role");
+    const delegateDesc = document.createElement("p");
+    delegateDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    delegateDesc.textContent = "Create a link someone can use to join as admin, or to claim admin role on their existing account.";
+    delegateSec.appendChild(delegateDesc);
+    const delegateRow = document.createElement("div");
+    delegateRow.className = "admin-row admin-row-end";
+    const delegateBtn = document.createElement("button");
+    delegateBtn.textContent = "Create admin invite";
+    delegateRow.appendChild(delegateBtn);
+    delegateSec.appendChild(delegateRow);
+    const delegateStatus = statusLine(delegateSec);
+
+    delegateBtn.onclick = async () => {
+      delegateBtn.disabled = true;
+      flash(delegateStatus, "Creating invite…");
+      const result = await bridge.createAdminInvite();
+      delegateBtn.disabled = false;
+      if (!result) {
+        flash(delegateStatus, "Couldn't create invite — try again.");
+        return;
+      }
+      flash(delegateStatus, "");
+      showInviteModal(result.link, "Admin invite");
+    };
+
+    // Modal for displaying invite link (QR + link, same as the web admin console)
+    const showInviteModal = (link, title) => {
+      const { qrCanvas } = ctx.imports || {};
+      const backdrop = document.createElement("div");
+      backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999";
+      const card = document.createElement("div");
+      card.style.cssText = "background:var(--panel);border-radius:12px;padding:24px;max-width:320px;box-shadow:0 10px 40px rgba(0,0,0,0.3)";
+      const h = document.createElement("h3");
+      h.textContent = title || "Admin invite";
+      h.style.cssText = "margin:0 0 12px;font-size:18px;font-weight:700";
+      card.appendChild(h);
+      if (qrCanvas) {
+        const qrDiv = document.createElement("div");
+        qrDiv.style.cssText = "text-align:center;margin:16px 0";
+        try {
+          qrDiv.appendChild(qrCanvas(link, { scale: 6, margin: 4 }));
+        } catch {
+          qrDiv.textContent = "Link too long for QR";
+        }
+        card.appendChild(qrDiv);
+      }
+      const linkBox = document.createElement("div");
+      linkBox.style.cssText = "background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:8px;padding:12px;font-size:11px;font-family:monospace;word-break:break-all;color:var(--muted);margin:12px 0;cursor:pointer";
+      linkBox.textContent = link;
+      linkBox.title = "Tap to select";
+      linkBox.onclick = () => {
+        const range = document.createRange();
+        range.selectNodeContents(linkBox);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+      };
+      card.appendChild(linkBox);
+      const btnRow = document.createElement("div");
+      btnRow.style.cssText = "display:flex;gap:8px;margin-top:16px";
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(link);
+          copyBtn.textContent = "Copied ✓";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 2000);
+        } catch {
+          copyBtn.textContent = "Select above to copy";
+        }
+      };
+      const closeBtn = document.createElement("button");
+      closeBtn.className = "secondary";
+      closeBtn.textContent = "Done";
+      closeBtn.onclick = () => backdrop.remove();
+      btnRow.append(copyBtn, closeBtn);
+      card.appendChild(btnRow);
+      backdrop.appendChild(card);
+      document.body.appendChild(backdrop);
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) backdrop.remove();
+      });
+    };
+
     // Deliberately NOT here: inviting people (part of the main chat experience —
     // the + menu) and the member list (people show up in New chat). The panel is
     // for what ONLY an admin can touch.

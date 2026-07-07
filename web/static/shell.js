@@ -3032,6 +3032,37 @@ setSetupBridge({
       return false;
     }
   },
+  // Create an admin-granting invite. The claimer can either join as a new
+  // member or claim it on their existing account to get promoted to admin.
+  // Returns {link} or null on failure.
+  createAdminInvite: async () => {
+    try {
+      const { randomSecret, deriveInvite } = await import("/static/crypto.js");
+      const { buildInviteFragment } = await import("/static/invite.js");
+      const T = randomSecret();
+      const { id, claimHash } = await deriveInvite(T);
+      const res = await fetch("/api/admin/key-invites", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({
+          label: "",
+          user_id: "",
+          id,
+          wrapped: "",
+          claim_hash: claimHash,
+          agent: false,
+          grants_admin: true,
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data.ok) return null;
+      const frag = buildInviteFragment(T, "");
+      return { link: `${location.origin}/join/join#${frag}` };
+    } catch {
+      return null;
+    }
+  },
 });
 
 // First run: the instance's admin lands in a conversation with Eleven that walks

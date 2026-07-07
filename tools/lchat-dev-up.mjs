@@ -102,24 +102,28 @@ async function waitForServer(base, server) {
   throw new Error("server didn't become ready in time");
 }
 
-// Provisions a brand-new "you" account for onboarding mode (fresh instance,
-// no buddies or chats). Returns the invite link.
+// Provisions an admin-granting setup invite for onboarding mode (fresh instance,
+// no buddies or chats). The first person to claim it becomes admin and lands in
+// the setup conversation with Eleven.
 async function seedOnboarding(base, adminToken) {
   const admin = { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` };
 
-  const youKp = await generateUserKeypair();
-  const youT = randomSecret();
-  const youDerived = await deriveInvite(youT);
-  const youWrapped = await encrypt(youDerived.wrapKey, { pub: youKp.publicKey, priv: youKp.privateKey });
+  const T = randomSecret();
+  const derived = await deriveInvite(T);
   await postJSON(
     `${base}/api/admin/key-invites`,
-    { id: youDerived.id, wrapped: youWrapped, claim_hash: youDerived.claimHash },
+    {
+      id: derived.id,
+      wrapped: "",
+      claim_hash: derived.claimHash,
+      grants_admin: true,
+    },
     admin,
   );
 
   return {
-    youInviteId: youDerived.id,
-    inviteURL: `${base}/join/join#${buildInviteFragment(youT, "You")}`,
+    inviteId: derived.id,
+    inviteURL: `${base}/join/join#${buildInviteFragment(T, "")}`,
   };
 }
 
@@ -238,25 +242,34 @@ async function main() {
   await waitForServer(base, server);
 
   let seeded;
+  let inviteType;
   if (isOnboarding) {
-    log("seeding fresh onboarding instance (no buddies or chats)...");
+    log("seeding fresh onboarding instance (setup/admin invite, no buddies or chats)...");
     seeded = await seedOnboarding(base, adminToken);
+    inviteType = "SETUP (admin-granting)";
   } else {
     log("seeding a second member + group chat...");
     seeded = await seed(base, adminToken);
     patchInviteThread(dbPath, seeded.youInviteId, seeded.threadId);
+    inviteType = "Regular (user invite)";
   }
 
   console.log("");
-  console.log(`Server:  ${base}`);
-  console.log(`Admin:   ${base}/admin#token=${adminToken}`);
-  console.log(`Invite:  ${seeded.inviteURL}`);
+  console.log(`Server:    ${base}`);
+  console.log(`Admin:     ${base}/admin#token=${adminToken}`);
+  console.log(`Invite ID: ${seeded.inviteId || seeded.youInviteId}`);
+  console.log(`Type:      ${inviteType}`);
+  console.log(`Link:      ${seeded.inviteURL}`);
   console.log("");
   if (isOnboarding) {
-    console.log("Open the invite link to start onboarding. Ctrl-C to stop and clean up.");
+    console.log("📋 Open the invite link to become admin and start onboarding.");
+    console.log("   The /admin command will be available in chat after you join.");
   } else {
-    console.log("Open the invite link to land straight in the group chat. Ctrl-C to stop and clean up.");
+    console.log("💬 Open the invite link to land straight in the group chat with Dev Buddy.");
   }
+  console.log("");
+  console.log("Ctrl-C to stop and clean up.");
+  console.log("");
 
   await new Promise((resolve) => server.on("exit", resolve));
 }

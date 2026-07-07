@@ -141,6 +141,15 @@
     </section>
 
     <section>
+      <h2>Delegate admin role</h2>
+      <p class="sub" style="margin:0 0 10px">Create an invite that makes the claimer an admin. They can then access this console with their device token (no need to share your admin link). Use this to share admin duties or to recover access if you lose your token.</p>
+      <form id="createAdminForm" class="inline-form" autocomplete="off">
+        <input id="adminLabel" placeholder="Their name (e.g. Sophie)" maxlength="60" />
+        <button type="submit">Create admin invite</button>
+      </form>
+    </section>
+
+    <section>
       <h2>People</h2>
       <div id="bootstrapInvite">
         <p class="sub" style="margin:0 0 10px">Invite the first person with a short, single-use link (and QR) — they pick a screen name and their device makes its own keys, so the server never sees any key. After someone joins, people are added from inside the chat.</p>
@@ -149,7 +158,7 @@
           <button type="submit">Create invite</button>
         </form>
       </div>
-      <p id="inviteGuidance" class="sub hidden" style="margin:0 0 10px">People are added from inside the chat now — turn on “Let members invite other people” above, then use “Invite someone” when starting a new chat. That way the new person is connected the moment they join.</p>
+      <p id="inviteGuidance" class="sub hidden" style="margin:0 0 10px">People are added from inside the chat now — turn on "Let members invite other people" above, then use "Invite someone" when starting a new chat. That way the new person is connected the moment they join.</p>
       <div id="people" style="margin-top:16px"><p class="sub">Loading…</p></div>
     </section>
   </div>
