@@ -9,6 +9,12 @@ struct ServerDrawer: View {
     let activeID: String?
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
+    // "More" starts expanded if the active space is one of the collapsed ones,
+    // so you never lose sight of where you are.
+    @State private var showMore = false
+
+    private var starred: [SavedInstance] { app.instances.filter(\.isStarred) }
+    private var others: [SavedInstance] { app.instances.filter { !$0.isStarred } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,19 +25,32 @@ struct ServerDrawer: View {
                 .padding(.top, 18)
                 .padding(.bottom, 10)
 
-            // A List (not a ScrollView) so rows can be reordered: .onMove gives the
-            // standard long-press-and-drag, and the new order persists via AppState.
+            // Once anything is starred, the rail shows only the stars and folds
+            // the rest under "More" (matching the home page); with nothing starred
+            // it's the flat, drag-reorderable list.
             List {
-                ForEach(app.instances) { inst in
-                    row(inst)
+                if starred.isEmpty {
+                    ForEach(app.instances) { inst in serverRow(inst) }
+                        .onMove { app.move(from: $0, to: $1) }
+                } else {
+                    ForEach(starred) { inst in serverRow(inst) }
+                    if !others.isEmpty {
+                        DisclosureGroup(isExpanded: $showMore) {
+                            ForEach(others) { inst in serverRow(inst) }
+                        } label: {
+                            Text("More")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                    }
                 }
-                .onMove { app.move(from: $0, to: $1) }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .onAppear { showMore = others.contains { $0.id == activeID } }
 
             Divider()
 
@@ -53,6 +72,14 @@ struct ServerDrawer: View {
         .background(Color(.systemBackground).ignoresSafeArea())
     }
 
+    // A server row plus the common list-row chrome (used in every section).
+    private func serverRow(_ inst: SavedInstance) -> some View {
+        row(inst)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
+    }
+
     private func row(_ inst: SavedInstance) -> some View {
         Button { onSelect(inst) } label: {
             HStack(spacing: 12) {
@@ -66,6 +93,12 @@ struct ServerDrawer: View {
                     }
                 }
                 Spacer()
+                if inst.isStarred {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                        .accessibilityLabel("Starred")
+                }
                 if inst.id == activeID {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))
@@ -80,6 +113,10 @@ struct ServerDrawer: View {
         .background(inst.id == activeID ? Color(.secondarySystemFill) : .clear,
                     in: RoundedRectangle(cornerRadius: 10))
         .contextMenu {
+            Button { app.toggleStar(inst) } label: {
+                Label(inst.isStarred ? "Unstar" : "Star",
+                      systemImage: inst.isStarred ? "star.slash" : "star")
+            }
             Button(role: .destructive) { app.remove(inst) } label: {
                 Label("Remove", systemImage: "trash")
             }

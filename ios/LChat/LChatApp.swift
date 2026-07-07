@@ -75,6 +75,20 @@ final class AppState: ObservableObject {
         InstancesStore.save(instances)
     }
 
+    /// Star or unstar a space. Starring sends it to the END of the starred group;
+    /// unstarring sends it to the TOP of the rest — matching the home vault's
+    /// toggleStar so the array order stays in lockstep (the vault write-back,
+    /// when signed in, is layered on top of this).
+    func toggleStar(_ inst: SavedInstance) {
+        guard let target = instances.first(where: { $0.id == inst.id }) else { return }
+        var updated = target
+        updated.starred = target.isStarred ? nil : true
+        let starred = instances.filter { $0.id != inst.id && $0.isStarred }
+        let others = instances.filter { $0.id != inst.id && !$0.isStarred }
+        instances = starred + [updated] + others
+        InstancesStore.save(instances)
+    }
+
     /// Persist resolved fields discovered after first load (our user id, group name).
     func note(id: String, myUserId: String? = nil, groupName: String? = nil) {
         guard let i = instances.firstIndex(where: { $0.id == id }) else { return }
