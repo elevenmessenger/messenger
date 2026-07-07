@@ -152,9 +152,7 @@ struct NativeFeedView: View {
                             .id(m.id)
                             // Deleted messages implode — a quick shrink-and-
                             // fade where the bubble stood.
-                            .transition(.asymmetric(
-                                insertion: .identity,
-                                removal: .scale(scale: 0.05).combined(with: .opacity)))
+                            .transition(.opacity) // plain fade — a scale-implosion removal blanked the whole feed on inset changes
                             // Geometry probe for "is this row already in view?"
                             // (jump-without-scroll). Writes to the frame store,
                             // never to state.
