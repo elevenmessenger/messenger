@@ -33,6 +33,17 @@ var unitPush string
 //go:embed deploy/systemd/lchat-home.service
 var unitHome string
 
+// The control daemon + cloud provisioner (self-serve space creation — see
+// docs/cloud-provisioner.md). Like push/home they install everywhere but stay
+// inert: controld needs an operator enable (its token file is minted below);
+// cloud additionally needs /data/cloud.env.
+//
+//go:embed deploy/systemd/lchat-control.service
+var unitControl string
+
+//go:embed deploy/systemd/lchat-cloud.service
+var unitCloud string
+
 // serviceUser is the unprivileged account every unit runs as (see the hardened
 // units in deploy/systemd). bootstrap creates it and hands it the data + runtime
 // dirs; the router keeps CAP_NET_BIND_SERVICE to still bind :80/:443.
@@ -63,6 +74,28 @@ func chownToService(path string) {
 	if err != nil {
 		die("bootstrap: chown %s: %v: %s", path, err, strings.TrimSpace(string(out)))
 	}
+}
+
+// ensureControlToken mints the control daemon's bearer token into a ROOT-only
+// file, idempotently. Root-only is the point: every service shares the lchat
+// uid, so this token — not socket permissions — is what separates "may create
+// instances" (the cloud unit, via LoadCredential) from everything else.
+func ensureControlToken() error {
+	if _, err := os.Stat(controlTokenPath); err == nil {
+		return nil
+	}
+	tok, err := randToken()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(controlTokenPath), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(controlTokenPath, []byte(tok+"\n"), 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("  minted %s (root-only)\n", controlTokenPath)
+	return nil
 }
 
 // runBootstrap installs the systemd units + runtime dir and starts the router, so
@@ -107,7 +140,13 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-bot@.service"), unitBot)
 	write(filepath.Join(*unitDir, "lchat-push.service"), unitPush)
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
+	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
+	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
+
+	if err := ensureControlToken(); err != nil {
+		die("bootstrap: control token: %v", err)
+	}
 
 	if err := systemctl("daemon-reload"); err != nil {
 		die("bootstrap: %v", err)

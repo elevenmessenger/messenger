@@ -89,6 +89,11 @@ in, so deploy is one file (no cgo).
   A Go port (`lchat bot` subcommand) is the planned default; the Node version
   stays as the reference implementation.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
+- `controld.go` / `cloud.go` — self-serve space creation on a router box: a
+  root-only local control daemon that executes `add-instance` (with a capacity
+  cap), and the public, unprivileged provisioner in front of it (caller tokens,
+  per-user quotas, friendly slugs). The home server's `POST /api/spaces`
+  forwards a signed-in user's request to it. See `docs/cloud-provisioner.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.

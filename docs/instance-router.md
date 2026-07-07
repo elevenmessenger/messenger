@@ -75,9 +75,12 @@ One binary, three roles (subcommands):
   `atomic.Pointer` so reloads and deploys swap it without dropping a connection.
   WebSocket upgrades pass through (Go ≥1.12). A backend is usually one instance —
   see *Backends*, below.
-- **Control API** — bound to a **localhost-only** unix socket, superadmin-gated;
-  never exposed on a served hostname. This is the god surface (it can create
-  instances and read admin links), so it stays off the public interface.
+- **Control API** — shipped as `lchat controld` (`lchat-control.service`): a
+  local-only unix socket (`/run/lchat/control.sock`), gated by a root-only
+  bearer token, never exposed on a served hostname. This is the god surface (it
+  creates instances), so it stays off the public interface; its one consumer is
+  the cloud provisioner (`lchat cloud`), the public, unprivileged policy layer
+  for self-serve space creation. Full design: `cloud-provisioner.md`.
 
 Threat model is unchanged: TLS terminates at the router, but message bodies are
 already E2E ciphertext — the router sees exactly what the app sees, never
@@ -499,6 +502,8 @@ touching anything real.
 - `lchat admin-link <host>` — recover the admin link from the instance DB (no
   platform env lookup needed).
 - `lchat instances` — the status table (now with a VERSION column).
+- `lchat controld` / `lchat cloud` — the local control daemon + the public
+  self-serve provisioner built on it (see `cloud-provisioner.md`).
 
 Operator specifics — box addresses, DNS/record ids, the concrete migration
 runbook — live in `CLAUDE.local.md`, not here.
