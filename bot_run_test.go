@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -212,4 +213,93 @@ func TestBotRunIgnoresOtherAgents(t *testing.T) {
 	if len(replies) != 1 || replies[0].Actions[0]["appearance"] != "light" {
 		t.Fatalf("agent-authored mention must be ignored; got %+v", replies)
 	}
+}
+
+// TestBotEngineRecipe drives a recipe end-to-end: a watcher rule nudges on a
+// keyword in an unaddressed group message, the commands rule still answers
+// mentions, and a changelog rule announces fresh entries — one Engine, one
+// identity, all three behaviours live.
+func TestBotEngineRecipe(t *testing.T) {
+	ts, s := newTestServer(t)
+	if len(s.changelog) < 1 {
+		t.Fatal("embedded changelog is empty")
+	}
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	groupID, groupKey := createGroupWith(t, ts.URL, s, owner, eleven)
+
+	dir := t.TempDir()
+	sessionPath := dir + "/eleven.session.json"
+	if err := eleven.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	recipeSrc := `{"rules":[
+		{"on":"message","match":"any","regex":"(?i)\\bguys\\b","action":"reply","text":"Hey {name} — how about \"folks\"?"},
+		{"on":"message","action":"commands"},
+		{"on":"changelog","action":"announce","every":"50ms"}
+	]}`
+	if err := os.WriteFile(bot.RecipePathFor(sessionPath), []byte(recipeSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recipe, err := bot.LoadRecipe(bot.RecipePathFor(sessionPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath, Recipe: recipe, Logf: t.Logf}
+	go eng.Run(ctx)
+
+	// The changelog poller baselines silently on its first tick.
+	statePath := bot.StatePathFor(sessionPath)
+	waitFor(t, "announce baseline", func() bool { _, err := os.Stat(statePath); return err == nil })
+
+	uid, _ := s.db.deviceTokenUser(eleven.Token)
+	waitFor(t, "bot to connect", func() bool {
+		var kind string
+		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
+		return kind == "bot"
+	})
+
+	// Unaddressed keyword → the watcher's templated nudge.
+	postAs(t, ts.URL, owner, groupID, groupKey, "morning guys")
+	waitFor(t, "nudge", func() bool { return len(botReplies(t, s, groupID, groupKey, "Eleven")) > 0 })
+	replies := botReplies(t, s, groupID, groupKey, "Eleven")
+	if replies[0].Text != "Hey Owner — how about \"folks\"?" {
+		t.Fatalf("bad nudge: %+v", replies[0])
+	}
+
+	// Mentioned command still reaches the floor through the recipe.
+	postAs(t, ts.URL, owner, groupID, groupKey, "@Eleven /dark")
+	waitFor(t, "command reply", func() bool { return len(botReplies(t, s, groupID, groupKey, "Eleven")) >= 2 })
+	replies = botReplies(t, s, groupID, groupKey, "Eleven")
+	if replies[1].Actions[0]["appearance"] != "dark" {
+		t.Fatalf("bad command reply: %+v", replies[1])
+	}
+
+	// Forget the newest changelog entry → the poller announces it within a tick.
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Announced []string `json:"announced"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	state.Announced = state.Announced[:len(state.Announced)-1]
+	raw, _ = json.Marshal(state)
+	if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "announcement", func() bool {
+		for _, r := range botReplies(t, s, groupID, groupKey, "Eleven") {
+			if strings.Contains(r.Text, "🚀 Just shipped:") {
+				return true
+			}
+		}
+		return false
+	})
 }

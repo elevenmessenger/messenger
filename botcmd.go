@@ -86,19 +86,20 @@ func runBotAnnounce(args []string) {
 		}
 		return
 	}
-	a.Run(*poll)
+	a.Run(context.Background(), *poll)
 }
 
 // runBotRun is the live runtime (agent/runtime.mjs's core in Go): connect over
-// WebSocket as one or more provisioned identities and answer whatever triggers
-// them — a DM, or an @mention in a group. Today the brain is the deterministic
-// command floor (slash-commands + a hint), exactly what the Node sidecar
-// answers with no ANTHROPIC_API_KEY; the recipe engine and the model layer
-// plug into the same Handler seam next (docs/bots.md).
+// WebSocket as one or more provisioned identities and run each one's recipe
+// (docs/bot-recipes.md) — behaviour as data from a bounded trigger→action
+// palette. A bot with no recipe file gets the default: answer the
+// deterministic command floor when addressed, exactly what the Node sidecar
+// does with no ANTHROPIC_API_KEY. The model layer plugs into the same seam
+// next (docs/bots.md).
 //
 // One process, many bots: each session file on the command line becomes one
-// identity with its own connection, so a single `lchat bot run` replaces a
-// whole sidecar's worth of Node.
+// identity with its own connection and recipe (<session>.recipe.json), so a
+// single `lchat bot run` replaces a whole sidecar's worth of Node.
 func runBotRun(args []string) {
 	fs := flag.NewFlagSet("bot run", flag.ExitOnError)
 	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
@@ -119,14 +120,27 @@ func runBotRun(args []string) {
 		if sess == nil {
 			die("bot run: no session at %s — provision it first (lchat bot provision)", path)
 		}
-		rt := &bot.Runtime{
-			Base:    strings.TrimRight(*base, "/"),
-			Session: sess,
-			Handler: bot.CommandFloor(sess.Name, false),
-			Logf:    log.Printf,
+		// A broken recipe stops the bot (fail closed) — silently falling back
+		// to the default would run behaviour the operator didn't write.
+		recipe, err := bot.LoadRecipe(bot.RecipePathFor(path))
+		if err != nil {
+			die("bot run: %v", err)
+		}
+		if recipe == nil {
+			recipe = bot.DefaultRecipe()
+		} else {
+			log.Printf("bot run: %s follows %s%s", sess.Name, bot.RecipePathFor(path),
+				map[bool]string{true: " (watches every message)", false: ""}[recipe.Watches()])
+		}
+		eng := &bot.Engine{
+			Base:        strings.TrimRight(*base, "/"),
+			Session:     sess,
+			SessionPath: path,
+			Recipe:      recipe,
+			Logf:        log.Printf,
 		}
 		go func() {
-			if err := rt.Run(context.Background()); err != nil {
+			if err := eng.Run(context.Background()); err != nil {
 				log.Printf("bot run: %s: %v", sess.Name, err)
 			}
 		}()

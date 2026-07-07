@@ -128,9 +128,14 @@ answers exactly like a keyless Node one. One process hosts many identities
 (one session file per bot on the command line), and one deliberate divergence:
 the Go runtime answers the *first* message of a newly-seen thread (Node
 baselines the cursor past it and stays silent). Remaining for full Node
-parity: the recipe schema + engine in that Handler seat (next), then the model
-layer (Claude API + Eleven's persona; welcome stays client-side, see
-`docs/conversation-scripts.md`).
+parity: the model layer (Claude API + Eleven's persona; welcome stays
+client-side, see `docs/conversation-scripts.md`). **And recipes**: the runtime
+is now recipe-shaped (`internal/bot/recipe.go`, schema + rationale in
+`docs/bot-recipes.md`) — behaviour as an ordered trigger→action rule list from
+a bounded palette (message × trigger/any/keyword/regex → commands/reply;
+changelog → announce), validated fail-closed, one `<session>.recipe.json` per
+identity, watcher rules loudly flagged. The Announcer is expressible as a
+recipe, and the planned `model` action is where the Claude layer lands.
 
 ## What exists today (`agent/`)
 

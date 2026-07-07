@@ -48,12 +48,16 @@ type Runtime struct {
 	conn *websocket.Conn
 }
 
-// Incoming is one decrypted chat message that triggered the bot.
+// Incoming is one decrypted chat message. The Runtime hands the Handler every
+// person-authored message it can read (that's what lets watcher recipes exist);
+// Triggered says whether the bot was actually addressed — a DM, or a group
+// @mention — and mention-gated handlers must check it before acting.
 type Incoming struct {
-	ThreadID string
-	Kind     string // "dm" or "group"
-	Sender   string
-	Text     string // raw text, @mention included (see StripMention)
+	ThreadID  string
+	Kind      string // "dm" or "group"
+	Sender    string
+	Text      string // raw text, @mention included (see mentionStripper)
+	Triggered bool   // a DM, or an explicit @mention in a group
 }
 
 // Reply is what a Handler posts back: text plus optional one-tap action chips
@@ -220,19 +224,25 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if p.Type != "" {
 		return // a typed protocol payload (connect.*, app event), not chat text
 	}
-	if !r.triggered(entry.kind, p.Text) || r.Handler == nil {
+	if r.Handler == nil {
 		return
 	}
-	rep, ok := r.Handler(Incoming{ThreadID: threadID, Kind: entry.kind, Sender: p.Name, Text: p.Text})
+	rep, ok := r.Handler(Incoming{
+		ThreadID:  threadID,
+		Kind:      entry.kind,
+		Sender:    p.Name,
+		Text:      p.Text,
+		Triggered: r.triggered(entry.kind, p.Text),
+	})
 	if !ok {
 		return
 	}
 	r.postReply(threadID, entry.key, rep)
 }
 
-// triggered: DMs always reply; groups only on an explicit @Name. The Node
-// runtime's listen-mode "name" (bare-name + classifier) needs the model brain,
-// so it arrives with the model layer.
+// triggered: DMs always address the bot; groups only on an explicit @Name. The
+// Node runtime's listen-mode "name" (bare-name + classifier) needs the model
+// brain, so it arrives with the model layer.
 func (r *Runtime) triggered(kind, text string) bool {
 	if kind == "dm" {
 		return true
