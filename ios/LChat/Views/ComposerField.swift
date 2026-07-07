@@ -20,11 +20,14 @@ struct ComposerField: UIViewRepresentable {
     var placeholder: String = ""
     var sendOnReturn: Bool
     var onSend: () -> Void
+    // A pasted image (the composer's "paste to upload") — data is JPEG.
+    var onPasteImage: ((Data) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> GrowingTextView {
         let tv = GrowingTextView()
+        tv.onPasteImage = onPasteImage
         tv.delegate = context.coordinator
         tv.font = .preferredFont(forTextStyle: .body)
         tv.backgroundColor = .clear
@@ -101,6 +104,26 @@ struct ComposerField: UIViewRepresentable {
 final class GrowingTextView: UITextView {
     let placeholderLabel = UILabel()
     private(set) var shiftHeld = false
+    // Pasting an image stages it as an upload instead of inserting nothing —
+    // text pastes are untouched, and a mixed clipboard does both.
+    var onPasteImage: ((Data) -> Void)?
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onPasteImage != nil,
+           UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pb = UIPasteboard.general
+        if pb.hasImages, let onPasteImage {
+            for image in pb.images ?? [] {
+                if let data = image.jpegData(compressionQuality: 0.92) { onPasteImage(data) }
+            }
+            if !pb.hasStrings { return } // image-only paste fully consumed
+        }
+        super.paste(sender)
+    }
 
     private var lineHeight: CGFloat { (font ?? .preferredFont(forTextStyle: .body)).lineHeight }
     var capHeight: CGFloat { ceil(lineHeight * 6) }

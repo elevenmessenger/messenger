@@ -15,7 +15,7 @@ public struct JumpWave: ViewModifier {
 
     struct Pose {
         var angle = 0.0
-        var scale = 1.0
+        var sway = 0.0
     }
 
     public func body(content: Content) -> some View {
@@ -23,20 +23,23 @@ public struct JumpWave: ViewModifier {
             .keyframeAnimator(initialValue: Pose(), trigger: tick) { view, pose in
                 view
                     .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
-                    .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
+                    .offset(x: on ? pose.sway : 0)
             } keyframes: { _ in
-                KeyframeTrack(\.angle) {      // a gentle wag that settles
+                KeyframeTrack(\.angle) {      // a gentle side-to-side wag…
                     CubicKeyframe(0, duration: 0.10)
-                    CubicKeyframe(2.2, duration: 0.14)
-                    CubicKeyframe(-2.2, duration: 0.16)
-                    CubicKeyframe(1.6, duration: 0.16)
-                    CubicKeyframe(-1.0, duration: 0.16)
+                    CubicKeyframe(2.0, duration: 0.14)
+                    CubicKeyframe(-2.0, duration: 0.16)
+                    CubicKeyframe(1.4, duration: 0.16)
+                    CubicKeyframe(-0.8, duration: 0.16)
                     CubicKeyframe(0, duration: 0.22)
                 }
-                KeyframeTrack(\.scale) {      // barely on tiptoes
-                    CubicKeyframe(1.015, duration: 0.16)
-                    CubicKeyframe(1.015, duration: 0.52)
-                    CubicKeyframe(1.0, duration: 0.24)
+                KeyframeTrack(\.sway) {       // …with the body following
+                    CubicKeyframe(0, duration: 0.10)
+                    CubicKeyframe(3, duration: 0.14)
+                    CubicKeyframe(-3, duration: 0.16)
+                    CubicKeyframe(2, duration: 0.16)
+                    CubicKeyframe(-1, duration: 0.16)
+                    CubicKeyframe(0, duration: 0.22)
                 }
             }
     }

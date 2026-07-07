@@ -428,8 +428,13 @@ public final class ChatFeedModel: ObservableObject {
             let cached = await MessageStore.shared.page(instance: instance.id, thread: threadID)
             if !cached.isEmpty, messages.isEmpty {
                 publishStored(cached)
-                ready = true
-                lastOlderLoad = Date()
+                // Only mark ready if something actually rendered: rows stored
+                // before a projection existed (app-thread events) can filter
+                // to NOTHING, and ready-but-empty is a blank chat.
+                if !messages.isEmpty {
+                    ready = true
+                    lastOlderLoad = Date()
+                }
             }
         }
         let rows = await api.messages(thread: threadID, after: 0)

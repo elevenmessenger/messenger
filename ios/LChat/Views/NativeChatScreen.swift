@@ -613,7 +613,8 @@ struct NativeChatScreen: View {
                 // sendOnReturn: false — touch Enter newlines, the send button
                 // sends (the shouldSend rule).
                 ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
-                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
+                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft,
+                              onPasteImage: { stageImageData($0) })
                     .padding(.leading, 14)
                     .padding(.vertical, 8)
                     .onChange(of: draft) { _, _ in
@@ -817,6 +818,23 @@ struct NativeChatScreen: View {
             let att = isVideo
                 ? await model.uploadVideo(data, name: name, mimeType: "video/mp4", onProgress: onProgress)
                 : await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    // Stage raw image bytes (paste / share-sheet handoff) as an upload.
+    private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadImage(data, name: name, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
             } else {

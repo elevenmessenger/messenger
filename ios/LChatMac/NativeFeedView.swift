@@ -705,6 +705,11 @@ struct NativeFeedView: View {
             .buttonStyle(.plain)
             .padding(.bottom, 4)
             TextField("Message", text: $draft, axis: .vertical)
+                // Paste an image (or a copied file) straight onto the draft -
+                // it stages as an upload, like the web composer's paste.
+                .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
+                    handlePaste(providers)
+                }
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
                 .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
@@ -919,10 +924,37 @@ struct NativeFeedView: View {
         }
     }
 
+    // Pasted content: file URLs route through stage(url); raw image data
+    // stages as a PNG (like the web composer's paste-to-upload).
+    private func handlePaste(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { stage(url) } }
+                }
+                continue
+            }
+            let types: [UTType] = [.png, .jpeg, .tiff, .image]
+            guard let type = types.first(where: {
+                provider.hasItemConformingToTypeIdentifier($0.identifier)
+            }) else { continue }
+            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                guard let data else { return }
+                DispatchQueue.main.async {
+                    stage(data: data, name: "pasted.png", type: .png)
+                }
+            }
+        }
+    }
+
     private func stage(_ url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
         let type = UTType(filenameExtension: url.pathExtension)
+        stage(data: data, name: name, type: type)
+    }
+
+    private func stage(data: Data, name: String, type: UTType?) {
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
         guard isImage || isVideo || fileAllowed(name) else {
