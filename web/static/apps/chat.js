@@ -124,6 +124,44 @@ function clearComposerHint(threadId) {
   applyComposerHint(threadId);
 }
 
+// Feed-follow with intent: feedGlideToBottom eases towards the (still
+// growing) bottom, and while it's in flight feedNearBottom stays true — an
+// instantaneous scrollTop read mid-glide looks "scrolled away" and used to make
+// the typing row skip its pin. A user wheel/touch cancels the chase.
+const feedGlides = new WeakSet();
+const feedGlideCancels = new WeakSet();
+export function feedNearBottom(feed, slack = 80) {
+  return feedGlides.has(feed) || feed.scrollHeight - feed.scrollTop - feed.clientHeight < slack;
+}
+export function feedGlideToBottom(feed, jump) {
+  if (!feedGlideCancels.has(feed)) {
+    feedGlideCancels.add(feed);
+    const cancel = () => feedGlides.delete(feed);
+    feed.addEventListener("wheel", cancel, { passive: true });
+    feed.addEventListener("touchstart", cancel, { passive: true });
+  }
+  if (jump || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    feedGlides.delete(feed);
+    feed.scrollTop = feed.scrollHeight;
+    return;
+  }
+  if (feedGlides.has(feed)) return; // the running glide chases new growth itself
+  feedGlides.add(feed);
+  const step = () => {
+    if (!feedGlides.has(feed)) return; // cancelled by the user
+    const target = feed.scrollHeight - feed.clientHeight;
+    const d = target - feed.scrollTop;
+    if (Math.abs(d) < 2) {
+      feed.scrollTop = target;
+      feedGlides.delete(feed);
+      return;
+    }
+    feed.scrollTop += d * 0.16;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function addLocalNotice(ctx, spec) {
   composerHints.set(ctx.threadId, spec.hint || "");
   composerAttachHints.set(ctx.threadId, spec.attachHint || "");
@@ -456,7 +494,7 @@ export const app = defineApp({
     // A local send arms pinNext: snap to the newest even if we'd scrolled up.
     // Set.delete both reads and clears it, so it only forces this one render.
     const forcePin = pinNext.delete(ctx.threadId);
-    const wasAtBottom = forcePin || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60 || !feed.childElementCount;
+    const wasAtBottom = forcePin || feedNearBottom(feed, 60) || !feed.childElementCount;
 
     const msgs = (state && state.msgs) || [];
     // A sender's message arriving means they've stopped typing — clear their
@@ -514,11 +552,7 @@ export const app = defineApp({
       // straight to the newest; a plain live append glides (the original ease),
       // respecting reduced-motion. A send jumps rather than gliding the whole
       // history so it lands instantly on your message, not after a long scroll.
-      if (firstBuild || forcePin || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        feed.scrollTop = feed.scrollHeight;
-      } else {
-        feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
-      }
+      feedGlideToBottom(feed, firstBuild || forcePin);
     }
 
     // The in-feed typing row, exactly like the original feed: a .typing element
@@ -562,9 +596,9 @@ export const app = defineApp({
           row.textContent = label;
         }
       }
-      const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+      const atBottom = feedNearBottom(feed);
       feed.appendChild(row); // (re-)appending keeps it below the newest message
-      if (atBottom) feed.scrollTop = feed.scrollHeight;
+      if (atBottom) feedGlideToBottom(feed);
     };
     refreshTyping.set(ctx.threadId, drawTyping);
     drawTyping();
@@ -2347,8 +2381,7 @@ function buildSkeleton(el, ctx) {
     applyComposerHint(ctx.threadId); // an attach-gated hint appears/disappears with the staged files
     // The strip takes real layout space, so the feed shrinks when it appears —
     // keep the newest messages (and any action chips) in view, not under the fold.
-    const wasAtBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
-    if (wasAtBottom) requestAnimationFrame(() => (feed.scrollTop = feed.scrollHeight));
+    if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
     preview.textContent = "";
     preview.classList.toggle("hidden", pending.length === 0);
     for (const p of pending) {

@@ -91,7 +91,7 @@ import { startTour } from "/static/apps/tutorial.js"; // also registers the /tut
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
-import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping } from "/static/apps/chat.js";
+import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -538,9 +538,9 @@ function clickDialToEleven() {
   const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
   const beat = 520; // sit at 10 a moment — let the anticipation build
   const snap = 170;
-  const settle = 110;
-  const hold = 240; // eleven, lit, for a breath
-  const bow = 330; // …then the knob fades out fully before the chat appears
+  const eleven = 620; // AT eleven the shake goes wild (this IS the loudest it goes)
+  const bow = 330; // …and it fades out still rattling, before the chat appears
+  const CRANKED = 2.3; // shake multiplier at 11 — well past the 10 tremble
   const from = dialSweep;
   const t0 = Date.now();
   const run = () => {
@@ -552,21 +552,19 @@ function clickDialToEleven() {
       dialPaint(knob, fill, body, 270);
     } else if (t < toTen + beat + snap) {
       const k = (t - toTen - beat) / snap;
-      dialPaint(knob, fill, body, 270 + 30 * (1 - (1 - k) * (1 - k) * (1 - k)));
-    } else if (t < toTen + beat + snap + settle) {
-      const k = (t - toTen - beat - snap) / settle;
-      dialPaint(knob, fill, body, 300, 1 - k); // tremble dies fast…
-    } else if (t < toTen + beat + snap + settle + hold) {
-      dialPaint(knob, fill, body, 300, 0);
+      dialPaint(knob, fill, body, 270 + 30 * (1 - (1 - k) * (1 - k) * (1 - k)), 1 + (CRANKED - 1) * k);
+    } else if (t < toTen + beat + snap + eleven + bow) {
+      dialPaint(knob, fill, body, 300, CRANKED); // uncontrollable, lit, and (during the bow) fading
       knob.classList.add("pop"); // eleven: the 11 lights up
+      if (t >= toTen + beat + snap + eleven) knob.classList.add("out"); // the bow — still shaking
     } else {
-      knob.classList.add("out"); // the bow — fade the knob before the chat shows
+      knob.classList.add("out");
       return;
     }
     requestAnimationFrame(run);
   };
   requestAnimationFrame(run);
-  return toTen + beat + snap + settle + hold + bow;
+  return toTen + beat + snap + eleven + bow;
 }
 
 // If we've just returned from the home server's /restore page, adopt the
@@ -2963,11 +2961,7 @@ async function maybeStartSetup(mePromise) {
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
-        if (!feed) return;
-        // Glide, don't jump — an instant scrollTop snap on every typing beat
-        // reads as the page lurching under Eleven's messages.
-        if (matchMedia("(prefers-reduced-motion: reduce)").matches) feed.scrollTop = feed.scrollHeight;
-        else feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+        if (feed) feedGlideToBottom(feed); // intent-aware: follow checks stay true mid-glide
       });
     startSetup({
       threadId: id,
@@ -3004,11 +2998,7 @@ async function maybeStartWelcome() {
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
-        if (!feed) return;
-        // Glide, don't jump — an instant scrollTop snap on every typing beat
-        // reads as the page lurching under Eleven's messages.
-        if (matchMedia("(prefers-reduced-motion: reduce)").matches) feed.scrollTop = feed.scrollHeight;
-        else feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+        if (feed) feedGlideToBottom(feed); // intent-aware: follow checks stay true mid-glide
       });
     // The greeting names who runs the space AND who invited them — both are
     // encrypted labels, so they need the instance key: a fresh joiner's key
