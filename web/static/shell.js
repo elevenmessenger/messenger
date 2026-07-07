@@ -521,19 +521,19 @@ function stepDust(level) {
   const { g, w, h, parts } = dust;
   g.clearRect(0, 0, w, h);
   for (const p of parts) {
-    // Volume kicks: both the odds and the violence grow with the level.
-    if (level > 0 && Math.random() < 0.03 + level * 0.22) {
-      p.vy -= (0.6 + Math.random() * 2.8) * level;
-      p.vx += (Math.random() - 0.5) * 1.8 * level;
+    // Volume kicks: both the odds and the violence grow with the level. Sharp
+    // impulses + heavy gravity = a BOUNCE, not a float.
+    if (level > 0 && p.vy === 0 && Math.random() < 0.02 + level * 0.2) {
+      p.vy = -(2.2 + Math.random() * 5.5) * level;
+      p.vx += (Math.random() - 0.5) * 2.2 * level;
     }
-    p.vy += 0.17; // gravity
+    p.vy += 0.62; // gravity — heavy, so hops are snappy
     p.y += p.vy;
     p.x += p.vx;
-    p.vx *= 0.985;
+    p.vx *= 0.97;
     if (p.y >= h - 2) {
       p.y = h - 2;
-      p.vy *= -0.3 * Math.min(1.6, 0.5 + level); // livelier floor when it's loud
-      if (Math.abs(p.vy) < 0.25) p.vy = 0;
+      p.vy = p.vy > 1.2 ? p.vy * -0.42 : 0; // crisp rebound, quick rest
     }
     if (p.x < -4) p.x += w + 8;
     else if (p.x > w + 4) p.x -= w + 8;
