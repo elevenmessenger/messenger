@@ -137,8 +137,11 @@ export function feedGlideToBottom(feed, jump) {
   if (!feedGlideCancels.has(feed)) {
     feedGlideCancels.add(feed);
     const cancel = () => feedGlides.delete(feed);
+    // Cancel on SCROLL INTENT only — wheel, or an actual touch DRAG. A bare
+    // touchstart is any tap in the feed (action chips included), and cancelling
+    // on those broke the follow for every chip-tapped step on touch devices.
     feed.addEventListener("wheel", cancel, { passive: true });
-    feed.addEventListener("touchstart", cancel, { passive: true });
+    feed.addEventListener("touchmove", cancel, { passive: true });
   }
   if (jump || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     feedGlides.delete(feed);
