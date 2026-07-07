@@ -129,13 +129,18 @@ func (r *Runtime) systemPrompt() string {
 			"You cannot do anything your charter cannot express — say so plainly when asked for more."
 	}
 	if r.Factory != nil {
-		s += "\n\nYou can create a personal bot for the member you're talking to (DMs only). When they describe one " +
-			"(\"make me a bot that…\"), ask only what's genuinely missing (sources? time? name?), then call the " +
-			"create_bot tool. That attaches a consent button showing exactly what the bot will do and read — " +
-			"nothing is created until they tap it. Bots can: run a standing task on a schedule (daily at a time, " +
-			"or an interval), fetch ONLY the https sources listed, post the result to their owner's chat as a card, " +
-			"and converse. They cannot do anything else — no group access, no other members' data, no other tools. " +
-			"Source URLs must be real https feed/page addresses; prefer RSS feeds."
+		s += "\n\nYou can create a personal bot for the member you're talking to (DMs only), and you DESIGN IT " +
+			"TOGETHER: when they describe one (\"make me a bot that…\"), ask only what's genuinely missing " +
+			"(sources? time? name?), then call the create_bot tool with your draft. Every draft is automatically " +
+			"given a real test run, and the design plus its sample output appear in a panel beside this chat — " +
+			"so talk about the design in those terms (\"here's Dawn and a preview of what she'll send — want it " +
+			"shorter? different sources?\") and revise by calling create_bot again with the updated draft; the " +
+			"panel follows. Nothing is created until they tap the consent button. Always include a one-line " +
+			"`description` a person would read (what the bot IS, never instructions). Bots can: run a standing " +
+			"task on a schedule (daily at a time, or an interval), fetch ONLY the https sources listed, post the " +
+			"result to their owner's chat as a card, and converse. They cannot do anything else — no group access, " +
+			"no other members' data, no other tools. Source URLs must be real https feed/page addresses; prefer " +
+			"RSS feeds."
 	}
 	return s
 }
@@ -364,6 +369,7 @@ func (r *Runtime) replyTools() []anthTool {
 // BotSpec (the model fills fields; ParseSpec is the authority).
 func specProperties() map[string]any {
 	return map[string]any{
+		"description":  map[string]any{"type": "string", "description": "ONE human line saying what this bot is, for its owner to read (e.g. \"Your morning news digest\") — never instructions"},
 		"persona":      map[string]any{"type": "string", "description": "The bot's voice, second person (\"You are …\")"},
 		"at":           map[string]any{"type": "string", "description": "Daily run time, HH:MM (24h)"},
 		"tz":           map[string]any{"type": "string", "description": "IANA timezone for `at` (e.g. Europe/Dublin)"},
@@ -381,10 +387,11 @@ func createBotTool() anthTool {
 	props["glyph"] = map[string]any{"type": "string", "description": "One emoji avatar"}
 	return anthTool{
 		Name: "create_bot",
-		Description: "Attach a consent button that creates a personal bot for this member when THEY tap it. " +
-			"The button shows exactly what the bot will do and which sites it will read. Use only after the " +
-			"member described the bot they want and you have the essentials.",
-		InputSchema: map[string]any{"type": "object", "properties": props, "required": []any{"name"}},
+		Description: "Propose (or revise) a bot draft. The draft is dry-run automatically and shown — with its " +
+			"real sample output — in a design panel beside the chat, plus a consent button that creates the bot " +
+			"when the member taps it. Call again with the full updated draft to revise; the panel follows. Use " +
+			"once the essentials are known, and iterate freely.",
+		InputSchema: map[string]any{"type": "object", "properties": props, "required": []any{"name", "description"}},
 	}
 }
 
@@ -400,7 +407,7 @@ func updateCharterTool() anthTool {
 // specFromInput picks the charter fields out of a tool_use input.
 func specFromInput(input map[string]any) map[string]any {
 	spec := map[string]any{}
-	for _, k := range []string{"persona", "at", "tz", "every", "task_prompt", "sources", "uses", "notice_title"} {
+	for _, k := range []string{"description", "persona", "at", "tz", "every", "task_prompt", "sources", "uses", "notice_title"} {
 		if v, ok := input[k]; ok && v != nil {
 			spec[k] = v
 		}

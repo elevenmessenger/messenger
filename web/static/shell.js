@@ -89,6 +89,7 @@ import "/static/apps/poll.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
+import "/static/apps/builder.js"; // the bot-design drafting table (member-made bots)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)

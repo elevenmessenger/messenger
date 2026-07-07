@@ -162,11 +162,26 @@ func (r *Runtime) taskTools(t *TaskSpec) []anthTool {
 // it won't interleave a task with chat replies.
 func (r *Runtime) runTask(rule *Rule) {
 	t := rule.Task
+	final, card, err := r.execTask(t)
+	if err != nil {
+		r.logf("task: %v", err)
+		return
+	}
+	if final == "" {
+		r.logf("task: empty result — nothing posted")
+		return
+	}
+	r.postTaskResult(t, final, card)
+}
+
+// execTask is the model loop without the posting — shared by real runs
+// (runTask) and the builder's dry runs (preview.go), which capture the output
+// as a demo instead of delivering it.
+func (r *Runtime) execTask(t *TaskSpec) (string, map[string]any, error) {
 	if r.ai == nil {
 		// Fail closed but not silent: a scheduled task that can never run is a
 		// misconfiguration the owner should see once per firing, in the log.
-		r.logf("task: no model available (ANTHROPIC_API_KEY unset) — skipping")
-		return
+		return "", nil, fmt.Errorf("no model available (ANTHROPIC_API_KEY unset)")
 	}
 	model := firstOf(t.Model, r.model, defaultModel)
 	maxCalls := t.MaxToolCalls
@@ -193,8 +208,7 @@ func (r *Runtime) runTask(rule *Rule) {
 			Messages:  messages,
 		})
 		if err != nil {
-			r.logf("task: model: %v", err)
-			return
+			return "", nil, fmt.Errorf("model: %w", err)
 		}
 		uses := toolUses(resp.Content)
 		if len(uses) == 0 {
@@ -216,11 +230,7 @@ func (r *Runtime) runTask(rule *Rule) {
 		}
 		messages = append(messages, anthMessage{Role: "user", Content: results})
 	}
-	if final == "" {
-		r.logf("task: empty result — nothing posted")
-		return
-	}
-	r.postTaskResult(t, final, card)
+	return final, card, nil
 }
 
 // runTaskTool executes one tool_use block. Errors become the result text —

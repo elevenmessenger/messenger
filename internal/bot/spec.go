@@ -18,6 +18,11 @@ import (
 )
 
 type BotSpec struct {
+	// Description is the one human line — "Your morning news digest, 08:00" —
+	// used everywhere a person reads what this bot IS (the consent card, the
+	// Meet message, the bot's own hello). Never the task prompt, which is
+	// machinery.
+	Description string `json:"description,omitempty"`
 	// Persona is the bot's voice ("You are Dawn, a concise morning-news
 	// assistant…"). Optional; the generic default applies without it.
 	Persona string `json:"persona,omitempty"`
@@ -68,6 +73,9 @@ func (s *BotSpec) Recipe() (*Recipe, error) {
 	if len(s.Persona) > maxSpecPersona {
 		return nil, fmt.Errorf("persona too long")
 	}
+	if len(s.Description) > 200 {
+		return nil, fmt.Errorf("description too long (one line, max 200)")
+	}
 	if len(s.Sources) > maxSpecSources {
 		return nil, fmt.Errorf("too many sources (max %d)", maxSpecSources)
 	}
@@ -111,9 +119,15 @@ func (s *BotSpec) Recipe() (*Recipe, error) {
 }
 
 // Summary is the one-line human reading of the spec — the consent card's
-// body, and the bot's own "here's what I do" line.
+// body, and the bot's own "here's what I do" line. The builder-authored
+// Description leads; the schedule fact follows; the task PROMPT never
+// appears (it's machinery, and dumping it at a person reads like a config
+// file — the screenshot bug this replaces).
 func (s *BotSpec) Summary() string {
 	var parts []string
+	if s.Description != "" {
+		parts = append(parts, strings.TrimSpace(s.Description))
+	}
 	if s.TaskPrompt != "" {
 		when := ""
 		if s.At != "" {
@@ -124,12 +138,13 @@ func (s *BotSpec) Summary() string {
 		} else if s.Every != "" {
 			when = "every " + s.Every
 		}
-		parts = append(parts, fmt.Sprintf("%s — %s", when, strings.TrimSpace(s.TaskPrompt)))
-		if len(s.Sources) > 0 {
-			parts = append(parts, "reads: "+strings.Join(s.Sources, ", "))
+		if when != "" {
+			parts = append(parts, when)
 		}
-	}
-	if len(parts) == 0 {
+		if s.Description == "" {
+			parts = append(parts, strings.TrimSpace(s.TaskPrompt))
+		}
+	} else if s.Description == "" {
 		return "a conversational helper (no schedule)"
 	}
 	return strings.Join(parts, " · ")

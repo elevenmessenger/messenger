@@ -214,6 +214,7 @@ func (f *Factory) Create(rt *Runtime, threadID string, key []byte, d *draft) {
 			return
 		}
 	}
+	rt.clearDraft(threadID, key) // the design is settled — fold the drafting table away
 	say(fmt.Sprintf("Meet %s %s — %s. Their chat is in your sidebar; ask them directly to change anything.", d.Bot, glyph, spec.Summary()))
 }
 

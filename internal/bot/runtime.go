@@ -63,6 +63,10 @@ type Runtime struct {
 	Provides []*ToolDef
 
 	provides map[string]*ToolDef // Provides, indexed
+	// dryRun marks a builder demo execution (preview.go): registry tools run
+	// directly — no lane thread exists for an unborn bot, and a demo writes
+	// no audit trace because nothing real happened. Frame-goroutine-only.
+	dryRun bool
 	// muted holds threads where a client-run scripted flow has the floor
 	// (flow.state events): the brain stays quiet there until the script ends
 	// or the entry expires — the fail-safe for a client that dies mid-flow.
@@ -374,6 +378,11 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	})
 	if !ok {
 		return
+	}
+	// A builder proposing a bot demos it first: dry-run the draft and put the
+	// output on the drafting table (preview.go) before the consent chip lands.
+	if r.Factory != nil {
+		r.previewDrafts(threadID, entry.key, &rep)
 	}
 	r.postReply(threadID, entry.key, rep)
 }

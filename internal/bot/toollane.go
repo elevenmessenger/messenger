@@ -114,6 +114,15 @@ func botToolName(entry string) (string, bool) {
 // then record the use in the lane thread as a silent tool.trace — the call
 // happens once, the record is permanent, and the model just sees the result.
 func (r *Runtime) runBotTool(def *ToolDef, args map[string]any) string {
+	// A builder demo (preview.go): the bot-under-design has no lane yet, and a
+	// dry run leaves no trace — nothing real happened.
+	if r.dryRun {
+		data, err := def.Run(args)
+		if err != nil {
+			return "tool failed: " + err.Error()
+		}
+		return data
+	}
 	data, err := def.Run(args)
 	ok := err == nil
 	result := data

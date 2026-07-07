@@ -1,0 +1,85 @@
+package bot
+
+// The design studio: Eleven doesn't just DESCRIBE the bot it's proposing — it
+// runs the draft's task once (a dry run: same fetches, same model loop,
+// nothing posted) and puts the resulting output on the drafting table, a
+// builder.draft event the client's builder panel renders beside the
+// conversation. Iterating on the design re-runs the demo, so what the member
+// approves is something they have already SEEN work — and a draft whose
+// sources are dead says so before a bot is ever minted.
+
+import (
+	"time"
+)
+
+// dryRunMaxToolCalls caps a preview run tighter than a real one — a demo
+// should be quick and cheap.
+const dryRunMaxToolCalls = 4
+
+// previewDrafts intercepts a reply carrying create_bot consent chips (the
+// builder proposing a bot): dry-run each draft and post the result as a
+// silent builder.draft event BEFORE the reply, so the panel is on screen when
+// the chip lands. A failed demo doesn't block the chip — it amends the reply
+// so the member decides with the failure in view.
+func (r *Runtime) previewDrafts(threadID string, key []byte, rep *Reply) {
+	for _, a := range rep.Actions {
+		if a["type"] != "create_bot" {
+			continue
+		}
+		spec, err := ParseSpec(a["spec"])
+		if err != nil {
+			continue // the chip validator already vets drafts; belt and braces
+		}
+		name, _ := a["bot"].(string)
+		glyph, _ := a["glyph"].(string)
+		draft := map[string]any{
+			"type": "builder.draft", "bot": name, "glyph": glyph,
+			"spec": spec, "summary": spec.Summary(), "ts": time.Now().UnixMilli(),
+		}
+		sampleText, sampleCard, runErr := r.dryRunSpec(spec)
+		switch {
+		case runErr != nil:
+			draft["sample_error"] = runErr.Error()
+			rep.Text += "\n\nI gave it a test run and hit a problem — " + runErr.Error() +
+				". You can still create it, or we can adjust the design first."
+		case sampleText != "":
+			sample := map[string]any{"text": sampleText}
+			if sampleCard != nil {
+				sample["card"] = sampleCard
+			}
+			draft["sample"] = sample
+		}
+		if err := r.sendPayloadSilent(threadID, key, draft); err != nil {
+			r.logf("builder: draft event: %v", err)
+		}
+	}
+}
+
+// dryRunSpec runs a draft's standing task once, capturing the output. Specs
+// with no task (conversational bots) have nothing to demo.
+func (r *Runtime) dryRunSpec(spec *BotSpec) (string, map[string]any, error) {
+	recipe, err := spec.Recipe()
+	if err != nil {
+		return "", nil, err
+	}
+	for i := range recipe.Rules {
+		t := recipe.Rules[i].Task
+		if t == nil {
+			continue
+		}
+		capped := *t
+		if capped.MaxToolCalls == 0 || capped.MaxToolCalls > dryRunMaxToolCalls {
+			capped.MaxToolCalls = dryRunMaxToolCalls
+		}
+		r.dryRun = true
+		defer func() { r.dryRun = false }()
+		return r.execTask(&capped)
+	}
+	return "", nil, nil
+}
+
+// clearDraft collapses the drafting panel once the design is settled (posted
+// by the factory after a successful creation).
+func (r *Runtime) clearDraft(threadID string, key []byte) {
+	_ = r.sendPayloadSilent(threadID, key, map[string]any{"type": "builder.done", "ts": time.Now().UnixMilli()})
+}

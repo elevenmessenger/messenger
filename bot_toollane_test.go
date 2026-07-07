@@ -21,14 +21,24 @@ import (
 // and a hop-limit-busting call gets a refusal.
 func TestToolLaneEndToEnd(t *testing.T) {
 	claude := newScriptedAnthropic(t,
+		// [0] the proposal; [1]+[2] the builder's DRY RUN (which exercises the
+		// registry tool with no lane — the bot doesn't exist yet); [3]+[4]
+		// Newsie's real scheduled run through the lane.
 		map[string]any{"content": []map[string]any{
 			{"type": "tool_use", "id": "tu_1", "name": "create_bot", "input": map[string]any{
 				"name": "Newsie", "glyph": "📰",
+				"description": "What's new on this space",
 				"every":       "1s",
 				"task_prompt": "Summarise what shipped recently on this space.",
 				"uses":        []string{"changelog.recent"},
 			}},
 		}, "stop_reason": "tool_use"},
+		map[string]any{"content": []map[string]any{
+			{"type": "tool_use", "id": "tu_d", "name": "changelog_recent", "input": map[string]any{}},
+		}, "stop_reason": "tool_use"},
+		map[string]any{"content": []map[string]any{
+			{"type": "text", "text": "PREVIEW: the release notes, summarised."},
+		}, "stop_reason": "end_turn"},
 		map[string]any{"content": []map[string]any{
 			{"type": "tool_use", "id": "tu_2", "name": "changelog_recent", "input": map[string]any{}},
 		}, "stop_reason": "tool_use"},
