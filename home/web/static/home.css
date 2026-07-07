@@ -129,13 +129,21 @@ input:focus-visible { outline: 2px solid var(--accent); border-color: transparen
   .badge { transition: none; }
 }
 
-/* The freshly-created space's "open it" link reads as a primary button. */
-#new-space-result { margin-top: 12px; }
-#new-space-result p { margin: 0 0 10px; }
+/* The single-serve "space is ready" confirmation: a sealed-check moment, then a
+   full-width "set up" link and a quiet Done. Centered within the create screen. */
+#new-space-result { margin-top: 10px; text-align: center; }
+#new-space-result p { margin: 0 0 12px; }
+.ok-check {
+  width: 46px; height: 46px; margin: 6px auto 12px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--ok); color: #fff;
+}
+.ok-check svg { width: 22px; height: 22px; }
+.created-name { font-family: var(--font-display); font-weight: 700; font-size: 17px; margin: 0 0 4px; }
 a.btn-link {
-  display: inline-block;
+  display: block;
   font: inherit;
   font-weight: 600;
+  text-align: center;
   text-decoration: none;
   border-radius: 999px;
   padding: 11px 18px;

@@ -37,10 +37,36 @@
     color: var(--accent); cursor: pointer; text-decoration: underline;
   }
   /* Your spaces, revealed after sign-in. */
-  #vault { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); text-align: left; }
-  .vault-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
-  .vault-head #signout { font-size: .85rem; font-weight: 600; }
-  #vault h2 { font-size: 15px; margin: 0 0 4px; font-family: var(--font-display); }
+  #vault, #create { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); text-align: left; }
+  /* Screens fade + rise as they take over the card. */
+  @keyframes screen-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .screen { animation: screen-in .18s ease; }
+  @media (prefers-reduced-motion: reduce) { .screen { animation: none; } }
+  .vault-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 6px; }
+  #vault h2 { font-size: 19px; font-weight: 700; margin: 0; font-family: var(--font-display); letter-spacing: -0.01em; }
+  /* The + that starts a new space, inline with the heading. */
+  .icon-add {
+    flex: none; width: 30px; height: 30px; border-radius: 50%;
+    display: grid; place-items: center; padding: 0; border: none; cursor: pointer;
+    background: var(--accent); color: var(--accent-ink); font-size: 22px; line-height: 1;
+  }
+  .icon-add:hover { filter: brightness(1.06); }
+  .icon-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* Low-emphasis, full-width: Sign out (list) and Done (confirmation). */
+  .wide-quiet {
+    width: 100%; margin-top: 18px; font: inherit; font-weight: 600; cursor: pointer;
+    background: var(--quiet); color: var(--ink); border: none; border-radius: 999px; padding: 11px 18px;
+  }
+  .wide-quiet:hover { filter: brightness(0.98); }
+  .wide-quiet:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* Create screen: centered and spare — the "one click" promise is the design. */
+  #create { text-align: center; }
+  .back { display: block; width: fit-content; text-align: left; margin: 0 0 6px; font-size: .9rem; }
+  .create-title {
+    font-family: var(--font-display); font-size: 24px; font-weight: 800;
+    line-height: 1.15; letter-spacing: -0.02em; margin: 20px 0 22px;
+  }
+  #create #new-space { width: 100%; }
   /* Section headings: "Starred" and "More" — only shown once some are starred. */
   .spaces-head {
     font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
@@ -103,12 +129,6 @@
   }
   ul.servers li.dragging .drag-handle { opacity: 1; color: var(--ink); }
   @media (prefers-reduced-motion: reduce) { .drag-handle { transition: none; } }
-  #space-section { margin-top: 16px; }
-  #space-section p.lead { color: var(--muted); font-size: .85rem; margin: 0 0 8px; }
-  #new-space { width: 100%; }
-  .addform { display: flex; gap: .5rem; margin-top: 16px; flex-wrap: wrap; }
-  .addform input { flex: 1; min-width: 8rem; }
-  .addform-label { font-size: .8rem; color: var(--muted); margin: 0; width: 100%; }
 </style>
 </head>
 <body class="landing">
@@ -128,32 +148,33 @@
   <!-- Inline status only — never a floating toast (product-wide rule). -->
   <p class="status" id="status"></p>
 
-  <div id="vault" class="hidden">
+  <!-- Signed in: your spaces. The + (shown only where this home server offers
+       provisioning) opens the create screen below. -->
+  <div id="vault" class="hidden screen">
     <div class="vault-head">
       <h2>Your Eleven spaces</h2>
-      <button class="linkish" id="signout">Sign out</button>
+      <button id="open-create" class="icon-add hidden" type="button" aria-label="Create a new space">+</button>
     </div>
     <input id="space-search" class="hidden" type="search" inputmode="search"
            autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
     <div id="spaces"></div>
-
-    <!-- Create a new space — only where this home server offers provisioning
-         (revealed by /api/features) and only once you're signed in. -->
-    <div id="space-section" class="hidden">
-      <p class="lead">Start your own private space — a group that's yours,
-         saved to your passkey.</p>
-      <button id="new-space">Create a new space</button>
-      <p class="status" id="new-space-status"></p>
-      <div id="new-space-result" class="hidden"></div>
-    </div>
-
-    <form class="addform" id="add-form">
-      <p class="addform-label">Or add a space you already have a link for:</p>
-      <input id="add-name" placeholder="Name" autocomplete="off">
-      <input id="add-url" placeholder="https://your-space.example.com" autocomplete="off" required>
-      <button type="submit" class="secondary">Add</button>
-    </form>
     <p class="status" id="vault-status"></p>
+    <button id="signout" type="button" class="wide-quiet">Sign out</button>
+  </div>
+
+  <!-- Create a space: a focused screen — one line, one button. On success the
+       pitch is replaced by a single-serve confirmation with a Done. -->
+  <div id="create" class="hidden screen">
+    <button id="create-back" class="back linkish" type="button">‹ Spaces</button>
+    <div id="create-pitch">
+      <h2 class="create-title">Create a private space in one click.</h2>
+      <button id="new-space" type="button">Create space now</button>
+      <p class="status" id="new-space-status"></p>
+    </div>
+    <div id="new-space-result" class="hidden">
+      <div id="new-space-body"></div>
+      <button id="create-done" type="button" class="wide-quiet">Done</button>
+    </div>
   </div>
 </main>
 
