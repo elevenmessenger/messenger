@@ -831,7 +831,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* A chips-only notice row (the live actions under a persisted bubble): tuck it
    right up under the bubble it belongs to instead of floating a full row lower.
    (Doubled class so it outranks the base rules above regardless of order.) */
-.local-notice.local-notice--chips { margin-top: -6px; }
+.local-notice.local-notice--chips { margin-top: 2px; } /* + the feed's 4px gap = a 6px breath */
 .local-notice.local-notice--chips .chip-row { margin-top: 0; }
 /* A confirmation is loud only for a while: after ~30s it "blinds up" (its height
    animates down — see collapseNotice) to this compact one-line record
