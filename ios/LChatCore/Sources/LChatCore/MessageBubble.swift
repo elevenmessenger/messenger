@@ -77,6 +77,9 @@ public struct MessageBubble: View {
     public let actions: MessageActions?
     /// Makes a photo/video card draggable out to the Finder (decrypt-on-drop).
     public let dragItem: ((Attachment) -> AttachmentDragItem?)?
+    /// Synchronous unfurl-cache peek: height pre-measurement (the iOS UIKit
+    /// feed measures rows before display) must see an already-resolved card.
+    public let peekUnfurl: ((URL) -> LinkPreview??)?
     /// A YouTube card was clicked — the container lifts the player into the
     /// lightbox (nil = the card plays in place, like the web).
     public let onYouTube: ((String, Int, CGRect) -> Void)?
@@ -95,6 +98,7 @@ public struct MessageBubble: View {
                 actions: MessageActions? = nil,
                 dragItem: ((Attachment) -> AttachmentDragItem?)? = nil,
                 unfurl: ((URL) async -> LinkPreview?)? = nil,
+                peekUnfurl: ((URL) -> LinkPreview??)? = nil,
                 onYouTube: ((String, Int, CGRect) -> Void)? = nil) {
         self.message = message
         self.showSender = showSender
@@ -108,6 +112,7 @@ public struct MessageBubble: View {
         self.actions = actions
         self.dragItem = dragItem
         self.unfurl = unfurl
+        self.peekUnfurl = peekUnfurl
         self.onYouTube = onYouTube
     }
 
@@ -150,7 +155,8 @@ public struct MessageBubble: View {
                 if let yt = youtubeId(link) {
                     YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
                 } else if let unfurl {
-                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl)
+                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
+                                    cached: peekUnfurl?(link) ?? nil)
                 }
             }
             if !message.reactions.isEmpty {
@@ -474,6 +480,17 @@ public struct MessageBubble: View {
         @Environment(\.colorScheme) private var scheme
         @Environment(\.openURL) private var openURL
         @State private var preview: LinkPreview?
+
+        init(link: URL, theme: ChatTheme, unfurl: @escaping (URL) async -> LinkPreview?,
+             cached: LinkPreview?? = nil) {
+            self.link = link
+            self.theme = theme
+            self.unfurl = unfurl
+            // A resolved cache entry renders SYNCHRONOUSLY — off-screen height
+            // measurement never runs .task, so without this the card would be
+            // invisible to the measuring pass.
+            _preview = State(initialValue: cached ?? nil)
+        }
 
         var body: some View {
             // The task must hang off a view that EXISTS pre-fetch — lifecycle

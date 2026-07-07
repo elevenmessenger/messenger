@@ -119,6 +119,12 @@ public final class ChatFeedModel: ObservableObject {
     private var unfurlCache: [URL: LinkPreview?] = [:]
     private var unfurlInFlight: Set<URL> = []
 
+    /// Synchronous peek at the unfurl cache — height pre-measurement needs to
+    /// know NOW whether a card will render (.some(nil) = known-empty).
+    public func cachedUnfurl(_ url: URL) -> LinkPreview?? {
+        unfurlCache[url]
+    }
+
     /// The link-preview card for a URL (cached; nil = nothing to show).
     public func unfurl(_ url: URL) async -> LinkPreview? {
         if let cached = unfurlCache[url] { return cached }

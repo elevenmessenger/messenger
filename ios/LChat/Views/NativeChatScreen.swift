@@ -224,6 +224,7 @@ struct NativeChatScreen: View {
             onDelete: { model.deleteMessage($0) },
             onReact: { model.toggleReaction($0, emoji: $1) },
             unfurl: { await model.unfurl($0) },
+            peekUnfurl: { model.cachedUnfurl($0) },
             onJump: { feedBox.controller?.jump(to: $0) })
     }
 

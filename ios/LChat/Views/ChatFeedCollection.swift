@@ -37,6 +37,7 @@ struct FeedRowContext {
     let onDelete: (Int64) -> Void
     let onReact: (Int64, String) -> Void
     let unfurl: (URL) async -> LinkPreview?
+    let peekUnfurl: (URL) -> LinkPreview??
     let onJump: (Int64) -> Void
 }
 
@@ -81,51 +82,22 @@ struct ChatFeedCollection: UIViewControllerRepresentable {
     }
 }
 
-// The layout that makes scroll-back STABLE: cells self-size from estimates,
-// and when the correction lands ABOVE the viewport, the delta folds into the
-// scroll offset — the rows you're reading never shift ("catch-up" gone). A
-// flow-layout subclass because the compositional list exposes no such hook.
+// A plain flow layout with EXACT, PRE-MEASURED heights — no self-sizing, no
+// estimates, therefore no "catch-up": every row's frame is final before it
+// ever appears, and the feed scrolls as one rigid piece. Heights come from
+// the controller's measuring UIHostingController (cached per message+width).
 final class ChatFlowLayout: UICollectionViewFlowLayout {
     override init() {
         super.init()
         minimumLineSpacing = 0
         minimumInteritemSpacing = 0
-        estimatedItemSize = CGSize(width: 390, height: 60)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func invalidationContext(
-        forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
-        withOriginalAttributes original: UICollectionViewLayoutAttributes
-    ) -> UICollectionViewLayoutInvalidationContext {
-        let ctx = super.invalidationContext(forPreferredLayoutAttributes: preferred,
-                                            withOriginalAttributes: original)
-        if let cv = collectionView,
-           original.frame.minY < cv.contentOffset.y + cv.adjustedContentInset.top {
-            ctx.contentOffsetAdjustment.y += preferred.frame.height - original.frame.height
-        }
-        return ctx
-    }
 }
 
-// Full-width self-sizing cells (flow layout would otherwise let hosted
-// SwiftUI content pick its own width), laid out without implicit animations.
 final class FeedCell: UICollectionViewCell {
     override func layoutSubviews() {
         UIView.performWithoutAnimation { super.layoutSubviews() }
-    }
-
-    override func preferredLayoutAttributesFitting(
-        _ layoutAttributes: UICollectionViewLayoutAttributes
-    ) -> UICollectionViewLayoutAttributes {
-        let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
-        let width = layoutAttributes.frame.width
-        let fitted = systemLayoutSizeFitting(
-            CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
-            withHorizontalFittingPriority: .required,
-            verticalFittingPriority: .fittingSizeLevel)
-        attrs.frame.size = CGSize(width: width, height: ceil(fitted.height))
-        return attrs
     }
 }
 
@@ -135,7 +107,8 @@ final class FeedCollectionView: UICollectionView {
     }
 }
 
-final class ChatFeedController: UIViewController, UICollectionViewDelegate {
+final class ChatFeedController: UIViewController, UICollectionViewDelegate,
+                                UICollectionViewDelegateFlowLayout {
     private enum Section { case main }
     static let typingID: Int64 = -1
 
@@ -225,15 +198,50 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    // Keep the flow layout's estimates at the real width so first guesses are
-    // close and rotations re-measure.
+    // ---- exact heights: measured once per (message, width) -----------------
+
+    private let measuringHost = UIHostingController<AnyView>(rootView: AnyView(EmptyView()))
+    private var heightCache: [Int64: CGFloat] = [:]
+    private var measuredWidth: CGFloat = 0
+
+    private func rowHeight(for id: Int64) -> CGFloat {
+        let width = collectionView.bounds.width
+        guard width > 0 else { return 60 }
+        if width != measuredWidth {
+            heightCache.removeAll() // rotation / pane change re-measures
+            measuredWidth = width
+        }
+        if let hit = heightCache[id] { return hit }
+        let row: AnyView
+        if id == Self.typingID {
+            row = AnyView(FeedTypingRow(ui: ui))
+        } else if let m = messagesByID[id] {
+            let prev = previousByID[id].flatMap { messagesByID[$0] }
+            row = AnyView(FeedRow(message: m, previous: prev, ui: ui, context: rowContext))
+        } else {
+            return 0
+        }
+        measuringHost.rootView = row
+        let h = ceil(measuringHost.sizeThatFits(
+            in: CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        heightCache[id] = h
+        return h
+    }
+
+    func collectionView(_ collectionView: UICollectionView,
+                        layout collectionViewLayout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        guard let id = dataSource.itemIdentifier(for: indexPath) else {
+            return CGSize(width: collectionView.bounds.width, height: 60)
+        }
+        return CGSize(width: collectionView.bounds.width, height: rowHeight(for: id))
+    }
+
+    // Rotations / split-width changes invalidate every measurement.
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let layout = collectionView.collectionViewLayout as? ChatFlowLayout,
-           layout.estimatedItemSize.width != collectionView.bounds.width,
-           collectionView.bounds.width > 0 {
-            layout.estimatedItemSize.width = collectionView.bounds.width
-            layout.invalidateLayout()
+        if collectionView.bounds.width != measuredWidth, measuredWidth > 0 {
+            collectionView.collectionViewLayout.invalidateLayout()
         }
     }
 
@@ -273,6 +281,25 @@ final class ChatFeedController: UIViewController, UICollectionViewDelegate {
         }
         messagesByID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
         previousByID = newPrevious
+        // Changed content re-measures; and rows with a link prefetch their
+        // unfurl, then re-measure once the card is known (measurement can only
+        // see resolved cards — the peek path).
+        for id in reconfigure { heightCache.removeValue(forKey: id) }
+        for m in messages where !oldIDs.contains(m.id) {
+            guard let link = firstLink(m.text), youtubeId(link) == nil else { continue }
+            let id = m.id
+            Task { [weak self] in
+                guard let self, await rowContext.unfurl(link) != nil else { return }
+                heightCache.removeValue(forKey: id)
+                var snap = dataSource.snapshot()
+                guard snap.itemIdentifiers.contains(id) else { return }
+                snap.reconfigureItems([id])
+                UIView.performWithoutAnimation {
+                    self.dataSource.apply(snap, animatingDifferences: false)
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                }
+            }
+        }
 
         let isPrepend = oldFirstMessage != nil && messages.first?.id != oldFirstMessage
             && messages.contains { $0.id == oldFirstMessage }
@@ -477,7 +504,8 @@ private struct FeedRow: View {
                               onDelete: { context.onDelete(m.id) },
                               onCopy: { UIPasteboard.general.string = m.text },
                               onReact: { context.onReact(m.id, $0) }),
-                          unfurl: context.unfurl)
+                          unfurl: context.unfurl,
+                          peekUnfurl: context.peekUnfurl)
                 // Anchored to the BUBBLE's leading edge (it rides along as the
                 // bubble slides), not the screen edge — matters for your own
                 // right-aligned bubbles.
