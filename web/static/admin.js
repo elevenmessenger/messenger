@@ -318,12 +318,61 @@ function wireCreateAdmin() {
   document.getElementById("createAdminForm").onsubmit = async (e) => {
     e.preventDefault();
     const label = document.getElementById("adminLabel").value.trim();
+    // Show confirmation before minting the admin invite
+    showAdminConfirmation(label);
+  };
+}
+
+function showAdminConfirmation(label) {
+  const backdrop = document.createElement("div");
+  backdrop.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:9999";
+  const card = document.createElement("div");
+  card.style.cssText = "background:var(--panel);border-radius:12px;padding:28px;max-width:380px;box-shadow:0 10px 40px rgba(0,0,0,0.3)";
+
+  const title = document.createElement("h3");
+  title.textContent = "Create admin invite";
+  title.style.cssText = "margin:0 0 16px;font-size:18px;font-weight:700";
+  card.appendChild(title);
+
+  const warning = document.createElement("div");
+  warning.style.cssText = "background:color-mix(in srgb,#c0392b 10%,transparent);border-left:4px solid #c0392b;padding:12px;border-radius:4px;margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--ink)";
+  warning.innerHTML = "<strong>⚠️ This is powerful</strong><br/>Anyone who claims this link becomes an admin with full control over this server.";
+  card.appendChild(warning);
+
+  const guidance = document.createElement("p");
+  guidance.style.cssText = "margin:0 0 16px;font-size:13px;color:var(--muted);line-height:1.6";
+  guidance.innerHTML = "Use this to:<br/>• Delegate admin duties to someone you trust<br/>• Recover access if you lose your token<br/><br/>Treat this link like a password — keep it private.";
+  card.appendChild(guidance);
+
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:8px;margin-top:16px";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.className = "secondary";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.onclick = () => backdrop.remove();
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.textContent = "Create invite";
+  confirmBtn.onclick = async () => {
+    backdrop.remove();
+    confirmBtn.disabled = true;
+    flash(document.getElementById("delegateStatus"), "Creating invite…");
     const minted = await mintInvite(label, null, false, null, true);
+    confirmBtn.disabled = false;
     if (!minted) return;
     document.getElementById("adminLabel").value = "";
-    showInviteModal(minted.link, label ? `Admin invite for ${label}` : "Admin invite");
+    showInviteModal(minted.link, label ? `Admin invite for ${label}` : "Admin invite", true);
     loadUsers();
   };
+
+  row.append(cancelBtn, confirmBtn);
+  card.appendChild(row);
+  backdrop.appendChild(card);
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) backdrop.remove();
+  });
+  document.body.appendChild(backdrop);
 }
 
 function wireCreate() {
@@ -629,7 +678,7 @@ async function showEditBotModal(u) {
 // the FULL join link — including the #k= key fragment — so it's rendered here in
 // the browser (never server-side, which would leak the key) and must be treated
 // like the secret link: anyone who scans it can read the whole chat.
-function showInviteModal(link, title) {
+function showInviteModal(link, title, isAdmin) {
   // Full-screen, opaque takeover — hides the rest of the admin console so only
   // the QR is on screen (easier to scan, nothing sensitive shown behind it).
   const backdrop = document.createElement("div");
@@ -641,10 +690,21 @@ function showInviteModal(link, title) {
   h.textContent = title ? `Invite: ${title}` : "Invite";
   card.appendChild(h);
 
+  // Extra warning for admin invites
+  if (isAdmin) {
+    const warning = document.createElement("div");
+    warning.style.cssText = "background:color-mix(in srgb,#c0392b 15%,transparent);border-left:4px solid #c0392b;padding:10px;border-radius:4px;margin:0 0 12px;font-size:12px;color:var(--ink)";
+    warning.innerHTML = "<strong>⚠️ Admin privileges</strong><br/>Whoever claims this link gets full admin control.";
+    card.appendChild(warning);
+  }
+
   const note = document.createElement("p");
   note.className = "sub";
-  note.textContent =
-    "Scan to join. Anyone who scans it can read the whole chat, so treat it like the secret link.";
+  if (isAdmin) {
+    note.textContent = "Keep this link private — share only with someone you absolutely trust to administer this space.";
+  } else {
+    note.textContent = "Scan to join. Anyone who scans it can read the whole chat, so treat it like the secret link.";
+  }
   card.appendChild(note);
 
   const wrap = document.createElement("div");
