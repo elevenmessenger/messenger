@@ -179,10 +179,17 @@ struct ThreadDestination: View {
         }
     }
 
+    // A/B: the pre-UIKit SwiftUI feed, kept while the two engines are
+    // compared with the main-thread stall fixes in place (they live in core,
+    // so both engines get them).
+    @AppStorage("legacyFeedIOS") private var legacyFeedIOS = false
+
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
         // Mini-app threads always take the webview surface — the app's own
         // interface — whatever the native-feed flag says.
-        if nativeFeedIOS, !t.isApp {
+        if nativeFeedIOS, !t.isApp, legacyFeedIOS {
+            LegacyNativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else if nativeFeedIOS, !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
         } else {
             ChatView(instance: store.instance, thread: t, store: store,

@@ -7,6 +7,7 @@ import SwiftUI
 struct ServerDrawer: View {
     @EnvironmentObject var app: AppState
     @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
+    @AppStorage("legacyFeedIOS") private var legacyFeedIOS = false
     let activeID: String?
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
@@ -54,7 +55,18 @@ struct ServerDrawer: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 14)
+            .padding(.bottom, nativeFeedIOS ? 4 : 14)
+            // A/B while the two feed engines are compared: SwiftUI (the
+            // pre-UIKit implementation) vs the UICollectionView container.
+            if nativeFeedIOS {
+                Toggle(isOn: $legacyFeedIOS) {
+                    Label("SwiftUI feed engine", systemImage: "testtube.2")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 14)
+            }
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
