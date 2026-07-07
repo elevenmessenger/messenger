@@ -183,6 +183,63 @@ struct NativeChatView: View {
         return memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
     }
 
+    // Chat = the native feed; View = the app's webview; Both = chat with the
+    // webview in a resizable sidebar.
+    @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
+        let mode = appModes[thread.id] ?? .split
+        HStack(spacing: 0) {
+            if mode != .interface {
+                nativeFeed(thread)
+            }
+            if mode == .split {
+                appPaneResizeHandle
+            }
+            if mode != .chat {
+                AppThreadWebView(instance: instance, thread: thread,
+                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                    .id(thread.id + "|" + thread.threadKeyB64 + "|app")
+                    .frame(width: mode == .split ? appPaneWidth : nil)
+            }
+        }
+    }
+
+    private var appPaneResizeHandle: some View {
+        Divider()
+            .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { v in
+                        let start = appPaneDragStart ?? appPaneWidth
+                        appPaneDragStart = start
+                        // The sidebar sits on the RIGHT: dragging left grows it.
+                        appPaneWidth = min(640, max(260, start - v.translation.width))
+                    }
+                    .onEnded { _ in appPaneDragStart = nil }
+            )
+    }
+
+    // The plain native feed for a thread — shared by regular chats and the
+    // companion split's Chat pane.
+    private func nativeFeed(_ thread: ChatThread) -> some View {
+        let model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                      myUserId: store.myUserId)
+        return NativeFeedView(model: model,
+                              thread: thread, myUserId: store.myUserId,
+                              isGroup: thread.kind == "group" || thread.members.count > 2,
+                              isActive: isActive,
+                              roster: store.roster,
+                              mentionAvatar: { [weak store] uid in
+                                  store.flatMap { s in
+                                      s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
+                                  }
+                              })
+            .id(thread.id + "|" + thread.threadKeyB64 + "|"
+                + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+    }
+
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
             ThreadAvatar(title: t.title, source: t.avatar, size: 34,
@@ -204,6 +261,18 @@ struct NativeChatView: View {
                 }
             }
             Spacer()
+            // A companion app's view switch (web: Chat | Split | Interface),
+            // as a native segmented control.
+            if isCompanion(t) {
+                Picker("", selection: appModeBinding(t)) {
+                    ForEach(AppViewMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
             Menu {
                 threadMenu(t)
             } label: {
@@ -242,34 +311,40 @@ struct NativeChatView: View {
         }
     }
 
+    // ---- companion apps: native chat beside the app's web interface --------
+
+    // The companion split (web: Chat | Split | Interface): the CHAT half is
+    // the native feed, the interface stays the app's webview in a resizable
+    // sidebar. Which apps are companion mirrors appWantsChatView (apps.js) —
+    // the apps that implement chatMessage; keep in sync like appTitles.
+    enum AppViewMode: String, CaseIterable {
+        case chat = "Chat", split = "Both", interface = "View"
+    }
+    private static let companionApps: Set<String> = ["todo", "remind"]
+    @State private var appModes: [String: AppViewMode] = [:] // per-thread, session-only
+    @AppStorage("macAppPaneWidth") private var appPaneWidth = 380.0
+    @State private var appPaneDragStart: Double?
+
+    private func isCompanion(_ t: ChatThread) -> Bool {
+        t.isApp && Self.companionApps.contains(t.appId ?? "")
+    }
+
+    private func appModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
+        Binding(get: { appModes[t.id] ?? .split },
+                set: { appModes[t.id] = $0 })
+    }
+
     @ViewBuilder private var feed: some View {
-        if let thread = selectedThread, thread.isApp {
-            // Mini-app threads get the app's own web interface, per-thread —
+        if let thread = selectedThread, isCompanion(thread) {
+            companionSplit(thread)
+        } else if let thread = selectedThread, thread.isApp {
+            // Takeover mini-apps get the app's own web interface, full pane —
             // never the raw native event-log feed.
             AppThreadWebView(instance: instance, thread: thread,
                              myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                 .id(thread.id + "|" + thread.threadKeyB64)
         } else if let thread = selectedThread {
-            let model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
-                                                          myUserId: store.myUserId)
-            NativeFeedView(model: model,
-                           thread: thread, myUserId: store.myUserId,
-                           // Belt-and-braces: any thread with 3+ members shows
-                           // sender names, whatever kind it reports.
-                           isGroup: thread.kind == "group" || thread.members.count > 2,
-                           isActive: isActive,
-                           roster: store.roster,
-                           mentionAvatar: { [weak store] uid in
-                               store.flatMap { s in
-                                   s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
-                               }
-                           })
-                // Key on the thread, its key AND the model's identity: a
-                // re-wrapped thread or a cache-evicted-and-rebuilt model must
-                // rebuild the view — @StateObject would otherwise cling to the
-                // old, stopped model forever.
-                .id(thread.id + "|" + thread.threadKeyB64 + "|"
-                    + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+            nativeFeed(thread)
         } else {
             VStack(spacing: 10) {
                 Text(store.loading ? "Loading chats…" : (store.loadError ?? "Pick a chat."))
@@ -471,6 +546,10 @@ struct NativeChatView: View {
                     .onAppear { globalFrame = g.frame(in: .global) }
                     .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
             })
+            // No handler → the avatar is transparent to clicks, so the row /
+            // rail button underneath gets them (the gesture was swallowing
+            // every tap and made the collapsed rail completely dead).
+            .allowsHitTesting(onTap != nil)
             .onTapGesture {
                 if let onTap, let image { onTap(image, globalFrame) }
             }
