@@ -181,16 +181,36 @@ private struct FeedList: View {
                             // then re-anchor it so history grows upward without
                             // the viewport jumping (the web's prepend anchoring).
                             .onAppear {
+                                // Fire while the reader is still ~8 rows from
+                                // the top: the page splices in off-screen and
+                                // the seam is never visible at reading pace.
                                 // model.loadOlder self-gates (ready flag +
                                 // cooldown), so a prepend can't cascade-load
                                 // the whole history.
-                                guard m.id == model.messages.first?.id,
-                                      model.ready, !model.exhausted else { return }
+                                guard i < 8, model.ready, !model.exhausted else { return }
                                 let anchorID = m.id
+                                // The trigger row often materialises while still
+                                // ABOVE the viewport (lazy lookahead), so its own
+                                // position is useless for restoring. Anchor on
+                                // whichever row is closest to the viewport's
+                                // centre instead — solidly on screen, valid
+                                // UnitPoint — and put IT back exactly where it
+                                // was, after the prepend has laid out.
+                                let mid = frames.viewport.height / 2
+                                let ref = frames.rows
+                                    .filter { $0.value.minY >= 0 && $0.value.maxY <= frames.viewport.height }
+                                    .min { abs($0.value.midY - mid) < abs($1.value.midY - mid) }
                                 Task {
                                     await model.loadOlder()
-                                    if model.messages.first?.id != anchorID {
-                                        proxy.scrollTo(anchorID, anchor: .top)
+                                    guard model.messages.first?.id != anchorID else { return }
+                                    DispatchQueue.main.async {
+                                        if let ref, frames.viewport.height > ref.value.height {
+                                            let f = max(0, min(1, ref.value.minY /
+                                                (frames.viewport.height - ref.value.height)))
+                                            proxy.scrollTo(ref.key, anchor: UnitPoint(x: 0, y: f))
+                                        } else {
+                                            proxy.scrollTo(anchorID, anchor: .top)
+                                        }
                                     }
                                 }
                             }
