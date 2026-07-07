@@ -57,8 +57,13 @@ struct NativeFeedView: View {
         let members = Set(thread.members)
         self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
         self.appIntro = thread.appId.flatMap { AppChatProjection.intros[$0] }
+        // The app-thread's default command (To-do: plain text adds a to-do) —
+        // the web's defaultCommandFor, so every composer routes identically.
+        self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
         self.threadID = thread.id
     }
+
+    private let defaultCommand: AppDefaultCommand.Spec?
 
     private let threadID: String
 
@@ -348,6 +353,7 @@ struct NativeFeedView: View {
         // + button's picks (downscale/allowlist/encrypt), with the web's
         // drop-overlay highlight while hovering.
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            guard defaultCommand == nil else { return false } // text-only surface
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
@@ -700,18 +706,22 @@ struct NativeFeedView: View {
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             // The web composer's "+": stage photos and allowlisted documents.
-            Button(action: pickFiles) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 28)) // same weight as the send button
-                    .foregroundStyle(.tertiary)
+            // Gone in a default-command thread (To-do) — text-only surface,
+            // matching the web and iOS composers.
+            if defaultCommand == nil {
+                Button(action: pickFiles) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 28)) // same weight as the send button
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 4)
             }
-            .buttonStyle(.plain)
-            .padding(.bottom, 4)
-            TextField("Message", text: $draft, axis: .vertical)
+            TextField(defaultCommand?.placeholder ?? "Message", text: $draft, axis: .vertical)
                 // Paste an image (or a copied file) straight onto the draft -
                 // it stages as an upload, like the web composer's paste.
                 .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
-                    handlePaste(providers)
+                    if defaultCommand == nil { handlePaste(providers) }
                 }
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
@@ -859,6 +869,15 @@ struct NativeFeedView: View {
             case .help, .sendAsMessage:
                 break // fall through — a bot answers /help and bot commands
             }
+        }
+        // Default-command thread (To-do): plain text — or its own local verb,
+        // "/add buy milk" — becomes the app event instead of a chat message
+        // nobody reads. Mirrors the web composer + apps.js defaultCommandFor;
+        // other slash text still falls through to a normal send, like the web.
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           let eventText = AppDefaultCommand.route(draft, spec: dc) {
+            if model.sendAppEvent(type: dc.eventType, text: eventText) { draft = "" }
+            return
         }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.
