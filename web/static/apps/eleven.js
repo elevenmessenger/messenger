@@ -60,8 +60,10 @@ export function makeSay(appName, sayType) {
         if (!env.typing) return;
         await sleep(opener ? 150 : 300 + Math.random() * 250);
         env.typing(true);
+        // Never a flash: the indicator shows for at least a second (floor
+        // applied after the jitter), scaling up with longer replies.
         const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
-        await sleep(ms * (0.85 + Math.random() * 0.3));
+        await sleep(Math.max(1000, ms * (0.85 + Math.random() * 0.3)));
         env.typing(false);
       };
       if (opts.local) {
