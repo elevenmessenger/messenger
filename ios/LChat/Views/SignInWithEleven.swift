@@ -8,8 +8,9 @@ import UIKit
 // (the web's backup store, now reachable natively). The ceremony + crypto live
 // in LChatCore (HomeAuth / HomeVault / HomeCrypto); this file is the iOS
 // presentation plus the orchestration that turns a restored vault into
-// SavedInstances. The whole app targets iOS 18, so HomeAuth's @available is
-// always satisfied — no runtime gating needed here.
+// SavedInstances. The app still targets iOS 17 — the PRF ceremony (iOS 18) is
+// runtime-gated, so iOS 17 members keep the app and simply don't get this
+// feature (the affordances hide below 18).
 //
 // The PRF output never leaves the device: HomeAuth returns it, HomeVault derives
 // the unwrap key from it in memory, and it's dropped when this model deallocates.
@@ -20,12 +21,19 @@ final class HomeSignInModel: ObservableObject {
         case idle
         case working
         case restored(Int)     // servers added to this device
-        case emptyBackup       // signed in, but no servers backed up yet
-        case backedUp(Int)     // fresh passkey minted; N servers sealed into it
-        case noPasskey         // no Eleven passkey on this device / account
+        case emptyBackup       // signed in; the account holds no servers yet
+        case backedUp(Int)     // N servers sealed into a (new or empty) backup
         case failed(String)
+        // No "noPasskey" case: the API can't distinguish "no passkey existed"
+        // from a cancelled sheet (both surface as .canceled), so the guidance
+        // lives as static idle copy on the first-run screen instead.
     }
     @Published private(set) var phase: Phase = .idle
+    /// Whether a home session exists on this device — @Published so EVERY
+    /// surface (first-run, drawer) reacts to a sign-in made on any of them.
+    /// A stale one-shot copy here once left "Back up this device" visible
+    /// after sign-in, a path to accidentally minting a second account.
+    @Published private(set) var sessionExists = HomeSessionStore.load() != nil
 
     init() {}
 
@@ -36,10 +44,15 @@ final class HomeSignInModel: ObservableObject {
             phase = .failed("Couldn't find a window to present the passkey sheet.")
             return
         }
+        guard #available(iOS 18.0, *) else {
+            phase = .failed("Sign in with Eleven needs iOS 18.")
+            return
+        }
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).signIn()
             phase = try await restore(result, into: app)
+            sessionExists = HomeSessionStore.load() != nil
         } catch let e as ASAuthorizationError {
             // The user backed out of the system sheet — quietly return to the
             // first-run choices rather than showing an error. Everything else
@@ -56,6 +69,7 @@ final class HomeSignInModel: ObservableObject {
     /// syncing them until the next sign-in. (The passkey itself is untouched.)
     func signOut() {
         HomeSessionStore.clear()
+        sessionExists = false
         phase = .idle
     }
 
@@ -65,21 +79,25 @@ final class HomeSignInModel: ObservableObject {
     /// must never ride the sign-in button; the web dropped exactly that
     /// fallback in #323). The PRF output is used in-memory and dropped.
     func backUp(into app: AppState) async {
+        // Registering ALWAYS creates a new anonymous account — with a session
+        // already on this device that would orphan the real backup (all future
+        // syncs would go to the fresh empty one). Refuse outright.
+        guard !sessionExists, HomeSessionStore.load() == nil else {
+            phase = .failed("This device is already signed in to Eleven.")
+            return
+        }
         guard let anchor = Self.keyWindow() else {
             phase = .failed("Couldn't find a window to present the passkey sheet.")
+            return
+        }
+        guard #available(iOS 18.0, *) else {
+            phase = .failed("Backing up to Eleven needs iOS 18.")
             return
         }
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).register()
-            let contents = HomeVault.Contents(v: 1, servers: app.instances.map { inst in
-                HomeVault.Server(
-                    url: inst.origin,
-                    name: inst.groupName.isEmpty ? nil : inst.groupName,
-                    starred: inst.isStarred ? true : nil,
-                    credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
-                                       userPriv: inst.userPriv, name: inst.screenName))
-            })
+            let contents = HomeVault.Contents(v: 1, servers: Self.vaultServers(from: app.instances))
             let sealed = try HomeVault.sealFresh(contents, credentialID: result.credentialID,
                                                  prf: result.prf)
             // If-Match "0" claims "no blob yet" — a fresh account always has none.
@@ -91,6 +109,7 @@ final class HomeSignInModel: ObservableObject {
             HomeSessionStore.save(HomeSession(token: result.token,
                                               credentialID: result.credentialID,
                                               dek: sealed.dek))
+            sessionExists = true
             phase = .backedUp(app.instances.count)
         } catch let e as ASAuthorizationError {
             phase = e.code == .canceled ? .idle
@@ -100,11 +119,31 @@ final class HomeSignInModel: ObservableObject {
         }
     }
 
-    /// Fetch + open the backup, fold its servers into SavedInstances (skipping
-    /// any this device already has). Returns the resulting phase.
+    /// Fetch + open the backup and merge it into this device — the VAULT wins
+    /// on sign-in (its stars, names and order apply to servers the device
+    /// already has; missing ones are added). Only then does the device push,
+    /// so the write-back can't wipe state other devices stored — the exact
+    /// data-loss the first cut had. Returns the resulting phase.
+    @available(iOS 18.0, *)
     private func restore(_ result: HomeAuth.Result, into app: AppState) async throws -> Phase {
         guard let fetch = try await HomeClient().fetchBlob(token: result.token) else {
-            return .emptyBackup   // authenticated, but nothing stored yet
+            // Authenticated, but the account holds no blob (a backUp whose PUT
+            // failed after register, or a web-deleted backup). With the PRF in
+            // hand this is recoverable RIGHT NOW: seal the device's servers
+            // into a first envelope for this passkey. Bailing here was a
+            // permanent dead-end — no session saved, and routine sync can't
+            // create a blob (it never holds the PRF).
+            let contents = HomeVault.Contents(v: 1, servers: Self.vaultServers(from: app.instances))
+            let sealed = try HomeVault.sealFresh(contents, credentialID: result.credentialID,
+                                                 prf: result.prf)
+            guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
+                                                 ifMatch: "0") != nil else {
+                return .failed("Couldn't store a backup — try again.")
+            }
+            HomeSessionStore.save(HomeSession(token: result.token,
+                                              credentialID: result.credentialID,
+                                              dek: sealed.dek))
+            return app.instances.isEmpty ? .emptyBackup : .backedUp(app.instances.count)
         }
         guard let opened = try HomeVault.open(fetch.bytes,
                                               credentialID: result.credentialID,
@@ -135,10 +174,27 @@ final class HomeSignInModel: ObservableObject {
             ))
             added += 1
         }
+        // Vault wins for servers on BOTH sides: its stars/names/order apply to
+        // the device before anything flows back.
+        app.applyVault(opened.contents.servers.map {
+            (url: $0.url, starred: $0.isStarred, name: $0.name)
+        })
         // Device-only servers (joined before signing in) flow back up, so home
         // matches the device from the very first sign-in.
         HomeSync.pushSoon(instances: app.instances)
         return added > 0 ? .restored(added) : .emptyBackup
+    }
+
+    /// The device's servers as vault entries (used for a first backup).
+    static func vaultServers(from instances: [SavedInstance]) -> [HomeVault.Server] {
+        instances.map { inst in
+            HomeVault.Server(
+                url: inst.origin,
+                name: inst.groupName.isEmpty ? nil : inst.groupName,
+                starred: inst.isStarred ? true : nil,
+                credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
+                                   userPriv: inst.userPriv, name: inst.screenName))
+        }
     }
 
     private static func message(_ e: HomeClientError) -> String {
@@ -207,6 +263,14 @@ struct SignInFirstRun: View {
                 Button("Add with an invite link", action: onAddLink)
                     .font(.callout)
                     .disabled(model.phase == .working)
+
+                // Static guidance (a cancelled sheet is indistinguishable from
+                // "no passkey existed", so this can't be a reactive phase).
+                Text("No passkey yet? Join with an invite link — you can back this device up to Eleven after.")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 8)
@@ -225,9 +289,6 @@ struct SignInFirstRun: View {
         case .backedUp(let n):
             Label("Backed up \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
-        case .noPasskey:
-            Text("No Eleven passkey on this device yet. Join a space with an invite link, and you can back it up to Eleven from there.")
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)

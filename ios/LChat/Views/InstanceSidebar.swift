@@ -16,7 +16,6 @@ struct ServerDrawer: View {
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
-    @State private var homeSignedIn = HomeSessionStore.load() != nil
 
     private var starred: [SavedInstance] { app.instances.filter(\.isStarred) }
     private var others: [SavedInstance] { app.instances.filter { !$0.isStarred } }
@@ -38,10 +37,14 @@ struct ServerDrawer: View {
                     ForEach(app.instances) { inst in serverRow(inst) }
                         .onMove { app.move(from: $0, to: $1) }
                 } else {
+                    // Each group drags independently (home's independent lists);
+                    // without these, starring ANYTHING killed reorder entirely.
                     ForEach(starred) { inst in serverRow(inst) }
+                        .onMove { app.moveInGroup(starred: true, from: $0, to: $1) }
                     if !others.isEmpty {
                         DisclosureGroup(isExpanded: $showMore) {
                             ForEach(others) { inst in serverRow(inst) }
+                                .onMove { app.moveInGroup(starred: false, from: $0, to: $1) }
                         } label: {
                             Text("More")
                                 .font(.subheadline.weight(.medium))
@@ -69,10 +72,13 @@ struct ServerDrawer: View {
             }
             .buttonStyle(.plain)
 
-            if homeSignedIn {
+            if #unavailable(iOS 18.0) {
+                // The passkey ceremony (PRF) is iOS 18-only — no sign-in
+                // affordances below that; the drawer is just the server list.
+                EmptyView()
+            } else if signIn.sessionExists {
                 Button {
                     signIn.signOut()
-                    homeSignedIn = false
                 } label: {
                     Label("Sign out", systemImage: "person.badge.key")
                         .font(.body.weight(.medium))
@@ -84,10 +90,7 @@ struct ServerDrawer: View {
                 .buttonStyle(.plain)
             } else {
                 Button {
-                    Task {
-                        await signIn.signIn(into: app)
-                        homeSignedIn = HomeSessionStore.load() != nil
-                    }
+                    Task { await signIn.signIn(into: app) }
                 } label: {
                     HStack(spacing: 8) {
                         if signIn.phase == .working {
@@ -111,10 +114,7 @@ struct ServerDrawer: View {
                 // for a device with servers and no Eleven passkey yet.
                 if !app.instances.isEmpty {
                     Button {
-                        Task {
-                            await signIn.backUp(into: app)
-                            homeSignedIn = HomeSessionStore.load() != nil
-                        }
+                        Task { await signIn.backUp(into: app) }
                     } label: {
                         Text("New to Eleven? Back up this device")
                             .font(.footnote)
@@ -149,7 +149,6 @@ struct ServerDrawer: View {
     private var statusLine: String? {
         switch signIn.phase {
         case .failed(let msg): return msg
-        case .noPasskey: return "No Eleven passkey on this device yet."
         case .emptyBackup: return "Signed in — no spaces backed up yet."
         case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."

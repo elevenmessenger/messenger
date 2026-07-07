@@ -68,6 +68,11 @@ public enum HomeSync {
     private static var queue: Task<Void, Never>?
 
     /// Upsert the device's list (order + stars + credentials) into the vault.
+    /// Works on the RAW JSON object and patches only the fields this build
+    /// owns, so anything a newer web/app build stored — unknown top-level
+    /// keys, per-server or per-credentials fields — rides through untouched
+    /// (the web spread-merges the same way; a strict-Codable re-encode here
+    /// would strip them vault-wide on the first star-tap).
     /// Returns true when the write landed (retries once on a version race).
     @discardableResult
     public static func push(instances: [SavedInstance], session: HomeSession,
@@ -75,22 +80,38 @@ public enum HomeSync {
         guard let dek = session.dek else { return false }
         for _ in 0..<2 {
             guard let fetch = try? await client.fetchBlob(token: session.token),
-                  var contents = try? HomeVault.open(fetch.bytes, dek: dek) else { return false }
+                  var obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return false }
 
-            // Device servers, in device order, flags + credentials refreshed.
-            let device = instances.map { inst in
-                HomeVault.Server(
-                    url: inst.origin,
-                    name: inst.groupName.isEmpty ? nil : inst.groupName,
-                    starred: inst.isStarred ? true : nil,
-                    credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
-                                       userPriv: inst.userPriv, name: inst.screenName))
+            let existing = (obj["servers"] as? [[String: Any]]) ?? []
+            var byUrl: [String: [String: Any]] = [:]
+            for e in existing { if let u = e["url"] as? String { byUrl[u] = e } }
+
+            // Device servers first, in device order — each PATCHED onto its
+            // existing vault entry so unknown fields survive.
+            var servers: [[String: Any]] = []
+            for inst in instances {
+                var e = byUrl.removeValue(forKey: inst.origin) ?? [:]
+                e["url"] = inst.origin
+                // Only write a name we actually know — the device's ignorance
+                // must not delete one another client stored.
+                if !inst.groupName.isEmpty { e["name"] = inst.groupName }
+                if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
+                var creds = (e["credentials"] as? [String: Any]) ?? [:]
+                creds["token"] = inst.deviceToken
+                creds["userPub"] = inst.userPub
+                creds["userPriv"] = inst.userPriv
+                creds["name"] = inst.screenName
+                e["credentials"] = creds
+                servers.append(e)
             }
-            // Vault-only entries survive, tailed in their relative order.
-            let deviceUrls = Set(device.map(\.url))
-            contents.servers = device + contents.servers.filter { !deviceUrls.contains($0.url) }
+            // Vault-only entries survive verbatim, tailed in their relative order.
+            for e in existing {
+                if let u = e["url"] as? String, byUrl[u] != nil { servers.append(e) }
+            }
+            obj["servers"] = servers
 
-            guard let sealed = try? HomeVault.seal(contents, existingEnvelope: fetch.bytes, dek: dek)
+            guard let sealed = try? HomeVault.sealRawObject(obj, existingEnvelope: fetch.bytes,
+                                                            dek: dek)
             else { return false }
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
                                                  ifMatch: fetch.version) {

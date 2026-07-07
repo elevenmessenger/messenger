@@ -218,6 +218,10 @@ final class MacAppState: ObservableObject {
         if let i = instances.firstIndex(where: { $0.origin == origin }) {
             inst.myUserId = instances[i].myUserId
             inst.groupName = instances[i].groupName
+            // Every locally-resolved field must survive the refresh — dropping
+            // one silently reverts it on each page load (starred was cleared
+            // this way, un-starring the space everywhere via the vault sync).
+            inst.starred = instances[i].starred
             guard instances[i] != inst else { return }
             instances[i] = inst
         } else {
@@ -314,7 +318,12 @@ final class MacAppState: ObservableObject {
         return out + rest
     }
 
-    /// Push the rail's order + stars to the home vault (no-op unless signed in).
+    /// Push the rail's order + stars to the home vault. DORMANT until Mac
+    /// sign-in ships: the Keychain session is per-app, and the Mac has no
+    /// sign-in entry point yet (needs the webcredentials entitlement — a real
+    /// provisioning profile + this Mac registered — and the macOS 15 PRF API).
+    /// Wired now so starring works locally and syncs the moment sign-in lands;
+    /// until then Mac stars live on this device only (iOS-first, deliberately).
     func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
 
     // ---- starring (rail = stars only; the rest fold under "More") ----------

@@ -127,6 +127,24 @@ public struct HomeVault {
         return try JSONDecoder().decode(Contents.self, from: objJSON)
     }
 
+    /// The decrypted blob as a RAW JSON object — for read-modify-write cycles
+    /// (HomeSync.push), which must round-trip fields this build doesn't know:
+    /// the web spread-merges unknown keys, and a native writer that re-encoded
+    /// through strict Codable would silently strip them vault-wide.
+    public static func openRawObject(_ bytes: Data, dek: SymmetricKey) throws -> [String: Any] {
+        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
+        return (try JSONSerialization.jsonObject(with: objJSON) as? [String: Any]) ?? [:]
+    }
+
+    /// Re-seal a raw object under the same DEK, keeping the existing wrapped-key
+    /// header (openRawObject's write-back partner).
+    public static func sealRawObject(_ obj: [String: Any], existingEnvelope: Data,
+                                     dek: SymmetricKey) throws -> Data {
+        let (keys, _) = try HomeCrypto.unpack(existingEnvelope)
+        let objJSON = try JSONSerialization.data(withJSONObject: obj)
+        return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
+    }
+
     /// A brand-new envelope for a first backup: fresh random DEK, wrapped only
     /// to this passkey (via its PRF-derived KEK) — the web's createBlobFor.
     public static func sealFresh(_ contents: Contents, credentialID: String, prf: Data)

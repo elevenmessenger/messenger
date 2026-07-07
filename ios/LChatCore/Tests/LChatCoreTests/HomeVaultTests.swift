@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import LChatCore
 
@@ -80,5 +81,45 @@ final class HomeVaultTests: XCTestCase {
         XCTAssertFalse(s.contains("starred"), "nil starred must not appear in JSON")
         let jsonOn = try JSONEncoder().encode(srv("a", starred: true))
         XCTAssertTrue(String(data: jsonOn, encoding: .utf8)!.contains("\"starred\":true"))
+    }
+}
+
+// 🤖 The raw read-modify-write cycle HomeSync.push uses must round-trip fields
+// this build doesn't know — the web spread-merges unknown keys, so a native
+// writer that stripped them would corrupt the vault for every other client.
+extension HomeVaultTests {
+    func testRawRoundTripPreservesUnknownFields() throws {
+        // A vault a NEWER client wrote: unknown top-level key, unknown
+        // per-server + per-credentials fields, and a credential-less entry.
+        let obj: [String: Any] = [
+            "v": 1,
+            "futureTopLevel": ["keep": true],
+            "servers": [
+                ["url": "https://a.example", "starred": true, "futureField": "keep-me",
+                 "credentials": ["token": "t", "userPub": "p", "userPriv": "k",
+                                 "futureCred": 7]],
+                ["url": "https://bookmark.example", "name": "Bookmark only"],
+            ],
+        ]
+        let dek = SymmetricKey(size: .bits256)
+        let objJSON = try JSONSerialization.data(withJSONObject: obj)
+        let wrapped = try HomeCrypto.wrapDEK(dek, kek: SymmetricKey(size: .bits256))
+        let envelope = try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek,
+                                               keys: ["cred": wrapped])
+
+        var round = try HomeVault.openRawObject(envelope, dek: dek)
+        // Patch the way push does: update one known field on server A.
+        var servers = round["servers"] as! [[String: Any]]
+        servers[0]["starred"] = true
+        round["servers"] = servers
+        let resealed = try HomeVault.sealRawObject(round, existingEnvelope: envelope, dek: dek)
+        let reopened = try HomeVault.openRawObject(resealed, dek: dek)
+
+        XCTAssertNotNil(reopened["futureTopLevel"], "unknown top-level key must survive")
+        let outServers = reopened["servers"] as! [[String: Any]]
+        XCTAssertEqual(outServers[0]["futureField"] as? String, "keep-me")
+        XCTAssertEqual((outServers[0]["credentials"] as? [String: Any])?["futureCred"] as? Int, 7)
+        XCTAssertEqual(outServers[1]["name"] as? String, "Bookmark only",
+                       "credential-less entry must ride through untouched")
     }
 }

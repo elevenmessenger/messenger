@@ -244,18 +244,6 @@ func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
 // serveEnroll serves the enrolment popup. Same CSP as the main page — no inline
 // scripts, no cross-origin fetches; the only cross-origin move is a postMessage
 // back to the opener, which CSP doesn't govern.
-// serveAASA publishes the Apple app-site-association so the native Eleven apps
-// can bind passkeys to this relying party (the `webcredentials` service). Only
-// team+bundle ids appear — nothing user-identifying, consistent with this
-// server's content-blind posture. Served at the exact well-known path Apple
-// fetches, as application/json with no auth.
-func (s *Server) serveAASA(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"webcredentials":{"apps":[` +
-		`"J5NDF5PCD8.com.elevenmessenger.messenger",` +
-		`"J5NDF5PCD8.com.elevenmessenger.messenger.mac"]}}`))
-}
-
 func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+

@@ -80,6 +80,38 @@ final class AppState: ObservableObject {
         HomeSync.pushSoon(instances: instances)
     }
 
+    /// Sign-in merge — the vault wins: apply its stars + names to servers this
+    /// device already has, and its array order (device-only servers tail, in
+    /// their existing relative order). One save, no push — the caller pushes
+    /// once after the whole merge, so the write-back reflects the merged state.
+    func applyVault(_ entries: [(url: String, starred: Bool, name: String?)]) {
+        for e in entries {
+            guard let i = instances.firstIndex(where: { $0.origin == e.url }) else { continue }
+            instances[i].starred = e.starred ? true : nil
+            if let n = e.name, !n.isEmpty { instances[i].groupName = n }
+        }
+        var rest = instances
+        var out: [SavedInstance] = []
+        for url in entries.map(\.url) {
+            if let i = rest.firstIndex(where: { $0.origin == url }) { out.append(rest.remove(at: i)) }
+        }
+        instances = out + rest
+        InstancesStore.save(instances)
+    }
+
+    /// Reorder within ONE star group (the drawer's starred and "More" sections
+    /// each drag independently — mirroring home's independent lists). Offsets
+    /// are relative to that group's own array; the other group is untouched.
+    func moveInGroup(starred: Bool, from source: IndexSet, to destination: Int) {
+        var group = instances.filter { $0.isStarred == starred }
+        let other = instances.filter { $0.isStarred != starred }
+        group.move(fromOffsets: source, toOffset: destination)
+        // Normalised starred-first, matching toggleStar's boundary invariant.
+        instances = starred ? group + other : other + group
+        InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
+    }
+
     /// Star or unstar a space. Starring sends it to the END of the starred group;
     /// unstarring sends it to the TOP of the rest — matching the home vault's
     /// toggleStar so the array order stays in lockstep (the vault write-back,
@@ -362,8 +394,22 @@ struct RootView: View {
 
     // First run leads with "Sign in with Eleven" (restore your spaces from a
     // passkey backup); joining a specific chat by invite link is the secondary
-    // path (opens the existing paste/QR sheet).
-    private var noServers: some View {
-        SignInFirstRun(model: signIn, onAddLink: { showAdd = true })
+    // path (opens the existing paste/QR sheet). The passkey ceremony is
+    // iOS 18-only (PRF), so iOS 17 keeps the pre-sign-in card.
+    @ViewBuilder private var noServers: some View {
+        if #available(iOS 18.0, *) {
+            SignInFirstRun(model: signIn, onAddLink: { showAdd = true })
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: 44)).foregroundStyle(.secondary)
+                Text("No chats yet").font(.headline)
+                Text("Add one with an invite link you were sent.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            .padding()
+        }
     }
 }
