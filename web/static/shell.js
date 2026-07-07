@@ -1173,6 +1173,16 @@ const APP_VERSION = (document.querySelector('meta[name="app-version"]') || {}).c
 // the invite UI only; the server enforces it regardless.
 const USER_INVITES = ((document.querySelector('meta[name="user-invites"]') || {}).content || "") === "1";
 
+// True when a composer holds unsent text — reload paths check this so picking up
+// an update never eats someone's draft. Covers every mounted chat-app composer
+// (Split view shows two) plus the legacy #text box.
+function hasUnsentDraft() {
+  for (const t of document.querySelectorAll(".composer textarea, #text")) {
+    if (t.value && t.value.trim()) return true;
+  }
+  return false;
+}
+
 // On returning to the app, ask the server for the current build hash; if it shipped
 // a newer frontend, reload to pick it up — unless that would clobber an unsent draft.
 let updateChecking = false;
@@ -1183,8 +1193,7 @@ async function checkForUpdate() {
     const r = await fetch("/api/version", { cache: "no-store" });
     if (r.ok) {
       const v = (await r.json()).version;
-      const text = document.getElementById("text");
-      if (v && v !== APP_VERSION && !(text && text.value.trim())) location.reload();
+      if (v && v !== APP_VERSION && !hasUnsentDraft()) location.reload();
     }
   } catch {
   } finally {
@@ -4404,6 +4413,13 @@ function connectWS() {
       if (t) t.avatar = msg.blob_id;
       delete avatarURLs["t:" + msg.thread_id];
       refreshAvatars();
+      return;
+    }
+    if (msg.type === "apps_changed") {
+      // The admin installed, updated, or removed a custom app. Modules are
+      // dynamic-imported once at boot (ES modules can't be hot-swapped), so a
+      // reload is the pickup — skipped if it would clobber an unsent draft.
+      if (!hasUnsentDraft()) location.reload();
       return;
     }
     if (msg.type === "reaction") {

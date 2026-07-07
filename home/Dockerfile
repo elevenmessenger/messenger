@@ -1,5 +1,5 @@
 # The home server: single static Go binary, built from the repo root so the
-# shared go.mod resolves. deploy-home.sh copies this file to the build context
+# shared go.mod resolves. deploy/miren/home.sh copies this file to the build context
 # root as "Dockerfile.home".
 
 # ---- build ----

@@ -86,5 +86,5 @@ go test ./home
 
 `LCHAT_HOME_ORIGIN` is the public origin (the WebAuthn RP identity) — pick the
 hostname once; changing it orphans existing passkeys. Deploy with
-`./deploy-home.sh <instance> <hostname>` (data-safe redeploys, same rules as
-`deploy-instance.sh`: never delete the app to update it).
+`./deploy/miren/home.sh <instance> <hostname>` (data-safe redeploys, same rules as
+`deploy/miren.sh`: never delete the app to update it).

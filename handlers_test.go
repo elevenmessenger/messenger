@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *Server) {
@@ -1310,4 +1313,275 @@ func TestCustomAppsRejectsInvalidNames(t *testing.T) {
 			t.Fatalf("%s: want 404, got %d", path, resp.StatusCode)
 		}
 	}
+}
+
+// The mini-app authoring guide is embedded in the binary and served as markdown
+// at /api/app-guide — deliberately un-gated (static docs, not instance data),
+// so an external LLM can be pointed straight at the URL.
+func TestAppGuide(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/api/app-guide")
+	if err != nil {
+		t.Fatalf("get app guide: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/markdown") {
+		t.Fatalf("want text/markdown content type, got %q", ct)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	body := string(b)
+	if !strings.Contains(body, "defineApp") {
+		t.Fatal("guide body missing defineApp — wrong document served?")
+	}
+	if !strings.Contains(body, "🤖") {
+		t.Fatal("guide missing its 🤖 authorship marker")
+	}
+}
+
+// The static app checker the guide points at is served un-gated too, so an
+// author following /api/app-guide can run it with no repo checkout.
+func TestAppChecker(t *testing.T) {
+	ts, _ := newTestServer(t)
+	resp, err := http.Get(ts.URL + "/api/check-app.mjs")
+	if err != nil {
+		t.Fatalf("get app checker: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Fatalf("want text/javascript content type, got %q", ct)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), "defineApp") {
+		t.Fatal("checker body missing defineApp — wrong file served?")
+	}
+}
+
+// adminJSON issues a method+JSON-body request with the admin bearer token
+// (adminReq above takes raw bytes; this wraps it for the string-literal cases).
+func adminJSON(t *testing.T, method, url, body string) *http.Response {
+	t.Helper()
+	ct := ""
+	if body != "" {
+		ct = "application/json"
+	}
+	return adminReq(t, method, url, ct, []byte(body))
+}
+
+func TestCustomAppsAdminAuthGating(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/admin/apps"},
+		{"PUT", "/api/admin/apps/kanban"},
+		{"DELETE", "/api/admin/apps/kanban"},
+	} {
+		// No token at all.
+		req, _ := http.NewRequest(c.method, ts.URL+c.path, strings.NewReader(`{"source":"x"}`))
+		resp, _ := http.DefaultClient.Do(req)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s %s no auth: want 401, got %d", c.method, c.path, resp.StatusCode)
+		}
+		// Wrong token.
+		req, _ = http.NewRequest(c.method, ts.URL+c.path, strings.NewReader(`{"source":"x"}`))
+		req.Header.Set("Authorization", "Bearer wrong")
+		resp, _ = http.DefaultClient.Do(req)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s %s bad auth: want 401, got %d", c.method, c.path, resp.StatusCode)
+		}
+	}
+}
+
+func TestCustomAppsAdminRoundTrip(t *testing.T) {
+	ts, _ := newTestServer(t)
+	src := `import { defineApp } from "../apps.js"; defineApp({ name: "kanban" });`
+	b, _ := json.Marshal(map[string]string{"source": src})
+
+	// Install.
+	resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", string(b))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install: want 200, got %d", resp.StatusCode)
+	}
+
+	// The public manifest lists it.
+	resp, _ = http.Get(ts.URL + "/api/apps")
+	var manifest struct {
+		Apps []map[string]string `json:"apps"`
+	}
+	json.NewDecoder(resp.Body).Decode(&manifest)
+	if len(manifest.Apps) != 1 || manifest.Apps[0]["url"] != "/static/apps-custom/kanban.js" {
+		t.Fatalf("manifest after install: got %v", manifest.Apps)
+	}
+
+	// The module serves the stored source.
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("module: want 200, got %d", resp.StatusCode)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != src {
+		t.Fatalf("module body: got %q", got)
+	}
+
+	// Updating bumps the version; the admin list reports name/version/size.
+	resp = adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", string(b))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update: want 200, got %d", resp.StatusCode)
+	}
+	resp = adminJSON(t, "GET", ts.URL+"/api/admin/apps", "")
+	var listed struct {
+		Apps []CustomApp `json:"apps"`
+	}
+	json.NewDecoder(resp.Body).Decode(&listed)
+	if len(listed.Apps) != 1 || listed.Apps[0].Name != "kanban" || listed.Apps[0].Version != 2 || listed.Apps[0].Size != len(src) {
+		t.Fatalf("admin list: got %+v", listed.Apps)
+	}
+
+	// Delete → gone from the manifest and the module route.
+	resp = adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete: want 200, got %d", resp.StatusCode)
+	}
+	resp, _ = http.Get(ts.URL + "/api/apps")
+	manifest.Apps = nil
+	json.NewDecoder(resp.Body).Decode(&manifest)
+	if len(manifest.Apps) != 0 {
+		t.Fatalf("manifest after delete: got %v", manifest.Apps)
+	}
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("module after delete: want 404, got %d", resp.StatusCode)
+	}
+	// Deleting again 404s.
+	resp = adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("re-delete: want 404, got %d", resp.StatusCode)
+	}
+}
+
+func TestCustomAppsAdminRejectsInvalidNames(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	for _, name := range []string{"Kanban", "kanban.js", "a_b", "a%20b", "-"} {
+		resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/"+name, `{"source":"x"}`)
+		// "-" is actually valid per the pattern; skip it (documents the boundary).
+		if name == "-" {
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("install %q: want 200, got %d", name, resp.StatusCode)
+			}
+			continue
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("install %q: want 400, got %d", name, resp.StatusCode)
+		}
+	}
+	// Empty source is rejected too.
+	resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", `{"source":"  "}`)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty source: want 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestCustomAppsDBWinsOverDir(t *testing.T) {
+	ts, s := newTestServer(t)
+	dir := t.TempDir()
+	os.WriteFile(dir+"/kanban.js", []byte("// disk copy"), 0o644)
+	os.WriteFile(dir+"/other.js", []byte("// disk only"), 0o644)
+	s.appsDir = dir
+
+	// Install a DB copy under the same name: it shadows the disk file.
+	resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", `{"source":"// db copy"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install: want 200, got %d", resp.StatusCode)
+	}
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != "// db copy" {
+		t.Fatalf("db should win over dir: got %q", got)
+	}
+
+	// The manifest merges both sources, deduped.
+	resp, _ = http.Get(ts.URL + "/api/apps")
+	var manifest struct {
+		Apps []map[string]string `json:"apps"`
+	}
+	json.NewDecoder(resp.Body).Decode(&manifest)
+	if len(manifest.Apps) != 2 || manifest.Apps[0]["name"] != "kanban" || manifest.Apps[1]["name"] != "other" {
+		t.Fatalf("merged manifest: got %v", manifest.Apps)
+	}
+
+	// The admin list shows both: the DB copy manageable, the disk-only file
+	// marked on_disk — and the shadowed disk kanban.js doesn't double-list.
+	resp = adminJSON(t, "GET", ts.URL+"/api/admin/apps", "")
+	var listed struct {
+		Apps []CustomApp `json:"apps"`
+	}
+	json.NewDecoder(resp.Body).Decode(&listed)
+	if len(listed.Apps) != 2 || listed.Apps[0].Name != "kanban" || listed.Apps[0].OnDisk ||
+		listed.Apps[1].Name != "other" || !listed.Apps[1].OnDisk {
+		t.Fatalf("admin list with dir: got %+v", listed.Apps)
+	}
+
+	// Deleting the DB copy unshadows the disk file.
+	adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
+	resp, _ = http.Get(ts.URL + "/static/apps-custom/kanban.js")
+	got, _ = io.ReadAll(resp.Body)
+	if string(got) != "// disk copy" {
+		t.Fatalf("after delete the disk copy should serve: got %q", got)
+	}
+}
+
+// Installing or deleting an app broadcasts apps_changed to every connected
+// client, so open tabs reload and pick the change up right away.
+func TestCustomAppsBroadcastsAppsChanged(t *testing.T) {
+	ts, srv := newTestServer(t)
+	tok, _, tid := joinedMember(t, srv, "Alice")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?token=" + tok
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.CloseNow()
+	// Registration races the admin call (the hub processes register/broadcast on
+	// one loop, but Dial returns before the server's register lands). A stored
+	// message round-trip proves our registration landed first.
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("warmup read: %v", err)
+	}
+
+	expectAppsChanged := func(stage string) {
+		var msg struct {
+			Type string `json:"type"`
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("%s read: %v", stage, err)
+		}
+		if json.Unmarshal(data, &msg) != nil || msg.Type != "apps_changed" {
+			t.Fatalf("%s: want apps_changed, got %s", stage, data)
+		}
+	}
+
+	resp := adminJSON(t, "PUT", ts.URL+"/api/admin/apps/kanban", `{"source":"x"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install: want 200, got %d", resp.StatusCode)
+	}
+	expectAppsChanged("install")
+
+	resp = adminJSON(t, "DELETE", ts.URL+"/api/admin/apps/kanban", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete: want 200, got %d", resp.StatusCode)
+	}
+	expectAppsChanged("delete")
 }
