@@ -147,8 +147,16 @@ async function start() {
         adoptAdminExisting(id, existing);
       });
     }
-    // New person: no name form — setup conversation will ask in-chat.
-    return showWelcome("setup", async () => {
+    // New person becoming admin: check if this instance's setup is already complete.
+    // If so, skip the "setup" flow label and just proceed normally — the app won't
+    // trigger setup conversation if setup_complete is true.
+    let setupNeeded = true;
+    try {
+      const me = await (await fetch("/api/me")).json();
+      setupNeeded = !me.setup_complete;
+    } catch {}
+    const setupLabel = setupNeeded ? "setup" : "join";
+    return showWelcome(setupLabel, async () => {
       showStatus("Setting up…");
       const kp = await generateUserKeypair();
       finish(id, "", kp.publicKey, kp.privateKey);
@@ -331,19 +339,29 @@ async function adoptExisting(id, threadKeyB64, existing) {
 }
 
 // adoptAdminExisting claims an admin-granting invite on an existing account,
-// promoting the existing member to admin without creating a new user.
+// promoting the existing member to admin. Since the admin invite uses /claim
+// (not /adopt, which expects a wrapped thread key), we need to claim it and
+// then update the session with the new token.
 async function adoptAdminExisting(id, existing) {
   try {
     const r = await (
-      await fetch(`/api/key-invite/${encodeURIComponent(id)}/adopt`, {
+      await fetch(`/api/key-invite/${encodeURIComponent(id)}/claim`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: existing.token, wrapped: "", claim_secret: inviteClaimSecret }),
+        body: JSON.stringify({ claim_secret: inviteClaimSecret }),
       })
     ).json();
     if (!r.ok) {
       return showError("This invite has been used or is no longer valid. Ask for a new one.");
     }
+    // Update session with the new token (claiming the invite returns a fresh token).
+    const session = {
+      token: r.token,
+      userPub: existing.userPub,
+      userPriv: existing.userPriv,
+      name: existing.name,
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     await plugIn();
     location.href = "/";
   } catch {
