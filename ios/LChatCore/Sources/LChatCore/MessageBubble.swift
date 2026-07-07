@@ -220,14 +220,18 @@ public struct MessageBubble: View {
         let side = 36.0 // @2x for a crisp ~18pt menu glyph
         let attrs: [NSAttributedString.Key: Any] = [.font: PlatformFont.systemFont(ofSize: 28)]
         let string = NSAttributedString(string: emoji, attributes: attrs)
-        let bounds = string.boundingRect(with: CGSize(width: side, height: side), options: [])
+        // AppKit and UIKit disagree on boundingRect's signature (UIKit
+        // requires the context parameter).
         #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        let bounds = string.boundingRect(with: CGSize(width: side, height: side), options: [])
         let image = NSImage(size: CGSize(width: side, height: side), flipped: false) { rect in
             string.draw(at: CGPoint(x: (rect.width - bounds.width) / 2,
                                     y: (rect.height - bounds.height) / 2))
             return true
         }
         #else
+        let bounds = string.boundingRect(with: CGSize(width: side, height: side),
+                                         options: [], context: nil)
         let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
             string.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
         }
