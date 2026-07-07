@@ -839,6 +839,27 @@ struct NativeFeedView: View {
             return
         }
         guard hasContent else { return }
+        // Slash commands (only a bare text command — attachments/reply stage a
+        // normal message). /me broadcasts an action line, /theme applies a
+        // theme, everything else falls through to a normal send so a bot
+        // answers it (matching the web).
+        if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            switch SlashCommand.parse(draft, meName: model.myScreenName) {
+            case .me(let line):
+                if model.sendAction(line) { draft = "" }
+                return
+            case .setTheme(let id):
+                themeName = id
+                draft = ""
+                return
+            case .openThemes:
+                draft = ""
+                openThemeSettings()
+                return
+            case .help, .sendAsMessage:
+                break // fall through — a bot answers /help and bot commands
+            }
+        }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.
         guard !uploadsInFlight else {
@@ -852,6 +873,17 @@ struct NativeFeedView: View {
             staged = []
             replyTo = nil
             sendQueued = false
+        }
+    }
+
+    // /themes (or a bare/unknown /theme) opens the Settings window, where the
+    // theme picker lives — the native equivalent of the web's picker sheet.
+    private func openThemeSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        if NSApp.responds(to: Selector(("showSettingsWindow:"))) {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        } else {
+            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
         }
     }
 
