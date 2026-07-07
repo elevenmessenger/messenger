@@ -83,16 +83,20 @@ func TestRunCommand(t *testing.T) {
 func TestCommandFloor(t *testing.T) {
 	h := CommandFloor("Eleven", false)
 	// Group command with the mention prefix.
-	rep, ok := h(Incoming{Kind: "group", Text: "@Eleven /dark"})
+	rep, ok := h(Incoming{Kind: "group", Text: "@Eleven /dark", Triggered: true})
 	if !ok || rep.Actions[0]["appearance"] != "dark" {
 		t.Fatalf("mention + command: ok=%v rep=%+v", ok, rep)
 	}
 	// Bare command in a DM.
-	if rep, _ := h(Incoming{Kind: "dm", Text: "/light"}); rep.Actions[0]["appearance"] != "light" {
+	if rep, _ := h(Incoming{Kind: "dm", Text: "/light", Triggered: true}); rep.Actions[0]["appearance"] != "light" {
 		t.Fatalf("dm command: %+v", rep)
 	}
 	// Not a command → the deterministic hint.
-	if rep, _ := h(Incoming{Kind: "dm", Text: "hi there"}); rep.Text != degradeText {
+	if rep, _ := h(Incoming{Kind: "dm", Text: "hi there", Triggered: true}); rep.Text != degradeText {
 		t.Fatalf("degrade: %+v", rep)
+	}
+	// Unaddressed messages never reach the floor's mouth.
+	if _, ok := h(Incoming{Kind: "group", Text: "/help"}); ok {
+		t.Fatal("unaddressed message must stay silent")
 	}
 }

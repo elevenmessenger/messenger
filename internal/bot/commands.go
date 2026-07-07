@@ -100,16 +100,26 @@ func helpText(aiEnabled bool) string {
 // a command.
 const degradeText = "I can help with a few quick commands — try /help. (Conversational AI answers aren't enabled on this server.)"
 
-// CommandFloor is the deterministic Handler: commands answered in place,
-// anything else gets the no-AI hint — the exact behaviour of the Node sidecar
-// running without an ANTHROPIC_API_KEY.
-func CommandFloor(name string, aiEnabled bool) func(Incoming) (Reply, bool) {
-	// Strip a leading "@Name" so a group command ("@Eleven /help") parses; a
-	// bare command in a DM passes through unchanged.
+// mentionStripper removes a leading "@Name" so a group command
+// ("@Eleven /help") parses; a bare command in a DM passes through unchanged.
+func mentionStripper(name string) func(string) string {
 	strip := regexp.MustCompile(`(?i)^\s*@` + regexp.QuoteMeta(name) + `\b[:,]?\s*`)
+	return func(text string) string {
+		return strings.TrimSpace(strip.ReplaceAllString(text, ""))
+	}
+}
+
+// CommandFloor is the deterministic Handler: when addressed, commands are
+// answered in place and anything else gets the no-AI hint — the exact
+// behaviour of the Node sidecar running without an ANTHROPIC_API_KEY.
+// (Recipes fold the same floor in via the "commands" action.)
+func CommandFloor(name string, aiEnabled bool) func(Incoming) (Reply, bool) {
+	strip := mentionStripper(name)
 	return func(in Incoming) (Reply, bool) {
-		text := strings.TrimSpace(strip.ReplaceAllString(in.Text, ""))
-		if rep, ok := RunCommand(text, aiEnabled); ok {
+		if !in.Triggered {
+			return Reply{}, false
+		}
+		if rep, ok := RunCommand(strip(in.Text), aiEnabled); ok {
 			return rep, true
 		}
 		return Reply{Text: degradeText}, true

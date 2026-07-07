@@ -1,0 +1,230 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Recipe schema v1 (docs/bot-recipes.md): a bot's behaviour as data — an
+// ordered list of trigger→action rules from a bounded, admin-auditable palette
+// (docs/bots.md § Governance), executed by Engine. Declarative bots need no
+// code, and the palette is the capability boundary: an action the schema
+// doesn't name cannot be expressed, so a recipe can never escalate a bot
+// beyond what the operator can read off this file.
+//
+// Sibling schema, deliberately not unified: docs/conversation-scripts.md
+// (client-executed onboarding flows). Recipes are sidecar-executed.
+type Recipe struct {
+	Rules []Rule `json:"rules"`
+}
+
+// Rule is one trigger→action pair. Rules are evaluated in order; the first
+// rule whose trigger matches acts, and the rest are skipped.
+type Rule struct {
+	// On is the trigger: "message" (an incoming chat message) or "changelog"
+	// (new entries in the instance's embedded changelog — the Announcer).
+	On string `json:"on"`
+
+	// Message-trigger refinements. Match is who the rule listens to:
+	// "trigger" (default) fires only when the bot is addressed — a DM, or a
+	// group @mention; "any" fires on every message the bot can read — the
+	// loud, consent-gated watcher mode (docs/bots.md § Consent). Keyword
+	// (case-insensitive substring) and Regex (RE2) further gate the text;
+	// both set means both must match.
+	Match   string `json:"match,omitempty"`
+	Keyword string `json:"keyword,omitempty"`
+	Regex   string `json:"regex,omitempty"`
+
+	// Action is what a matched rule does: "commands" (answer the deterministic
+	// command floor; non-commands fall through to later rules), "reply" (post
+	// Text, with {name} replaced by the sender's name), or "announce" (post
+	// fresh changelog entries — changelog trigger only).
+	Action string `json:"action"`
+	Text   string `json:"text,omitempty"`
+
+	// Every is the changelog poll interval (Go duration, default 5m).
+	Every string `json:"every,omitempty"`
+
+	re    *regexp.Regexp
+	every time.Duration
+}
+
+// RecipePathFor mirrors the .state.json convention: the recipe rides next to
+// the session file it configures.
+func RecipePathFor(sessionPath string) string { return sessionPath + ".recipe.json" }
+
+// DefaultRecipe is a bot with no recipe file: answer the command floor when
+// addressed — exactly the keyless Node sidecar's behaviour.
+func DefaultRecipe() *Recipe {
+	return &Recipe{Rules: []Rule{{On: "message", Action: "commands"}}}
+}
+
+// LoadRecipe reads and validates a recipe file. A missing file returns
+// (nil, nil) — "no recipe" is a normal state (the caller falls back to
+// DefaultRecipe). Anything else fails closed: a recipe that doesn't validate
+// must stop the bot, never silently degrade to different behaviour.
+func LoadRecipe(path string) (*Recipe, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r Recipe
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("bad recipe %s: %w", path, err)
+	}
+	if err := r.validate(); err != nil {
+		return nil, fmt.Errorf("bad recipe %s: %w", path, err)
+	}
+	return &r, nil
+}
+
+// validate enforces the palette. Unknown triggers, actions, or fields that
+// don't belong together are errors — the schema is the capability boundary,
+// so nothing unrecognised may pass.
+func (r *Recipe) validate() error {
+	if len(r.Rules) == 0 {
+		return fmt.Errorf("no rules")
+	}
+	changelogs := 0
+	for i := range r.Rules {
+		rule := &r.Rules[i]
+		switch rule.On {
+		case "message":
+			switch rule.Match {
+			case "", "trigger", "any":
+			default:
+				return fmt.Errorf("rule %d: unknown match %q", i, rule.Match)
+			}
+			switch rule.Action {
+			case "commands":
+				if rule.Text != "" {
+					return fmt.Errorf("rule %d: commands takes no text", i)
+				}
+			case "reply":
+				if rule.Text == "" {
+					return fmt.Errorf("rule %d: reply needs text", i)
+				}
+			default:
+				return fmt.Errorf("rule %d: unknown message action %q", i, rule.Action)
+			}
+			if rule.Regex != "" {
+				re, err := regexp.Compile(rule.Regex)
+				if err != nil {
+					return fmt.Errorf("rule %d: %w", i, err)
+				}
+				rule.re = re
+			}
+			if rule.Every != "" {
+				return fmt.Errorf("rule %d: every belongs to changelog rules", i)
+			}
+		case "changelog":
+			changelogs++
+			if changelogs > 1 {
+				return fmt.Errorf("rule %d: at most one changelog rule (one announce state per bot)", i)
+			}
+			if rule.Action != "announce" {
+				return fmt.Errorf("rule %d: unknown changelog action %q", i, rule.Action)
+			}
+			if rule.Match != "" || rule.Keyword != "" || rule.Regex != "" || rule.Text != "" {
+				return fmt.Errorf("rule %d: changelog rules take only every", i)
+			}
+			rule.every = 5 * time.Minute
+			if rule.Every != "" {
+				d, err := time.ParseDuration(rule.Every)
+				if err != nil || d <= 0 {
+					return fmt.Errorf("rule %d: bad every %q", i, rule.Every)
+				}
+				rule.every = d
+			}
+		default:
+			return fmt.Errorf("rule %d: unknown trigger %q", i, rule.On)
+		}
+	}
+	return nil
+}
+
+// Watches reports whether any rule reads beyond addressed messages — the flag
+// that carries the watcher consent weight (docs/bots.md § Consent).
+func (r *Recipe) Watches() bool {
+	for _, rule := range r.Rules {
+		if rule.On == "message" && rule.Match == "any" {
+			return true
+		}
+	}
+	return false
+}
+
+// handler folds the message rules into the Runtime's Handler seam. First
+// matching rule acts. A "commands" rule that was addressed but got a
+// non-command lets later rules try, then falls back to the no-AI hint — the
+// same UX as the plain command floor.
+func (r *Recipe) handler(botName string, aiEnabled bool) func(Incoming) (Reply, bool) {
+	strip := mentionStripper(botName)
+	return func(in Incoming) (Reply, bool) {
+		sawCommands := false
+		for _, rule := range r.Rules {
+			if rule.On != "message" {
+				continue
+			}
+			if rule.Match != "any" && !in.Triggered {
+				continue
+			}
+			text := strip(in.Text)
+			if rule.Keyword != "" && !strings.Contains(strings.ToLower(in.Text), strings.ToLower(rule.Keyword)) {
+				continue
+			}
+			if rule.re != nil && !rule.re.MatchString(in.Text) {
+				continue
+			}
+			switch rule.Action {
+			case "commands":
+				if rep, ok := RunCommand(text, aiEnabled); ok {
+					return rep, true
+				}
+				sawCommands = true // not a command — later rules may still act
+			case "reply":
+				return Reply{Text: strings.ReplaceAll(rule.Text, "{name}", in.Sender)}, true
+			}
+		}
+		if sawCommands && in.Triggered {
+			return Reply{Text: degradeText}, true
+		}
+		return Reply{}, false
+	}
+}
+
+// Engine runs one bot from its recipe: the live Runtime with the folded
+// message rules, plus a poller per changelog rule. This is the whole of
+// `lchat bot run` for one identity.
+type Engine struct {
+	Base        string
+	Session     *Session
+	SessionPath string // for the announce state file (StatePathFor)
+	Recipe      *Recipe
+	Logf        func(format string, args ...any)
+}
+
+func (e *Engine) Run(ctx context.Context) error {
+	for _, rule := range e.Recipe.Rules {
+		if rule.On != "changelog" {
+			continue
+		}
+		a := &Announcer{Base: e.Base, Session: e.Session, StatePath: StatePathFor(e.SessionPath), Logf: e.Logf}
+		go a.Run(ctx, rule.every)
+	}
+	rt := &Runtime{
+		Base:    e.Base,
+		Session: e.Session,
+		Handler: e.Recipe.handler(e.Session.Name, false),
+		Logf:    e.Logf,
+	}
+	return rt.Run(ctx)
+}
