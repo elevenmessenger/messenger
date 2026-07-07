@@ -518,7 +518,9 @@ function initDust() {
     c: Math.random() < 0.18 ? accent : ink,
     a: 0.3 + Math.random() * 0.5,
   }));
-  dust = { g, w, h, parts };
+  // fade: the whole cloud's opacity — clickDialToEleven dims it during the bow
+  // so the motes fade out with the knob, still mid-flight.
+  dust = { g, w, h, parts, fade: 1 };
 }
 function stepDust(level) {
   if (!dust) return;
@@ -549,7 +551,7 @@ function stepDust(level) {
     }
     if (p.x < -4) p.x += w + 8;
     else if (p.x > w + 4) p.x -= w + 8;
-    g.globalAlpha = p.a;
+    g.globalAlpha = p.a * dust.fade;
     g.fillStyle = p.c;
     g.beginPath();
     g.arc(p.x, p.y, p.r, 0, 7);
@@ -625,6 +627,9 @@ function clickDialToEleven() {
     } else if (t < toTen + beat + eleven + bow) {
       // The SNAP: no travel, no ease — one frame it's at 10, the next it's AT
       // eleven, lit, shaking uncontrollably (and fading, during the bow).
+      // The dust takes the bow with the knob: same window, fading while it
+      // still rattles and flies. (Clamped to 1 until the bow starts.)
+      if (dust) dust.fade = Math.min(1, Math.max(0, 1 - (t - (toTen + beat + eleven)) / bow));
       dialPaint(knob, fill, body, 300, CRANKED);
       knob.classList.add("pop");
       if (t >= toTen + beat + eleven) knob.classList.add("out");
