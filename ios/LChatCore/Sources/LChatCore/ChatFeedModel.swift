@@ -420,6 +420,31 @@ public final class ChatFeedModel: ObservableObject {
         return sent
     }
 
+    /// Send over REST — the share extension has no WebSocket. Same encrypted
+    /// payload as send(); the hub still broadcasts to every member.
+    public func sendViaREST(_ text: String, attachments: [Attachment]) async -> Bool {
+        guard let key, let base = instance.baseURL,
+              !text.isEmpty || !attachments.isEmpty else { return false }
+        var payload = Outgoing(text: emojify(text), name: instance.screenName,
+                               ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        if !attachments.isEmpty { payload.attachments = attachments }
+        guard let blob = try? key.encryptJSON(payload),
+              var comps = URLComponents(url: base.appending(path: "api/messages"),
+                                        resolvingAgainstBaseURL: false) else { return false }
+        comps.queryItems = [URLQueryItem(name: "token", value: instance.deviceToken)]
+        guard let url = comps.url,
+              let body = try? JSONSerialization.data(withJSONObject:
+                  ["thread_id": threadID, "blob": blob]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return false }
+        return http.statusCode < 300
+    }
+
     private func loadHistory(_ api: LChatAPI) async {
         // INSTANT open: the local store (decrypted once, at ingest) renders
         // before the network answers; the fetch below then converges by
