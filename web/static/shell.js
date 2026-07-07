@@ -5649,6 +5649,12 @@ function editProfile() {
   input.value = session.name;
   input.maxLength = 32;
   input.addEventListener("input", () => paintAvatar(av, input.value || "?", meAvatar));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      save.click(); // Enter saves, like any single-field form
+    }
+  });
   card.appendChild(label);
   card.appendChild(input);
 
