@@ -240,11 +240,13 @@ open with the note itself) carry the 🤖 on their first line.
   downloadable (TestFlight for iOS; GitHub Releases/Sparkle for Mac) — so a
   native feature PR ships *without* an entry, and the PR that mints the release
   adds one covering everything in that build.
-- **Refresh Eleven's stats periodically.** `agent/knowledge.mjs` §16 has a *"By
-  the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members. The
-  figures are hand-measured and drift every release, so re-measure and update
-  them (and the "as of" date) every so often — a quick `git ls-files '*.go' …|
-  wc -l` for lines, and `du -h` on the built binaries / `.app` bundles for sizes.
+- **Refresh Eleven's stats periodically.** `internal/bot/knowledge.md` §16 has a
+  *"By the numbers"* block (LOC + binary/app sizes) that Eleven quotes to members
+  (this file is Eleven's reference — the single source both sidecars use: the Go
+  one `go:embed`s it, `agent/knowledge.mjs` reads it). The figures are
+  hand-measured and drift every release, so re-measure and update them (and the
+  "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
+  lines, and `du -h` on the built binaries / `.app` bundles for sizes.
 
 ## Build & test
 
