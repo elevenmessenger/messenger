@@ -537,7 +537,6 @@ function clickDialToEleven() {
   // all the way, easing off as the glow fades.
   const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
   const beat = 520; // sit at 10 a moment — let the anticipation build
-  const snap = 170;
   const eleven = 620; // AT eleven the shake goes wild (this IS the loudest it goes)
   const bow = 330; // …and it fades out still rattling, before the chat appears
   const CRANKED = 2.3; // shake multiplier at 11 — well past the 10 tremble
@@ -550,13 +549,12 @@ function clickDialToEleven() {
       dialPaint(knob, fill, body, from + (270 - from) * (1 - (1 - k) * (1 - k)));
     } else if (t < toTen + beat) {
       dialPaint(knob, fill, body, 270);
-    } else if (t < toTen + beat + snap) {
-      const k = (t - toTen - beat) / snap;
-      dialPaint(knob, fill, body, 270 + 30 * (1 - (1 - k) * (1 - k) * (1 - k)), 1 + (CRANKED - 1) * k);
-    } else if (t < toTen + beat + snap + eleven + bow) {
-      dialPaint(knob, fill, body, 300, CRANKED); // uncontrollable, lit, and (during the bow) fading
-      knob.classList.add("pop"); // eleven: the 11 lights up
-      if (t >= toTen + beat + snap + eleven) knob.classList.add("out"); // the bow — still shaking
+    } else if (t < toTen + beat + eleven + bow) {
+      // The SNAP: no travel, no ease — one frame it's at 10, the next it's AT
+      // eleven, lit, shaking uncontrollably (and fading, during the bow).
+      dialPaint(knob, fill, body, 300, CRANKED);
+      knob.classList.add("pop");
+      if (t >= toTen + beat + eleven) knob.classList.add("out");
     } else {
       knob.classList.add("out");
       return;
@@ -564,7 +562,7 @@ function clickDialToEleven() {
     requestAnimationFrame(run);
   };
   requestAnimationFrame(run);
-  return toTen + beat + snap + eleven + bow;
+  return toTen + beat + eleven + bow;
 }
 
 // If we've just returned from the home server's /restore page, adopt the
