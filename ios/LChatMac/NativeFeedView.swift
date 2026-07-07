@@ -41,6 +41,7 @@ struct NativeFeedView: View {
     private let isActive: Bool
     @AppStorage("nativeTheme") private var themeName = "classic"
     private var theme: ChatTheme { .named(themeName) }
+    @Environment(\.colorScheme) private var scheme
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
@@ -876,7 +877,14 @@ struct NativeFeedView: View {
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.vertical, 8)
+        // Opaque panel card: the banner floats over the feed since the inset
+        // lost its .bar slab, and messages/typing showed straight through it.
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(theme.panel.resolved(scheme))
+            .shadow(color: .black.opacity(0.10), radius: 4, y: 1))
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
     }
 
     // A queued send resolves whenever the staged set changes: nothing left to
