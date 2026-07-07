@@ -2111,7 +2111,13 @@ function stashAppPane(id) {
 function paintThreadHeader(id) {
   const t = threads.find((x) => x.id === id);
   const isGroup = t && t.kind === "group";
-  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  const title = document.getElementById("thread-title");
+  title.textContent = threadName[id] || "Chat";
+  // In a DM, the name in the header opens the other person's profile card
+  // (photo + "about me") — the counterpart of a group's tappable member count.
+  const other = !isGroup && t ? (t.members || []).find((uid) => uid !== myUserId) : null;
+  title.onclick = other ? () => viewProfile(other) : null;
+  title.style.cursor = other ? "pointer" : "";
   const sub = document.getElementById("thread-sub");
   // Count people, deterministic bots, and AI agents separately (roster is_agent
   // + kind), so the subtitle reads "2 members, 2 bots, 1 AI agent" — mirroring
@@ -5435,6 +5441,37 @@ function showMembers() {
   card.appendChild(list);
 }
 
+// A member's profile card: photo, name (with the BOT/AI badge for agents), and
+// their "about me" — for agents, the admin's Helpers-catalog blurb. Opened by
+// tapping a DM's header title; groups show the same lines in the member list.
+function viewProfile(uid) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const av = avatarEl(e.label || "?", () => avatarFor(uid));
+  av.classList.add("avatar-lg");
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  card.appendChild(avWrap);
+  const name = document.createElement("h2");
+  name.style.cssText = "display:flex;align-items:center;justify-content:center";
+  const nm = document.createElement("span");
+  nm.textContent = e.label || "Someone";
+  name.appendChild(nm);
+  if (e.is_agent) name.appendChild(agentTag(false, e.kind));
+  card.appendChild(name);
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.cssText = "text-align:center;white-space:pre-wrap;margin:8px 0 4px";
+    p.textContent = blurb;
+    card.appendChild(p);
+  }
+}
+
 // The group info incl. the space description — plaintext branding-adjacent
 // metadata like the admin name/email, member-gated on /api/group.
 async function fetchSpaceInfo() {
@@ -6553,6 +6590,7 @@ function editProfile() {
   const meEntry = () => roster.find((x) => x.user_id === myUserId);
   const aboutLabel = document.createElement("label");
   aboutLabel.className = "field-label";
+  aboutLabel.style.marginTop = "14px"; // air between the name field and this one
   aboutLabel.textContent = "About you";
   const about = document.createElement("textarea");
   about.id = "me-about"; // so refreshProfilePhotoBtn() can enable it live
