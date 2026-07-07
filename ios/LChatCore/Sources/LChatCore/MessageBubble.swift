@@ -282,7 +282,7 @@ public struct MessageBubble: View {
 
     // The per-emoji tallies under the bubble, tucked toward its tail — the
     // count sits beside the emoji once it passes 1, and your own reaction is
-    // unmistakable: accent-tinted fill, not just a ring.
+    // unmistakable: accent-tinted fill plus the accent ring.
     private var reactionChips: some View {
         HStack(spacing: 4) {
             ForEach(message.reactions, id: \.emoji) { r in
@@ -294,19 +294,32 @@ public struct MessageBubble: View {
                             .foregroundStyle(r.isMine ? theme.accent.resolved(scheme) : .secondary)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(r.isMine
-                    ? AnyShapeStyle(theme.accent.resolved(scheme).opacity(0.18))
-                    : AnyShapeStyle(.background)))
-                .overlay(Capsule().strokeBorder(
-                    r.isMine ? AnyShapeStyle(theme.accent.resolved(scheme)) : AnyShapeStyle(.quaternary),
-                    lineWidth: 1))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                // OPAQUE fills, layered — style.css .reaction-chip exactly:
+                // every chip rides on --bubble-them, mine adds a 16% accent
+                // wash over it plus the accent ring. The old translucent fill
+                // picked up whatever sat underneath and went muddy.
+                .background {
+                    ZStack {
+                        Capsule().fill(theme.bubbleThem.resolved(scheme))
+                        if r.isMine {
+                            Capsule().fill(theme.accent.resolved(scheme).opacity(0.16))
+                        }
+                    }
+                }
+                .overlay {
+                    if r.isMine {
+                        Capsule().strokeBorder(theme.accent.resolved(scheme), lineWidth: 1)
+                    }
+                }
             }
         }
-        .padding(.horizontal, 8)
-        // Overlap the bubble's bottom edge slightly, the web chips' posture.
-        .padding(.top, -9)
+        // The web posture (.reactions margin 3px 2px 0): chips sit BELOW the
+        // bubble with a small gap, hugging its tail edge — the old negative
+        // overlap read as a collision, worst against accent bubbles.
+        .padding(.horizontal, 2)
+        .padding(.top, 3)
     }
 
     @ViewBuilder private var bubble: some View {
