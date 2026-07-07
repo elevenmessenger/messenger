@@ -148,6 +148,12 @@ struct NativeChatView: View {
                                         .padding(-3)
                                 }
                             }
+                            // The avatar itself is click-transparent (its tap
+                            // gesture is lightbox-only), so the BUTTON needs
+                            // its own hit shape — without one, a label made
+                            // entirely of a non-hit-testing view leaves the
+                            // button unclickable.
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help(thread.title)
