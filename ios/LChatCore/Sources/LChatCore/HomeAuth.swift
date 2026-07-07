@@ -74,7 +74,7 @@ public final class HomeAuth: NSObject {
         }
         let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rpID)
         let request = provider.createCredentialRegistrationRequest(
-            challenge: challenge, name: "Eleven backup", userID: userID)
+            challenge: challenge, name: "Eleven", userID: userID)
         request.prf = ASAuthorizationPublicKeyCredentialPRFRegistrationInput.inputValues(
             .init(saltInput1: HomeCrypto.prfEvalInput))
 
