@@ -26,6 +26,8 @@ public struct YouTubeCard: View {
     private var width: CGFloat { 340 }
     private var height: CGFloat { 340 * 9 / 16 }
 
+    @State private var thumb: PlatformImage?
+
     public var body: some View {
         Group {
             if playing {
@@ -40,10 +42,11 @@ public struct YouTubeCard: View {
                 } label: {
                     ZStack {
                         Color.black
-                        AsyncImage(url: URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Color.black
+                        // Our own cached loader, NOT AsyncImage — reattached
+                        // rows (switch chats and back) left AsyncImage stuck
+                        // on its black placeholder until a rematerialise.
+                        if let thumb {
+                            Image(platform: thumb).resizable().scaledToFill()
                         }
                         Image(systemName: "play.fill")
                             .font(.system(size: 20))
@@ -63,6 +66,33 @@ public struct YouTubeCard: View {
                 .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
         })
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .task(id: id) {
+            if thumb == nil { thumb = await YouTubeThumbCache.shared.image(for: id) }
+        }
+    }
+}
+
+// One decoded poster per video, shared by every card that shows it.
+@MainActor
+final class YouTubeThumbCache {
+    static let shared = YouTubeThumbCache()
+    private var images: [String: PlatformImage] = [:]
+    private var inFlight: [String: Task<PlatformImage?, Never>] = [:]
+
+    func image(for id: String) async -> PlatformImage? {
+        if let hit = images[id] { return hit }
+        if let task = inFlight[id] { return await task.value }
+        guard let url = URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg") else { return nil }
+        let task = Task.detached { () -> PlatformImage? in
+            guard let (data, resp) = try? await URLSession.shared.data(from: url),
+                  let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+            return PlatformImage(data: data)
+        }
+        inFlight[id] = task
+        let img = await task.value
+        inFlight.removeValue(forKey: id)
+        if let img { images[id] = img }
+        return img
     }
 }
 

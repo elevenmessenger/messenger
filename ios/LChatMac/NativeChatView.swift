@@ -94,7 +94,7 @@ struct NativeChatView: View {
         guard isActive else { return }
         app.nativeChatsOwner = instance.id
         app.nativeChats = store.threads.filter { !$0.hidden }.map {
-            .init(id: $0.id, title: $0.title, glyph: nil, avatar: $0.avatar)
+            .init(id: $0.id, title: $0.title, glyph: $0.glyph, avatar: $0.avatar)
         }
     }
 
@@ -133,7 +133,7 @@ struct NativeChatView: View {
                         selectedID = thread.id
                         store.markRead(thread)
                     } label: {
-                        ThreadAvatar(title: thread.title, source: thread.avatar)
+                        ThreadAvatar(title: thread.title, source: thread.avatar, glyph: thread.glyph)
                             .overlay(alignment: .topTrailing) {
                                 if thread.unread {
                                     Circle().fill(theme.accent.resolved(scheme))
@@ -289,8 +289,8 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34,
-                         onTap: openAvatarLightbox(named: t.title))
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, glyph: t.glyph,
+                         onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
                     Text(t.title)
@@ -512,7 +512,7 @@ struct NativeChatView: View {
             store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
-                ThreadAvatar(title: t.title, source: t.avatar)
+                ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -562,6 +562,9 @@ struct NativeChatView: View {
         let title: String
         let source: AvatarSource?
         var size: CGFloat = 40
+        /// A mini-app's emoji face — overrides photo/initials (apps have no
+        /// member photo; a self-thread would show YOUR face otherwise).
+        var glyph: String? = nil
         /// When set and a real photo is loaded, clicking hands (image, window
         /// frame) over — the container zooms it into the lightbox.
         var onTap: ((PlatformImage, CGRect) -> Void)?
@@ -571,7 +574,10 @@ struct NativeChatView: View {
 
         var body: some View {
             ZStack {
-                if let image {
+                if let glyph {
+                    Circle().fill(.primary.opacity(0.08))
+                    Text(glyph).font(.system(size: size * 0.45))
+                } else if let image {
                     Image(platform: image).resizable().scaledToFill()
                 } else {
                     Circle().fill(Color(hue: Self.hue(title), saturation: 0.55, brightness: 0.78))

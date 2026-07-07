@@ -36,6 +36,9 @@ struct AppThreadWebView: NSViewRepresentable {
             "threadKey": thread.threadKeyB64,
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        // The native split renders chat itself — this page is purely the
+        // app's INTERFACE (app threads otherwise default to their chat view).
+        seed["view"] = "interface"
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
               let json = String(data: data, encoding: .utf8) else { return nil }
         return WKUserScript(source: "window.__lchatEmbed = \(json);",

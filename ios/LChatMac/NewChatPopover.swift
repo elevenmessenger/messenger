@@ -42,13 +42,26 @@ struct NewChatPopover: View {
             }
             Divider()
             ScrollView {
-                VStack(spacing: 1) {
+                VStack(alignment: .leading, spacing: 1) {
                     ForEach(others, id: \.user_id) { person in
                         personRow(person)
                     }
+                    // Personal apps, like the web's New-chat APPS section:
+                    // click to open (created on first use). Not group members,
+                    // so they hide in group mode.
+                    if !groupMode {
+                        Text("APPS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .kerning(0.5)
+                            .foregroundStyle(.tertiary)
+                            .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
+                        ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
+                            appRow(appEntry)
+                        }
+                    }
                 }
             }
-            .frame(maxHeight: 260)
+            .frame(maxHeight: 300)
             if let error {
                 Text(error).font(.system(size: 12)).foregroundStyle(.red)
             }
@@ -106,6 +119,37 @@ struct NewChatPopover: View {
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle()) // whole row taps (the PR #258 lesson)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private func appRow(_ entry: (id: String, title: String, glyph: String)) -> some View {
+        Button {
+            busy = true
+            error = nil
+            Task {
+                let threadID = await store.openOrCreateAppThread(app: entry.id, title: entry.title)
+                busy = false
+                if let threadID {
+                    onCreated(threadID)
+                } else {
+                    error = "Couldn't open \(entry.title)."
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                NativeChatView.ThreadAvatar(title: entry.title, source: nil,
+                                            size: 26, glyph: entry.glyph)
+                Text(entry.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(busy)

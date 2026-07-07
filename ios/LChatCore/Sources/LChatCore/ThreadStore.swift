@@ -146,10 +146,14 @@ public final class ThreadStore: ObservableObject {
                 hidden: t.hidden ?? false,
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString(),
-                avatar: avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
-                                     members: t.members ?? [], rosterAvatars: rosterAvatars),
+                // App threads show the app's emoji face — a self-thread's
+                // member photo (your own) would be wrong there.
+                avatar: isAppThread(t, key: key) ? nil
+                    : avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
+                                   members: t.members ?? [], rosterAvatars: rosterAvatars),
                 isApp: isAppThread(t, key: key),
                 appId: appId(t, key: key),
+                glyph: appId(t, key: key).map { Self.appGlyphs[$0] ?? "▦" },
                 badge: threadBadge(t, key: key)
             ))
         }
@@ -264,6 +268,40 @@ public final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
     ]
+
+    // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
+    // in web/static/apps/*.js (keep in sync like appTitles).
+    private static let appGlyphs: [String: String] = [
+        "todo": "✓", "remind": "⏰", "poll": "📊",
+        "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
+    ]
+
+    /// The personal apps a picker can offer (New chat's APPS section) —
+    /// open-or-create via openOrCreateAppThread.
+    public static let personalApps: [(id: String, title: String, glyph: String)] = [
+        ("todo", "To-do", "✓"), ("remind", "Reminders", "⏰"), ("poll", "Poll", "📊"),
+        ("bookmarks", "Bookmarks", "🔖"), ("board", "Whiteboard", "🎨"),
+    ]
+
+    /// The user's personal thread for a mini-app, created on first use —
+    /// mirrors shell.js createAppThread: a `self` thread whose name_blob is
+    /// the ENCRYPTED {app, title}, key wrapped only to us.
+    public func openOrCreateAppThread(app: String, title: String) async -> String? {
+        if let existing = threads.first(where: { $0.appId == app }) { return existing.id }
+        guard let api, !myUserId.isEmpty else { return nil }
+        let raw = ECIES.randomAESKey()
+        guard let key = try? GroupKey(rawKey: raw),
+              let nameBlob = try? key.encryptJSON(["app": app, "title": title]),
+              let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: instance.userPub) else {
+            return nil
+        }
+        guard let tid = await api.createThread(kind: "self", nameBlob: nameBlob,
+                                               members: [["user_id": myUserId, "wrapped": wrapped]]) else {
+            return nil
+        }
+        await refresh()
+        return tid
+    }
 
     // The list chip beside a thread's title, mirroring the web's badges: APP
     // for a mini-app thread, AI/BOT for a DM whose other member is a helper

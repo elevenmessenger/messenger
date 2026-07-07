@@ -204,6 +204,7 @@ public struct ChatThread: Identifiable, Equatable {
     public var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
     public var isApp = false         // a mini-app self-thread (To-do, …): renders as its webview interface, never a raw native feed
     public var appId: String?        // the mini-app's id ("todo", "remind", …) when isApp
+    public var glyph: String?        // the app's emoji face for lists/headers (apps have no member photo)
     public var badge: String?        // list chip: "AI" / "BOT" (a DM with a helper) or "APP" (mini-app thread)
 }
 
