@@ -302,6 +302,7 @@ struct RootView: View {
                 .allowsHitTesting(showServers)
             ServerDrawer(
                 activeID: nav.instanceID,
+                signIn: signIn,
                 onSelect: select,
                 onAdd: {
                     showServers = false
