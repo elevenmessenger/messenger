@@ -192,6 +192,9 @@ struct NativeChatScreen: View {
             settled = true // empty chat — nothing to pin
             return
         }
+        #if DEBUG
+        HitchLogger.shared.note("settle pin")
+        #endif
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         // Tight: every pin cancels an in-progress user scroll, so this window
         // is exactly the "scrolling feels dead" period — keep it minimal.
@@ -259,6 +262,11 @@ struct NativeChatScreen: View {
             // onAppear races layout and loses (the land-at-top bug). The
             // anchor also keeps the newest message pinned as content grows.
             .defaultScrollAnchor(.bottom)
+            #if DEBUG
+            // Hitch-hunt breadcrumbs (temporary, with HitchLogger).
+            .onReceive(model.objectWillChange) { _ in HitchLogger.shared.note("model publish") }
+            .onReceive(store.objectWillChange) { _ in HitchLogger.shared.note("store publish") }
+            #endif
             // Force-scroll only for your OWN send — for everyone else's
             // messages defaultScrollAnchor(.bottom) already keeps the feed
             // pinned when you're at the bottom and leaves you alone when
@@ -308,6 +316,9 @@ struct NativeChatScreen: View {
                 }
             }
             .onAppear {
+                #if DEBUG
+                HitchLogger.shared.start()
+                #endif
                 // A parked model is ready immediately — onChange(ready) never
                 // fires on a revisit, so settle from here too.
                 if model.ready { settle(proxy) }
@@ -428,6 +439,9 @@ struct NativeChatScreen: View {
         // worst with the keyboard up).
         DragGesture(minimumDistance: 18)
             .onChanged { v in
+                #if DEBUG
+                HitchLogger.shared.note("rowSwipe change")
+                #endif
                 guard abs(v.translation.width) > abs(v.translation.height) * 1.6 else { return }
                 if v.translation.width > 0 {
                     let drag = min(72, v.translation.width * 0.6)
