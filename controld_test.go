@@ -241,3 +241,50 @@ func TestControldInvalidHost(t *testing.T) {
 		t.Errorf("error = %v, want invalid_host", m["error"])
 	}
 }
+
+func TestControldDeleteInstance(t *testing.T) {
+	reg := controlTestEnv(t)
+	srv, token := newTestControld(t, reg, 40)
+
+	// Create a real (fake-systemd) instance first.
+	if resp := controlCreate(t, srv, token, "gone.example.com"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+
+	del := func(tok, host string) *http.Response {
+		req, _ := http.NewRequest("DELETE", srv.URL+"/instances/"+host, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	if r := del("", "gone.example.com"); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token: %d, want 401", r.StatusCode)
+	}
+	if r := del(token, "never-was.example.com"); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown host: %d, want 404", r.StatusCode)
+	}
+	if r := del(token, "gone.example.com"); r.StatusCode != http.StatusOK {
+		t.Fatalf("delete: %d, want 200", r.StatusCode)
+	}
+
+	// The route is gone…
+	if rt, _ := reg.get("gone.example.com"); rt != nil {
+		t.Errorf("route still present after delete: %+v", rt)
+	}
+	// …the live data files are gone from /data…
+	if _, err := os.Stat(filepath.Join(instanceDataDir, "gone.example.com.env")); !os.IsNotExist(err) {
+		t.Error("env file still in /data — should be archived")
+	}
+	// …but ARCHIVED into the trash, not destroyed (the operator safety net).
+	matches, err := filepath.Glob(filepath.Join(instanceDataDir, "trash", "gone.example.com-*", "gone.example.com.env"))
+	if err != nil || len(matches) != 1 {
+		t.Errorf("archived env not found in trash (matches=%v err=%v)", matches, err)
+	}
+}

@@ -83,7 +83,32 @@ func writeControlErr(w http.ResponseWriter, status int, code, msg string) {
 func (c *controld) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /instances", c.auth(c.createHandler))
+	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
 	return mux
+}
+
+// deleteHandler deprovisions one instance (self-serve space deletion, reached
+// via the cloud provisioner which enforces ownership). The instance's data is
+// archived to /data/trash, not destroyed — see deleteInstance.
+func (c *controld) deleteHandler(w http.ResponseWriter, r *http.Request) {
+	host := r.PathValue("host")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := deleteInstance(c.reg, host)
+	switch {
+	case errors.Is(err, errInvalidHost):
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", err.Error())
+		return
+	case errors.Is(err, errUnknownHost):
+		writeControlErr(w, http.StatusNotFound, "unknown_host", err.Error())
+		return
+	case err != nil:
+		log.Printf("controld: delete %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		return
+	}
+	log.Printf("controld: deleted %s (data archived to trash)", host)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // auth gates a handler behind the control token (constant-time hash compare,

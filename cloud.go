@@ -85,6 +85,7 @@ func (s *cloudServer) handler() http.Handler {
 	// The provisioning surface: bearer caller token (a home server).
 	mux.HandleFunc("POST /api/instances", s.callerAuth(s.createSpaceHandler))
 	mux.HandleFunc("GET /api/instances", s.callerAuth(s.listSpacesHandler))
+	mux.HandleFunc("DELETE /api/instances/{host}", s.callerAuth(s.deleteSpaceHandler))
 	// Admin surface: mint / list / revoke caller tokens at runtime (mirrors the
 	// push relay's admin API).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintTokenHandler))
@@ -201,6 +202,69 @@ func (s *cloudServer) controlCreate(host string) (int, map[string]any, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.control.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return resp.StatusCode, map[string]any{}, nil
+	}
+	return resp.StatusCode, body, nil
+}
+
+// deleteSpaceHandler permanently deprovisions a space — gated on ownership: the
+// (caller, requester) pair must be the one that provisioned this exact host, so
+// nothing outside the ledger is deletable through this surface. The heavy human
+// confirmation (typed name + fresh passkey ceremony) lives upstream in the home
+// server; here the ledger is the authority. controld archives the data to
+// /data/trash rather than destroying it.
+func (s *cloudServer) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
+	callerID := r.Context().Value(callerKey{}).(string)
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	requester := strings.TrimSpace(r.URL.Query().Get("requester"))
+	if requester == "" {
+		writeControlErr(w, http.StatusBadRequest, "bad_request", "requester query param required")
+		return
+	}
+	id, owned, err := s.db.spaceOwned(callerID, requester, host)
+	if err != nil {
+		writeControlErr(w, http.StatusInternalServerError, "delete_failed", "db error")
+		return
+	}
+	if !owned {
+		writeControlErr(w, http.StatusNotFound, "not_found", "no such space for this account")
+		return
+	}
+	status, body, err := s.controlDelete(host)
+	if err != nil {
+		log.Printf("cloud: control delete for %s: %v", host, err)
+		writeControlErr(w, http.StatusBadGateway, "delete_failed", "the box's control daemon is unreachable")
+		return
+	}
+	// unknown_host means the instance is already gone (e.g. removed by an
+	// operator) — still clear the ledger row so the account's quota frees.
+	if status != http.StatusOK && body["error"] != "unknown_host" {
+		msg, _ := body["message"].(string)
+		log.Printf("cloud: control delete %s: HTTP %d %s", host, status, msg)
+		writeControlErr(w, http.StatusBadGateway, "delete_failed", "space deletion failed")
+		return
+	}
+	if err := s.db.deleteSpaceByID(id); err != nil {
+		log.Printf("cloud: ledger delete for %s (id %d) failed: %v", host, id, err)
+	}
+	log.Printf("cloud: deleted %s (id %d, caller %.8s…)", host, id, callerID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// controlDelete sends one deletion to the control daemon.
+func (s *cloudServer) controlDelete(host string) (int, map[string]any, error) {
+	req, err := http.NewRequest("DELETE", "http://control/instances/"+host, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	resp, err := s.control.Do(req)
 	if err != nil {
 		return 0, nil, err

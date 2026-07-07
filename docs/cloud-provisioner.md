@@ -153,14 +153,27 @@ POST /instances   bearer: control token   {host, admin_token?, …env fields}
 ### home
 
 ```
-POST /api/spaces   bearer: device link token
+POST /api/spaces              bearer: device link token
   → relays the cloud response (201 / 409 / 503 shapes above)
-  501 {error: unavailable}   this home server has no provisioner configured
+  501 {error: unavailable}    this home server has no provisioner configured
+GET  /api/spaces              bearer: device link token
+  → the hosts this user provisioned (drives the "Delete space" affordance)
+DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
+  → relays cloud's 200 / 404
 ```
 
-Home's endpoint is link-token-authed (creating a space is additive, not
-destructive, so no fresh passkey ceremony) and rate-limited per IP; the real
-abuse bound is the provisioner's quota.
+Creation and listing are link-token-authed (additive/reads) and creation is
+rate-limited per IP; the real abuse bound is the provisioner's quota. **Deletion
+is ceremony-gated** — same rule as revoking devices or deleting the backup: a
+stolen link token must never be able to destroy a space. The UI adds its own
+stern step (type the space's address to arm the button) before the ceremony,
+and the cloud layer re-checks ownership against its ledger regardless: only the
+exact (caller, requester) that provisioned a host can delete it, so spaces
+added to a list by URL are never deletable through this surface. "Remove from
+list" (vault-only, the space keeps running) is a separate, lighter client-side
+action. On the box, deletion **archives** the instance's DB/env to
+`/data/trash/<host>-<unix>/` rather than destroying them — the operator safety
+net until the trash is purged.
 
 ## What this changes about who-sees-what
 
@@ -197,6 +210,5 @@ curl -sX POST https://cloud.<domain>/api/admin/tokens \
   (`lchat bot`) lands; controld grows an attach-bot step.
 - **Reaper for never-claimed spaces** — setup invites already expire after 7
   days; a zero-member space older than N days could be reclaimed so abandoned
-  creates don't eat the cap.
-- **Delete/deactivate via the API; multi-box placement** — a cloud front
-  choosing among several router boxes.
+  creates don't eat the cap. (A periodic purge of `/data/trash` belongs with it.)
+- **Multi-box placement** — a cloud front choosing among several router boxes.

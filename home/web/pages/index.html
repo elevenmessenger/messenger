@@ -175,6 +175,40 @@
     .led, .num.eleven { transition: none; }
     .build-spin { animation: none; opacity: .5; }
   }
+  /* Manage-a-space screen. Remove is quiet; delete is deliberately loud. */
+  #remove { text-align: center; }
+  .remove-note { font-size: .8rem; color: var(--muted); margin: 10px 0 0; }
+  #danger-zone { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .danger-link { color: var(--danger); font-size: .9rem; }
+  .danger-ink { color: var(--danger); }
+  .stern-copy b { color: var(--ink); overflow-wrap: anywhere; }
+  #delete-arm {
+    width: 100%; margin: 6px 0 12px; padding: 10px 12px; text-align: center;
+    font: inherit; font-size: .95rem;
+    color: var(--ink); background: var(--quiet);
+    border: 1px solid var(--border); border-radius: 10px;
+  }
+  #delete-arm:focus-visible { outline: none; border-color: var(--danger); background: var(--panel); }
+  .btn-danger {
+    width: 100%; font: inherit; font-weight: 700; cursor: pointer;
+    background: var(--danger); color: #fff; border: none; border-radius: 999px; padding: 11px 18px;
+  }
+  .btn-danger:disabled { opacity: .4; cursor: default; }
+  .btn-danger:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
+  #delete-stern .wide-quiet { margin-top: 10px; }
+  /* The per-row remove: an × that reveals on hover, like the drag grip. */
+  .row-remove {
+    flex: none; display: grid; place-items: center; width: 22px; height: 30px;
+    padding: 0; border: none; background: none; color: var(--muted);
+    border-radius: 7px; cursor: pointer;
+    opacity: 0; transition: opacity .12s ease, background .12s ease, color .12s ease;
+  }
+  .row-remove svg { display: block; }
+  .row-remove:hover { background: var(--quiet); color: var(--danger); }
+  .row-remove:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (hover: hover) { ul.servers li:hover .row-remove { opacity: .5; } }
+  @media (hover: none) { .row-remove { opacity: .4; } }
+  @media (prefers-reduced-motion: reduce) { .row-remove { transition: none; } }
   /* Section headings: "Starred" and "More" — only shown once some are starred. */
   .spaces-head {
     font-size: .7rem; text-transform: uppercase; letter-spacing: .05em;
@@ -314,6 +348,34 @@
       <div id="new-space-body"></div>
       <button id="create-done" type="button" class="wide-quiet">Done</button>
     </div>
+  </div>
+
+  <!-- Manage one saved space: remove it from the list (light — the space keeps
+       running), or — only for spaces this account created — delete it forever
+       behind the stern typed-confirmation + fresh-passkey step. -->
+  <div id="remove" class="hidden screen">
+    <button id="remove-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <div id="remove-main">
+      <h2 class="create-title" id="remove-title"></h2>
+      <p class="create-sub" id="remove-host"></p>
+      <button id="remove-from-list" type="button" class="wide-quiet">Remove from list</button>
+      <p class="sub remove-note">This only takes the space off your list (on every device you sign into).
+         The space itself keeps running — you'd need an invite or add-device link to get back in.</p>
+      <div id="danger-zone" class="hidden">
+        <button id="open-delete" type="button" class="linkish danger-link">Delete this space permanently…</button>
+      </div>
+    </div>
+    <div id="delete-stern" class="hidden">
+      <h2 class="create-title danger-ink">Delete this space?</h2>
+      <p class="create-sub stern-copy">This permanently destroys <b id="stern-host"></b> —
+         every message, photo, and member in it. For everyone, not just you.
+         <b>It cannot be undone.</b></p>
+      <input id="delete-arm" type="text" autocomplete="off" autocapitalize="off"
+             spellcheck="false" aria-label="Type the space address to confirm">
+      <button id="delete-forever" type="button" class="btn-danger" disabled>Delete forever</button>
+      <button id="delete-cancel" type="button" class="wide-quiet">Cancel</button>
+    </div>
+    <p class="status" id="remove-status"></p>
   </div>
 </main>
 

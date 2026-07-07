@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -86,16 +87,85 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// listSpacesHandler: GET /api/spaces — the hosts this user provisioned (from
+// the provisioner's ledger). Link-token auth: it's a read, and the client uses
+// it only to decide which rows may offer "Delete space".
+func (s *Server) listSpacesHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.linkUser(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"spaces": []any{}})
+		return
+	}
+	status, body, err := s.cloud.do("GET", "/api/instances?requester="+url.QueryEscape(uid), nil)
+	if err != nil || status != http.StatusOK {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "list_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// deleteSpaceHandler: DELETE /api/spaces/{host} — permanently deprovision a
+// space this user created. DESTRUCTIVE, so it demands a FRESH passkey ceremony
+// (X-Ceremony-Proof), never a link token — same rule as revoking devices or
+// deleting the backup: a stolen link token must never be able to destroy a
+// space. Ownership is enforced downstream by the provisioner's ledger.
+func (s *Server) deleteSpaceHandler(w http.ResponseWriter, r *http.Request) {
+	uid, ok := s.ceremonyUser(r)
+	if !ok {
+		http.Error(w, "fresh passkey ceremony required", http.StatusUnauthorized)
+		return
+	}
+	if s.cloud == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{
+			"error": "unavailable", "message": "this home server does not offer space management",
+		})
+		return
+	}
+	host := r.PathValue("host")
+	status, body, err := s.cloud.do("DELETE",
+		"/api/instances/"+url.PathEscape(host)+"?requester="+url.QueryEscape(uid), nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "delete_failed", "message": "could not reach the space provisioner",
+		})
+		return
+	}
+	switch status {
+	case http.StatusOK, http.StatusNotFound:
+		writeJSON(w, status, body)
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"error": "delete_failed", "message": "space deletion failed",
+		})
+	}
+}
+
 // createSpace forwards one provisioning request; the user id is the quota key
 // (opaque to the provisioner — random, no email or name anywhere).
 func (c *cloudProvisioner) createSpace(requester string) (int, map[string]any, error) {
 	payload, _ := json.Marshal(map[string]string{"requester": requester})
-	req, err := http.NewRequest("POST", c.url+"/api/instances", bytes.NewReader(payload))
+	return c.do("POST", "/api/instances", payload)
+}
+
+// do sends one request to the provisioner with the caller token, returning the
+// status + decoded JSON body.
+func (c *cloudProvisioner) do(method, path string, payload []byte) (int, map[string]any, error) {
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, c.url+path, rd)
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return 0, nil, err

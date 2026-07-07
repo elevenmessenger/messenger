@@ -188,6 +188,8 @@ function signOut() {
   dekKey = null;
   $("vault").classList.add("hidden");
   $("create").classList.add("hidden");
+  $("remove").classList.add("hidden");
+  removing = null;
   $("spaces").textContent = "";
   $("signed-out").classList.remove("hidden");
   $("newhere").classList.add("hidden"); // fresh signed-out state, no stale panel
@@ -261,6 +263,10 @@ function serverList(group, sortable) {
 
 // A quiet 6-dot grip (static, in-code SVG — safe for innerHTML). iOS-style, it
 // lives on the right so the star stays the left anchor; it surfaces on hover.
+const X_SVG =
+  '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">' +
+  '<path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
 const GRIP_SVG =
   '<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true">' +
   '<circle cx="2" cy="3" r="1.25"/><circle cx="8" cy="3" r="1.25"/>' +
@@ -290,6 +296,16 @@ function serverRow(s, sortable) {
   main.append(name, url);
 
   li.append(star, main);
+
+  // Manage/remove: an × that reveals on hover (like the grip) and opens the
+  // manage screen — where "remove from list" and the stern delete live.
+  const rm = document.createElement("button");
+  rm.type = "button";
+  rm.className = "row-remove";
+  rm.setAttribute("aria-label", "Remove " + (s.name || s.url) + "…");
+  rm.innerHTML = X_SVG;
+  rm.addEventListener("click", () => openRemove(s));
+  li.append(rm);
 
   // The drag handle: grab to reorder (pointer), or ↑/↓ when focused (keyboard) —
   // the a11y reorder fallback. Omitted while a search filter is active (you can't
@@ -562,6 +578,115 @@ function closeCreate() {
   showVault(); // reveals the list again, now including any newly created space
 }
 
+// ---- manage / remove / delete a space -------------------------------------------
+
+// removing is the entry being managed on the #remove screen.
+let removing = null;
+
+function removeStatus(msg, kind) {
+  const el = $("remove-status");
+  el.textContent = msg || "";
+  el.className = "status" + (kind ? " " + kind : "");
+}
+
+// openRemove shows the manage screen for one saved space: "remove from list"
+// always; the stern delete only if this account created the space (checked
+// against the provisioner's ledger via GET /api/spaces — the server enforces
+// the same ownership on the actual delete, this just decides what to offer).
+function openRemove(s) {
+  removing = s;
+  const host = (() => { try { return new URL(s.url).host; } catch { return s.url; } })();
+  $("remove-title").textContent = s.name || host;
+  $("remove-host").textContent = s.url;
+  $("remove-main").classList.remove("hidden");
+  $("delete-stern").classList.add("hidden");
+  $("danger-zone").classList.add("hidden");
+  removeStatus("");
+  $("vault").classList.add("hidden");
+  $("remove").classList.remove("hidden");
+  if (spacesEnabled) {
+    apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
+      .then((r) => {
+        const mine = (r.spaces || []).some((sp) => sp.host === host);
+        if (mine && removing === s) $("danger-zone").classList.remove("hidden");
+      })
+      .catch(() => { /* can't confirm ownership — don't offer deletion */ });
+  }
+}
+
+function closeRemove() {
+  removing = null;
+  $("remove").classList.add("hidden");
+  showVault();
+}
+
+// removeFromList drops the entry from the vault — the light action. The space
+// itself keeps running; an invite/add-device link is the way back in.
+async function removeFromList() {
+  if (!removing) return;
+  vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== removing.url);
+  removeStatus("Removing…", "busy");
+  try {
+    await saveVault();
+    closeRemove();
+    vaultStatus("Removed from your list.", "ok");
+  } catch (e) {
+    removeStatus(e.message || "Couldn't save the change.", "error");
+  }
+}
+
+// The stern step: type the space's address to arm the button, then a FRESH
+// passkey ceremony (Face ID) authorises the deletion — a link token alone can
+// never destroy a space. The server re-checks ownership against the ledger.
+function openDelete() {
+  const host = (() => { try { return new URL(removing.url).host; } catch { return removing.url; } })();
+  $("stern-host").textContent = host;
+  $("delete-arm").value = "";
+  $("delete-arm").placeholder = host;
+  $("delete-forever").disabled = true;
+  $("remove-main").classList.add("hidden");
+  $("delete-stern").classList.remove("hidden");
+  removeStatus("");
+  prefetchLogin(); // the ceremony ahead needs fresh options (Safari gesture rule)
+}
+
+async function deleteForever() {
+  if (!removing) return;
+  const host = $("stern-host").textContent;
+  const btn = $("delete-forever");
+  btn.disabled = true;
+  removeStatus("Confirm with your passkey…", "busy");
+  let proof;
+  try {
+    ({ proof } = await runLogin(loginBegin));
+  } catch (e) {
+    prefetchLogin();
+    removeStatus(e.name === "NotAllowedError" ? "Passkey prompt was dismissed." : (e.message || String(e)), "error");
+    btn.disabled = false;
+    return;
+  }
+  removeStatus("Deleting the space…", "busy");
+  try {
+    const res = await fetch("/api/spaces/" + encodeURIComponent(host), {
+      method: "DELETE",
+      headers: { "X-Ceremony-Proof": proof },
+    });
+    const body = await res.json().catch(() => ({}));
+    // 404 = not in the ledger (already gone / not yours) — treat "already gone"
+    // as done; the list entry goes either way.
+    if (!res.ok && res.status !== 404) {
+      throw new Error(body.message || body.error || `Couldn't delete (HTTP ${res.status}).`);
+    }
+    vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== removing.url);
+    try { await saveVault(); } catch { /* the space is gone; the entry retries next save */ }
+    closeRemove();
+    vaultStatus("Space deleted.", "ok");
+  } catch (e) {
+    removeStatus(e.message || String(e), "error");
+    btn.disabled = false;
+  }
+}
+
 // ---- wiring -------------------------------------------------------------------
 
 const onSignInError = (err) => {
@@ -599,6 +724,19 @@ $("open-create").addEventListener("click", openCreate);
 $("create-back").addEventListener("click", closeCreate);
 $("create-done").addEventListener("click", closeCreate);
 // (Creating a space is the fader now — mounted in openCreate; see fader.js.)
+$("remove-back").addEventListener("click", closeRemove);
+$("remove-from-list").addEventListener("click", removeFromList);
+$("open-delete").addEventListener("click", openDelete);
+$("delete-cancel").addEventListener("click", () => {
+  $("delete-stern").classList.add("hidden");
+  $("remove-main").classList.remove("hidden");
+  removeStatus("");
+});
+// The typed address arms the delete — exact match only.
+$("delete-arm").addEventListener("input", () => {
+  $("delete-forever").disabled = $("delete-arm").value.trim() !== $("stern-host").textContent;
+});
+$("delete-forever").addEventListener("click", deleteForever);
 // Live fuzzy filter: re-render the (unlocked) list on each keystroke. The input
 // lives outside #spaces, so re-rendering the lists never steals its focus.
 $("space-search").addEventListener("input", () => { if (vault) showVault(); });

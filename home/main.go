@@ -183,6 +183,10 @@ func (s *Server) handler() http.Handler {
 	// server doesn't offer it (public — it reveals only whether the feature is on).
 	mux.HandleFunc("GET /api/features", s.featuresHandler)
 	mux.HandleFunc("POST /api/spaces", s.rateLimited(s.createSpaceHandler))
+	// Which spaces this user provisioned (read; drives the delete affordance)…
+	mux.HandleFunc("GET /api/spaces", s.listSpacesHandler)
+	// …and permanent deletion of one — ceremony-gated like every destructive op.
+	mux.HandleFunc("DELETE /api/spaces/{host}", s.deleteSpaceHandler)
 
 	// Devices: list with a link token; revoke only with a fresh ceremony. The
 	// asymmetry is deliberate — a stolen link token must never reduce access.
