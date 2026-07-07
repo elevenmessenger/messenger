@@ -53,7 +53,11 @@ struct MacSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420)
+        // Fixed height (not just width): the Settings window sizes per tab, and
+        // after visiting the short Updates pane a height-flexible pane stays
+        // shrunk instead of regrowing. The grouped Form scrolls if it ever
+        // outgrows this.
+        .frame(width: 420, height: 400)
         .onAppear {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
