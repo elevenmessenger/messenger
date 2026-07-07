@@ -209,16 +209,17 @@ struct NativeFeedView: View {
             // model arrives with messages already folded, and the onAppear pin
             // races layout and loses (the land-at-top bug, same as iOS).
             .defaultScrollAnchor(.bottom)
-            // A cold (uncached) chat hides its half-laid-out feed behind a
-            // loader until the history has folded AND pinned — the web does
-            // the same. Prewarmed chats are ready instantly and never see it.
-            .opacity(model.ready ? 1 : 0)
+            // The feed reveals only once history has folded AND the pin has
+            // verifiably landed — a parked chat settles in a frame or two (an
+            // imperceptible blink), a cold one shows the loader; either way
+            // the reader finds it already at the bottom, never mid-snap.
+            .opacity(model.ready && settled ? 1 : 0)
             .overlay {
                 if !model.ready {
                     ProgressView().controlSize(.small)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: model.ready)
+            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
@@ -285,18 +286,33 @@ struct NativeFeedView: View {
 
     static let bottomSentinel = "bottom-sentinel"
 
+    // The feed stays INVISIBLE until the pin is verified flush — the reader
+    // should find the chat already at the bottom, never watch it snap there.
+    @State private var settled = false
+
     // Pin to the bottom sentinel and VERIFY it landed: the frame store knows
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
     // the last message changes underneath (the chat moved on).
-    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 10) {
-        guard let id = model.messages.last?.id else { return }
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12) {
+        guard model.ready else { return } // the ready flip re-enters
+        guard let id = model.messages.last?.id else {
+            settled = true // nothing to pin (empty chat)
+            return
+        }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        guard attempts > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            guard model.messages.last?.id == id else { return }
+        guard attempts > 0 else {
+            settled = true // give up gracefully rather than hide forever
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard model.messages.last?.id == id else {
+                settled = true
+                return
+            }
             if let f = frames.rows[id], f.maxY <= frames.viewport.height + 2 {
-                return // flush (or content shorter than the viewport) — settled
+                settled = true // flush — reveal
+                return
             }
             pinUntilSettled(proxy, attempts: attempts - 1)
         }

@@ -173,6 +173,24 @@ struct NativeChatScreen: View {
     // Once the feed has landed, arriving messages spring up from beneath the
     // composer; gated so opening a chat never animates the whole history in.
     @State private var landed = false
+    // The feed stays invisible until the pin sequence has run.
+    @State private var settled = false
+
+    private func settle(_ proxy: ScrollViewProxy) {
+        guard let id = model.messages.last?.id else {
+            settled = true // empty chat — nothing to pin
+            return
+        }
+        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        for delay in [0.05, 0.15] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if model.messages.last?.id == id {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled = true }
+    }
 
     private var feed: some View {
         ScrollViewReader { proxy in
@@ -229,31 +247,26 @@ struct NativeChatScreen: View {
             // taller) heights after the first jump, which can leave the feed
             // a message short of the bottom.
             .onChange(of: model.ready) { _, ready in
-                guard ready, let id = model.messages.last?.id else { return }
-                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                for delay in [0.05, 0.15, 0.35] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                        if model.messages.last?.id == id {
-                            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                        }
-                    }
-                }
+                if ready { settle(proxy) }
             }
             .onAppear {
+                // A parked model is ready immediately — onChange(ready) never
+                // fires on a revisit, so settle from here too.
+                if model.ready { settle(proxy) }
                 // Arm the arrival animation only after the opening render has
                 // settled (parked models are ready immediately).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
             }
-            // A cold (uncached) chat hides its half-laid-out feed behind a
-            // loader until the history has folded AND pinned — the web does
-            // the same. Prewarmed chats are ready instantly and never see it.
-            .opacity(model.ready ? 1 : 0)
+            // The feed reveals only once history has folded AND the pins have
+            // run — the reader finds the chat already at the bottom, never
+            // watching it snap there. Cold loads show the loader meanwhile.
+            .opacity(model.ready && settled ? 1 : 0)
             .overlay {
                 if !model.ready {
                     ProgressView()
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: model.ready)
+            .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
     }
 
