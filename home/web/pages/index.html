@@ -48,6 +48,15 @@
   }
   .spaces-head:first-child { margin-top: 0; }
   #spaces > p.empty { color: var(--muted); font-size: .9rem; margin: 6px 0 0; }
+  /* Fuzzy search over the list — appears once there are a few spaces to sift. */
+  #space-search {
+    width: 100%; margin: 4px 0 2px; padding: 8px 12px;
+    font: inherit; font-size: .9rem;
+    color: var(--ink); background: var(--quiet);
+    border: 1px solid transparent; border-radius: 10px;
+  }
+  #space-search::placeholder { color: var(--muted); }
+  #space-search:focus-visible { outline: none; border-color: var(--accent); background: var(--panel); }
   ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
     display: flex; align-items: center; gap: 8px;
@@ -122,6 +131,8 @@
       <h2>Your Eleven spaces</h2>
       <button class="linkish" id="signout">Sign out</button>
     </div>
+    <input id="space-search" class="hidden" type="search" inputmode="search"
+           autocomplete="off" spellcheck="false" placeholder="Search spaces" aria-label="Search your spaces">
     <div id="spaces"></div>
 
     <!-- Create a new space — only where this home server offers provisioning
