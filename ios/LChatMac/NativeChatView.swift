@@ -173,7 +173,8 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 30)
+            ThreadAvatar(title: t.title, source: t.avatar, size: 30,
+                         onTap: openAvatarLightbox(named: t.title))
             Text(t.title)
                 .font(.system(size: 15, weight: .semibold))
                 .lineLimit(1)
@@ -258,11 +259,13 @@ struct NativeChatView: View {
     }
 
     private var listHeader: some View {
-        VStack(spacing: 10) {
-            // The web's side-head: your avatar, "Chats", then the round
-            // hover-highlight icon buttons (⋮ menu, new chat).
+        VStack(spacing: 0) {
+            // The web's side-head: your avatar, "Chats", then the
+            // hover-highlight icon buttons (⋮ menu, new chat). Taller, with
+            // its bottom border flush against the search box below.
             HStack(spacing: 10) {
-                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34)
+                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34,
+                             onTap: openAvatarLightbox(named: myLabel))
                 Text("Chats")
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
@@ -298,8 +301,11 @@ struct NativeChatView: View {
                     }
                 }
             }
+            .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
+            Divider()
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
+            // Sits right under the header's border.
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
@@ -312,8 +318,17 @@ struct NativeChatView: View {
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.primary.opacity(0.06)))
+            .padding(EdgeInsets(top: 10, leading: 12, bottom: 8, trailing: 12))
         }
-        .padding(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
+    }
+
+    // Tapping an avatar that has a real photo zooms it into the lightbox
+    // (nil-op for initials-only circles).
+    private func openAvatarLightbox(named name: String) -> (PlatformImage, CGRect) -> Void {
+        { image, frame in
+            app.lightbox = LightboxItem(id: "avatar|" + name, name: name,
+                                        image: image, sourceFrame: frame)
+        }
     }
 
     // ---- the thread list ---------------------------------------------------
@@ -390,8 +405,12 @@ struct NativeChatView: View {
         let title: String
         let source: AvatarSource?
         var size: CGFloat = 40
+        /// When set and a real photo is loaded, clicking hands (image, window
+        /// frame) over — the container zooms it into the lightbox.
+        var onTap: ((PlatformImage, CGRect) -> Void)?
 
         @State private var image: PlatformImage?
+        @State private var globalFrame = CGRect.zero
 
         var body: some View {
             ZStack {
@@ -406,6 +425,14 @@ struct NativeChatView: View {
             }
             .frame(width: size, height: size)
             .clipShape(Circle())
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { globalFrame = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { _, f in globalFrame = f }
+            })
+            .onTapGesture {
+                if let onTap, let image { onTap(image, globalFrame) }
+            }
             .task(id: source?.blobID) {
                 guard let source else { return }
                 if let hit = BlobImageLoader.shared.cached(source.blobID) {

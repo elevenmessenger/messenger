@@ -198,6 +198,10 @@ struct NativeFeedView: View {
             .onAppear {
                 if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
+            // Anchor to the bottom BEFORE first layout — a parked/prewarmed
+            // model arrives with messages already folded, and the onAppear pin
+            // races layout and loses (the land-at-top bug, same as iOS).
+            .defaultScrollAnchor(.bottom)
             // A cold (uncached) chat hides its half-laid-out feed behind a
             // loader until the history has folded AND pinned — the web does
             // the same. Prewarmed chats are ready instantly and never see it.
