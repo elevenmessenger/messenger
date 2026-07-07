@@ -223,6 +223,14 @@ open with the note itself) carry the 🤖 on their first line.
 - **Images** are downscaled in the browser before upload (`processImage`, max
   2048px long edge) — there is no server-side image proxy (it only has
   ciphertext). Re-encoding also strips EXIF/GPS.
+- 🤖 **The Eleven app icon already exists — use it, don't invent a mark.** The
+  logo is a purple rounded tile with the white double-slash "11". Canonical PNGs:
+  `web/static/icon-{180,192,512}.png` (the PWA/web icons) and the native icon
+  sets `ios/LChat/Assets.xcassets/AppIcon.appiconset/icon-1024.png` +
+  `ios/LChatMac/Assets.xcassets/AppIcon.appiconset/`. When a page needs the brand
+  mark or a favicon, reference/copy one of these — never hand-roll a substitute
+  glyph. (Each service embeds its *own* static dir, so the home server carries
+  its own copy at `home/web/static/icon-{192,512}.png`.)
 - **Push notifications** suppress two cases: your *own* messages (server skips the
   sender's subscriptions by token) and messages while the app is open (the page
   writes a `lastActiveAt` heartbeat to IndexedDB that the SW checks — more
