@@ -1,4 +1,5 @@
-// The home page: create a backup passkey, restore, manage devices. All crypto
+// The home page: sign in with a passkey, list your spaces, manage devices.
+// (Under the hood a "sign-in" unlocks the encrypted key backup.) All crypto
 // is client-side (see crypto.js); the WebAuthn ceremonies + blob I/O live in
 // backup-core.js (shared with the enrolment popup). Status and errors always
 // render inline in each section — never a floating toast.
@@ -85,7 +86,7 @@ async function createBackup() {
     version: "0",
   };
   await saveVault();
-  setStatus("create-status", "Backup created and protected by your new passkey.", "ok");
+  setStatus("create-status", "Your Eleven passkey is ready. Spaces you save will appear here.", "ok");
   renderVault();
 }
 
@@ -98,25 +99,25 @@ async function restore() {
   state.credId = credId;
   const got = await fetchBlob(token);
   if (!got) {
-    setStatus("restore-status", "Signed in, but there's no backup stored yet.", "error");
+    setStatus("restore-status", "Signed in, but no spaces are saved to this passkey yet.", "error");
     return;
   }
   if (!prf) {
-    setStatus("restore-status", "Signed in, but this browser didn't return a PRF result, so the backup can't be decrypted here.", "error");
+    setStatus("restore-status", "Signed in, but this browser didn't return a PRF result, so your spaces can't be unlocked here.", "error");
     return;
   }
   const kek = await kekFromPRF(prf);
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
   if (!wrapped) {
-    setStatus("restore-status", "This passkey isn't enrolled in the backup's keys.", "error");
+    setStatus("restore-status", "This passkey isn't one of this account's keys.", "error");
     return;
   }
   dekKey = await unwrapDEK(wrapped, kek);
   state.dek = await exportDEK(dekKey);
   const opened = await openBlob(got.bytes, dekKey);
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
-  setStatus("restore-status", "Backup unlocked.", "ok");
+  setStatus("restore-status", "Signed in.", "ok");
   renderVault();
 }
 
@@ -127,13 +128,14 @@ function renderVault() {
   const servers = vault.obj.servers || [];
   if (!servers.length) {
     const li = document.createElement("li");
-    li.textContent = "No servers in this backup yet.";
+    li.textContent = "No spaces saved yet — save one from its chat page and it'll appear here.";
     list.append(li);
   }
   for (const s of servers) {
     const li = document.createElement("li");
-    const name = document.createElement("span");
+    const name = document.createElement("a");
     name.className = "name";
+    name.href = s.url;
     name.textContent = s.name || new URL(s.url).host;
     const url = document.createElement("span");
     url.className = "url";
@@ -147,7 +149,7 @@ function renderVault() {
 
 async function showDevices() {
   if (!state.token) {
-    setStatus("devices-status", "Restore (or create) first — the device list needs a signed-in session.", "error");
+    setStatus("devices-status", "Sign in first — the device list needs a signed-in session.", "error");
     return;
   }
   const { devices } = await apiJSON("/api/devices", {
@@ -235,7 +237,7 @@ if (state.token && state.dek) {
       dekKey = await importDEK(state.dek);
       const opened = await openBlob(got.bytes, dekKey);
       vault = { obj: opened.obj, keys: opened.keys, version: got.version };
-      setStatus("restore-status", "Backup unlocked (session).", "ok");
+      setStatus("restore-status", "Signed in (this session).", "ok");
       renderVault();
     } catch { /* token or DEK went stale; the buttons still work */ }
   })();
