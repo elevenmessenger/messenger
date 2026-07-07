@@ -384,9 +384,21 @@ export const app = defineApp({
       msgs.sort((a, b) => a.sid - b.sid);
       return { msgs };
     },
-    "chat.react": (s, e) => ({
-      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
-    }),
+    "chat.react": (s, e) => {
+      // A reaction frame addressed to the reactor carries `mine` — the emojis
+      // this user currently has on the message — so their *other* sessions can
+      // render the reaction as theirs without a reload (the count-only frame
+      // everyone else gets can't say whose reaction it is). Reconcile the local
+      // myReactions set from it; the next patchBubble reads that for the ".mine"
+      // border. Idempotent on the acting session (already toggled optimistically).
+      if (Array.isArray(e.mine)) {
+        for (const k of [...myReactions]) {
+          if (k.startsWith(`${e.msgId}|`)) myReactions.delete(k);
+        }
+        for (const emoji of e.mine) myReactions.add(`${e.msgId}|${emoji}`);
+      }
+      return { msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)) };
+    },
     "chat.edit": (s, e) => ({
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;

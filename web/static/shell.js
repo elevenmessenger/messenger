@@ -4440,7 +4440,7 @@ function connectWS() {
       // that bubble re-renders). The frame is server-computed — hostEvents keep
       // it unspoofable by wire payloads.
       if (chatAppFor(msg.thread_id)) {
-        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
+        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [], mine: msg.mine });
         if (msg.thread_id === activeId) renderActiveSurfaces();
       }
       return;

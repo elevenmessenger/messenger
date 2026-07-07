@@ -2394,6 +2394,30 @@ func (db *DB) reactionCounts(messageID int64) ([]ReactionCount, error) {
 	return out, rows.Err()
 }
 
+// reactionEmojisByActor returns the emojis one actor currently has on a message,
+// oldest first. Used to personalise a live reaction broadcast for the reactor's
+// own sessions (so their other devices can render the reaction as theirs)
+// without revealing to anyone else who reacted.
+func (db *DB) reactionEmojisByActor(messageID int64, actor string) ([]string, error) {
+	rows, err := db.sql.Query(
+		"SELECT emoji FROM reactions WHERE message_id = ? AND token = ? ORDER BY created_at",
+		messageID, actor,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // reactionsForMessages returns per-message reaction views for the given message
 // ids, flagging which emojis the supplied token reacted with (for the toggle UI).
 func (db *DB) reactionsForMessages(ids []int64, actor string) (map[int64][]ReactionView, error) {

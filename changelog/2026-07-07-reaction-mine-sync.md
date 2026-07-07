@@ -1,0 +1,1 @@
+🤖 Reactions you add now show up as yours everywhere at once. If you had the same chat open on another device or tab, a reaction you just made used to look like anyone else's until you reloaded — now it lights up with its "yours" highlight on all your open sessions immediately.

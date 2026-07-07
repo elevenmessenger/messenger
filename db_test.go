@@ -237,13 +237,31 @@ func TestReactions(t *testing.T) {
 		}
 	}
 
-	// Removing toggles it off.
+	// reactionEmojisByActor lists just one actor's emojis (feeds the reactor's
+	// personalised live frame). tokA owns both; tokB owns only 👍.
+	mineA, _ := db.reactionEmojisByActor(m.ID, "tokA")
+	if len(mineA) != 2 {
+		t.Fatalf("tokA mine = %v, want 2 emojis", mineA)
+	}
+	mineB, _ := db.reactionEmojisByActor(m.ID, "tokB")
+	if len(mineB) != 1 || mineB[0] != "👍" {
+		t.Fatalf("tokB mine = %v, want [👍]", mineB)
+	}
+	// An actor with nothing on the message gets an empty (non-nil) slice.
+	if mineC, _ := db.reactionEmojisByActor(m.ID, "tokC"); mineC == nil || len(mineC) != 0 {
+		t.Fatalf("tokC mine = %v, want empty slice", mineC)
+	}
+
+	// Removing toggles it off — and drops out of the actor's mine list.
 	db.removeReaction(m.ID, "tokB", "👍")
 	counts, _ = db.reactionCounts(m.ID)
 	for _, c := range counts {
 		if c.Emoji == "👍" && c.Count != 1 {
 			t.Fatalf("after remove, 👍 count = %d", c.Count)
 		}
+	}
+	if mineB, _ := db.reactionEmojisByActor(m.ID, "tokB"); len(mineB) != 0 {
+		t.Fatalf("tokB mine after remove = %v, want empty", mineB)
 	}
 }
 

@@ -28,6 +28,11 @@ type client struct {
 type outbound struct {
 	members map[string]bool
 	data    []byte
+	// perUser overrides data for the listed userIDs — used to hand one member a
+	// personalised frame (e.g. a reaction frame carrying their own `mine` flags)
+	// while everyone else in the thread gets the shared data. nil = same bytes
+	// for everyone.
+	perUser map[string][]byte
 }
 
 // Hub fans out ciphertext blobs to connected clients. It only ever handles
@@ -68,8 +73,14 @@ func (h *Hub) run() {
 				if o.members != nil && !o.members[c.userID] {
 					continue // not a member of this thread
 				}
+				data := o.data
+				if o.perUser != nil {
+					if d, ok := o.perUser[c.userID]; ok {
+						data = d // this member gets a personalised frame
+					}
+				}
 				select {
-				case c.send <- o.data:
+				case c.send <- data:
 				default:
 					// Backed-up client: drop it. Its read loop will clean up.
 					delete(h.clients, c)
@@ -109,6 +120,36 @@ func (s *Server) broadcastToThread(threadID string, data []byte) {
 		set[u] = true
 	}
 	s.hub.broadcast <- outbound{members: set, data: data}
+}
+
+// broadcastReaction fans a reaction update out to a thread's members. Everyone
+// sees the new per-emoji counts; only the reactor's own sessions additionally
+// receive the `mine` set, so their *other* devices can light up the reaction as
+// theirs without a reload — while the server still tells no one else who
+// reacted (reaction authorship stays as private as it is at load time).
+func (s *Server) broadcastReaction(threadID, actor string, messageID int64, counts []ReactionCount) {
+	members, err := s.db.memberUserIDs(threadID)
+	if err != nil {
+		log.Println("broadcast reaction: members:", err)
+		return
+	}
+	set := make(map[string]bool, len(members))
+	for _, u := range members {
+		set[u] = true
+	}
+	base, _ := json.Marshal(wsReactionOut{Type: "reaction", ThreadID: threadID, MessageID: messageID, Reactions: counts})
+
+	mine, err := s.db.reactionEmojisByActor(messageID, actor)
+	if err != nil {
+		log.Println("broadcast reaction: mine:", err)
+		s.hub.broadcast <- outbound{members: set, data: base}
+		return
+	}
+	// Always non-nil (reactionEmojisByActor returns []string{}), so the reactor's
+	// frame carries `mine` even after they removed their last reaction — that's
+	// how their other sessions learn to drop it.
+	self, _ := json.Marshal(wsReactionOut{Type: "reaction", ThreadID: threadID, MessageID: messageID, Reactions: counts, Mine: &mine})
+	s.hub.broadcast <- outbound{members: set, data: base, perUser: map[string][]byte{actor: self}}
 }
 
 type wsIn struct {
@@ -180,6 +221,12 @@ type wsReactionOut struct {
 	ThreadID  string          `json:"thread_id,omitempty"`
 	MessageID int64           `json:"message_id"`
 	Reactions []ReactionCount `json:"reactions"`
+	// Mine is the emojis the recipient themselves reacted with on this message.
+	// It's only ever present in the frame sent to the reactor's own sessions
+	// (see broadcastReaction) so their other devices can render the reaction as
+	// theirs; everyone else gets a nil pointer (field omitted) and learns only
+	// the counts, never who reacted.
+	Mine *[]string `json:"mine,omitempty"`
 }
 
 // wsTypingOut relays a typing indicator. Like everything else it carries only an
@@ -362,8 +409,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			out, _ := json.Marshal(wsReactionOut{Type: "reaction", ThreadID: in.ThreadID, MessageID: in.MessageID, Reactions: counts})
-			s.broadcastToThread(in.ThreadID, out)
+			s.broadcastReaction(in.ThreadID, userID, in.MessageID, counts)
 		}
 	}
 }
