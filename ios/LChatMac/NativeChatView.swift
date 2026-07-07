@@ -209,11 +209,12 @@ struct NativeChatView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .medium))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: 28, height: 28, alignment: .center)
+                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .frame(width: 28, height: 28)
             .hoverCircle()
         }
         .padding(.horizontal, 14)
@@ -300,6 +301,9 @@ struct NativeChatView: View {
                     .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                // menuStyle(.button) + plain buttonStyle: the label lays out
+                // as OUR view (glyph centered in its 30pt box) — the
+                // borderless-button style added its own asymmetric insets.
                 Menu {
                     Button("Open Web App") { useWebApp = true }
                     Divider()
@@ -307,11 +311,12 @@ struct NativeChatView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .medium))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(width: 30, height: 30, alignment: .center)
+                        .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
-                .frame(width: 30, height: 30)
                 .hoverCircle()
                 Button {
                     showNewChat = true
