@@ -29,14 +29,23 @@ struct ThreadRow: View {
                         }
                     }
                 }
-                HStack(spacing: 6) {
-                    // Up to two lines of preview, height reserved so every row is the
-                    // same height (à la Mail/Messages) — mirrors the web list's 2-line clamp.
-                    Text(thread.preview.isEmpty ? " " : thread.preview)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(2, reservesSpace: true)
-                    Spacer()
-                    if thread.unread {
+                // No recent message → no ghost preview block, so the title
+                // centres beside the avatar (the unread pip rides alone).
+                if !thread.preview.isEmpty {
+                    HStack(spacing: 6) {
+                        // Up to two lines, height reserved so chatty rows stay
+                        // uniform (à la Mail/Messages) — the web's 2-line clamp.
+                        Text(thread.preview)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(2, reservesSpace: true)
+                        Spacer()
+                        if thread.unread {
+                            Circle().fill(Color.accentColor).frame(width: 9, height: 9)
+                        }
+                    }
+                } else if thread.unread {
+                    HStack {
+                        Spacer()
                         Circle().fill(Color.accentColor).frame(width: 9, height: 9)
                     }
                 }

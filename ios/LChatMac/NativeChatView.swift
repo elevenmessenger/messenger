@@ -790,11 +790,15 @@ struct NativeChatView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    Text(t.preview)
-                        .font(.system(size: 12, weight: t.unread ? .medium : .regular))
-                        .foregroundStyle(t.unread ? .primary : .secondary)
-                        .lineLimit(2, reservesSpace: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // No recent message → no ghost preview block, so the
+                    // title centres beside the avatar instead of floating top.
+                    if !t.preview.isEmpty {
+                        Text(t.preview)
+                            .font(.system(size: 12, weight: t.unread ? .medium : .regular))
+                            .foregroundStyle(t.unread ? .primary : .secondary)
+                            .lineLimit(2, reservesSpace: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 // Outside the text column so the dot centres on the ROW.
                 if t.unread {
