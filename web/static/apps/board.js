@@ -45,6 +45,7 @@ export function sanitizePoints(points) {
 export const app = defineApp({
   name: "board",
   title: "Whiteboard",
+  blurb: "Sketch on a whiteboard", // sidebar subtitle before first use (sync w/ native)
   glyph: "🎨",
   scope: "shared",
   initialState: () => ({ open: false, strokes: [] }),

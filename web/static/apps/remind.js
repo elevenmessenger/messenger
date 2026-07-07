@@ -174,6 +174,7 @@ function dismiss(ctx, item) {
 export const app = defineApp({
   name: "remind",
   title: "Reminders",
+  blurb: "Set a reminder", // sidebar subtitle before first use (sync w/ native)
   glyph: "⏰",
   scope: "personal",
   initialState: () => ({ items: [] }),

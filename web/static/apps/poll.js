@@ -42,6 +42,7 @@ export function pollSummary(poll) {
 export const app = defineApp({
   name: "poll",
   title: "Poll",
+  blurb: "Start a poll", // sidebar subtitle before first use (sync w/ native)
   glyph: "📊",
   scope: "shared",
   initialState: () => ({ polls: [] }),

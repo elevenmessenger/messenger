@@ -1,4 +1,4 @@
-// Connected services (prototype) — docs/connected-services.md.
+// Integrations — the `connect` app (prototype) — docs/connected-services.md.
 //
 // A small surface to link a third-party account so a bot can act for you. You
 // authorize on the provider's own site (OAuth PKCE) — no key is pasted, no
@@ -15,7 +15,10 @@ const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't availa
 
 export const app = defineApp({
   name: "connect",
-  title: "Connected services",
+  title: "Integrations",
+  // A one-line blurb shown as the sidebar subtitle before the thread has any
+  // activity (mirrored natively in ThreadStore.appDescriptions — keep in sync).
+  blurb: "Connect third-party services",
   glyph: "🔌",
   scope: "personal",
   initialState: () => ({}),
@@ -26,7 +29,7 @@ export const app = defineApp({
       args: "",
       run: (_args, ctx) => {
         if (!ctx.host || !ctx.host.connected) return unavailable(ctx);
-        ctx.reply({ text: "Open Connected services to link an account — you'll authorize on the provider's site, no key to paste.", actions: [{ label: "Open Connected services", run: ctx.open }] });
+        ctx.reply({ text: "Open Integrations to link an account — you'll authorize on the provider's site, no key to paste.", actions: [{ label: "Open Integrations", run: ctx.open }] });
       },
     },
   },
@@ -38,7 +41,7 @@ export const app = defineApp({
 
     const h = document.createElement("h2");
     h.className = "connect-h";
-    h.textContent = "Connected services";
+    h.textContent = "Integrations";
     wrap.appendChild(h);
 
     const sub = document.createElement("p");

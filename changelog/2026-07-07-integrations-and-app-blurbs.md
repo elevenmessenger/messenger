@@ -1,0 +1,1 @@
+🤖 Apps you haven't opened yet now introduce themselves — the chat list shows a one-line hint like "Create a to-do list" instead of just a bare name. And the **Connected services** app is now called **Integrations**.
