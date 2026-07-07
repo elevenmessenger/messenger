@@ -17,17 +17,46 @@ export function partitionServers(servers) {
 }
 
 // toggleStar returns a NEW servers array with the entry's starred flag flipped
-// (added as `starred: true`, or removed entirely so an unstarred entry carries no
-// flag). Unknown urls pass through unchanged.
+// AND repositioned: starring sends it to the END of the Starred list, unstarring
+// sends it to the TOP of the rest — both of which are the boundary between the
+// two groups, so the move is a single insert there. (The array is normalised to
+// starred-first-then-others, which display-partitioning treats identically.)
+// Unknown urls pass through unchanged.
 export function toggleStar(servers, url) {
-  return (servers || []).map((s) => {
-    if (s.url !== url) return s;
-    if (s.starred) {
-      const { starred, ...rest } = s;
-      return rest;
-    }
-    return { ...s, starred: true };
+  const list = servers || [];
+  const target = list.find((s) => s.url === url);
+  if (!target) return list;
+  const updated = target.starred
+    ? (({ starred, ...rest }) => rest)(target) // unstar: drop the flag
+    : { ...target, starred: true };            // star
+  const starred = list.filter((s) => s.url !== url && s.starred);
+  const others = list.filter((s) => s.url !== url && !s.starred);
+  return [...starred, updated, ...others];
+}
+
+// filterServers returns the subset whose name/host fuzzily matches `query` (a
+// subsequence match, case-insensitive), preserving array order. Empty query →
+// everything. Pure so the fuzzy logic is unit-tested without a DOM.
+export function filterServers(servers, query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return servers || [];
+  return (servers || []).filter((s) => {
+    let host = "";
+    try { host = new URL(s.url).host; } catch { host = s.url || ""; }
+    return fuzzyMatch(q, ((s.name || "") + " " + host).toLowerCase());
   });
+}
+
+// fuzzyMatch reports whether every character of `q` appears in `text` in order
+// (a subsequence — the familiar command-palette style of fuzzy match). `q` is
+// assumed already lowercased; callers lowercase `text` to match.
+export function fuzzyMatch(q, text) {
+  if (!q) return true;
+  let i = 0;
+  for (const ch of text) {
+    if (ch === q[i] && ++i === q.length) return true;
+  }
+  return false;
 }
 
 // orderServers returns a NEW servers array reordered to match `orderedUrls` (the

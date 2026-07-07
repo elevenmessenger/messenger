@@ -17,7 +17,7 @@ import {
   apiJSON, beginLogin, runLogin, fetchBlob, putBlob,
 } from "/static/backup-core.js";
 import {
-  partitionServers, toggleStar, moveInGroup, orderServers,
+  partitionServers, toggleStar, moveInGroup, orderServers, filterServers,
 } from "/static/serverlist.js";
 
 // ---- session state ----------------------------------------------------------
@@ -159,22 +159,41 @@ function showVault() {
 
   const box = $("spaces");
   box.textContent = "";
-  const servers = vault.obj.servers || [];
-  if (!servers.length) {
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = "No spaces saved yet — save one from its chat page and it'll appear here.";
-    box.append(p);
+  const all = vault.obj.servers || [];
+  if (!all.length) {
+    $("space-search").classList.add("hidden");
+    box.append(emptyLine("No spaces saved yet — save one from its chat page and it'll appear here."));
     return;
   }
+
+  // Fuzzy search filters both lists. It only appears once there's enough to sift
+  // through; while a query is active, reordering is off (dragging a filtered
+  // subset would be ambiguous) so the grips are hidden.
+  const search = $("space-search");
+  search.classList.toggle("hidden", all.length < 4);
+  const query = search.classList.contains("hidden") ? "" : search.value.trim();
+  const servers = query ? filterServers(all, query) : all;
+  if (!servers.length) {
+    box.append(emptyLine("No spaces match “" + query + "”."));
+    return;
+  }
+  const sortable = !query;
+
   // Two independently-sorted lists: Starred (→ the app's rail) and the rest
   // (→ a "more" affordance). Headings appear only once something's starred.
   const { starred, others } = partitionServers(servers);
   if (starred.length) {
-    box.append(sectionHeading("Starred"), serverList(starred));
+    box.append(sectionHeading("Starred"), serverList(starred, sortable));
     if (others.length) box.append(sectionHeading("More"));
   }
-  if (others.length) box.append(serverList(others));
+  if (others.length) box.append(serverList(others, sortable));
+}
+
+function emptyLine(text) {
+  const p = document.createElement("p");
+  p.className = "empty";
+  p.textContent = text;
+  return p;
 }
 
 function sectionHeading(text) {
@@ -184,10 +203,10 @@ function sectionHeading(text) {
   return h;
 }
 
-function serverList(group) {
+function serverList(group, sortable) {
   const ul = document.createElement("ul");
   ul.className = "servers";
-  for (const s of group) ul.append(serverRow(s));
+  for (const s of group) ul.append(serverRow(s, sortable));
   return ul;
 }
 
@@ -199,7 +218,7 @@ const GRIP_SVG =
   '<circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>' +
   '<circle cx="2" cy="13" r="1.25"/><circle cx="8" cy="13" r="1.25"/></svg>';
 
-function serverRow(s) {
+function serverRow(s, sortable) {
   const li = document.createElement("li");
   li.dataset.url = s.url;
 
@@ -221,23 +240,28 @@ function serverRow(s) {
   url.textContent = s.url;
   main.append(name, url);
 
-  // The drag handle: grab to reorder (pointer), or ↑/↓ when focused (keyboard) —
-  // the a11y fallback that replaces the old visible up/down buttons.
-  const handle = document.createElement("button");
-  handle.type = "button";
-  handle.className = "drag-handle";
-  handle.setAttribute("aria-label", "Reorder " + (s.name || s.url));
-  handle.innerHTML = GRIP_SVG;
-  handle.addEventListener("pointerdown", (e) => startDrag(e, li));
-  handle.addEventListener("keydown", (e) => {
-    const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-    if (!dir) return;
-    e.preventDefault();
-    applyServers(moveInGroup(vault.obj.servers, s.url, dir));
-    focusHandle(s.url); // re-render dropped focus; put it back on the moved row
-  });
+  li.append(star, main);
 
-  li.append(star, main, handle);
+  // The drag handle: grab to reorder (pointer), or ↑/↓ when focused (keyboard) —
+  // the a11y reorder fallback. Omitted while a search filter is active (you can't
+  // meaningfully reorder a filtered subset).
+  if (sortable) {
+    const handle = document.createElement("button");
+    handle.type = "button";
+    handle.className = "drag-handle";
+    handle.setAttribute("aria-label", "Reorder " + (s.name || s.url));
+    handle.innerHTML = GRIP_SVG;
+    handle.addEventListener("pointerdown", (e) => startDrag(e, li));
+    handle.addEventListener("keydown", (e) => {
+      const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      applyServers(moveInGroup(vault.obj.servers, s.url, dir));
+      focusHandle(s.url); // re-render dropped focus; put it back on the moved row
+    });
+    li.append(handle);
+  }
+
   return li;
 }
 
@@ -400,14 +424,14 @@ async function createSpace() {
       saved = false;
     }
     showVault();
-    showNewSpaceResult(host, body.setup_link || url, saved);
+    showNewSpaceResult(host, body.setup_link, saved);
     spaceStatus("");
   } finally {
     btn.disabled = false;
   }
 }
 
-function showNewSpaceResult(host, openLink, saved) {
+function showNewSpaceResult(host, setupLink, saved) {
   const box = $("new-space-result");
   box.classList.remove("hidden");
   box.textContent = "";
@@ -415,21 +439,31 @@ function showNewSpaceResult(host, openLink, saved) {
   const ready = document.createElement("p");
   ready.className = "status ok";
   ready.textContent = "Your space " + host + " is ready.";
+  box.append(ready);
 
-  const a = document.createElement("a");
-  a.className = "btn-link";
-  a.href = openLink;
-  a.target = "_blank";
-  a.rel = "noopener";
-  a.textContent = "Open your new space →";
-
-  const note = document.createElement("p");
-  note.className = "sub";
-  note.textContent = saved
-    ? "This one-time link makes you the keyholder. It's saved to your account below."
-    : "This one-time link makes you the keyholder. Couldn't save it just now — add it below to be safe.";
-
-  box.append(ready, a, note);
+  if (setupLink) {
+    // The setup link (not the bare instance): claiming it makes you the space's
+    // keyholder and hands you to Eleven to set it up and administer it.
+    const a = document.createElement("a");
+    a.className = "btn-link";
+    a.href = setupLink;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = "Set up your space →";
+    const note = document.createElement("p");
+    note.className = "sub";
+    note.textContent = saved
+      ? "This one-time link makes you the keyholder and starts setup with Eleven. It's saved below so you can find it again."
+      : "This one-time link makes you the keyholder and starts setup with Eleven. Couldn't save it just now — add it below to be safe.";
+    box.append(a, note);
+  } else {
+    // No setup link means the mint failed — deliberately don't offer the bare
+    // instance URL (it lands on a signed-out card, not the admin flow).
+    const note = document.createElement("p");
+    note.className = "sub";
+    note.textContent = "Your space is saved below, but the setup link couldn't be created just now — reload and create again, or reach the operator to mint one.";
+    box.append(note);
+  }
 }
 
 // ---- add-space form -----------------------------------------------------------
@@ -478,6 +512,9 @@ $("new-space").addEventListener("click", () => createSpace().catch((err) => {
   else spaceStatus((err && err.message) || String(err), "error");
 }));
 $("add-form").addEventListener("submit", (e) => addServer(e).catch((err) => vaultStatus(err.message || String(err), "error")));
+// Live fuzzy filter: re-render the (unlocked) list on each keystroke. The input
+// lives outside #spaces, so re-rendering the lists never steals its focus.
+$("space-search").addEventListener("input", () => { if (vault) showVault(); });
 
 // Learn whether this home server offers self-serve space creation. If we're
 // already signed in (session rehydrate below), reveal the controls too.
