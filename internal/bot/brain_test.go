@@ -45,3 +45,18 @@ func TestActionsFromToolUse(t *testing.T) {
 		t.Fatalf("bad actions: %+v", got)
 	}
 }
+
+func TestAdaptiveThinking(t *testing.T) {
+	// Sonnet/Opus accept adaptive thinking.
+	for _, m := range []string{"claude-sonnet-5", "claude-opus-4-8"} {
+		if adaptiveThinking(m)["type"] != "adaptive" {
+			t.Errorf("%s should use adaptive thinking", m)
+		}
+	}
+	// Haiku rejects it → nil (omitted from the request).
+	for _, m := range []string{"claude-haiku-4-5", "claude-haiku-4-5-20251001"} {
+		if adaptiveThinking(m) != nil {
+			t.Errorf("%s must send no thinking field, got %v", m, adaptiveThinking(m))
+		}
+	}
+}

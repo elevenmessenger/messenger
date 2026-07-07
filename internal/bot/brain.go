@@ -22,6 +22,19 @@ const classifierModel = "claude-haiku-4-5"
 
 const defaultPersona = "Keep replies short, warm, and easy to read."
 
+// adaptiveThinking returns the extended-thinking config for a model, or nil for
+// models that reject it. Haiku 400s on adaptive thinking ("adaptive thinking is
+// not supported on this model") where Sonnet/Opus accept it, so a Haiku bot must
+// send no thinking field at all (nil marshals away via omitempty). Gate by name
+// because the model id is all we have; the classifier call already runs on Haiku
+// with no thinking, so this only affects the main reply path.
+func adaptiveThinking(model string) map[string]any {
+	if strings.Contains(strings.ToLower(model), "haiku") {
+		return nil
+	}
+	return map[string]any{"type": "adaptive"}
+}
+
 // safety is the non-overridable preamble; the console-set persona and docs
 // layer under it (same text as the Node runtime's SAFETY).
 func safety(name string) string {
@@ -190,7 +203,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		// truncates the tool_use off the end and the chip silently vanishes.
 		MaxTokens: 4096,
 		System:    r.systemBlocks(),
-		Thinking:  map[string]any{"type": "adaptive"},
+		Thinking:  adaptiveThinking(r.model),
 		Tools:     chipTools(),
 		Messages:  context,
 	})
@@ -207,10 +220,12 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 	if len(actions) == 0 && promisedButton.MatchString(text) {
 		r.logf("reply promised a button without a tool call — retrying forced")
 		resp2, err := r.ai.create(anthRequest{
-			Model:      r.model,
-			MaxTokens:  4096,
-			System:     r.systemBlocks(),
-			Thinking:   map[string]any{"type": "disabled"},
+			Model:     r.model,
+			MaxTokens: 4096,
+			System:    r.systemBlocks(),
+			// Forced tool_choice requires thinking off; omitting the field is
+			// "off" and every model accepts it (an explicit thinking type here
+			// would 400 on Haiku, which is exactly the bug this path must avoid).
 			Tools:      chipTools(),
 			ToolChoice: map[string]any{"type": "any"},
 			Messages:   context,
