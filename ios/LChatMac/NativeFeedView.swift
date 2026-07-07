@@ -95,10 +95,21 @@ struct NativeFeedView: View {
     @State private var draggingTimes = false
     // A Finder drag is hovering the feed (drop-to-attach highlight).
     @State private var dropTargeted = false
-    // Pane 480 − row padding 20 − run spacer 48 − the gutter: bubbles wrap to
-    // this whether or not the gutter is on screen.
+    // The bubble stage is sized from the VIEWPORT (minus row padding 20, run
+    // spacer 48, and the gutter — reserved whether or not it's on screen, so
+    // revealing times never resizes a bubble), capped at a readable measure.
+    // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
-    static let bubbleMaxWidth: CGFloat = 480 - 20 - 48 - 44
+    @State private var stageWidth: CGFloat = 368
+
+    private func updateStageWidth(_ viewport: CGSize) {
+        // Quantised to 16pt steps: a live divider drag fires per-pixel size
+        // changes, and re-wrapping every row each tick is the flashing/jumping
+        // Paul saw — most ticks now change nothing.
+        let raw = min(660, max(300, viewport.width - 20 - 48 - Self.timeGutter))
+        let stepped = (raw / 16).rounded(.down) * 16
+        if stepped != stageWidth { stageWidth = stepped }
+    }
 
     private var timesShown: Bool { timesReveal > 0 }
     // The clip currently downloading + its 0…1 progress; drives the radial
@@ -179,8 +190,14 @@ struct NativeFeedView: View {
             .coordinateSpace(name: "feed")
             .background(GeometryReader { g in
                 Color.clear
-                    .onAppear { frames.viewport = g.size }
-                    .onChange(of: g.size) { _, s in frames.viewport = s }
+                    .onAppear {
+                        frames.viewport = g.size
+                        updateStageWidth(g.size)
+                    }
+                    .onChange(of: g.size) { _, s in
+                        frames.viewport = s
+                        updateStageWidth(s)
+                    }
             })
             // Follow the newest message like the web feed's pin-to-bottom —
             // but only when the reader is AT the bottom (or it's their own
@@ -446,7 +463,7 @@ struct NativeFeedView: View {
                 // within), sized as if the gutter were always present. Only
                 // YOUR bubbles slide (explicit offset) when times reveal —
                 // their bubbles are already clear of the gutter and never move.
-                .frame(width: Self.bubbleMaxWidth,
+                .frame(width: stageWidth,
                        alignment: m.mine ? .trailing : .leading)
                 .offset(x: m.mine ? -timesReveal : 0)
             if !m.mine { Spacer(minLength: 48) }

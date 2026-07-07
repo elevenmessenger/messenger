@@ -209,6 +209,47 @@ struct NativeChatView: View {
         }
     }
 
+    // Chat = a bubble, Both = a split pane, View = the app's own face.
+    private func appModeSwitch(_ t: ChatThread) -> some View {
+        let binding = appModeBinding(t)
+        return HStack(spacing: 2) {
+            appModeButton(.chat, binding) {
+                Image(systemName: "bubble.left")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            appModeButton(.split, binding) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            appModeButton(.interface, binding) {
+                ThreadAvatar(title: t.title, source: t.avatar, size: 16)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(.primary.opacity(0.06)))
+    }
+
+    private func appModeButton<Icon: View>(_ mode: AppViewMode,
+                                           _ binding: Binding<AppViewMode>,
+                                           @ViewBuilder icon: () -> Icon) -> some View {
+        Button {
+            binding.wrappedValue = mode
+        } label: {
+            icon()
+                .frame(width: 32, height: 20)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(binding.wrappedValue == mode
+                        ? AnyShapeStyle(theme.panel.resolved(scheme))
+                        : AnyShapeStyle(.clear))
+                    .shadow(color: .black.opacity(binding.wrappedValue == mode ? 0.15 : 0),
+                            radius: 1, y: 0.5))
+                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(mode.rawValue)
+    }
+
     private var appPaneResizeHandle: some View {
         Divider()
             .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
@@ -267,17 +308,11 @@ struct NativeChatView: View {
                 }
             }
             Spacer()
-            // A companion app's view switch (web: Chat | Split | Interface),
-            // as a native segmented control.
+            // A companion app's view switch (web: Chat | Split | Interface) —
+            // hand-rolled segments so the View segment can be the app's own
+            // avatar (a stock segmented control only takes text/images).
             if isCompanion(t) {
-                Picker("", selection: appModeBinding(t)) {
-                    ForEach(AppViewMode.allCases, id: \.self) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                appModeSwitch(t)
             }
             Menu {
                 threadMenu(t)
