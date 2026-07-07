@@ -161,11 +161,22 @@ struct NativeChatScreen: View {
                 }
             }
             .fullScreenCover(item: $viewerImage) { item in
-                ImageViewer(image: item.image) { viewerImage = nil }
+                ImageViewer(image: item.image) { dismissCover { viewerImage = nil } }
+                    .presentationBackground(.clear)
             }
             .fullScreenCover(item: $playingVideo) { item in
-                VideoViewer(player: item.player) { playingVideo = nil }
+                VideoViewer(player: item.player) { dismissCover { playingVideo = nil } }
+                    .presentationBackground(.clear)
             }
+    }
+
+    // The viewers animate their own exits (the image flies off, the backdrop
+    // fades) — the cover must vanish WITHOUT its slide-down, or the whole
+    // lightbox visibly swipes away with the photo.
+    private func dismissCover(_ clear: @escaping () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t, clear)
     }
 
     // ---- feed --------------------------------------------------------------
@@ -182,14 +193,14 @@ struct NativeChatScreen: View {
             return
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-        for delay in [0.05, 0.15] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                if model.messages.last?.id == id {
-                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
-                }
+        // Tight: every pin cancels an in-progress user scroll, so this window
+        // is exactly the "scrolling feels dead" period — keep it minimal.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if model.messages.last?.id == id {
+                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
     }
 
     private var feed: some View {
@@ -347,6 +358,7 @@ struct NativeChatScreen: View {
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
                                   },
                                   onVideoTap: { att, _ in playVideo(att) },
+                                  downloading: videoDownload,
                                   actions: MessageActions(
                                       canEdit: model.canEdit(m),
                                       onReply: { startReply(m) },
@@ -452,9 +464,17 @@ struct NativeChatScreen: View {
         .padding(.bottom, 8)
     }
 
+    // The clip currently downloading + its 0…1 progress — the card's radial
+    // ring, same as the Mac.
+    @State private var videoDownload: (id: String, progress: Double)?
+
     private func playVideo(_ att: Attachment) {
+        guard videoDownload == nil else { return }
+        videoDownload = (att.id, 0)
         Task {
-            guard let data = await model.blobData(att) else { return }
+            let data = await model.blobData(att) { p in videoDownload = (att.id, p) }
+            videoDownload = nil
+            guard let data else { return }
             let loader = MemoryVideoAsset(data: data, mimeType: att.type)
             let player = AVPlayer(playerItem: AVPlayerItem(asset: loader.makeAsset()))
             playingVideo = PlayingVideo(id: att.id, player: player, loader: loader)
@@ -749,12 +769,15 @@ private struct ImageViewer: View {
     @State private var rotation: Angle = .zero
 
     private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+    @State private var exiting = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Color.black.opacity(Double(1 - dismissProgress * 0.6))
+            // The backdrop FADES (fully — the chat shows through the clear
+            // cover); only the image itself rides the swipe.
+            Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
                 .ignoresSafeArea()
-                .onTapGesture(perform: onClose)
+                .onTapGesture(perform: close)
             Image(platform: image)
                 .resizable()
                 .scaledToFit()
@@ -776,8 +799,8 @@ private struct ImageViewer: View {
                 .gesture(drag)
                 .simultaneousGesture(pinch)
                 .simultaneousGesture(rotate)
-            if dismissOffset == 0 {
-                Button(action: onClose) {
+            if dismissOffset == 0, !exiting {
+                Button(action: close) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 28))
                         .foregroundStyle(.white.opacity(0.8))
@@ -785,6 +808,18 @@ private struct ImageViewer: View {
                 }
             }
         }
+    }
+
+    // The image flies off in its swipe direction while the backdrop fades out,
+    // THEN the (animation-less) cover clears.
+    private func close() {
+        withAnimation(.easeIn(duration: 0.18)) {
+            exiting = true
+            if dismissOffset != 0 {
+                dismissOffset = dismissOffset > 0 ? 900 : -900
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
     }
 
     // One drag, two meanings: pan while zoomed in, pull-to-dismiss at 1:1.
@@ -802,7 +837,7 @@ private struct ImageViewer: View {
                 if scale > 1 {
                     panBase = offset
                 } else if abs(dismissOffset) > 120 || abs(v.predictedEndTranslation.height) > 400 {
-                    onClose()
+                    close()
                 } else {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
                         dismissOffset = 0
@@ -840,23 +875,77 @@ private struct ImageViewer: View {
 
 // Full-screen encrypted-video playback — SwiftUI's VideoPlayer is fine on iOS
 // (the macOS overlay is what crashed); bytes still come from memory only.
+// Swipe down to dismiss (the player rides the finger, the backdrop fades), and
+// a rotate button turns the video sideways for orientation-locked phones.
 private struct VideoViewer: View {
     let player: AVPlayer
     let onClose: () -> Void
 
+    @State private var dismissOffset: CGFloat = 0
+    @State private var exiting = false
+    @State private var rotated = false
+
+    private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-            VideoPlayer(player: player)
-            Button {
-                player.pause()
-                onClose()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding()
+        GeometryReader { geo in
+            ZStack(alignment: .topTrailing) {
+                Color.black.opacity(exiting ? 0 : Double(1 - dismissProgress * 0.9))
+                    .ignoresSafeArea()
+                VideoPlayer(player: player)
+                    .frame(width: rotated ? geo.size.height : geo.size.width,
+                           height: rotated ? geo.size.width : geo.size.height)
+                    .rotationEffect(.degrees(rotated ? 90 : 0))
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .offset(y: dismissOffset)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 25)
+                            .onChanged { v in
+                                guard abs(v.translation.height) > abs(v.translation.width) * 1.4
+                                else { return }
+                                dismissOffset = v.translation.height
+                            }
+                            .onEnded { v in
+                                if abs(dismissOffset) > 130 || abs(v.predictedEndTranslation.height) > 450 {
+                                    close()
+                                } else {
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                        dismissOffset = 0
+                                    }
+                                }
+                            }
+                    )
+                HStack {
+                    // For the orientation-locked: turn the video, not the phone.
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            rotated.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "rotate.right")
+                            .font(.system(size: 22))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding()
+                    }
+                    Spacer()
+                    Button(action: close) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding()
+                    }
+                }
+                .opacity(exiting ? 0 : 1)
             }
         }
+    }
+
+    private func close() {
+        player.pause()
+        withAnimation(.easeIn(duration: 0.18)) {
+            exiting = true
+            if dismissOffset != 0 { dismissOffset = dismissOffset > 0 ? 900 : -900 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: onClose)
     }
 }
