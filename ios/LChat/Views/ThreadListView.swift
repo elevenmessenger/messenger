@@ -16,6 +16,9 @@ struct ThreadListView: View {
     var lockScroll: Bool = false
     @State private var showNew = false
     @State private var search = ""
+    @Environment(\.scenePhase) private var scenePhase
+    // Files waiting in the share-extension inbox (app-group container).
+    @State private var shareFiles: [URL] = []
 
     // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
     // that matches (so a closed chat can be found and reopened), while the default
@@ -93,6 +96,40 @@ struct ThreadListView: View {
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
         }
+        // Shared from the system share sheet: pick which chat gets the files.
+        .sheet(isPresented: Binding(get: { !shareFiles.isEmpty },
+                                    set: { if !$0 { shareFiles = [] } })) {
+            NavigationStack {
+                List(store.threads.filter { !$0.hidden && !$0.isApp }) { t in
+                    Button {
+                        NativeChatScreen.pendingShare = (t.id, shareFiles)
+                        shareFiles = []
+                        path.append(t.id)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                            Text(t.title).font(.body.weight(.medium)).lineLimit(1)
+                            if let badge = t.badge { AgentBadge(badge) }
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
+                .navigationTitle("Send \(shareFiles.count == 1 ? "photo" : "\(shareFiles.count) items") to…")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            ShareInbox.clear(shareFiles)
+                            shareFiles = []
+                        }
+                    }
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { shareFiles = ShareInbox.pending() }
+        }
+        .onAppear { shareFiles = ShareInbox.pending() }
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id)
         }

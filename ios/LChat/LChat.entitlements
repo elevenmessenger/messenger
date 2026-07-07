@@ -16,6 +16,10 @@
 	<array>
 		<string>applinks:*.luan.chat</string>
 	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.elevenmessenger.messenger</string>
+	</array>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.elevenmessenger.messenger.shared</string>

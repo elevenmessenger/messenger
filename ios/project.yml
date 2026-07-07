@@ -39,6 +39,7 @@ targets:
       - path: LChat
     dependencies:
       - target: LChatNSE
+      - target: LChatShare
       - package: LChatCore
     settings:
       base:
@@ -156,6 +157,32 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  # Share extension: receives images/videos from the system share sheet into
+  # an app-group inbox; the app picks them up on next activation and asks
+  # which chat to send them to. No keys, no network — just a byte ferry.
+  LChatShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LChatShare
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LCHAT_APP_BUNDLE_ID).share
+        CODE_SIGN_ENTITLEMENTS: LChatShare/LChatShare.entitlements
+    info:
+      path: LChatShare/Info.plist
+      properties:
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleDisplayName: Eleven
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 6
+              NSExtensionActivationSupportsMovieWithMaxCount: 1
+
   # End-to-end UI tests (Simulator only). They need a live server and an invite
   # link, passed as TEST_RUNNER_INVITE_LINK on the xcodebuild invocation; without
   # it the test skips itself. See LChatUITests/JoinAndChatTests.swift.

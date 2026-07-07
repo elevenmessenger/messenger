@@ -54,6 +54,8 @@ struct NativeChatScreen: View {
     // A search hit's "open the chat ON this message" request, set by the
     // chat list before pushing this screen.
     static var pendingJump: (thread: String, message: Int64)?
+    // Shared files (share-sheet handoff) to stage into this chat's composer.
+    static var pendingShare: (thread: String, files: [URL])?
 
     @State private var draft = ""
     @State private var caret = 0
@@ -184,6 +186,22 @@ struct NativeChatScreen: View {
             }
             .onAppear {
                 model.start()
+                // Share-sheet handoff: stage each shared file as an upload
+                // (encrypt + upload run exactly like a picked photo), then
+                // burn the inbox copies.
+                if let share = Self.pendingShare, share.thread == thread.id {
+                    Self.pendingShare = nil
+                    for url in share.files {
+                        guard let data = try? Data(contentsOf: url) else { continue }
+                        let ext = url.pathExtension.lowercased()
+                        if ["mp4", "mov", "m4v"].contains(ext) {
+                            stageVideoData(data, name: url.lastPathComponent)
+                        } else {
+                            stageImageData(data, name: url.lastPathComponent)
+                        }
+                    }
+                    ShareInbox.clear(share.files)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
                 }
@@ -482,38 +500,10 @@ struct NativeChatScreen: View {
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
                 // The jump wave, applied AFTER .clipped() so the wag never
-                // beheads at the row edge. Feet planted, tiptoes, eager
-                // side-to-side — the Mac feed's Minion, same keyframes.
-                .keyframeAnimator(initialValue: DancePose(), trigger: danceTick) { view, pose in
-                    let on = m.id == danceID
-                    view
-                        .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
-                        .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
-                } keyframes: { _ in
-                    KeyframeTrack(\.angle) {
-                        CubicKeyframe(0, duration: 0.08)
-                        CubicKeyframe(5, duration: 0.11)
-                        CubicKeyframe(-5, duration: 0.12)
-                        CubicKeyframe(5, duration: 0.12)
-                        CubicKeyframe(-5, duration: 0.12)
-                        CubicKeyframe(4, duration: 0.12)
-                        CubicKeyframe(-3, duration: 0.12)
-                        CubicKeyframe(0, duration: 0.18)
-                    }
-                    KeyframeTrack(\.scale) {
-                        CubicKeyframe(1.04, duration: 0.14)
-                        CubicKeyframe(1.04, duration: 0.63)
-                        CubicKeyframe(1.0, duration: 0.2)
-                    }
-                }
+                // beheads at the row edge (shared keyframes: JumpWave in core).
+                .jumpWave(on: m.id == danceID, tick: danceTick)
             }
         }
-    }
-
-    // The wave's animatable channels (wag + tiptoe stretch).
-    private struct DancePose {
-        var angle = 0.0
-        var scale = 1.0
     }
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
@@ -641,7 +631,8 @@ struct NativeChatScreen: View {
                 // sendOnReturn: false — touch Enter newlines, the send button
                 // sends (the shouldSend rule).
                 ComposerField(text: $draft, focused: $composerFocused, caret: $caret,
-                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft)
+                              placeholder: "Message", sendOnReturn: false, onSend: sendDraft,
+                              onPasteImage: { stageImageData($0) })
                     .padding(.leading, 14)
                     .padding(.vertical, 8)
                     .onChange(of: draft) { _, _ in
@@ -845,6 +836,40 @@ struct NativeChatScreen: View {
             let att = isVideo
                 ? await model.uploadVideo(data, name: name, mimeType: "video/mp4", onProgress: onProgress)
                 : await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    // Stage raw image bytes (paste / share-sheet handoff) as an upload.
+    private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    private func stageVideoData(_ data: Data, name: String) {
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadVideo(data, name: name, mimeType: "video/mp4",
+                                              onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
             } else {

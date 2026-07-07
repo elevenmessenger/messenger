@@ -555,38 +555,7 @@ struct NativeFeedView: View {
         // (its avatar sits at 14pt).
         .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 14,
                             bottom: 2, trailing: 10))
-        // The jumped-to bubble waves for attention — feet planted, up on its
-        // tiptoes, an eager side-to-side wag held for a few beats before it
-        // settles (a Minion in a sea of minions, not a jump). Every row runs
-        // the animator on the shared tick, but non-targets wave by zero.
-        .keyframeAnimator(initialValue: DancePose(), trigger: danceTick) { view, pose in
-            let on = m.id == danceID
-            view
-                .rotationEffect(.degrees(on ? pose.angle : 0), anchor: .bottom)
-                .scaleEffect(x: 1, y: on ? pose.scale : 1, anchor: .bottom)
-        } keyframes: { _ in
-            KeyframeTrack(\.angle) {           // the wave: eager, then settles
-                CubicKeyframe(0, duration: 0.08)
-                CubicKeyframe(5, duration: 0.11)
-                CubicKeyframe(-5, duration: 0.12)
-                CubicKeyframe(5, duration: 0.12)
-                CubicKeyframe(-5, duration: 0.12)
-                CubicKeyframe(4, duration: 0.12)
-                CubicKeyframe(-3, duration: 0.12)
-                CubicKeyframe(0, duration: 0.18)
-            }
-            KeyframeTrack(\.scale) {           // on tiptoes for the whole wave
-                CubicKeyframe(1.04, duration: 0.14)
-                CubicKeyframe(1.04, duration: 0.63)
-                CubicKeyframe(1.0, duration: 0.2)
-            }
-        }
-    }
-
-    // The wave's animatable channels (wag + tiptoe stretch).
-    private struct DancePose {
-        var angle = 0.0
-        var scale = 1.0
+        .jumpWave(on: m.id == danceID, tick: danceTick)
     }
 
     // The native composer — the first native SEND path: the message is
@@ -736,6 +705,11 @@ struct NativeFeedView: View {
             .buttonStyle(.plain)
             .padding(.bottom, 4)
             TextField("Message", text: $draft, axis: .vertical)
+                // Paste an image (or a copied file) straight onto the draft -
+                // it stages as an upload, like the web composer's paste.
+                .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
+                    handlePaste(providers)
+                }
                 .textFieldStyle(.plain)
                 .font(.system(size: 16)) // the feed's reading size, like the web composer
                 .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
@@ -950,10 +924,37 @@ struct NativeFeedView: View {
         }
     }
 
+    // Pasted content: file URLs route through stage(url); raw image data
+    // stages as a PNG (like the web composer's paste-to-upload).
+    private func handlePaste(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { stage(url) } }
+                }
+                continue
+            }
+            let types: [UTType] = [.png, .jpeg, .tiff, .image]
+            guard let type = types.first(where: {
+                provider.hasItemConformingToTypeIdentifier($0.identifier)
+            }) else { continue }
+            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                guard let data else { return }
+                DispatchQueue.main.async {
+                    stage(data: data, name: "pasted.png", type: .png)
+                }
+            }
+        }
+    }
+
     private func stage(_ url: URL) {
         guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
         let type = UTType(filenameExtension: url.pathExtension)
+        stage(data: data, name: name, type: type)
+    }
+
+    private func stage(data: Data, name: String, type: UTType?) {
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
         guard isImage || isVideo || fileAllowed(name) else {
