@@ -78,7 +78,7 @@ struct RootView: View {
                         // it otherwise (which is also how a fresh join gets its
                         // identity extracted in the first place).
                         if !useWebApp, let inst = nativeInstance(for: chat) {
-                            NativeChatView(instance: inst)
+                            NativeChatView(instance: inst, isActive: chat.id == app.selection)
                                 .id(inst.id)
                         } else {
                             ChatFeedWebView(chat: chat, app: app, isActive: chat.id == app.selection)

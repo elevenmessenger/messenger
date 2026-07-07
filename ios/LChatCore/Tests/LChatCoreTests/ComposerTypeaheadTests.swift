@@ -55,6 +55,9 @@ final class ComposerTypeaheadTests: XCTestCase {
         XCTAssertEqual(composerToken("/the"), ComposerToken(kind: .command, query: "the", start: 0))
         XCTAssertNil(composerToken("/theme lag"), "caret past the name → args, no menu")
         XCTAssertNil(composerToken("hi /theme"), "commands only at the start")
+        // Caret before the slash: web slice(1, 0) → "" — must not trap.
+        XCTAssertEqual(composerToken("/help", caret: 0),
+                       ComposerToken(kind: .command, query: "", start: 0))
     }
 
     func testEmojiToken() {

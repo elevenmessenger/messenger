@@ -30,8 +30,10 @@ public func composerToken(_ text: String, caret caretIn: Int? = nil) -> Composer
     let caret = min(caretIn ?? chars.count, chars.count)
     if chars.first == "/" {
         let nameEnd = chars.firstIndex(of: " ") ?? chars.count
+        // max(1, …): caret 0 (before the slash) must yield an empty query like
+        // the web's slice(1, 0), not an invalid range that traps.
         return caret <= nameEnd
-            ? ComposerToken(kind: .command, query: String(chars[1..<caret]), start: 0)
+            ? ComposerToken(kind: .command, query: String(chars[1..<max(1, caret)]), start: 0)
             : nil // caret past the name → args, no menu
     }
     var i = caret

@@ -297,7 +297,13 @@ public final class ChatFeedModel: ObservableObject {
         socket?.start()
     }
 
-    public func stop() { socket?.stop() }
+    // Nils the socket so a later start() can revive the model — an evicted
+    // parked model that a live view still holds must be restartable, never
+    // permanently dead.
+    public func stop() {
+        socket?.stop()
+        socket = nil
+    }
 
     // The outgoing envelope — EXACTLY what shell.js emit builds: the app event
     // ({text}, later +replyTo/attachments) stamped with name, ts (ms) and uid.
@@ -488,6 +494,10 @@ public final class ChatFeedModel: ObservableObject {
                   let i = messages.firstIndex(where: { $0.id == id }) else { return }
             messages[i].text = p.text ?? ""
             messages[i].edited = true
+            // Keep the source payload current too — edit() re-encrypts from it
+            // and reply snippets quote it; a stale raw silently reverted a
+            // second edit back to the pre-first-edit text.
+            messages[i].raw = p
         case "delete":
             guard let id = frame.id else { return }
             var list = messages

@@ -29,8 +29,11 @@ struct MessageRightClick: NSViewRepresentable {
 
         if let react = actions.onReact {
             let item = NSMenuItem()
-            let row = ReactionRow(onReact: { emoji in
-                menu.cancelTracking()
+            // [weak menu]: menu → item → hosting view → row → closure → menu
+            // is otherwise a closed strong cycle, leaking one menu (and its
+            // captured actions) per right-click.
+            let row = ReactionRow(onReact: { [weak menu] emoji in
+                menu?.cancelTracking()
                 react(emoji)
             })
             let host = NSHostingView(rootView: row)

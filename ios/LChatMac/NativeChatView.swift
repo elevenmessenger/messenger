@@ -7,6 +7,10 @@ import SwiftUI
 // still lives there: mini-apps, admin, profile editing, joining.
 struct NativeChatView: View {
     let instance: SavedInstance
+    /// Whether this instance's pane is the one on screen (RootView keeps the
+    /// others mounted at opacity 0) — gates the feed's window-global swipe
+    /// monitor.
+    var isActive = true
     @StateObject private var store: ThreadStore
     @State private var selectedID: String?
     // One instance-wide socket keeps the SIDEBAR live: the hub fans every
@@ -15,8 +19,9 @@ struct NativeChatView: View {
     @State private var liveSocket: ChatSocket?
     @State private var refreshPending = false
 
-    init(instance: SavedInstance) {
+    init(instance: SavedInstance, isActive: Bool = true) {
         self.instance = instance
+        self.isActive = isActive
         _store = StateObject(wrappedValue: ThreadStore(instance: instance))
     }
 
@@ -57,18 +62,23 @@ struct NativeChatView: View {
 
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread {
-            NativeFeedView(model: NativeFeedModelCache.shared.model(for: instance, thread: thread,
-                                                                    myUserId: store.myUserId),
+            let model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
+                                                          myUserId: store.myUserId)
+            NativeFeedView(model: model,
                            thread: thread, myUserId: store.myUserId,
-                           isGroup: thread.kind == "group", roster: store.roster,
+                           isGroup: thread.kind == "group", isActive: isActive,
+                           roster: store.roster,
                            mentionAvatar: { [weak store] uid in
                                store.flatMap { s in
                                    s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
                                }
                            })
-                // Key on the thread AND its key: a re-wrapped thread must
-                // rebuild the model, same rule as FeedWebCache's seedKey.
-                .id(thread.id + "|" + thread.threadKeyB64)
+                // Key on the thread, its key AND the model's identity: a
+                // re-wrapped thread or a cache-evicted-and-rebuilt model must
+                // rebuild the view — @StateObject would otherwise cling to the
+                // old, stopped model forever.
+                .id(thread.id + "|" + thread.threadKeyB64 + "|"
+                    + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
         } else {
             VStack(spacing: 10) {
                 Text(store.loading ? "Loading chats…" : (store.loadError ?? "Pick a chat."))

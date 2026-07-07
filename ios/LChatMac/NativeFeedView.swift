@@ -21,20 +21,33 @@ struct NativeFeedView: View {
     // read imperatively by jump(). A plain reference (NOT @State): frames change
     // on every scroll tick, and none of the UI derives from them — state here
     // would re-render the whole list per tick.
-    private final class FrameStore {
+    // ObservableObject (with no @Published — geometry writes must never
+    // re-render the list) so @StateObject pins ONE instance across struct
+    // re-inits: the swipe monitor closure and the geometry probes have to be
+    // reading and writing the same store.
+    private final class FrameStore: ObservableObject {
         var rows: [Int64: CGRect] = [:]
         var viewport: CGSize = .zero
+        // RootView keeps every opened instance's pane MOUNTED at opacity 0, so
+        // hidden panes share the visible one's frame; the swipe monitor must
+        // only act for the pane actually on screen. A box (not view state) so
+        // the monitor closure reads the live value.
+        var isActive = true
     }
-    private let frames = FrameStore()
+    @StateObject private var frames = FrameStore()
 
     private let mentionAvatar: (String) -> AvatarSource?
 
+    private let isActive: Bool
+
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
-         roster: [RosterEntry], mentionAvatar: @escaping (String) -> AvatarSource?) {
+         isActive: Bool = true, roster: [RosterEntry],
+         mentionAvatar: @escaping (String) -> AvatarSource?) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
         _model = StateObject(wrappedValue: model)
         self.isGroup = isGroup
+        self.isActive = isActive
         self.roster = roster
         self.myUserId = myUserId
         self.mentionAvatar = mentionAvatar
@@ -161,9 +174,18 @@ struct NativeFeedView: View {
                     .onAppear { frames.viewport = g.size }
                     .onChange(of: g.size) { _, s in frames.viewport = s }
             })
-            // Follow the newest message, like the web feed's pin-to-bottom.
-            .onChange(of: model.messages.last?.id) { _, id in
-                if let id { proxy.scrollTo(id, anchor: .bottom) }
+            // Follow the newest message like the web feed's pin-to-bottom —
+            // but only when the reader is AT the bottom (or it's their own
+            // send). The previous last row still being materialised near the
+            // viewport is the "at bottom" signal; yanking someone out of
+            // scroll-back for every incoming message made busy groups
+            // unreadable.
+            .onChange(of: model.messages.last?.id) { old, id in
+                guard let id else { return }
+                let mine = model.messages.last?.mine == true
+                let nearBottom = old.flatMap { frames.rows[$0]?.minY }
+                    .map { $0 < frames.viewport.height + 150 } ?? true
+                if mine || nearBottom { proxy.scrollTo(id, anchor: .bottom) }
             }
             // Opening a chat lands at the newest message: the initial history
             // page arriving pins the bottom, again a tick later so it holds
@@ -201,8 +223,10 @@ struct NativeFeedView: View {
         })
         .onAppear {
             model.start() // idempotent — a parked model is already live
+            frames.isActive = isActive
             installSwipeMonitor()
         }
+        .onChange(of: isActive) { _, active in frames.isActive = active }
         .onDisappear {
             // Deliberately NOT model.stop(): parked models keep their socket
             // (the FeedWebCache rule); the cache's eviction stops them.
@@ -244,8 +268,12 @@ struct NativeFeedView: View {
     // local event monitor rather than an overlay view — an NSView in the way
     // would have to fight the scroll view for every vertical event too.
     private func installSwipeMonitor() {
+        let frames = frames
         swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard let window = event.window,
+            // Hidden panes (opacity 0 in RootView's ZStack) share this frame —
+            // only the on-screen pane may claim the swipe.
+            guard frames.isActive,
+                  let window = event.window,
                   let content = window.contentView else { return event }
             // Window coords are bottom-left; SwiftUI's .global is top-left.
             let p = event.locationInWindow

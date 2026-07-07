@@ -114,8 +114,14 @@ struct NativeChatScreen: View {
             // onAppear races layout and loses (the land-at-top bug). The
             // anchor also keeps the newest message pinned as content grows.
             .defaultScrollAnchor(.bottom)
+            // Force-scroll only for your OWN send — for everyone else's
+            // messages defaultScrollAnchor(.bottom) already keeps the feed
+            // pinned when you're at the bottom and leaves you alone when
+            // you're reading history.
             .onChange(of: model.messages.last?.id) { _, id in
-                if let id { proxy.scrollTo(id, anchor: .bottom) }
+                if let id, model.messages.last?.mine == true {
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
             }
             .onChange(of: model.ready) { _, ready in
                 guard ready, let id = model.messages.last?.id else { return }
