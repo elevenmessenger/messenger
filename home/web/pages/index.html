@@ -8,79 +8,93 @@
 <title>Sign in with Eleven</title>
 <link rel="stylesheet" href="/static/home.css">
 <style>
-  /* page-specific: the spaces + device lists and the add form */
-  ul.servers { list-style: none; margin: .75rem 0 0; padding: 0; }
+  /* The landing is a single centered card: the Eleven mark, one button, and a
+     reassuring line. Your spaces appear only once you've signed in. */
+  .brand { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-bottom: 22px; }
+  .brand-mark {
+    width: 64px; height: 64px; border-radius: 18px;
+    display: grid; place-items: center;
+    background: var(--accent); color: var(--accent-ink);
+    font-family: var(--font-display); font-weight: 800; font-size: 28px;
+    letter-spacing: -0.03em;
+  }
+  .brand-word {
+    font-family: var(--font-display); font-weight: 800;
+    font-size: 26px; letter-spacing: -0.02em;
+  }
+  #signin { width: 100%; }
+  .reassure { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 16px 0 0; }
+  /* "New here?" — revealed only if signing in finds no passkey on this device. */
+  .newhere { margin: 14px 0 0; font-size: 14px; }
+  .linkish {
+    background: none; border: none; padding: 0; font: inherit; font-weight: 600;
+    color: var(--accent); cursor: pointer; text-decoration: underline;
+  }
+  /* Your spaces, revealed after sign-in. */
+  #vault { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); text-align: left; }
+  #vault h2 { font-size: 15px; margin: 0 0 4px; font-family: var(--font-display); }
+  ul.servers { list-style: none; margin: 0; padding: 0; }
   ul.servers li {
-    display: flex; align-items: baseline; gap: .5rem; padding: .5rem 0;
-    border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 2px;
+    padding: .55rem 0; border-top: 1px solid var(--border);
   }
-  ul.servers li a.name { font-weight: 600; color: inherit; }
-  ul.servers li .url { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
-  ul.devices { list-style: none; margin: .75rem 0 0; padding: 0; }
-  ul.devices li {
-    display: flex; align-items: center; gap: .75rem; padding: .5rem 0;
-    border-top: 1px solid var(--border);
-    font-size: .9rem;
-  }
-  ul.devices li .meta { flex: 1; }
-  ul.devices li .meta small { display: block; color: var(--muted); }
-  ul.devices li button { padding: 6px 12px; font-size: 13px; }
-  .addform { display: flex; gap: .5rem; margin-top: .75rem; flex-wrap: wrap; }
+  ul.servers li:first-child { border-top: none; }
+  ul.servers li a.name { font-weight: 600; color: var(--ink); text-decoration: none; }
+  ul.servers li a.name:hover { text-decoration: underline; }
+  ul.servers li .url { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+  ul.servers li.empty { color: var(--muted); font-size: .9rem; }
+  #space-section { margin-top: 16px; }
+  #space-section p.lead { color: var(--muted); font-size: .85rem; margin: 0 0 8px; }
+  #new-space { width: 100%; }
+  .addform { display: flex; gap: .5rem; margin-top: 16px; flex-wrap: wrap; }
   .addform input { flex: 1; min-width: 8rem; }
-  #vault h3 { font-size: 14px; margin: 16px 0 0; font-family: var(--font-display); }
+  .addform-label { font-size: .8rem; color: var(--muted); margin: 0; width: 100%; }
 </style>
 </head>
-<body class="manage">
-<main>
-  <h1>Sign in with Eleven</h1>
-  <p class="sub">One passkey — your face or fingerprint — opens all your Eleven
-    spaces. Your keys are sealed on your device before they're stored; not even
-    this server can see inside.</p>
+<body>
+<main class="card">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">11</div>
+    <div class="brand-word">Eleven</div>
+  </div>
 
-  <section id="restore-section">
-    <h2>Sign in</h2>
-    <p>Unlock with your passkey to see your Eleven spaces and jump back into
-       any of them.</p>
-    <button id="restore">Sign in with passkey</button>
-    <p class="status" id="restore-status"></p>
-    <div id="vault" class="hidden">
-      <h3>Your Eleven spaces</h3>
-      <ul class="servers" id="server-list"></ul>
-      <form class="addform" id="add-form">
-        <input id="add-name" placeholder="Name" autocomplete="off">
-        <input id="add-url" placeholder="https://family.luan.chat" autocomplete="off" required>
-        <button type="submit" class="secondary">Add</button>
-      </form>
-      <p class="status" id="vault-status"></p>
+  <div class="actions">
+    <button id="signin">Sign in with Eleven</button>
+  </div>
+
+  <p class="reassure">No signup required, we don't store any personal details.
+    We can't spam what we don't have.</p>
+
+  <!-- Only shown if sign-in finds no passkey here (Safari can't distinguish a
+       cancel from a missing credential, so we offer create on any failure). -->
+  <p class="newhere hidden" id="newhere">First time?
+    <button class="linkish" id="create">Create your Eleven passkey</button></p>
+
+  <!-- Inline status only — never a floating toast (product-wide rule). -->
+  <p class="status" id="status"></p>
+
+  <div id="vault" class="hidden">
+    <h2>Your Eleven spaces</h2>
+    <ul class="servers" id="server-list"></ul>
+
+    <!-- Create a new space — only where this home server offers provisioning
+         (revealed by /api/features) and only once you're signed in. -->
+    <div id="space-section" class="hidden">
+      <p class="lead">Start your own private space — a group that's yours,
+         saved to your passkey.</p>
+      <button id="new-space">Create a new space</button>
+      <p class="status" id="new-space-status"></p>
+      <div id="new-space-result" class="hidden"></div>
     </div>
-  </section>
 
-  <section id="space-section" class="hidden">
-    <h2>Create a new space</h2>
-    <p>Start your own private Eleven space — a group that's yours. You get a
-       one-time link that makes you its keyholder, and it's saved to your
-       passkey so you can sign back in from any device.</p>
-    <button id="new-space">Create a new space</button>
-    <p class="status" id="new-space-status"></p>
-    <div id="new-space-result" class="hidden"></div>
-  </section>
-
-  <section id="create-section">
-    <h2>New here?</h2>
-    <p>Create your Eleven passkey on this device. Spaces you save from their
-       chat pages appear here, ready to sign back into anywhere.</p>
-    <button id="create">Create your Eleven passkey</button>
-    <p class="status" id="create-status"></p>
-  </section>
-
-  <section id="devices-section">
-    <h2>Devices</h2>
-    <p>Devices signed in with your passkey. Revoking one requires a fresh
-       passkey check.</p>
-    <button id="devices" class="secondary">Show devices</button>
-    <ul class="devices hidden" id="device-list"></ul>
-    <p class="status" id="devices-status"></p>
-  </section>
+    <form class="addform" id="add-form">
+      <p class="addform-label">Or add a space you already have a link for:</p>
+      <input id="add-name" placeholder="Name" autocomplete="off">
+      <input id="add-url" placeholder="https://family.luan.chat" autocomplete="off" required>
+      <button type="submit" class="secondary">Add</button>
+    </form>
+    <p class="status" id="vault-status"></p>
+  </div>
 </main>
 <script type="module" src="/static/home.js"></script>
 </body>
