@@ -260,18 +260,102 @@ open with the note itself) carry the 🤖 on their first line.
   "as of" date) every so often — a quick `git ls-files '*.go' …| wc -l` for
   lines, and `du -h` on the built binaries / `.app` bundles for sizes.
 
+## 🤖 Cross-platform event contract (web ↔ native)
+
+Chat events must be identical on web (chat.js) and native (iOS/Mac). The **event vectors** (in `test/event-vectors/`) document the contract and are tested on both sides, so any drift is caught on PR.
+
+**The problem:** The web folds events into chat.js via `chat.msg` / `chat.react` / `chat.edit` / `chat.delete` fold handlers; native deserializes `MessagePayload` + `Reaction` from WebSocket frames and stores them. Without an authoritative spec, both could drift.
+
+**The solution:** Shared JSON vector files (one per app) list every event type with:
+- The decrypted payload shape
+- The server frame metadata
+- The expected fold event (what the web handler must produce)
+- The expected native fields (what native structures must hold)
+
+Both test suites validate against these vectors:
+- **Web:** `test/event-vectors.test.mjs` — feeds each payload + meta to the fold handlers, asserts output matches expected state
+- **Native:** `ios/.../EventVectorTests.swift` + `TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` — deserialize payloads, assert state structures match expected shapes
+
+**Maintaining the contract:**
+
+1. **When you change a web app's fold handlers** (e.g., `app.hostEvents` in `web/static/apps/chat.js`):
+   - Run `npm test` to ensure vectors still pass
+   - If the handler changes what it produces, update the app's vector file in `test/event-vectors/` + re-run tests
+   - If the change is a bug fix, add a note in the vector's `note` field
+   - Example: changing `chat.js` → update `test/event-vectors/chat.json`
+
+2. **When you change a native structure** (e.g., `MessagePayload` in `ios/.../Models.swift`):
+   - Update the relevant test file if the decode rules changed (e.g., `EventVectorTests.swift`)
+   - Run iOS tests; they validate the native side still matches vectors
+   - If native and web have diverged, that's a test failure — fix both sides in the same PR
+
+3. **When you add a new feature to an app** (e.g., a new field in message payload or todo text):
+   - Add a vector entry in the appropriate file in `test/event-vectors/` (e.g., `test/event-vectors/chat.json`)
+   - Add a test case to both web and native test files
+   - Run both test suites before landing the PR
+
+**Vectors are not snapshots; they are the spec.** If a test fails, it means web and native are out of sync — that's a hard error. Don't update vectors to make tests pass if the implementations actually differ; fix the implementations instead.
+
+**Watch for:** timestamp handling (web uses `meta.ts`, native reads `ts` + `created_at`), reaction mine-flag semantics (live broadcast vs. load-time history), edited flag updates, and uid attribution fallbacks (uid-less legacy messages).
+
+**Extended to app-threads:** Todo and Reminders follow the same pattern.
+- `test/event-vectors/todo.json` and `test/event-vectors/remind.json` include app-specific vectors
+- `test/event-vectors.test.mjs` tests fold handlers for all apps (web side)
+- `ios/.../TodoAppVectorTests.swift` + `RemindAppVectorTests.swift` (native side — tests fail initially, pass as you implement)
+
+## App-thread events: todo & remind contract
+
+Both apps are personal (one thread per user), so native implementations don't exist yet—the vectors serve as the spec.
+
+**To-do app** (web/static/apps/todo.js):
+- State: `{ items: [{ id, text, done, doneAt, by }] }`
+- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`
+- Grace period: done items linger ~750ms with a depleting ring, then tuck into "Completed"
+- Chat projection: `/todo X` shows as an action line; done/reopen/remove are silent
+
+**Reminders app** (web/static/apps/remind.js):
+- State: `{ items: [{ id, text, when, ts, sid, fired, firedAt }] }`
+- Events: `remind.add` (text, when=absolute epoch ms, sid=server schedule id), `remind.fire` (notice + timestamp), `remind.done`
+- Sorting: items always sorted by `when` (soonest first)
+- Grace period: fired reminders linger ~750ms, then tuck into "Previous reminders"
+- Offline fallback: if `sid` is empty, scheduling failed; UI renders a warning and ticker fires client-side
+- Chat projection: `remind.fire` shows as a message (title + body from notice); add/done are silent
+
+**Native implementation guidance:**
+- Use the vectors as the spec; tests initially fail (that's the point)
+- Implement fold handlers for each app that match web side exactly (use vectors as golden truth)
+- Partition logic (grace period, sorting) is derived in render, not a timer—never mutate state on a clock
+- For todo: doneAt > (now - 750ms) stays active; for remind: same but firedAt
+- Tests document idempotence (duplicate adds deduped), text preservation (unicode safe), sorting, and partition rules
+
+## Project memory (`.claude/memory/`)
+
+Project context is stored in `.claude/memory/` (relative to repo root, committed to git) so it works across all developer machines. This includes architecture decisions, ongoing work status, and cross-platform patterns like the event contract.
+
+When working on this project, Claude agents will automatically load memory from this directory. To update memory:
+- Edit `.claude/memory/*.md` files directly
+- Commit memory changes to the branch like any other code change
+- Memory is version-controlled and portable—no machine-specific paths
+
 ## Build & test
 
 ```sh
 go build -o lchat .          # or: CGO_ENABLED=0 go build ./...
 go test ./...                # db_test, handlers_test, unfurl_test (httptest)
-npm test                     # node test/{crypto,ui,format}.test.mjs
+npm test                     # node test/{crypto,ui,format,event-vectors}.test.mjs
 node --check web/static/shell.js   # JS isn't run by tests; syntax-check edits
+
+# Native (iOS/Mac): open ios/LChat.xcodeproj and run EventVectorTests.swift
+# Or via xcodebuild: xcodebuild test -scheme LChat -only EventVectorTests
 ```
 
 Add tests as you go. Go handler tests use `newTestServer(t)` which returns
 `(*httptest.Server, *Server)` so you can seed the DB directly. SSRF tests flip
 `allowPrivatePreviewHosts` to reach a loopback `httptest` server.
+
+**Event vectors are mandatory:** Every chat message feature PR must pass
+`npm test` (web side) and EventVectorTests (native side) — they verify the
+event schema stays in sync across platforms.
 
 ## Deploy
 

@@ -1,0 +1,297 @@
+{
+  "description": "Chat message event vectors: ensures chat.js (web) and native (iOS/Mac) fold message/reaction/edit/delete events identically. Used by test/event-vectors.test.mjs and ios/.../EventVectorTests.swift.",
+  "app": "chat",
+  "source": "web/static/apps/chat.js",
+  "vectors": [
+    {
+      "name": "plain_text_message",
+      "description": "A simple text message with no attachments or reply.",
+      "decrypted_payload": {
+        "name": "Alice",
+        "text": "Hello everyone",
+        "ts": 1700000000000,
+        "uid": "user-alice-1"
+      },
+      "server_message": {
+        "id": 12345,
+        "created_at": 1700000000,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Alice",
+        "text": "Hello everyone",
+        "ts": 1700000000000,
+        "uid": "user-alice-1",
+        "attachments": []
+      },
+      "expected_native_fields": {
+        "name": "Alice",
+        "text": "Hello everyone",
+        "uid": "user-alice-1",
+        "isRenderableChat": true
+      }
+    },
+    {
+      "name": "message_with_attachments",
+      "description": "A message with an image and a file.",
+      "decrypted_payload": {
+        "name": "Bob",
+        "text": "Check these out",
+        "ts": 1700000001000,
+        "uid": "user-bob-1",
+        "attachments": [
+          {
+            "id": "blob-img-1",
+            "name": "photo.jpg",
+            "type": "image/jpeg",
+            "w": 1920,
+            "h": 1080,
+            "size": 524288
+          },
+          {
+            "id": "blob-file-1",
+            "name": "report.pdf",
+            "type": "application/pdf",
+            "size": 2097152
+          }
+        ]
+      },
+      "server_message": {
+        "id": 12346,
+        "created_at": 1700000001,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Bob",
+        "text": "Check these out",
+        "ts": 1700000001000,
+        "uid": "user-bob-1",
+        "attachments": [
+          {
+            "id": "blob-img-1",
+            "name": "photo.jpg",
+            "type": "image/jpeg",
+            "w": 1920,
+            "h": 1080,
+            "size": 524288
+          },
+          {
+            "id": "blob-file-1",
+            "name": "report.pdf",
+            "type": "application/pdf",
+            "size": 2097152
+          }
+        ]
+      }
+    },
+    {
+      "name": "message_with_reply",
+      "description": "A reply-to message with quoted context.",
+      "decrypted_payload": {
+        "name": "Charlie",
+        "text": "I agree!",
+        "ts": 1700000002000,
+        "uid": "user-charlie-1",
+        "replyTo": {
+          "id": 12345,
+          "name": "Alice",
+          "snippet": "Hello everyone"
+        }
+      },
+      "server_message": {
+        "id": 12347,
+        "created_at": 1700000002,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Charlie",
+        "text": "I agree!",
+        "ts": 1700000002000,
+        "uid": "user-charlie-1",
+        "replyTo": {
+          "id": 12345,
+          "name": "Alice",
+          "snippet": "Hello everyone"
+        },
+        "attachments": []
+      }
+    },
+    {
+      "name": "action_line",
+      "description": "A /me-style action line (e.g., 'added milk' from a to-do app).",
+      "decrypted_payload": {
+        "name": "Todo Bot",
+        "text": "added 'milk'",
+        "ts": 1700000003000,
+        "uid": "app:todo",
+        "action": true
+      },
+      "server_message": {
+        "id": 12348,
+        "created_at": 1700000003,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Todo Bot",
+        "text": "added 'milk'",
+        "ts": 1700000003000,
+        "uid": "app:todo",
+        "action": true,
+        "attachments": []
+      }
+    },
+    {
+      "name": "message_with_video",
+      "description": "A message with an embedded video (dimensions + duration for layout before blob loads).",
+      "decrypted_payload": {
+        "name": "Diana",
+        "text": "Check this video",
+        "ts": 1700000004000,
+        "uid": "user-diana-1",
+        "attachments": [
+          {
+            "id": "blob-vid-1",
+            "name": "clip.mp4",
+            "type": "video/mp4",
+            "w": 1280,
+            "h": 720,
+            "dur": 45.5,
+            "poster": "blob-vid-1-poster",
+            "size": 5242880
+          }
+        ]
+      },
+      "server_message": {
+        "id": 12349,
+        "created_at": 1700000004,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Diana",
+        "text": "Check this video",
+        "ts": 1700000004000,
+        "uid": "user-diana-1",
+        "attachments": [
+          {
+            "id": "blob-vid-1",
+            "name": "clip.mp4",
+            "type": "video/mp4",
+            "w": 1280,
+            "h": 720,
+            "dur": 45.5,
+            "poster": "blob-vid-1-poster",
+            "size": 5242880
+          }
+        ]
+      }
+    },
+    {
+      "name": "reaction_single",
+      "description": "One member reacting with a single emoji.",
+      "server_reaction_frame": {
+        "type": "reaction",
+        "message_id": 12345,
+        "reactions": [
+          { "emoji": "👍", "count": 1, "mine": false }
+        ]
+      },
+      "expected_fold_event": {
+        "type": "chat.react",
+        "msgId": 12345,
+        "reactions": [
+          { "emoji": "👍", "count": 1, "mine": false }
+        ]
+      },
+      "note": "Live reaction broadcasts (via websocket) include mine:false from the server; history load includes mine:true for actual mine reactions. The fold handler preserves whatever the server sends."
+    },
+    {
+      "name": "reaction_multiple_emoji",
+      "description": "Multiple people reacting with different emoji.",
+      "server_reaction_frame": {
+        "type": "reaction",
+        "message_id": 12346,
+        "reactions": [
+          { "emoji": "❤️", "count": 2, "mine": true },
+          { "emoji": "😂", "count": 1, "mine": false },
+          { "emoji": "🎉", "count": 3, "mine": false }
+        ]
+      },
+      "expected_fold_event": {
+        "type": "chat.react",
+        "msgId": 12346,
+        "reactions": [
+          { "emoji": "❤️", "count": 2, "mine": true },
+          { "emoji": "😂", "count": 1, "mine": false },
+          { "emoji": "🎉", "count": 3, "mine": false }
+        ]
+      },
+      "note": "Like reaction_single, the fold handler preserves the mine flags from the server frame (including the true value for the current user's reactions on a live broadcast)."
+    },
+    {
+      "name": "edit",
+      "description": "A message edited by its author within the edit window.",
+      "original_payload": {
+        "name": "Eve",
+        "text": "typo here",
+        "ts": 1700000005000,
+        "uid": "user-eve-1"
+      },
+      "edited_payload": {
+        "name": "Eve",
+        "text": "no typo here",
+        "ts": 1700000005000,
+        "uid": "user-eve-1"
+      },
+      "server_message": {
+        "id": 12350,
+        "created_at": 1700000005,
+        "edited_at": 1700000010,
+        "blob": "encrypted(edited_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.edit",
+        "msgId": 12350,
+        "text": "no typo here"
+      }
+    },
+    {
+      "name": "delete",
+      "description": "A message deleted by its author (hard-deleted server-side).",
+      "server_delete_frame": {
+        "type": "delete",
+        "id": 12351
+      },
+      "expected_fold_event": {
+        "type": "chat.delete",
+        "msgId": 12351
+      }
+    },
+    {
+      "name": "legacy_message_no_uid",
+      "description": "An older message (before uid was added) — both web and native fall back to matching by name.",
+      "decrypted_payload": {
+        "name": "Frank",
+        "text": "This is old",
+        "ts": 1699000000000
+      },
+      "server_message": {
+        "id": 12352,
+        "created_at": 1699000000,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Frank",
+        "text": "This is old",
+        "ts": 1699000000000,
+        "attachments": []
+      },
+      "note": "Both implementations should treat missing uid as valid and fall back to name-based matching for reply attribution."
+    }
+  ]
+}
