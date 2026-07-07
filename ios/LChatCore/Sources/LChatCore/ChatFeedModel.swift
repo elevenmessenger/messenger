@@ -421,6 +421,17 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     private func loadHistory(_ api: LChatAPI) async {
+        // INSTANT open: the local store (decrypted once, at ingest) renders
+        // before the network answers; the fetch below then converges by
+        // upsert. Cold threads just wait for the fetch as before.
+        if messages.isEmpty {
+            let cached = await MessageStore.shared.page(instance: instance.id, thread: threadID)
+            if !cached.isEmpty, messages.isEmpty {
+                publishStored(cached)
+                ready = true
+                lastOlderLoad = Date()
+            }
+        }
         let rows = await api.messages(thread: threadID, after: 0)
         await foldPageDetached(rows)
         ready = true
@@ -477,24 +488,52 @@ public final class ChatFeedModel: ObservableObject {
     // The whole page builds detached; main only merges (dictionary upsert,
     // ONE sort — per-message fold was a linear search + full re-sort EACH,
     // the length-scaled stall).
+    // Map a stored (already-decrypted) page into view messages and publish.
+    private func publishStored(_ stored: [MessageStore.StoredMessage]) {
+        var list: [Message] = stored.compactMap { s in
+            guard s.payload.isRenderableChat else { return nil }
+            let p = s.payload
+            let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+                ?? (p.name == instance.screenName)
+            return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
+                           mine: mine, at: s.at, action: p.action ?? false,
+                           edited: s.edited, attachments: p.attachments ?? [],
+                           reply: p.replyTo, reactions: s.reactions, raw: p)
+        }
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
     private func foldPageDetached(_ rows: [ServerMessage]) async {
         guard let key else { return }
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
-        let fresh: [Message] = await Task.detached(priority: .userInitiated) {
-            rows.compactMap { row in
-                guard let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob),
-                      p.isRenderableChat else { return nil }
+        let (fresh, stored): ([Message], [MessageStore.StoredMessage]) =
+            await Task.detached(priority: .userInitiated) {
+            var out: [Message] = []
+            var toStore: [MessageStore.StoredMessage] = []
+            for row in rows {
+                guard let p = try? key.decryptJSON(MessagePayload.self, blob: row.blob) else { continue }
+                toStore.append(.init(id: row.id, at: row.created_at,
+                                     edited: (row.edited_at ?? 0) > 0,
+                                     reactions: row.reactions ?? [], payload: p))
+                guard p.isRenderableChat else { continue }
                 let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
                     ?? (p.name == screenName)
-                return Message(id: row.id, name: p.name ?? "", text: p.text ?? "",
-                               mine: mine, at: row.created_at,
-                               action: p.action ?? false,
-                               edited: (row.edited_at ?? 0) > 0,
-                               attachments: p.attachments ?? [], reply: p.replyTo,
-                               reactions: row.reactions ?? [], raw: p)
+                out.append(Message(id: row.id, name: p.name ?? "", text: p.text ?? "",
+                                   mine: mine, at: row.created_at,
+                                   action: p.action ?? false,
+                                   edited: (row.edited_at ?? 0) > 0,
+                                   attachments: p.attachments ?? [], reply: p.replyTo,
+                                   reactions: row.reactions ?? [], raw: p))
             }
+            return (out, toStore)
         }.value
+        let instanceID = instance.id
+        let tid = threadID
+        Task.detached(priority: .utility) {
+            await MessageStore.shared.upsert(instance: instanceID, thread: tid, stored)
+        }
         var list = messages
         var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
         for var msg in fresh {
@@ -541,6 +580,13 @@ public final class ChatFeedModel: ObservableObject {
                 if r.mine == nil { r.mine = previous.first { $0.emoji == r.emoji }?.mine }
                 return r
             }
+            let tally = messages[i].reactions
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                await MessageStore.shared.updateReactions(instance: instanceID, thread: tid,
+                                                          id: id, tally)
+            }
         case "edit":
             guard let id = frame.id, let blob = frame.blob, let key,
                   let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
@@ -551,12 +597,19 @@ public final class ChatFeedModel: ObservableObject {
             // and reply snippets quote it; a stale raw silently reverted a
             // second edit back to the pre-first-edit text.
             messages[i].raw = p
+            storeMirror(.init(id: id, at: messages[i].at, edited: true,
+                              reactions: messages[i].reactions, payload: p))
         case "delete":
             guard let id = frame.id else { return }
             var list = messages
             list.removeAll { $0.id == id }
             refreshReplyCounts(&list)
             messages = list
+            let instanceID = instance.id
+            let tid = threadID
+            Task.detached(priority: .utility) {
+                await MessageStore.shared.delete(instance: instanceID, thread: tid, id: id)
+            }
         default:
             break // react/unreact/typing — later message types
         }
@@ -654,15 +707,30 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     // A live frame folds one message straight into the published list (one
-    // decrypt — fine on main).
+    // decrypt — fine on main), mirrored into the local store.
     private func fold(id: Int64, at: Int64, blob: String,
                       edited: Bool = false, reactions: [Reaction] = []) {
         guard let key else { return }
+        let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
         var list = messages
-        fold(id: id, at: at, payload: try? key.decryptJSON(MessagePayload.self, blob: blob),
+        fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)
         refreshReplyCounts(&list)
         messages = list
+        if let payload {
+            storeMirror(.init(id: id, at: at, edited: edited,
+                              reactions: reactions, payload: payload))
+        }
+    }
+
+    // Fire-and-forget mirror writes — the store is an actor, so nothing here
+    // touches the main thread.
+    private func storeMirror(_ m: MessageStore.StoredMessage) {
+        let instanceID = instance.id
+        let tid = threadID
+        Task.detached(priority: .utility) {
+            await MessageStore.shared.upsert(instance: instanceID, thread: tid, [m])
+        }
     }
 
     // Fold one already-decrypted payload into a working list (upsert by id —

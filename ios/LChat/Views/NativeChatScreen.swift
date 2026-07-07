@@ -88,9 +88,6 @@ struct NativeChatScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var avatarPop = false
-    // Keyboard height tracked manually — the feed opts out of SwiftUI's
-    // keyboard safe area so interactive dismissal doesn't re-inset mid-drag.
-    @State private var keyboardHeight: CGFloat = 0
 
     private var isPinned: Bool {
         store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
@@ -303,32 +300,18 @@ struct NativeChatScreen: View {
                     }
                 }
             }
-            // The feed IGNORES the keyboard's safe area and takes a tracked
-            // bottom margin instead: during INTERACTIVE dismissal SwiftUI's
-            // avoidance re-inset the scroll view mid-drag, which fought the
-            // finger — now the list keeps scrolling under the departing
-            // keyboard, Messages-style, and the margin eases away when the
-            // keyboard is gone.
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .contentMargins(.bottom, keyboardHeight, for: .scrollContent)
+            // The keyboard rising should lift the feed with it — the last
+            // message lands above the composer, not behind the keyboard.
+            // (The ignoresSafeArea(.keyboard)+contentMargins experiment is
+            // deliberately reverted: it coincided with a bubble-rendering
+            // report — keep the boring known-good behaviour.)
             .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillShowNotification)) { note in
-                if let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        keyboardHeight = end.height
-                    }
-                }
+                for: UIResponder.keyboardWillShowNotification)) { _ in
                 proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
                     }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(
-                for: UIResponder.keyboardWillHideNotification)) { _ in
-                withAnimation(.easeOut(duration: 0.25)) {
-                    keyboardHeight = 0
                 }
             }
             .onAppear {
