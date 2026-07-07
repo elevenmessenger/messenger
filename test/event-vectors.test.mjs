@@ -1,10 +1,5 @@
 import assert from "assert";
-import { readFileSync } from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const vectors = JSON.parse(readFileSync(join(__dirname, "event-vectors.json"), "utf8"));
+import { allVectors } from "./event-vectors/index.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -137,7 +132,7 @@ function test(name, fn) {
   }
 }
 
-vectors.vectors.forEach((vector) => {
+allVectors.chat.forEach((vector) => {
   if (vector.expected_fold_event?.type === "chat.msg") {
     test(`chat.msg: ${vector.name} — folds correctly and produces expected event shape`, () => {
       const state = { msgs: [] };
@@ -234,7 +229,7 @@ vectors.vectors.forEach((vector) => {
 });
 
 // Test todo vectors
-vectors.todo_vectors.forEach((vector) => {
+allVectors.todo.forEach((vector) => {
   if (vector.name === "todo_add") {
     test(`todo.add: ${vector.name} — folds correctly`, () => {
       const state = { items: [] };
@@ -290,7 +285,7 @@ vectors.todo_vectors.forEach((vector) => {
 });
 
 // Test remind vectors
-vectors.remind_vectors.forEach((vector) => {
+allVectors.remind.forEach((vector) => {
   if (vector.name === "remind_add") {
     test(`remind.add: ${vector.name} — folds correctly`, () => {
       const state = { items: [] };

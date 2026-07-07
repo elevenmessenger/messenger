@@ -1,0 +1,16 @@
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+export const chatVectors = JSON.parse(readFileSync(join(__dirname, "chat.json"), "utf8"));
+export const todoVectors = JSON.parse(readFileSync(join(__dirname, "todo.json"), "utf8"));
+export const remindVectors = JSON.parse(readFileSync(join(__dirname, "remind.json"), "utf8"));
+
+// Flatten all vectors for easy iteration in tests
+export const allVectors = {
+  chat: chatVectors.vectors || [],
+  todo: todoVectors.vectors || [],
+  remind: remindVectors.vectors || [],
+};

@@ -1,0 +1,140 @@
+{
+  "description": "To-do app event vectors: ensures todo fold handlers produce consistent state. Source of truth: web/static/apps/todo.js",
+  "app": "todo",
+  "source": "web/static/apps/todo.js",
+  "state_shape": { "items": [{ "id": "string", "text": "string", "done": "boolean", "doneAt": "number (epoch ms)", "by": "string (sender name)" }] },
+  "vectors": [
+    {
+      "name": "todo_add",
+      "description": "Add a to-do item (checked off = false by default).",
+      "event": {
+        "type": "todo.add",
+        "id": "todo-1",
+        "text": "buy milk",
+        "name": "Alice"
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_chat_projection": {
+        "text": "added \"buy milk\"",
+        "action": true
+      }
+    },
+    {
+      "name": "todo_done",
+      "description": "Check off a to-do (mark as done with a timestamp for the grace period animation).",
+      "event": {
+        "type": "todo.done",
+        "id": "todo-1",
+        "ts": 1700000000000
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": true,
+            "doneAt": 1700000000000,
+            "by": "Alice"
+          }
+        ]
+      },
+      "note": "doneAt drives the grace-period animation (stays visible ~750ms with a depleting ring, then tucks into Completed). No chat projection for done/reopen/remove (only add shows as an action line)."
+    },
+    {
+      "name": "todo_reopen",
+      "description": "Uncheck a to-do (mark as not done, clear the doneAt timestamp).",
+      "event": {
+        "type": "todo.reopen",
+        "id": "todo-1"
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": true,
+            "doneAt": 1700000000000,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      }
+    },
+    {
+      "name": "todo_remove",
+      "description": "Delete a to-do item permanently.",
+      "event": {
+        "type": "todo.remove",
+        "id": "todo-1"
+      },
+      "initial_state": {
+        "items": [
+          {
+            "id": "todo-1",
+            "text": "buy milk",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          },
+          {
+            "id": "todo-2",
+            "text": "call mum",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      },
+      "expected_state_update": {
+        "items": [
+          {
+            "id": "todo-2",
+            "text": "call mum",
+            "done": false,
+            "doneAt": 0,
+            "by": "Alice"
+          }
+        ]
+      }
+    },
+    {
+      "name": "todo_grace_period_partition",
+      "description": "Grace period: active (not done or recently checked within 750ms) vs. archived (done + >750ms ago).",
+      "note": "This is derived in render from Date.now() and doneAt, never by a timer mutating state. Native should implement the same partitioning logic: a done item with doneAt > (now - 750) stays in 'active', others move to 'Completed' section.",
+      "constants": {
+        "TODO_GRACE_MS": 750
+      }
+    }
+  ]
+}
