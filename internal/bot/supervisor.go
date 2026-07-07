@@ -40,17 +40,22 @@ type Supervisor struct {
 	// Ready, if set, is forwarded to every engine (tests await the fleet).
 	Ready func(name string)
 
-	mu      sync.Mutex
-	running map[string]context.CancelFunc // session path → stop
-	ctx     context.Context
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	running  map[string]context.CancelFunc // session path → stop
+	ctx      context.Context
+	wg       sync.WaitGroup
+	registry *Registry // the sidecar-wide tool catalog (toollane.go)
 }
+
+// Registry exposes the tool catalog (the factory validates drafts against it).
+func (sv *Supervisor) Registry() *Registry { return sv.registry }
 
 // Run scans the directory, spawns everything, and keeps watching for new
 // session files until ctx ends.
 func (sv *Supervisor) Run(ctx context.Context) error {
 	sv.ctx = ctx
 	sv.running = map[string]context.CancelFunc{}
+	sv.registry = NewRegistry()
 	sv.scan()
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
@@ -175,7 +180,8 @@ func (sv *Supervisor) spawn(path string) {
 // or per-name default, and — with a brain — get the builder (Factory), since
 // they're exactly the vetted agents the server will let mint.
 func (sv *Supervisor) buildEngine(path string, sess *Session) (*Engine, error) {
-	eng := &Engine{Base: sv.Base, Session: sess, SessionPath: path, AIKey: sv.AIKey, Logf: sv.Logf}
+	eng := &Engine{Base: sv.Base, Session: sess, SessionPath: path, AIKey: sv.AIKey,
+		Tools: sv.registry, Logf: sv.Logf}
 	if sv.Ready != nil {
 		name := sess.Name
 		eng.Ready = func() { sv.Ready(name) }
@@ -216,6 +222,14 @@ func (sv *Supervisor) buildEngine(path string, sess *Session) (*Engine, error) {
 	eng.Recipe = recipe
 	if sv.AIKey != "" {
 		eng.Factory = &Factory{Supervisor: sv}
+	}
+	// The standard identities provide the registry's tools — deterministic
+	// capabilities other bots may use through the lane. (The trio is what an
+	// operator runs here; member bots never provide, only use.)
+	if sess.Name == "Eleven" || sess.Name == "Claude" {
+		cl := ChangelogTool(sv.Base, sess)
+		sv.registry.Register(cl)
+		eng.Provides = []*ToolDef{cl}
 	}
 	return eng, nil
 }

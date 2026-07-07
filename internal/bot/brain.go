@@ -370,6 +370,7 @@ func specProperties() map[string]any {
 		"every":        map[string]any{"type": "string", "description": "Run interval (e.g. 2h) — instead of `at`"},
 		"task_prompt":  map[string]any{"type": "string", "description": "The standing job each run performs"},
 		"sources":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "https URLs the task may fetch (feeds preferred) — the bot can reach NOTHING else"},
+		"uses":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tools provided by other bots on this space that the task may use (e.g. changelog.recent)"},
 		"notice_title": map[string]any{"type": "string", "description": "Notification title for the result (e.g. 🌅 Morning news)"},
 	}
 }
@@ -399,7 +400,7 @@ func updateCharterTool() anthTool {
 // specFromInput picks the charter fields out of a tool_use input.
 func specFromInput(input map[string]any) map[string]any {
 	spec := map[string]any{}
-	for _, k := range []string{"persona", "at", "tz", "every", "task_prompt", "sources", "notice_title"} {
+	for _, k := range []string{"persona", "at", "tz", "every", "task_prompt", "sources", "uses", "notice_title"} {
 		if v, ok := input[k]; ok && v != nil {
 			spec[k] = v
 		}

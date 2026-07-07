@@ -72,6 +72,12 @@ func validateTaskSpec(i int, t *TaskSpec) error {
 		return fmt.Errorf("rule %d: task needs a prompt", i)
 	}
 	for _, tool := range t.Tools {
+		if _, isBot := botToolName(tool); isBot {
+			// A registry tool ("bot:changelog.recent"): syntactically legal
+			// here; the factory bounces drafts naming tools the registry
+			// doesn't have, and a run without a lane fails closed (toollane.go).
+			continue
+		}
 		switch tool {
 		case "fetch":
 			if t.Fetch == nil || len(t.Fetch.Allow) == 0 {
@@ -106,9 +112,19 @@ func validateTaskSpec(i int, t *TaskSpec) error {
 }
 
 // taskTools builds the Anthropic tool schemas a task exposes.
-func taskTools(t *TaskSpec) []anthTool {
+func (r *Runtime) taskTools(t *TaskSpec) []anthTool {
 	var tools []anthTool
 	for _, name := range t.Tools {
+		if regName, isBot := botToolName(name); isBot {
+			if def := r.Tools.Lookup(regName); def != nil {
+				tools = append(tools, anthTool{
+					Name:        def.modelName(),
+					Description: def.Description + " (provided by " + def.Provider.Name + ", another bot on this space)",
+					InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+				})
+			}
+			continue
+		}
 		if name == "fetch" {
 			tools = append(tools, anthTool{
 				Name: "fetch",
@@ -173,7 +189,7 @@ func (r *Runtime) runTask(rule *Rule) {
 			MaxTokens: 4096,
 			System:    system,
 			Thinking:  adaptiveThinking(model),
-			Tools:     taskTools(t),
+			Tools:     r.taskTools(t),
 			Messages:  messages,
 		})
 		if err != nil {
@@ -233,6 +249,11 @@ func (r *Runtime) runTaskTool(t *TaskSpec, u anthBlock, card *map[string]any) st
 		*card = normalized // at most one card; the latest valid one wins
 		return "card attached"
 	default:
+		// A registry tool the charter named (bot:*, exposed under its
+		// Anthropic-safe alias): dispatch through the lane (toollane.go).
+		if def := r.Tools.LookupModelName(u.Name); def != nil && contains(t.Tools, "bot:"+def.Name) {
+			return r.runBotTool(def, u.Input)
+		}
 		return "unknown tool"
 	}
 }

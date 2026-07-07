@@ -31,6 +31,10 @@ type BotSpec struct {
 	TaskPrompt string `json:"task_prompt,omitempty"`
 	// Sources is the fetch allowlist (https URL prefixes). Empty = no network.
 	Sources []string `json:"sources,omitempty"`
+	// Uses names registry tools other bots provide ("changelog.recent") that
+	// the task may call through the tool lane (toollane.go). The factory
+	// verifies each exists and opens a lane DM with its provider at birth.
+	Uses []string `json:"uses,omitempty"`
 	// NoticeTitle heads the notification a task result raises ("🌅 Morning news").
 	NoticeTitle string `json:"notice_title,omitempty"`
 }
@@ -67,6 +71,9 @@ func (s *BotSpec) Recipe() (*Recipe, error) {
 	if len(s.Sources) > maxSpecSources {
 		return nil, fmt.Errorf("too many sources (max %d)", maxSpecSources)
 	}
+	if len(s.Uses) > maxSpecSources {
+		return nil, fmt.Errorf("too many tools (max %d)", maxSpecSources)
+	}
 	var rules []Rule
 	if s.TaskPrompt != "" {
 		task := &TaskSpec{
@@ -80,10 +87,16 @@ func (s *BotSpec) Recipe() (*Recipe, error) {
 			task.Tools = []string{"fetch"}
 			task.Fetch = &FetchSpec{Allow: s.Sources}
 		}
+		for _, u := range s.Uses {
+			if u == "" || strings.ContainsAny(u, " \n") {
+				return nil, fmt.Errorf("bad tool name %q", u)
+			}
+			task.Tools = append(task.Tools, "bot:"+u)
+		}
 		rules = append(rules, Rule{On: "schedule", At: s.At, TZ: s.TZ, Every: s.Every,
 			Action: "task", Task: task})
-	} else if s.At != "" || s.Every != "" || len(s.Sources) > 0 {
-		return nil, fmt.Errorf("a schedule or sources need a task_prompt")
+	} else if s.At != "" || s.Every != "" || len(s.Sources) > 0 || len(s.Uses) > 0 {
+		return nil, fmt.Errorf("a schedule, sources, or tools need a task_prompt")
 	}
 	// Every member bot converses: the command floor, then its brain.
 	rules = append(rules,

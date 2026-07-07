@@ -286,6 +286,10 @@ type Engine struct {
 	CharterPath string
 	Glyph       string
 	Restart     func()
+	// Tools is the sidecar-wide registry; Provides is what this identity
+	// answers for on the tool lane (toollane.go).
+	Tools    *Registry
+	Provides []*ToolDef
 	// Ready, if set, is forwarded to the Runtime (called once the bot is live).
 	Ready func()
 	Logf  func(format string, args ...any)
@@ -316,14 +320,16 @@ func (e *Engine) Run(ctx context.Context) error {
 		aiKey = e.AIKey
 	}
 	rt := &Runtime{
-		Base:    e.Base,
-		Session: e.Session,
-		Handler: e.Recipe.handler(e.Session.Name, aiKey != ""),
-		AIKey:   aiKey,
-		Factory: e.Factory,
-		Spec:    e.Spec,
-		Ready:   e.Ready,
-		Logf:    e.Logf,
+		Base:     e.Base,
+		Session:  e.Session,
+		Handler:  e.Recipe.handler(e.Session.Name, aiKey != ""),
+		AIKey:    aiKey,
+		Factory:  e.Factory,
+		Spec:     e.Spec,
+		Tools:    e.Tools,
+		Provides: e.Provides,
+		Ready:    e.Ready,
+		Logf:     e.Logf,
 	}
 	if e.Spec != nil {
 		rt.Persona = e.Spec.Persona

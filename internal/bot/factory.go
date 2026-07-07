@@ -47,6 +47,48 @@ type Factory struct {
 	Supervisor *Supervisor
 }
 
+func (f *Factory) registry() *Registry {
+	if f.Supervisor == nil {
+		return nil
+	}
+	return f.Supervisor.Registry()
+}
+
+// specTools lists a spec's task tool entries (empty when it has no task).
+func specTools(spec *BotSpec) []string {
+	r, err := spec.Recipe()
+	if err != nil {
+		return nil
+	}
+	for _, rule := range r.Rules {
+		if rule.Task != nil {
+			return rule.Task.Tools
+		}
+	}
+	return nil
+}
+
+// rosterAgent resolves an agent label to (uid, pubkey).
+func (r *Runtime) rosterAgent(label string) (string, string, error) {
+	var rl struct {
+		Roster []struct {
+			UserID    string `json:"user_id"`
+			Label     string `json:"label"`
+			PublicKey string `json:"public_key"`
+			IsAgent   bool   `json:"is_agent"`
+		} `json:"roster"`
+	}
+	if err := r.get("/api/roster", &rl); err != nil {
+		return "", "", err
+	}
+	for _, e := range rl.Roster {
+		if e.IsAgent && e.Label == label && e.PublicKey != "" {
+			return e.UserID, e.PublicKey, nil
+		}
+	}
+	return "", "", fmt.Errorf("agent %q not in roster", label)
+}
+
 // draft is a builder.approve / create_bot payload's meat. The bot's name
 // rides as `bot` — `name` is stomped by the client transport (it injects the
 // SENDER's name on every emitted event).
@@ -74,6 +116,25 @@ func (f *Factory) Create(rt *Runtime, threadID string, key []byte, d *draft) {
 	if err != nil {
 		say("That draft doesn't validate (" + err.Error() + ") — let's adjust it.")
 		return
+	}
+	// Registry tools the draft names must exist NOW — a bot chartered against
+	// a tool nobody provides would fail on every run.
+	var providers []*Session
+	seenProvider := map[string]bool{}
+	for _, tool := range specTools(spec) {
+		regName, isBot := botToolName(tool)
+		if !isBot {
+			continue
+		}
+		def := f.registry().Lookup(regName)
+		if def == nil {
+			say("No bot here provides " + regName + " — that part can't be chartered.")
+			return
+		}
+		if def.Provider != nil && !seenProvider[def.Provider.Name] {
+			seenProvider[def.Provider.Name] = true
+			providers = append(providers, def.Provider)
+		}
 	}
 	glyph := strings.TrimSpace(d.Glyph)
 	if glyph == "" || len(glyph) > 16 {
@@ -103,6 +164,32 @@ func (f *Factory) Create(rt *Runtime, threadID string, key []byte, d *draft) {
 		say("I made " + d.Bot + " but couldn't open their chat: " + err.Error())
 		rt.logf("factory: dm: %v", err)
 		return
+	}
+
+	// Lane DMs with each tool provider: membership is the tool lane's scope
+	// and its audit log's home (toollane.go) — no lane, no call.
+	for _, p := range providers {
+		providerUID, providerPub := "", p.UserPub
+		if p.Name == rt.Session.Name {
+			var me struct {
+				UserID string `json:"user_id"`
+			}
+			if err := rt.get("/api/me", &me); err == nil {
+				providerUID = me.UserID
+			}
+		} else {
+			providerUID, providerPub, err = rt.rosterAgent(p.Name)
+			if err != nil {
+				rt.logf("factory: lane provider %s: %v", p.Name, err)
+				continue
+			}
+		}
+		if providerUID == "" {
+			continue
+		}
+		if _, _, err := createDM(rt.Base, sess, providerUID, providerPub); err != nil {
+			rt.logf("factory: lane with %s: %v", p.Name, err)
+		}
 	}
 
 	// The charter goes on the record first — a silent typed event in the DM

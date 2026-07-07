@@ -57,6 +57,12 @@ type Runtime struct {
 	// OnCharterSet persists an accepted charter revision and restarts the
 	// engine (wired by Engine/Supervisor).
 	OnCharterSet func(glyph string, spec *BotSpec) error
+	// Tools is the sidecar-wide registry (task runs dispatch bot:* tools
+	// through it); Provides is what THIS identity answers for on the wire.
+	Tools    *Registry
+	Provides []*ToolDef
+
+	provides map[string]*ToolDef // Provides, indexed
 
 	client  *http.Client
 	ai      *anthropicClient
@@ -167,8 +173,9 @@ type Reply struct {
 }
 
 type threadEntry struct {
-	key  []byte
-	kind string
+	key     []byte
+	kind    string
+	members []string
 }
 
 // Run connects and serves until ctx is cancelled, reconnecting with backoff on
@@ -180,6 +187,10 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.agents = map[string]bool{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
+	r.provides = map[string]*ToolDef{}
+	for _, d := range r.Provides {
+		r.provides[d.Name] = d
+	}
 	if r.AIKey != "" {
 		r.ai = newAnthropicClient(r.AIKey)
 	}
@@ -381,6 +392,10 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 		} else {
 			r.handleOAuthExchange(threadID, entry.key, &cp)
 		}
+	case "tool.call":
+		// The provider side of the tool lane (toollane.go): membership is the
+		// scope — the call arrived in a thread this bot can decrypt.
+		r.handleToolCall(threadID, entry.key, blob)
 	case "builder.approve":
 		// The owner tapped a create_bot consent chip: the client posted the
 		// approved draft back into this DM. Consent is the tap — nothing here
@@ -473,6 +488,17 @@ func (r *Runtime) sendPayload(threadID string, key []byte, payload map[string]an
 	return r.send(map[string]any{"type": "msg", "thread_id": threadID, "blob": blob})
 }
 
+// sendPayloadSilent is sendPayload with the push-skipping envelope bit — for
+// persistent protocol traffic (tool traces/results, charter records) that
+// must never buzz a phone.
+func (r *Runtime) sendPayloadSilent(threadID string, key []byte, payload map[string]any) error {
+	blob, err := e2ee.EncryptJSON(key, payload)
+	if err != nil {
+		return err
+	}
+	return r.send(map[string]any{"type": "msg", "thread_id": threadID, "blob": blob, "silent": true})
+}
+
 func (r *Runtime) send(v any) error {
 	r.wmu.Lock()
 	defer r.wmu.Unlock()
@@ -518,9 +544,10 @@ func (r *Runtime) loadAgents() {
 func (r *Runtime) loadThreads() {
 	var tl struct {
 		Threads []struct {
-			ID      string `json:"id"`
-			Kind    string `json:"kind"`
-			Wrapped string `json:"wrapped"`
+			ID      string   `json:"id"`
+			Kind    string   `json:"kind"`
+			Wrapped string   `json:"wrapped"`
+			Members []string `json:"members"`
 		} `json:"threads"`
 	}
 	if err := r.get("/api/threads", &tl); err != nil {
@@ -544,7 +571,7 @@ func (r *Runtime) loadThreads() {
 			r.logf("load thread %s: %v", t.ID, err)
 			continue
 		}
-		r.keys[t.ID] = threadEntry{key: key, kind: t.Kind}
+		r.keys[t.ID] = threadEntry{key: key, kind: t.Kind, members: t.Members}
 		var ml struct {
 			Messages []struct {
 				ID int64 `json:"id"`
