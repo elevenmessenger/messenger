@@ -153,7 +153,9 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        if nativeFeedIOS {
+        // Mini-app threads always take the webview surface — the app's own
+        // interface — whatever the native-feed flag says.
+        if nativeFeedIOS, !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
         } else {
             ChatView(instance: store.instance, thread: t, store: store,

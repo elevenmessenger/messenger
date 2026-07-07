@@ -147,7 +147,8 @@ public final class ThreadStore: ObservableObject {
                 members: t.members ?? [],
                 threadKeyB64: raw.base64urlEncodedString(),
                 avatar: avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
-                                     members: t.members ?? [], rosterAvatars: rosterAvatars)
+                                     members: t.members ?? [], rosterAvatars: rosterAvatars),
+                isApp: isAppThread(t, key: key)
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -252,6 +253,16 @@ public final class ThreadStore: ObservableObject {
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
     ]
+
+    // A mini-app self-thread: kind "self" whose encrypted name_blob carries an
+    // app id. These render as the app's own webview interface ("Apps stay
+    // WKWebView"), never as a raw native event-log feed.
+    private func isAppThread(_ t: ServerThread, key: GroupKey?) -> Bool {
+        guard t.kind == "self", let nb = t.name_blob, !nb.isEmpty, let key,
+              let p = try? key.decryptJSON(AppThreadPayload.self, blob: nb),
+              let app = p.app else { return false }
+        return !app.isEmpty
+    }
 
     private func threadTitle(_ t: ServerThread, key: GroupKey?) -> String {
         switch t.kind {

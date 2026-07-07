@@ -200,6 +200,7 @@ public struct ChatThread: Identifiable, Equatable {
     public var members: [String]
     public var threadKeyB64: String  // unwrapped — handed to the webview to render the feed
     public var avatar: AvatarSource? // the person's / group's photo, if one is set + we hold the key
+    public var isApp = false         // a mini-app self-thread (To-do, …): renders as its webview interface, never a raw native feed
 }
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —

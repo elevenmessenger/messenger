@@ -60,10 +60,14 @@ public enum Keychain {
 }
 
 // The persisted list of instances (each with its keypair). Keychain-backed because
-// it holds the user private keys — but ad-hoc/dev builds can't always mint the
-// data-protection entitlement, so a failed keychain save falls back to a JSON file
-// in Application Support (the Mac scaffold hit the same wall and made the same
-// trade-off). A ship build with real signing takes the keychain path only.
+// it holds the user private keys — and keychain-ONLY for writes: the old
+// fallback wrote the list (private keys included) as plaintext JSON to
+// Application Support when a dev build lacked the data-protection entitlement,
+// which violates "no key material on disk in the clear". A failed keychain
+// save now simply doesn't persist — the Mac re-extracts identity from the
+// webview session on next launch, the honest degradation. The legacy file
+// stays READABLE so existing installs migrate: the first successful keychain
+// save deletes it.
 public enum InstancesStore {
     private static let account = "instances"
 
@@ -73,12 +77,9 @@ public enum InstancesStore {
 
     public static func save(_ instances: [SavedInstance]) {
         if Keychain.save(instances, account: account) {
-            try? FileManager.default.removeItem(at: fileURL) // don't leave a stale copy behind
-        } else if let data = try? JSONEncoder().encode(instances) {
-            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
-                                                     withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.removeItem(at: fileURL) // migrate: no stale plaintext copy
         }
+        // No file fallback — private keys never touch disk unencrypted.
     }
 
     private static var fileURL: URL {

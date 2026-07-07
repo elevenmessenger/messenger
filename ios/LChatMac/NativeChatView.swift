@@ -91,7 +91,13 @@ struct NativeChatView: View {
     }
 
     @ViewBuilder private var feed: some View {
-        if let thread = selectedThread {
+        if let thread = selectedThread, thread.isApp {
+            // Mini-app threads get the app's own web interface, per-thread —
+            // never the raw native event-log feed.
+            AppThreadWebView(instance: instance, thread: thread,
+                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(thread.id + "|" + thread.threadKeyB64)
+        } else if let thread = selectedThread {
             let model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                           myUserId: store.myUserId)
             NativeFeedView(model: model,
