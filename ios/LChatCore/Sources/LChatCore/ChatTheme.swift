@@ -21,6 +21,8 @@ public struct ChatTheme: Sendable {
     public let bubbleThem: Pair
     public let bubbleThemInk: Pair
     public let accent: Pair
+    public let panel: Pair    // --panel: the feed's surface
+    public let sidebar: Pair  // --sidebar: the thread list's surface
 
     // style.css [data-theme="classic"].
     public static let classic = ChatTheme(
@@ -28,7 +30,9 @@ public struct ChatTheme: Sendable {
         bubbleMeInk: Pair(light: .white, dark: .white),
         bubbleThem: Pair(light: Color(hex: 0xEEF0F6), dark: Color(hex: 0x2A2E38)),
         bubbleThemInk: Pair(light: Color(hex: 0x1C2333), dark: Color(hex: 0xE7E9F0)),
-        accent: Pair(light: Color(hex: 0x5666F0), dark: Color(hex: 0x7D8BFF))
+        accent: Pair(light: Color(hex: 0x5666F0), dark: Color(hex: 0x7D8BFF)),
+        panel: Pair(light: Color(hex: 0xFFFFFF), dark: Color(hex: 0x1D2026)),
+        sidebar: Pair(light: Color(hex: 0xF8F9FC), dark: Color(hex: 0x1A1D22))
     )
 }
 

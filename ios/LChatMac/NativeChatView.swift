@@ -28,19 +28,31 @@ struct NativeChatView: View {
     @State private var search = ""
     @State private var showNewChat = false
     @AppStorage("useWebApp") private var useWebApp = false
+    // The list is user-resizable (drag the divider); below the threshold it
+    // collapses to an avatar-only rail. Width persists across launches.
+    @AppStorage("macChatListWidth") private var listWidth = 300.0
+    @State private var dragStartWidth: Double?
+    @Environment(\.colorScheme) private var scheme
+    private let theme = ChatTheme.classic
+
+    private var collapsed: Bool { listWidth < 170 }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                listHeader
-                Divider()
-                threadList
+                if collapsed {
+                    avatarRail
+                } else {
+                    listHeader
+                    threadList
+                }
             }
-            .frame(width: 264)
-            Divider()
-            feed
+            .frame(width: collapsed ? 76 : listWidth)
+            .background(theme.sidebar.resolved(scheme))
+            resizeHandle
+            feedColumn
         }
-        .background(.background)
+        .background(theme.panel.resolved(scheme))
         .task {
             await store.refresh()
             if selectedID == nil {
@@ -90,6 +102,116 @@ struct NativeChatView: View {
         store.threads.first { $0.id == selectedID }
     }
 
+    // ---- the resize handle + collapsed rail ---------------------------------
+
+    // A slim grab area over the divider; dragging resizes the list, and going
+    // under the threshold collapses it to the avatar rail.
+    private var resizeHandle: some View {
+        Divider()
+            .overlay(Color.clear.frame(width: 7).contentShape(Rectangle()))
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { v in
+                        let start = dragStartWidth ?? (collapsed ? 76 : listWidth)
+                        dragStartWidth = start
+                        listWidth = min(420, max(76, start + v.translation.width))
+                    }
+                    .onEnded { _ in dragStartWidth = nil }
+            )
+    }
+
+    // Avatars only — the narrow posture. Unread shows as a dot badge; the
+    // selected chat gets the accent ring. Titles ride in tooltips.
+    private var avatarRail: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                ForEach(visibleThreads) { thread in
+                    Button {
+                        selectedID = thread.id
+                        store.markRead(thread)
+                    } label: {
+                        ThreadAvatar(title: thread.title, source: thread.avatar)
+                            .overlay(alignment: .topTrailing) {
+                                if thread.unread {
+                                    Circle().fill(theme.accent.resolved(scheme))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(Circle().strokeBorder(
+                                            theme.sidebar.resolved(scheme), lineWidth: 2))
+                                }
+                            }
+                            .overlay {
+                                if thread.id == selectedID {
+                                    Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
+                                        .padding(-3)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .help(thread.title)
+                    .contextMenu { threadMenu(thread) }
+                }
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // The feed column: the web's chat header (avatar, title, ⋮ with pin/close)
+    // above the messages.
+    private var feedColumn: some View {
+        VStack(spacing: 0) {
+            if let thread = selectedThread {
+                feedHeader(thread)
+                Divider()
+            }
+            feed
+        }
+    }
+
+    private func feedHeader(_ t: ChatThread) -> some View {
+        HStack(spacing: 10) {
+            ThreadAvatar(title: t.title, source: t.avatar, size: 30)
+            Text(t.title)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+            Spacer()
+            Menu {
+                threadMenu(t)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 28, height: 28)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 28)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+    }
+
+    // One menu for every surface a thread shows on: rows, the rail, the header.
+    @ViewBuilder private func threadMenu(_ t: ChatThread) -> some View {
+        Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
+        Button(t.unread ? "Mark as Read" : "Mark as Unread") {
+            t.unread ? store.markRead(t) : store.markUnread(t)
+        }
+        if t.hidden {
+            Button("Reopen") { store.setHidden(t, false) }
+        } else {
+            Divider()
+            Button("Close") {
+                store.setHidden(t, true)
+                if selectedID == t.id {
+                    selectedID = store.threads.first(where: { !$0.hidden && $0.id != t.id })?.id
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread, thread.isApp {
             // Mini-app threads get the app's own web interface, per-thread —
@@ -127,20 +249,45 @@ struct NativeChatView: View {
 
     // ---- the sidebar header (the web's side-head: name, ⋮, new chat, search)
 
+    private var myAvatarSource: AvatarSource? {
+        store.roster.first { $0.user_id == store.myUserId }.flatMap(store.avatarSource(for:))
+    }
+    private var myLabel: String {
+        store.roster.first { $0.user_id == store.myUserId }?.label ?? instance.screenName
+    }
+
     private var listHeader: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text(store.instanceName.isEmpty ? instance.displayName : store.instanceName)
-                    .font(.system(size: 16, weight: .bold))
+        VStack(spacing: 10) {
+            // The web's side-head: your avatar, "Chats", then the round
+            // hover-highlight icon buttons (⋮ menu, new chat).
+            HStack(spacing: 10) {
+                ThreadAvatar(title: myLabel, source: myAvatarSource, size: 34)
+                Text("Chats")
+                    .font(.system(size: 19, weight: .bold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                Menu {
+                    Button("Open Web App") { useWebApp = true }
+                    Divider()
+                    Button("Refresh") { Task { await store.refresh() } }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 30, height: 30)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 30, height: 30)
+                .hoverCircle()
                 Button {
                     showNewChat = true
                 } label: {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 15, weight: .medium))
+                        .frame(width: 30, height: 30)
                 }
                 .buttonStyle(.plain)
+                .hoverCircle()
                 .help("New chat")
                 .popover(isPresented: $showNewChat, arrowEdge: .bottom) {
                     NewChatPopover(store: store) { threadID in
@@ -148,17 +295,6 @@ struct NativeChatView: View {
                         selectedID = threadID
                     }
                 }
-                Menu {
-                    Button("Open Web App") { useWebApp = true }
-                    Divider()
-                    Button("Refresh") { Task { await store.refresh() } }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .medium))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 22)
             }
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
@@ -207,18 +343,19 @@ struct NativeChatView: View {
                 ThreadAvatar(title: t.title, source: t.avatar)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
+                        Text(t.title)
+                            .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        // Pin sits left of the time — same trailing cluster as
+                        // the iOS row.
                         if t.pinned {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 8))
                                 .foregroundStyle(.tertiary)
                         }
-                        Text(t.title)
-                            .font(.system(size: 14, weight: t.unread ? .bold : .semibold))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
                         if t.lastAt > 0 {
-                            Text(chatDayLabel(t.lastAt) == "Today" ? chatTime(t.lastAt)
-                                                                    : chatDayLabel(t.lastAt))
+                            Text(relTime(t.lastAt))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
@@ -242,27 +379,15 @@ struct NativeChatView: View {
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
-            if t.hidden {
-                Button("Reopen") { store.setHidden(t, false) }
-            } else {
-                Divider()
-                Button("Close") {
-                    store.setHidden(t, true)
-                    if selectedID == t.id {
-                        selectedID = store.threads.first(where: { !$0.hidden && $0.id != t.id })?.id
-                    }
-                }
-            }
-        }
+        .contextMenu { threadMenu(t) }
     }
 
     // A chat's face for the list: the decrypted group/person photo, else the
     // stable-hue initial circle (the same fallback the rail and mentions use).
-    private struct ThreadAvatar: View {
+    struct ThreadAvatar: View {
         let title: String
         let source: AvatarSource?
+        var size: CGFloat = 40
 
         @State private var image: PlatformImage?
 
@@ -273,11 +398,11 @@ struct NativeChatView: View {
                 } else {
                     Circle().fill(Color(hue: Self.hue(title), saturation: 0.55, brightness: 0.78))
                     Text(title.first.map { String($0).uppercased() } ?? "?")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: size * 0.4, weight: .semibold))
                         .foregroundStyle(.white)
                 }
             }
-            .frame(width: 40, height: 40)
+            .frame(width: size, height: size)
             .clipShape(Circle())
             .task(id: source?.blobID) {
                 guard let source else { return }
@@ -297,6 +422,7 @@ struct NativeChatView: View {
     }
 
     // ---- live sidebar ------------------------------------------------------
+
 
     private func startLive() {
         guard liveSocket == nil, let base = instance.baseURL else { return }
@@ -321,4 +447,18 @@ struct NativeChatView: View {
             Task { await store.refresh() }
         }
     }
+}
+
+// The web's .icon-btn hover treatment: a quiet circle behind the glyph.
+private struct HoverCircle: ViewModifier {
+    @State private var hovering = false
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(.primary.opacity(hovering ? 0.08 : 0)))
+            .onHover { hovering = $0 }
+    }
+}
+
+extension View {
+    func hoverCircle() -> some View { modifier(HoverCircle()) }
 }
