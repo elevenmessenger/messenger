@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
-<title>Eleven backup</title>
+<title>Sign in with Eleven</title>
 <link rel="stylesheet" href="/static/home.css">
 <style>
-  /* page-specific: the server + device lists and the add form */
+  /* page-specific: the spaces + device lists and the add form */
   ul.servers { list-style: none; margin: .75rem 0 0; padding: 0; }
   ul.servers li {
     display: flex; align-items: baseline; gap: .5rem; padding: .5rem 0;
     border-top: 1px solid var(--border);
   }
-  ul.servers li .name { font-weight: 600; }
+  ul.servers li a.name { font-weight: 600; color: inherit; }
   ul.servers li .url { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
   ul.devices { list-style: none; margin: .75rem 0 0; padding: 0; }
   ul.devices li {
@@ -27,28 +27,24 @@
   ul.devices li button { padding: 6px 12px; font-size: 13px; }
   .addform { display: flex; gap: .5rem; margin-top: .75rem; flex-wrap: wrap; }
   .addform input { flex: 1; min-width: 8rem; }
+  #vault h3 { font-size: 14px; margin: 16px 0 0; font-family: var(--font-display); }
 </style>
 </head>
 <body class="manage">
 <main>
-  <h1>Eleven backup</h1>
-  <p class="sub">Your keys to your chats, sealed behind your passkeys. The
-    backup is encrypted on your device — not even this server can see inside.</p>
-
-  <section id="create-section">
-    <h2>Create a backup passkey</h2>
-    <p>Saves a passkey on this device and starts an empty, encrypted backup.
-       Use it later to get back into your chats on a new device.</p>
-    <button id="create">Create a backup passkey</button>
-    <p class="status" id="create-status"></p>
-  </section>
+  <h1>Sign in with Eleven</h1>
+  <p class="sub">One passkey — your face or fingerprint — opens all your Eleven
+    spaces. Your keys are sealed on your device before they're stored; not even
+    this server can see inside.</p>
 
   <section id="restore-section">
-    <h2>Restore</h2>
-    <p>Unlock your backup with a passkey and see the chats saved in it.</p>
-    <button id="restore">Unlock with passkey</button>
+    <h2>Sign in</h2>
+    <p>Unlock with your passkey to see your Eleven spaces and jump back into
+       any of them.</p>
+    <button id="restore">Sign in with passkey</button>
     <p class="status" id="restore-status"></p>
     <div id="vault" class="hidden">
+      <h3>Your Eleven spaces</h3>
       <ul class="servers" id="server-list"></ul>
       <form class="addform" id="add-form">
         <input id="add-name" placeholder="Name" autocomplete="off">
@@ -62,17 +58,25 @@
   <section id="space-section" class="hidden">
     <h2>Create a new space</h2>
     <p>Start your own private Eleven space — a group that's yours. You get a
-       one-time link that makes you its keyholder, and it's tucked into this
-       backup so you can always find your way back in.</p>
+       one-time link that makes you its keyholder, and it's saved to your
+       passkey so you can sign back in from any device.</p>
     <button id="new-space">Create a new space</button>
     <p class="status" id="new-space-status"></p>
     <div id="new-space-result" class="hidden"></div>
   </section>
 
+  <section id="create-section">
+    <h2>New here?</h2>
+    <p>Create your Eleven passkey on this device. Spaces you save from their
+       chat pages appear here, ready to sign back into anywhere.</p>
+    <button id="create">Create your Eleven passkey</button>
+    <p class="status" id="create-status"></p>
+  </section>
+
   <section id="devices-section">
     <h2>Devices</h2>
-    <p>Devices that can read and update this backup. Revoking one requires a
-       fresh passkey check.</p>
+    <p>Devices signed in with your passkey. Revoking one requires a fresh
+       passkey check.</p>
     <button id="devices" class="secondary">Show devices</button>
     <ul class="devices hidden" id="device-list"></ul>
     <p class="status" id="devices-status"></p>

@@ -634,7 +634,10 @@ public final class ChatFeedModel: ObservableObject {
             var list = messages
             list.removeAll { $0.id == id }
             refreshReplyCounts(&list)
-            messages = list
+            // The implosion: rows carry a scale+fade removal transition, and
+            // deletes are the one mutation that publishes inside an animation
+            // (arrivals/prepends stay unanimated by design).
+            withAnimation(.easeIn(duration: 0.22)) { messages = list }
             let instanceID = instance.id
             let tid = threadID
             Task.detached(priority: .utility) {

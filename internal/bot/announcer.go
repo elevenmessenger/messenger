@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -127,13 +128,18 @@ func (a *Announcer) Tick() error {
 	return nil
 }
 
-// Run is the poll loop. Tick errors are logged and retried next tick.
-func (a *Announcer) Run(interval time.Duration) {
+// Run is the poll loop, until ctx is cancelled. Tick errors are logged and
+// retried next tick.
+func (a *Announcer) Run(ctx context.Context, interval time.Duration) {
 	for {
 		if err := a.Tick(); err != nil {
 			a.logf("tick failed: %v", err)
 		}
-		time.Sleep(interval)
+		select {
+		case <-time.After(interval):
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 

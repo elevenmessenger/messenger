@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -21,7 +22,8 @@ func runBotCmd(args []string) {
 
 commands:
   provision   claim an agent invite and write the bot's session file
-  announce    post new changelog entries to the bot's threads (the Announcer)`)
+  announce    post new changelog entries to the bot's threads (the Announcer)
+  run         connect live and answer DMs/@mentions (deterministic command floor)`)
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -29,6 +31,8 @@ commands:
 		runBotProvision(args[1:])
 	case "announce":
 		runBotAnnounce(args[1:])
+	case "run":
+		runBotRun(args[1:])
 	default:
 		die("bot: unknown command %q", args[0])
 	}
@@ -82,7 +86,67 @@ func runBotAnnounce(args []string) {
 		}
 		return
 	}
-	a.Run(*poll)
+	a.Run(context.Background(), *poll)
+}
+
+// runBotRun is the live runtime (agent/runtime.mjs's core in Go): connect over
+// WebSocket as one or more provisioned identities and run each one's recipe
+// (docs/bot-recipes.md) — behaviour as data from a bounded trigger→action
+// palette. A bot with no recipe file gets the default: answer the
+// deterministic command floor when addressed, exactly what the Node sidecar
+// does with no ANTHROPIC_API_KEY. The model layer plugs into the same seam
+// next (docs/bots.md).
+//
+// One process, many bots: each session file on the command line becomes one
+// identity with its own connection and recipe (<session>.recipe.json), so a
+// single `lchat bot run` replaces a whole sidecar's worth of Node.
+func runBotRun(args []string) {
+	fs := flag.NewFlagSet("bot run", flag.ExitOnError)
+	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	if *base == "" {
+		die("bot run: set -base (or LCHAT_BASE) to your instance URL")
+	}
+	paths := fs.Args()
+	if len(paths) == 0 {
+		paths = []string{envOr("LCHAT_SESSION", "session.json")}
+	}
+	for _, path := range paths {
+		sess, err := bot.LoadSession(path)
+		if err != nil {
+			die("bot run: %v", err)
+		}
+		if sess == nil {
+			die("bot run: no session at %s — provision it first (lchat bot provision)", path)
+		}
+		// A broken recipe stops the bot (fail closed) — silently falling back
+		// to the default would run behaviour the operator didn't write.
+		recipe, err := bot.LoadRecipe(bot.RecipePathFor(path))
+		if err != nil {
+			die("bot run: %v", err)
+		}
+		if recipe == nil {
+			recipe = bot.DefaultRecipe()
+		} else {
+			log.Printf("bot run: %s follows %s%s", sess.Name, bot.RecipePathFor(path),
+				map[bool]string{true: " (watches every message)", false: ""}[recipe.Watches()])
+		}
+		eng := &bot.Engine{
+			Base:        strings.TrimRight(*base, "/"),
+			Session:     sess,
+			SessionPath: path,
+			Recipe:      recipe,
+			Logf:        log.Printf,
+		}
+		go func() {
+			if err := eng.Run(context.Background()); err != nil {
+				log.Printf("bot run: %s: %v", sess.Name, err)
+			}
+		}()
+	}
+	log.Printf("bot run: %d identity(ies) connecting to %s", len(paths), *base)
+	select {} // run until killed; each runtime reconnects on its own
 }
 
 func runBotProvision(args []string) {

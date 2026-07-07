@@ -116,9 +116,26 @@ loop) is the full Go port of `announcer.mjs` — auto-provisions from
 `LCHAT_ANNOUNCER_INVITE`, baselines silently on first run, batches new
 changelog entries into one encrypted post per thread, self-declares kind
 `bot`. Env names and the `.state.json` shape match the Node announcer, so a
-unit swap inherits identity *and* memory (no replayed entries). Remaining for
-full Node parity: the chat runtime (WS loop + Claude API) and Eleven's
-welcome/persona layer.
+unit swap inherits identity *and* memory (no replayed entries). **And the live
+runtime**: `lchat bot run` (`internal/bot/runtime.go`) is the persona-agnostic
+core of `runtime.mjs` in Go — WebSocket with reconnect/backoff/keepalive,
+thread-key unwrap, cursor-gated idempotent delivery, catch-up after a blip,
+never-reply-to-agents, DM-always / group-@mention triggers — with the brain
+behind a single `Handler` seam. Today that seam holds the **deterministic
+command floor** (`internal/bot/commands.go`, the Go twin of `commands.mjs`;
+drift-pinned to `web/static/bot-commands.js` by a test), so a keyless Go bot
+answers exactly like a keyless Node one. One process hosts many identities
+(one session file per bot on the command line), and one deliberate divergence:
+the Go runtime answers the *first* message of a newly-seen thread (Node
+baselines the cursor past it and stays silent). Remaining for full Node
+parity: the model layer (Claude API + Eleven's persona; welcome stays
+client-side, see `docs/conversation-scripts.md`). **And recipes**: the runtime
+is now recipe-shaped (`internal/bot/recipe.go`, schema + rationale in
+`docs/bot-recipes.md`) — behaviour as an ordered trigger→action rule list from
+a bounded palette (message × trigger/any/keyword/regex → commands/reply;
+changelog → announce), validated fail-closed, one `<session>.recipe.json` per
+identity, watcher rules loudly flagged. The Announcer is expressible as a
+recipe, and the planned `model` action is where the Claude layer lands.
 
 ## What exists today (`agent/`)
 
