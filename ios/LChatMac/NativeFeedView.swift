@@ -102,8 +102,10 @@ struct NativeFeedView: View {
     // State, not a frame-store read: window resizes must re-render the rows.
     static let timeGutter: CGFloat = 44
     @State private var stageWidth: CGFloat = 368
+    @State private var viewportHeight: CGFloat = 0
 
     private func updateStageWidth(_ viewport: CGSize) {
+        viewportHeight = viewport.height
         // Quantised to 16pt steps: a live divider drag fires per-pixel size
         // changes, and re-wrapping every row each tick is the flashing/jumping
         // Paul saw — most ticks now change nothing.
@@ -199,6 +201,9 @@ struct NativeFeedView: View {
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
+                // Short chats read from the TOP: without this the bottom
+                // anchor bottom-aligns content shorter than the viewport.
+                .frame(minHeight: max(0, viewportHeight), alignment: .top)
             }
             .coordinateSpace(name: "feed")
             .background(GeometryReader { g in

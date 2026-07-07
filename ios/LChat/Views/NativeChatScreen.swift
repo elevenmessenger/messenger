@@ -193,6 +193,7 @@ struct NativeChatScreen: View {
     }
 
     private var feed: some View {
+        GeometryReader { geo in
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -225,6 +226,9 @@ struct NativeChatScreen: View {
                     Color.clear.frame(height: 1).id(Self.bottomSentinel)
                 }
                 .padding(.vertical, 6)
+                // Short chats read from the TOP: without this the bottom
+                // anchor bottom-aligns content shorter than the viewport.
+                .frame(minHeight: geo.size.height, alignment: .top)
                 // Keyed on the LAST id: new arrivals animate, history prepends
                 // (which change the first id, not the last) don't.
                 .animation(landed ? .spring(response: 0.42, dampingFraction: 0.8) : nil,
@@ -306,6 +310,7 @@ struct NativeChatScreen: View {
                 }
             }
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
+        }
         }
     }
 
