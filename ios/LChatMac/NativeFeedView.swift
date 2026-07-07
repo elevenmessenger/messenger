@@ -198,6 +198,16 @@ struct NativeFeedView: View {
             .onAppear {
                 if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
+            // A cold (uncached) chat hides its half-laid-out feed behind a
+            // loader until the history has folded AND pinned — the web does
+            // the same. Prewarmed chats are ready instantly and never see it.
+            .opacity(model.ready ? 1 : 0)
+            .overlay {
+                if !model.ready {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: model.ready)
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {

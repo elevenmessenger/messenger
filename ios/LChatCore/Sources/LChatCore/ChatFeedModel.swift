@@ -305,6 +305,10 @@ public final class ChatFeedModel: ObservableObject {
         socket = nil
     }
 
+    // The socket's URLSession retains its delegate (the socket) — stop() is
+    // what breaks that, so a model released without it would leak its socket.
+    deinit { socket?.stop() }
+
     // The outgoing envelope — EXACTLY what shell.js emit builds: the app event
     // ({text}, later +replyTo/attachments) stamped with name, ts (ms) and uid.
     // Untyped, like every message the web sends today (message.js's type stamp

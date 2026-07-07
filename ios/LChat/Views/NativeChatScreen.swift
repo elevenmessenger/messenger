@@ -68,6 +68,7 @@ struct NativeChatScreen: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var avatarPop = false
 
     private var isPinned: Bool {
@@ -190,6 +191,12 @@ struct NativeChatScreen: View {
                 if let id, model.messages.last?.mine == true {
                     proxy.scrollTo(id, anchor: .bottom)
                 }
+                // The open, foregrounded chat is being read — arrivals here
+                // must not accrue an unread badge.
+                if scenePhase == .active,
+                   let t = store.threads.first(where: { $0.id == thread.id }), t.unread {
+                    store.markRead(t)
+                }
             }
             .onChange(of: model.ready) { _, ready in
                 guard ready, let id = model.messages.last?.id else { return }
@@ -201,6 +208,16 @@ struct NativeChatScreen: View {
                 // settled (parked models are ready immediately).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
             }
+            // A cold (uncached) chat hides its half-laid-out feed behind a
+            // loader until the history has folded AND pinned — the web does
+            // the same. Prewarmed chats are ready instantly and never see it.
+            .opacity(model.ready ? 1 : 0)
+            .overlay {
+                if !model.ready {
+                    ProgressView()
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: model.ready)
         }
     }
 

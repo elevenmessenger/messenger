@@ -444,7 +444,14 @@ struct NativeChatView: View {
         refreshPending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             refreshPending = false
-            Task { await store.refresh() }
+            Task {
+                await store.refresh()
+                // The chat that's open in front of you is being read — new
+                // arrivals in it must not pile up an unread badge.
+                if isActive, let t = selectedThread, t.unread {
+                    store.markRead(t)
+                }
+            }
         }
     }
 }

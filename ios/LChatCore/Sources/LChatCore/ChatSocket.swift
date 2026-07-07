@@ -5,7 +5,7 @@ import Foundation
 // back. Everything on the wire is ciphertext blobs + routing metadata —
 // encryption/decryption happens in whoever uses the socket (ChatFeedModel),
 // never here.
-public final class ChatSocket {
+public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     // One hub frame, decoded leniently: the hub sends several shapes (msg /
     // edit / delete / react / typing) that share `type` + `thread_id`; fields
     // the shape doesn't carry just stay nil.
@@ -30,6 +30,11 @@ public final class ChatSocket {
     private let origin: String
     private var task: URLSessionWebSocketTask?
     private var pingTimer: Timer?
+    // Own session, so the delegate's didOpen callback can report "connected"
+    // when the handshake actually completes (resume() alone proves nothing).
+    // The session retains its delegate — stop() invalidates it to break the
+    // cycle, and start() mints a fresh one.
+    private var session: URLSession?
     // Bumped on every start()/stop(); callbacks from a previous generation's
     // task (its error, its reconnect timer) see a stale value and stand down.
     private var generation = 0
@@ -48,6 +53,7 @@ public final class ChatSocket {
         var o = "\(baseURL.scheme ?? "https")://\(baseURL.host ?? "")"
         if let port = baseURL.port { o += ":\(port)" }
         self.origin = o
+        super.init()
     }
 
     public func start() {
@@ -61,6 +67,8 @@ public final class ChatSocket {
         pingTimer = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+        session?.invalidateAndCancel() // breaks the session→delegate retain
+        session = nil
     }
 
     /// Send one already-encoded JSON frame. Returns false when the socket has
@@ -76,14 +84,24 @@ public final class ChatSocket {
 
     deinit { stop() }
 
+    // "connected" arrives via the delegate when the handshake actually
+    // completes — resuming the task only means we've started trying.
+    public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                           didOpenWithProtocol protocol: String?) {
+        guard webSocketTask === task else { return }
+        onStatus?("connected")
+    }
+
     private func connect(gen: Int) {
         guard gen == generation else { return }
         var req = URLRequest(url: url)
         req.setValue(origin, forHTTPHeaderField: "Origin")
-        let task = URLSession.shared.webSocketTask(with: req)
+        if session == nil {
+            session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+        }
+        let task = session!.webSocketTask(with: req)
         self.task = task
         task.resume()
-        onStatus?("connected")
         receive(task, gen: gen)
 
         // Protocol-level pings keep NATs/proxies from reaping an idle socket
