@@ -63,6 +63,10 @@ type Runtime struct {
 	Provides []*ToolDef
 
 	provides map[string]*ToolDef // Provides, indexed
+	// muted holds threads where a client-run scripted flow has the floor
+	// (flow.state events): the brain stays quiet there until the script ends
+	// or the entry expires — the fail-safe for a client that dies mid-flow.
+	muted map[string]time.Time
 
 	client  *http.Client
 	ai      *anthropicClient
@@ -191,6 +195,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	for _, d := range r.Provides {
 		r.provides[d.Name] = d
 	}
+	r.muted = map[string]time.Time{}
 	if r.AIKey != "" {
 		r.ai = newAnthropicClient(r.AIKey)
 	}
@@ -350,6 +355,15 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if r.Handler == nil {
 		return
 	}
+	// A scripted flow has the floor here (flow.state): the client is walking
+	// the member through a conversation AS this bot, and their typed answers
+	// are the script's, not the brain's. One voice at a time.
+	if exp, ok := r.muted[threadID]; ok {
+		if time.Now().Before(exp) {
+			return
+		}
+		delete(r.muted, threadID)
+	}
 	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key}
 	rep, ok := r.Handler(tc, Incoming{
 		ThreadID:  threadID,
@@ -391,6 +405,25 @@ func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob stri
 			r.handleConnect(threadID, entry.key, &cp)
 		} else {
 			r.handleOAuthExchange(threadID, entry.key, &cp)
+		}
+	case "flow.state":
+		// A client-run scripted flow (the welcome conversation, running in
+		// this bot's own DM — one Eleven, one thread) taking or ceding the
+		// floor. DMs only, with a hard expiry so a client that dies mid-flow
+		// can't mute the bot forever.
+		if entry.kind != "dm" {
+			return
+		}
+		var fs struct {
+			Active bool `json:"active"`
+		}
+		if e2ee.DecryptJSON(entry.key, blob, &fs) != nil {
+			return
+		}
+		if fs.Active {
+			r.muted[threadID] = time.Now().Add(15 * time.Minute)
+		} else {
+			delete(r.muted, threadID)
 		}
 	case "tool.call":
 		// The provider side of the tool lane (toollane.go): membership is the
