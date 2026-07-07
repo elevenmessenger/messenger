@@ -33,7 +33,19 @@ struct NativeChatScreen: View {
         self.store = store
         self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                        myUserId: store.myUserId)
+        // Opened from a notification tap: capture the read watermark NOW —
+        // init runs before ThreadDestination's markRead bumps it — so the
+        // settle pass can land the FIRST UNREAD at the top of the view
+        // instead of pinning the bottom.
+        if PushManager.forceScrollThreadID == thread.id {
+            PushManager.forceScrollThreadID = nil
+            let seen = ReadState.lastSeen(instance: instance.id, thread: thread.id)
+            if seen > 0 { _unreadCutoff = State(initialValue: seen) }
+        }
     }
+
+    // The pre-tap last-seen time; non-nil = this open should anchor unreads.
+    @State private var unreadCutoff: Int64?
 
     @State private var draft = ""
     @State private var caret = 0
@@ -199,6 +211,20 @@ struct NativeChatScreen: View {
         guard let id = model.messages.last?.id else {
             settled = true // empty chat — nothing to pin
             return
+        }
+        // Notification-tap open with unreads: land the first unread at the
+        // TOP (just under the title pill) so reading continues from where it
+        // left off — Messages-style — instead of jumping past everything.
+        if let cutoff = unreadCutoff {
+            unreadCutoff = nil
+            if let target = model.messages.first(where: { $0.at > cutoff && !$0.mine }) {
+                proxy.scrollTo(target.id, anchor: .top)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    proxy.scrollTo(target.id, anchor: .top)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
+                return
+            }
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         // Tight: every pin cancels an in-progress user scroll, so this window

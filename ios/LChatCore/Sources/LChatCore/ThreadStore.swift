@@ -430,7 +430,8 @@ public final class ThreadStore: ObservableObject {
 
 // Per-thread read state (last-seen message time). Just timestamps — no secrets —
 // so UserDefaults is fine (the keys + private material stay in the Keychain).
-enum ReadState {
+// Public: the iOS screen reads the pre-tap watermark to anchor unreads.
+public enum ReadState {
     private static func key(_ instance: String, _ thread: String) -> String {
         "lchat.seen|\(instance)|\(thread)"
     }
