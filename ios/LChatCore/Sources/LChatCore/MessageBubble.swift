@@ -338,7 +338,7 @@ public struct MessageBubble: View {
             // Block structure first (fences verbatim, quotes ruled), inline
             // formatting within p/quote blocks — format.js's exact layering.
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(blockTokens(message.text).enumerated()), id: \.offset) { _, block in
+                ForEach(Array(Self.cachedBlocks(message.text).enumerated()), id: \.offset) { _, block in
                     blockView(block)
                 }
             }
@@ -404,7 +404,30 @@ public struct MessageBubble: View {
     // A block's text with the web's inline formatting applied — richTokens
     // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
     // `code`, ~strikes~ and links render the same in both feeds.
+    // Parse results memoised by text: SwiftUI re-evaluates every visible
+    // bubble's body on any model publish AND builds fresh rows as they
+    // materialise mid-scroll — re-tokenising + rebuilding the AttributedString
+    // each time was a per-frame cost that read as periodic scroll hitching.
+    @MainActor private static var richMemo: [String: AttributedString] = [:]
+    @MainActor private static var blockMemo: [String: [BlockToken]] = [:]
+
+    @MainActor static func cachedBlocks(_ text: String) -> [BlockToken] {
+        if let hit = blockMemo[text] { return hit }
+        if blockMemo.count > 600 { blockMemo.removeAll() } // crude cap; parses are cheap to redo
+        let parsed = blockTokens(text)
+        blockMemo[text] = parsed
+        return parsed
+    }
+
     private func richText(_ text: String) -> AttributedString {
+        if let hit = Self.richMemo[text] { return hit }
+        if Self.richMemo.count > 600 { Self.richMemo.removeAll() }
+        let built = buildRichText(text)
+        Self.richMemo[text] = built
+        return built
+    }
+
+    private func buildRichText(_ text: String) -> AttributedString {
         var out = AttributedString()
         for token in richTokens(text) {
             switch token {
