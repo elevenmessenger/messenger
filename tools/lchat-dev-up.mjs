@@ -242,25 +242,34 @@ async function main() {
   await waitForServer(base, server);
 
   let seeded;
+  let inviteType;
   if (isOnboarding) {
-    log("seeding fresh onboarding instance (setup invite, no buddies or chats)...");
+    log("seeding fresh onboarding instance (setup/admin invite, no buddies or chats)...");
     seeded = await seedOnboarding(base, adminToken);
+    inviteType = "SETUP (admin-granting)";
   } else {
     log("seeding a second member + group chat...");
     seeded = await seed(base, adminToken);
     patchInviteThread(dbPath, seeded.youInviteId, seeded.threadId);
+    inviteType = "Regular (user invite)";
   }
 
   console.log("");
-  console.log(`Server:  ${base}`);
-  console.log(`Admin:   ${base}/admin#token=${adminToken}`);
-  console.log(`Invite:  ${seeded.inviteURL}`);
+  console.log(`Server:    ${base}`);
+  console.log(`Admin:     ${base}/admin#token=${adminToken}`);
+  console.log(`Invite ID: ${seeded.inviteId || seeded.youInviteId}`);
+  console.log(`Type:      ${inviteType}`);
+  console.log(`Link:      ${seeded.inviteURL}`);
   console.log("");
   if (isOnboarding) {
-    console.log("Open the invite link to become admin and start onboarding. Ctrl-C to stop and clean up.");
+    console.log("📋 Open the invite link to become admin and start onboarding.");
+    console.log("   The /admin command will be available in chat after you join.");
   } else {
-    console.log("Open the invite link to land straight in the group chat. Ctrl-C to stop and clean up.");
+    console.log("💬 Open the invite link to land straight in the group chat with Dev Buddy.");
   }
+  console.log("");
+  console.log("Ctrl-C to stop and clean up.");
+  console.log("");
 
   await new Promise((resolve) => server.on("exit", resolve));
 }
