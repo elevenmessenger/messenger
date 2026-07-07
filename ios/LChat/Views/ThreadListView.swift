@@ -6,6 +6,7 @@ import SwiftUI
 // server button slides in the server drawer (see RootView). The ThreadStore does
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
+    @AppStorage("nativeFeedIOS") private var nativeFeedIOS = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
@@ -104,11 +105,19 @@ struct ThreadListView: View {
     private func load() async {
         await store.refresh()
         app.note(id: store.instance.id, myUserId: store.myUserId, groupName: store.instanceName)
-        // Warm the top chats' feed webviews off-screen so tapping one attaches an
-        // already-rendered feed — the native mirror of the web's prebuild.
-        FeedWebCache.shared.warm(instance: store.instance,
-                                 threads: Array(store.threads.prefix(FeedWebCache.prewarmCount)),
-                                 myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+        // Warm the top chats off-screen so tapping one attaches an already-built
+        // feed — the native mirror of the web's prebuild. Which cache depends on
+        // which surface will render: parked ChatFeedModels for the native feed
+        // (folded messages + live socket), webviews otherwise.
+        if nativeFeedIOS {
+            NativeFeedModelCache.shared.warm(instance: store.instance,
+                                             threads: store.threads.filter { !$0.hidden },
+                                             myUserId: store.myUserId)
+        } else {
+            FeedWebCache.shared.warm(instance: store.instance,
+                                     threads: Array(store.threads.prefix(FeedWebCache.prewarmCount)),
+                                     myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+        }
     }
 }
 

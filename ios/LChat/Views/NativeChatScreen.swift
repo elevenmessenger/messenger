@@ -98,6 +98,11 @@ struct NativeChatScreen: View {
                 }
                 .padding(.vertical, 6)
             }
+            // Anchor to the bottom BEFORE first layout — a prewarmed model
+            // arrives with its messages already folded, and a scrollTo in
+            // onAppear races layout and loses (the land-at-top bug). The
+            // anchor also keeps the newest message pinned as content grows.
+            .defaultScrollAnchor(.bottom)
             .onChange(of: model.messages.last?.id) { _, id in
                 if let id { proxy.scrollTo(id, anchor: .bottom) }
             }
@@ -105,9 +110,6 @@ struct NativeChatScreen: View {
                 guard ready, let id = model.messages.last?.id else { return }
                 proxy.scrollTo(id, anchor: .bottom)
                 DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
-            }
-            .onAppear {
-                if let id = model.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
             }
         }
     }
