@@ -54,6 +54,8 @@ struct NativeChatScreen: View {
     // A search hit's "open the chat ON this message" request, set by the
     // chat list before pushing this screen.
     static var pendingJump: (thread: String, message: Int64)?
+    // Shared files (share-sheet handoff) to stage into this chat's composer.
+    static var pendingShare: (thread: String, files: [URL])?
 
     @State private var draft = ""
     @State private var caret = 0
@@ -184,6 +186,22 @@ struct NativeChatScreen: View {
             }
             .onAppear {
                 model.start()
+                // Share-sheet handoff: stage each shared file as an upload
+                // (encrypt + upload run exactly like a picked photo), then
+                // burn the inbox copies.
+                if let share = Self.pendingShare, share.thread == thread.id {
+                    Self.pendingShare = nil
+                    for url in share.files {
+                        guard let data = try? Data(contentsOf: url) else { continue }
+                        let ext = url.pathExtension.lowercased()
+                        if ["mp4", "mov", "m4v"].contains(ext) {
+                            stageVideoData(data, name: url.lastPathComponent)
+                        } else {
+                            stageImageData(data, name: url.lastPathComponent)
+                        }
+                    }
+                    ShareInbox.clear(share.files)
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
                 }
@@ -835,6 +853,23 @@ struct NativeChatScreen: View {
         }
         Task {
             let att = await model.uploadImage(data, name: name, onProgress: onProgress)
+            if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].attachment = att
+            } else {
+                staged.removeAll { $0.id == entry.id }
+            }
+        }
+    }
+
+    private func stageVideoData(_ data: Data, name: String) {
+        let entry = StagedUpload(name: name)
+        staged.append(entry)
+        let onProgress: @MainActor (Double) -> Void = { p in
+            if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
+        }
+        Task {
+            let att = await model.uploadVideo(data, name: name, mimeType: "video/mp4",
+                                              onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
             } else {
