@@ -1,0 +1,239 @@
+// The joiner welcome conversation as DATA (docs/conversation-scripts.md) —
+// Eleven greeting a new member: passkey FIRST (so the ceremony's round-trip
+// lands mid-conversation, not on "all done"), then name, profile photo, and
+// the finish chips. The engine (flow.js) interprets it; welcome.js binds it to
+// the host bridge. JSON-pure (test-enforced): this is the document the server
+// will ship to native interpreters.
+export default {
+  schema: 1,
+  flow: "welcome",
+  entry: "hello",
+  resumedIf: { any: ["done.access", "done.name", "bridge.myName"] },
+  // The passkey RETURN leg gets its own richer ack in the access step's entry,
+  // so it skips the generic re-greeting.
+  resumeUnless: { all: ["bridge.enrolled", "!done.access"] },
+  resumeSay: "Welcome back — let's pick up where we left off.",
+  steps: [
+    {
+      id: "hello",
+      skipIf: ["resumed"],
+      // Assume nothing: say what this place IS, who runs it, and what the
+      // encryption means for them — in lock-and-key terms, not jargon.
+      bubbles: [
+        {
+          text: [
+            "Welcome! 👋 I'm Eleven, your guide here.\n\n",
+            { if: "inviterName", text: "{inviterName} invited you to {space.name|this space}" },
+            { if: "!inviterName", text: "You've been invited to {space.name|this space}" },
+            " — a private, invite-only chat space. It isn't a big platform with accounts and feeds: it's a small server ",
+            { if: "adminName", text: "run by {adminName}" },
+            { if: "!adminName", text: "run by one of its members" },
+            ", just for the people in it.\n\n",
+            "Everything here — messages, photos, even names — is locked with keys only members hold, so nobody outside a chat can ever read it. Not the server, and not whoever runs it.",
+          ],
+        },
+      ],
+      auto: "access",
+    },
+    {
+      id: "access",
+      entries: [
+        {
+          if: { any: ["bridge.enrolled", "done"] },
+          recordIfNew: { label: "Saved your access securely with a passkey", value: "passkey" },
+          // Just back from the passkey ceremony: acknowledge it worked, then
+          // move on — a separate bubble, so the ack lands before the question.
+          sayIfNew: "Great — welcome back. 🔒 Now that your access is secure, let's continue.",
+          goto: "name",
+        },
+      ],
+      // One bubble, chips attached — context and ask together, so the opening
+      // run is two messages (intro + this), not three.
+      bubbles: [
+        {
+          text:
+            "Before anything else, let's make sure you can't lose your way in. 🔑\n\n" +
+            "Your access to this space lives in a key that exists only in this browser — there's no username or password, and nobody can reset it for you. If this browser's data is cleared, your access goes with it.\n\n" +
+            "Shall we save it behind a passkey now? One tap — you'll be brought straight back and we'll carry on.",
+        },
+      ],
+      chips: [
+        {
+          label: "Save my access (recommended)",
+          advancing: false,
+          effect: { verb: "savePasskey" },
+          probe: { afterMs: 1500, unless: "bridge.enrolled", goto: "access-waiting" },
+        },
+        {
+          label: "Not now",
+          spent: "Skipped",
+          effect: { verb: "deferBackupReminders" },
+          record: { label: "Skipped the access backup for now", value: "skipped" },
+          ack: "No problem — I'll nudge you again in a day or so.",
+          goto: "name",
+        },
+      ],
+    },
+    {
+      id: "access-waiting",
+      bubbles: [{ text: "I'll wait here while you finish saving the passkey. When you're done, tap Continue." }],
+      chips: [
+        {
+          label: "Continue",
+          record: {
+            step: "access",
+            label: {
+              if: "bridge.enrolled",
+              then: "Saved your access securely with a passkey",
+              else: "Saved your access with a passkey (in your browser)",
+            },
+            value: "passkey",
+          },
+          ack: "Perfect — that's saved. 🔒",
+          goto: "name",
+        },
+        {
+          label: "It didn't work — skip for now",
+          spent: "Skipped",
+          effect: { verb: "deferBackupReminders" },
+          record: { step: "access", label: "Skipped the access backup for now", value: "skipped" },
+          ack: "No problem — I'll nudge you again in a day or so.",
+          goto: "name",
+        },
+      ],
+    },
+    {
+      id: "name",
+      skipIf: ["done", "bridge.myName"],
+      bubbles: [
+        {
+          text: "{ack?}First things first — what should folks here call you? Reply with your name.",
+          key: "q-name",
+          hint: "Type your name",
+        },
+      ],
+      chips: [
+        {
+          if: "suggested",
+          label: "I'm {suggested}",
+          set: { "vars.answer": "{suggested}" },
+          effect: { verb: "setMyName", args: ["$answer"] },
+          record: { label: "noted: you're {vars.answer}", value: "$answer" },
+          ack: "Lovely to meet you, {vars.answer}! 🤝",
+          goto: "photo",
+        },
+      ],
+      input: { kind: "text", required: true, maxLen: 32 },
+      effect: { verb: "setMyName", args: ["$answer"] },
+      on: {
+        ok: {
+          record: { label: "noted: you're {vars.answer}", value: "$answer" },
+          ack: "Lovely to meet you, {vars.answer}! 🤝",
+          goto: "photo",
+        },
+      },
+    },
+    {
+      id: "photo",
+      skipIf: ["done"],
+      skipTo: "finish",
+      bubbles: [
+        {
+          text: "{ack?}Want to add a profile photo? Only members of this space can see it — like everything else here, it's encrypted.",
+          key: "q-photo",
+        },
+        {
+          text: "Send me a photo — tap the + next to the message box, or just drag a picture into the chat, and hit send. If you type a message with it, I'll keep that as the photo's description. Or skip for now.",
+          attachHint: "Optional: describe your photo",
+        },
+      ],
+      chips: [
+        {
+          label: "Skip for now",
+          spent: "Skipped",
+          cancelInput: true,
+          set: { "vars.skippedPhoto": true },
+          goto: "finish",
+        },
+      ],
+      input: {
+        kind: "photo",
+        reject: { text: "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip.", local: true },
+      },
+      effect: { verb: "adoptProfilePhoto" },
+      on: {
+        ok: { goto: "photo-preview" },
+        nokey: {
+          say: "One sec — I'm still finishing your secure setup. Try sending it again in a moment, or skip for now.",
+          local: true,
+          ask: "Ready when you are — send that photo again, or skip it.",
+        },
+        error: {
+          say: "Hmm, I couldn't use that one — try another?",
+          local: true,
+          ask: "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like a description. 📷",
+        },
+      },
+    },
+    {
+      id: "photo-preview",
+      // The preview is a client-only notice: the photo is an encrypted blob,
+      // so its decrypted object URL can't ride a persisted event.
+      bubbles: [
+        {
+          text: "Here's how it looks. Happy with it, or want to try another?",
+          img: "$myAvatar",
+          imgAlt: "Your profile photo",
+          imgRound: true,
+          local: true,
+        },
+      ],
+      chips: [
+        {
+          label: "Keep this photo",
+          spent: "Kept",
+          record: { step: "photo", label: "set your profile photo" },
+          goto: "finish",
+        },
+        {
+          label: "Use a different photo",
+          gotoAsk: {
+            step: "photo",
+            text: "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like a description. 📷",
+          },
+        },
+      ],
+    },
+    {
+      id: "finish",
+      effects: [{ verb: "markWelcomeDone" }],
+      bubbles: [
+        {
+          text: [
+            { if: "vars.skippedPhoto", text: "No problem — you can add one anytime from your profile.\n\n" },
+            "That's it — you're all set. 🎉 Enjoy {space.name|this space}!",
+            { if: "!accessBackedUp", text: "\n\nAnd do come back to that access backup soon." },
+          ],
+          key: "q-finish",
+        },
+        { text: "Where would you like to start?" },
+      ],
+      chips: [
+        {
+          if: { all: ["hasPendingThread", "inviterName"] },
+          label: "Say hi to {inviterName}",
+          advancing: false,
+          effect: { verb: "openPendingThread" },
+        },
+        {
+          if: { all: ["hasPendingThread", "!inviterName"] },
+          label: "Open your first chat",
+          advancing: false,
+          effect: { verb: "openPendingThread" },
+        },
+        { label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+      ],
+      end: true,
+    },
+  ],
+};

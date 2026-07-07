@@ -25,6 +25,9 @@
 
 function resolve(env, path) {
   if (path === "done") return env.__done();
+  // "done.X" reads another step's recorded state — welcome's resumed check
+  // ("did access or name already happen?") needs cross-step lookups.
+  if (path.startsWith("done.")) return env.__doneOf(path.slice(5));
   const parts = path.split(".");
   let cur = env;
   for (const p of parts) {
@@ -35,9 +38,16 @@ function resolve(env, path) {
   return cur;
 }
 
+// Conditions: a dotted path with optional "!", or the compound forms
+// {all:[...]} / {any:[...]} for the few spots that genuinely need AND/OR
+// (welcome's passkey-return check is enrolled AND not-yet-recorded).
 export function evalCond(env, expr) {
   if (expr == null) return true;
   if (typeof expr === "boolean") return expr;
+  if (typeof expr === "object") {
+    if (expr.all) return expr.all.every((e) => evalCond(env, e));
+    if (expr.any) return expr.any.some((e) => evalCond(env, e));
+  }
   const neg = expr.startsWith("!");
   const v = resolve(env, neg ? expr.slice(1) : expr);
   return neg ? !v : !!v;
@@ -94,6 +104,7 @@ export function runFlow(flow, env, io) {
   flow.steps.forEach((s, i) => (byId[s.id] = { step: s, next: flow.steps[i + 1] ? flow.steps[i + 1].id : null }));
   env.vars = env.vars || {};
   env.__ack = "";
+  env.__doneOf = (id) => io.done(id);
 
   // The resumed re-greeting (a client-only line — history already shows the
   // real bubbles). Flows that special-case the return leg (welcome's passkey
@@ -166,6 +177,9 @@ export function runFlow(flow, env, io) {
       run: () => {
         const act = async () => {
           if (c.cancelInput) io.cancelAnswer(env.threadId);
+          // Sets land before the effect so its args can read them (the
+          // suggested-name chip sets vars.answer, then setMyName reads it).
+          if (c.set) setPaths(c.set);
           if (c.effect) await io.verb(c.effect.verb, (c.effect.args || []).map(valueOf), env);
           await runActions(c, stepCtx);
         };
@@ -240,7 +254,8 @@ export function runFlow(flow, env, io) {
       for (const eff of step.effects) if (evalCond(env, eff.if)) await io.verb(eff.verb, (eff.args || []).map(valueOf), env);
     }
     const bubbles = (step.bubbles || []).filter((b) => evalCond(env, b.if));
-    bubbles.forEach((b, i) => {
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i];
       const last = i === bubbles.length - 1;
       const extra = {};
       if (b.key) extra.key = template(env, b.key);
@@ -248,18 +263,27 @@ export function runFlow(flow, env, io) {
       if (b.attachHint) extra.attachHint = b.attachHint;
       if (b.local) extra.local = true;
       if (b.img) {
-        extra.img = io.imgSource(b.img);
-        extra.imgAlt = renderText(env, b.imgAlt || "");
-        if (b.imgRound) extra.imgRound = true;
+        // imgSource may be async (welcome's profile photo decrypts to an
+        // object URL); a falsy resolution drops the image, keeps the bubble.
+        const src = await io.imgSource(b.img);
+        if (src) {
+          extra.img = src;
+          extra.imgAlt = renderText(env, b.imgAlt || "");
+          if (b.imgRound) extra.imgRound = true;
+        }
       }
       // Chips ride the last bubble — the question the answer belongs to.
       io.say(env, renderText(env, b.text), last ? orNull(buildChips(stepCtx, stepCtx.go)) : null, extra);
-    });
+    }
     if (!bubbles.length && step.chips) {
       // Chip-only continuation (no new bubble) — not used by setup, kept tiny.
       io.say(env, "", buildChips(stepCtx, stepCtx.go), {});
     }
     armInput(stepCtx);
+    // A bubble-only step may auto-advance (welcome's greeting → the passkey
+    // step); input/chip steps advance through answers instead. ("auto", not
+    // "then" — text conditionals already use then/else.)
+    if (step.auto) return enter(step.auto);
     if (step.end) env.onEnd && env.onEnd();
   }
 
