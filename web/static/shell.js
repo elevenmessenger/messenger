@@ -5707,8 +5707,13 @@ function editProfile() {
     if (next && next !== session.name) {
       session.name = next.slice(0, 32);
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      setCurrentUser(myUserId, session.name); // emitted events carry the new name
       const me = document.getElementById("me-avatar");
       if (me) paintAvatar(me, session.name, meAvatar);
+      // Publish the (encrypted) label NOW — without this, everyone else keeps
+      // seeing "Someone" until this browser's next full reload happens to
+      // republish it. The welcome/setup bridge already does the same.
+      publishMyLabel();
     }
     backdrop.remove();
   };
