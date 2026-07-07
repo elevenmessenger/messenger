@@ -246,6 +246,15 @@ public final class ThreadStore: ObservableObject {
         Self.onMarkRead?(thread.id)
     }
 
+    /// markRead's toggle partner: wind lastSeen back to just before the newest
+    /// message so the thread reads as unread again. (If the newest message is
+    /// your own, a refresh recomputes it read — "unread" means someone else's
+    /// message awaits.)
+    public func markUnread(_ thread: ChatThread) {
+        ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: max(0, thread.lastAt - 1))
+        if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = true }
+    }
+
     // Built-in mini-app display titles, for app-threads created before the title was
     // stored in name_blob (newer ones carry their own). Keep in sync with each app's
     // `title` in web/static/apps/*.js.

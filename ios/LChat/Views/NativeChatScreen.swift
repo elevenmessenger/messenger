@@ -67,12 +67,77 @@ struct NativeChatScreen: View {
         return store.roster.contains { members.contains($0.user_id) && $0.isAgent }
     }
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var avatarPop = false
+
+    private var isPinned: Bool {
+        store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
+    }
+    private var isUnread: Bool {
+        store.threads.first { $0.id == thread.id }?.unread ?? false
+    }
+
+    // The Messages-style header ChatView established: big avatar level with the
+    // bar buttons, the name in a glass pill tucked under it.
+    private var chatHeader: some View {
+        VStack(spacing: -5) {
+            Avatar(name: thread.title, size: 54, source: thread.avatar)
+                .scaleEffect(avatarPop ? 1 : 0.7)
+                .zIndex(1)
+            Text(thread.title)
+                .font(.headline)
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .floatingGlass(in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
+        .offset(y: -52) // rise level with the back button / ⋯ menu
+        .accessibilityElement(children: .combine)
+    }
+
     var body: some View {
         feed
-            .navigationTitle(thread.title)
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
             .safeAreaInset(edge: .bottom) { composerCluster }
-            .onAppear { model.start() }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            store.setPinned(thread, !isPinned)
+                        } label: {
+                            Label(isPinned ? "Unpin chat" : "Pin chat",
+                                  systemImage: isPinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            isUnread ? store.markRead(thread) : store.markUnread(thread)
+                        } label: {
+                            Label(isUnread ? "Mark as Read" : "Mark as Unread",
+                                  systemImage: isUnread ? "envelope.open" : "envelope.badge")
+                        }
+                        Button(role: .destructive) {
+                            store.setHidden(thread, true)
+                            dismiss()
+                        } label: {
+                            Label("Close chat", systemImage: "xmark.circle")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Chat options")
+                }
+            }
+            .onAppear {
+                model.start()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
+                }
+            }
             .fullScreenCover(item: $viewerImage) { item in
                 ImageViewer(image: item.image) { viewerImage = nil }
             }
@@ -114,6 +179,9 @@ struct NativeChatScreen: View {
             // onAppear races layout and loses (the land-at-top bug). The
             // anchor also keeps the newest message pinned as content grows.
             .defaultScrollAnchor(.bottom)
+            // A downward drag that reaches the composer carries the keyboard
+            // away with the finger — the Messages feel.
+            .scrollDismissesKeyboard(.interactively)
             // Force-scroll only for your OWN send — for everyone else's
             // messages defaultScrollAnchor(.bottom) already keeps the feed
             // pinned when you're at the bottom and leaves you alone when
@@ -175,10 +243,61 @@ struct NativeChatScreen: View {
                                   unfurl: { await model.unfurl($0) })
                     if !m.mine { Spacer(minLength: 40) }
                 }
-                .padding(EdgeInsets(top: startsRun ? 8 : 2, leading: 12,
-                                    bottom: 2, trailing: 12))
+                // Web-parity breathing room: a touch more air between bubbles,
+                // more still at run starts.
+                .padding(EdgeInsets(top: startsRun ? 10 : 3, leading: 12,
+                                    bottom: 3, trailing: 12))
+                // Swipe-right quick-reply: the bubble follows the finger and a
+                // past-threshold release starts the reply (the web's touch
+                // gesture). Mine-side bubbles also shift left with the times peek.
+                .offset(x: (replyDrag[m.id] ?? 0) - (m.mine ? timesReveal : 0))
+                // The times peek (Messages): dragging left slides a time in at
+                // the trailing edge for every message, springing back on release.
+                .overlay(alignment: .trailing) {
+                    Text(chatTime(m.at))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                        .offset(x: 64 - timesReveal)
+                        .opacity(timesReveal / 64)
+                        .allowsHitTesting(false)
+                }
+                .simultaneousGesture(rowSwipe(m))
+                .clipped()
             }
         }
+    }
+
+    // One horizontal drag, two meanings: rightward on a bubble = quick-reply
+    // (with a haptic at the threshold), leftward = peek the times. Vertical
+    // drags stay the scroll's.
+    @State private var timesReveal: CGFloat = 0
+    @State private var replyDrag: [Int64: CGFloat] = [:]
+    @State private var replyArmed = false
+
+    private func rowSwipe(_ m: ChatFeedModel.Message) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { v in
+                guard abs(v.translation.width) > abs(v.translation.height) * 1.2 else { return }
+                if v.translation.width > 0 {
+                    let drag = min(72, v.translation.width * 0.6)
+                    replyDrag[m.id] = drag
+                    if drag >= 40, !replyArmed {
+                        replyArmed = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                } else {
+                    timesReveal = min(64, -v.translation.width * 0.8)
+                }
+            }
+            .onEnded { _ in
+                if (replyDrag[m.id] ?? 0) >= 40 { startReply(m) }
+                replyArmed = false
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) {
+                    replyDrag[m.id] = 0
+                    timesReveal = 0
+                }
+            }
     }
 
     private func separator(_ sep: TimeSeparator, at seconds: Int64) -> some View {
@@ -192,7 +311,10 @@ struct NativeChatScreen: View {
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        // More air above a separator than below — it belongs to the messages
+        // that follow it, not the ones before.
+        .padding(.top, 18)
+        .padding(.bottom, 8)
     }
 
     private func playVideo(_ att: Attachment) {
@@ -496,6 +618,7 @@ private struct ImageViewer: View {
     @State private var offset: CGSize = .zero
     @State private var panBase: CGSize = .zero
     @State private var dismissOffset: CGFloat = 0
+    @State private var rotation: Angle = .zero
 
     private var dismissProgress: CGFloat { min(1, abs(dismissOffset) / 300) }
 
@@ -508,6 +631,7 @@ private struct ImageViewer: View {
                 .resizable()
                 .scaledToFit()
                 .scaleEffect(scale * (1 - dismissProgress * 0.15))
+                .rotationEffect(rotation)
                 .offset(x: offset.width, y: offset.height + dismissOffset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onTapGesture(count: 2) {
@@ -523,6 +647,7 @@ private struct ImageViewer: View {
                 }
                 .gesture(drag)
                 .simultaneousGesture(pinch)
+                .simultaneousGesture(rotate)
             if dismissOffset == 0 {
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
@@ -570,6 +695,15 @@ private struct ImageViewer: View {
                     }
                 }
                 pinchBase = scale
+            }
+    }
+
+    // Twist it around while zooming; letting go springs it back level.
+    private var rotate: some Gesture {
+        RotationGesture()
+            .onChanged { rotation = $0 }
+            .onEnded { _ in
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.6)) { rotation = .zero }
             }
     }
 }

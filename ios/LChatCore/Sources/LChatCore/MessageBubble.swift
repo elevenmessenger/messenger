@@ -178,6 +178,10 @@ public struct MessageBubble: View {
             }
         }
         #else
+        // The preview shape hugs the bubble — without it UIKit snapshots the
+        // whole row stack (bubble + reactions + preview card) and flashes a
+        // rectangular background around them while the menu opens.
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contextMenu { if let actions, !message.action { menuItems(actions) } }
         #endif
     }
