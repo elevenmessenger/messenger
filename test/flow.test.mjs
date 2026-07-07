@@ -7,12 +7,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runFlow, renderText, evalCond } from "../web/static/apps/flow.js";
 import SETUP_FLOW from "../web/static/apps/setup.flow.js";
+import WELCOME_FLOW from "../web/static/apps/welcome.flow.js";
 
 const tick = () => new Promise((r) => setImmediate(r));
 
 // A fake io that mirrors the real engine surface: say dedupes by key||text
 // (like eleven.js) but always re-arms chips; verbs return scripted results.
-function harness({ verbs = {}, done = {}, enrolled = false, myName = "" } = {}) {
+function harness({ verbs = {}, done = {}, enrolled = false, myName = "", envExtra = {} } = {}) {
   const h = {
     transcript: [], // { text, chips: [labels], extra }
     verbLog: [],
@@ -34,6 +35,7 @@ function harness({ verbs = {}, done = {}, enrolled = false, myName = "" } = {}) 
     space: { name: "Old Name", nameSet: false },
     onEnd: () => (h.ended = true),
   };
+  Object.assign(h.env, envExtra);
   h.io = {
     say: (env, text, chips, extra) => {
       const key = (extra && extra.key) || text;
@@ -81,15 +83,17 @@ function harness({ verbs = {}, done = {}, enrolled = false, myName = "" } = {}) 
   return h;
 }
 
-await test("setup flow is pure JSON — shippable to native interpreters", () => {
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(SETUP_FLOW)), SETUP_FLOW);
-  assert.equal(SETUP_FLOW.schema, 1);
-  // Every goto/skipTo/probe target names a real step.
-  const ids = new Set(SETUP_FLOW.steps.map((s) => s.id));
-  const targets = JSON.stringify(SETUP_FLOW).match(/"(?:goto|skipTo|step)":"([^"]+)"/g) || [];
-  for (const t of targets) {
-    const id = t.split(":")[1].replaceAll('"', "");
-    assert.ok(ids.has(id), `dangling target ${id}`);
+await test("flows are pure JSON — shippable to native interpreters", () => {
+  for (const FLOW of [SETUP_FLOW, WELCOME_FLOW]) {
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(FLOW)), FLOW);
+    assert.equal(FLOW.schema, 1);
+    // Every goto/skipTo/auto/probe/record target names a real step.
+    const ids = new Set(FLOW.steps.map((s) => s.id));
+    const targets = JSON.stringify(FLOW).match(/"(?:goto|skipTo|auto|step)":"([^"]+)"/g) || [];
+    for (const t of targets) {
+      const id = t.split(":")[1].replaceAll('"', "");
+      assert.ok(ids.has(id), `${FLOW.flow}: dangling target ${id}`);
+    }
   }
 });
 
@@ -237,4 +241,125 @@ await test("engine: template + condition mini-language", () => {
   assert.equal(renderText(env, ["a", { if: "vars.x", text: "-b" }, { if: "vars.missing", text: "-c" }]), "a-b");
   assert.equal(renderText(env, { if: "vars.missing", then: "T", else: "E" }), "E");
   assert.equal(evalCond(env, "!vars.missing"), true);
+});
+
+// ---- welcome flow -----------------------------------------------------------
+
+const welcomeEnv = (over = {}) => ({
+  suggested: "",
+  inviterName: "",
+  adminName: "",
+  hasPendingThread: false,
+  space: { name: "Test Space", nameSet: true },
+  ...over,
+});
+
+await test("welcome: invited fresh join — passkey probe, suggested name, photo nokey retry", async () => {
+  let photoTries = 0;
+  const h = harness({
+    verbs: { adoptProfilePhoto: () => (++photoTries === 1 ? "nokey" : true) },
+    envExtra: welcomeEnv({ suggested: "Luan", inviterName: "Ciara", hasPendingThread: true }),
+  });
+  h.env.accessBackedUp = () => h.enrolled;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  // The greeting assumes nothing: inviter named, admin unknown → generic.
+  assert.match(h.transcript[0].text, /^Welcome! 👋 I'm Eleven, your guide here\./);
+  assert.match(h.transcript[0].text, /Ciara invited you to Test Space/);
+  assert.match(h.transcript[0].text, /run by one of its members/);
+  assert.match(h.transcript[0].text, /locked with keys only members hold/);
+
+  // Passkey first; the ceremony stays put → probe routes to the waiting step.
+  await h.tap("Save my access (recommended)");
+  assert.equal(h.pendingDelays[0].ms, 1500);
+  h.pendingDelays[0].fn();
+  await tick();
+  assert.match(h.lastText(), /I'll wait here while you finish/);
+  h.enrolled = true;
+  await h.tap("Continue");
+  assert.deepEqual(h.records[0], { step: "access", label: "Saved your access securely with a passkey", value: "passkey" });
+
+  // The ack folds into the name question; the suggested-name chip is offered.
+  const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
+  assert.match(nameQ.text, /^Perfect — that's saved\. 🔒\n\nFirst things first/);
+  await h.tap("I'm Luan");
+  assert.deepEqual(h.verbLog.find((v) => v[0] === "setMyName"), ["setMyName", "Luan"]);
+  assert.equal(h.records[1].label, "noted: you're Luan");
+
+  // Photo: instance key not here yet → honest nokey line, then a retry works.
+  const photoQ = h.transcript.find((t) => t.extra.key === "q-photo");
+  assert.match(photoQ.text, /^Lovely to meet you, Luan! 🤝\n\nWant to add a profile photo\?/);
+  await h.answer("me on holiday", { attachments: [{ type: "image/png" }] });
+  assert.ok(h.transcript.find((t) => /still finishing your secure setup/.test(t.text)));
+  assert.match(h.lastText(), /Ready when you are — send that photo again/);
+  await h.answer("me on holiday", { attachments: [{ type: "image/png" }] });
+  assert.deepEqual(h.verbLog.filter((v) => v[0] === "adoptProfilePhoto").length, 2);
+
+  // Preview is client-only with the round profile image; Keep records "photo".
+  assert.equal(h.transcript.at(-1).extra.img, "IMG($myAvatar)");
+  assert.equal(h.transcript.at(-1).extra.imgRound, true);
+  await h.tap("Keep this photo");
+  assert.deepEqual(h.records.at(-1), { step: "photo", label: "set your profile photo", value: "" });
+
+  // Finish: welcome marked done, no backup nag (enrolled), inviter chip first.
+  assert.ok(h.verbLog.find((v) => v[0] === "markWelcomeDone"));
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.match(fin.text, /you're all set\. 🎉 Enjoy Test Space!/);
+  assert.equal(/access backup/.test(fin.text), false);
+  await h.tap("Say hi to Ciara");
+  assert.ok(h.verbLog.find((v) => v[0] === "openPendingThread"));
+  assert.ok(h.lastChips.find((c) => c.label === "Take the tour"));
+  assert.ok(h.ended);
+});
+
+await test("welcome: skip everything — nudge acks, photo skip disarms, nag on finish", async () => {
+  const h = harness({ envExtra: welcomeEnv({ space: { name: "", nameSet: false } }) });
+  h.env.accessBackedUp = () => false;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  // No inviter → the generic invitation line, with the space-name fallback.
+  assert.match(h.transcript[0].text, /You've been invited to this space/);
+
+  await h.tap("Not now");
+  assert.ok(h.verbLog.find((v) => v[0] === "deferBackupReminders"), "declining defers the reminders");
+  const nameQ = h.transcript.find((t) => t.extra.key === "q-name");
+  assert.match(nameQ.text, /^No problem — I'll nudge you again in a day or so\.\n\nFirst things first/);
+  assert.deepEqual(nameQ.chips, [], "no suggested-name chip without a suggestion");
+
+  await h.answer("Paul");
+  await h.tap("Skip for now");
+  assert.equal(h.cancelled, 1, "photo skip disarms the waiter");
+
+  // Finish: skipped-photo comfort line + the backup nag; no pending-thread chip.
+  const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.match(fin.text, /^No problem — you can add one anytime from your profile\./);
+  assert.match(fin.text, /come back to that access backup soon/);
+  assert.deepEqual(h.lastChips.map((c) => c.label), ["Take the tour"]);
+});
+
+await test("welcome: passkey-return leg — richer ack, no generic re-greet, question never re-asked", async () => {
+  const h = harness({ enrolled: true, envExtra: welcomeEnv() });
+  h.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+
+  // Not "resumed" (nothing recorded, no name) so no "Welcome back —" line; the
+  // access entry supplies the richer ack instead, and the passkey question
+  // never renders.
+  assert.equal(h.transcript.some((t) => /^Welcome back — let's pick up/.test(t.text)), false);
+  assert.ok(h.transcript.find((t) => /^Great — welcome back\. 🔒/.test(t.text)));
+  assert.equal(h.transcript.some((t) => /Shall we save it behind a passkey/.test(t.text)), false);
+  assert.deepEqual(h.records[0], { step: "access", label: "Saved your access securely with a passkey", value: "passkey" });
+  assert.ok(h.transcript.find((t) => t.extra.key === "q-name"));
+
+  // A later reload (name set, access recorded): generic re-greet, hello skipped.
+  const h2 = harness({ enrolled: true, myName: "Paul", done: { access: true, name: true }, envExtra: welcomeEnv() });
+  h2.env.accessBackedUp = () => true;
+  runFlow(WELCOME_FLOW, h2.env, h2.io);
+  await tick();
+  assert.match(h2.transcript[0].text, /^Welcome back — let's pick up/);
+  assert.equal(h2.transcript.some((t) => /^Welcome! 👋/.test(t.text)), false, "hello step skipped on resume");
+  assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
 });
