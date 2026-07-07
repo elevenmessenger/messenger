@@ -30,8 +30,12 @@ type waRelyingParty struct{ *webauthn.WebAuthn }
 func newRelyingParty(rpID, origin string) (*waRelyingParty, error) {
 	wa, err := webauthn.New(&webauthn.Config{
 		// The display name is deliberately constant and generic: passkey managers
-		// show it, and it must not carry anything user-identifying.
-		RPDisplayName: "Eleven backup",
+		// show it, and it must not carry anything user-identifying. Just "Eleven" —
+		// home is the front door now, and "Eleven backup" read as a mystery account
+		// in the system passkey sheet. (The label is baked into a credential at
+		// enrolment, so existing passkeys keep the old name unless renamed in the
+		// user's passkey manager.)
+		RPDisplayName: "Eleven",
 		RPID:          rpID,
 		RPOrigins:     []string{origin},
 	})
@@ -50,8 +54,8 @@ type homeUser struct {
 }
 
 func (u *homeUser) WebAuthnID() []byte                         { return []byte(u.id) }
-func (u *homeUser) WebAuthnName() string                       { return "Eleven backup" }
-func (u *homeUser) WebAuthnDisplayName() string                { return "Eleven backup" }
+func (u *homeUser) WebAuthnName() string                       { return "Eleven" }
+func (u *homeUser) WebAuthnDisplayName() string                { return "Eleven" }
 func (u *homeUser) WebAuthnCredentials() []webauthn.Credential { return u.creds }
 
 // ---- in-flight ceremony sessions -------------------------------------------
