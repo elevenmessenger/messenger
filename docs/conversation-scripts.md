@@ -1,6 +1,10 @@
 # 🤖 Conversation scripts — a schema for Eleven's deterministic flows
 
-Status: **proposed** — design captured 2026-07-07, nothing built. Builds on
+Status: **phase 1 underway** — the engine exists (`web/static/apps/flow.js`)
+and the **setup flow is pure data** (`setup.flow.js`, JSON-purity enforced by
+`test/flow.test.mjs`, which drives full transcripts in Node with a fake io);
+`welcome.js` is next, then serving the scripts from the binary. Design
+captured 2026-07-07. Builds on
 `conversational-onboarding.md` (the shipped setup + welcome conversations) and
 exists because of one new fact: **the iOS and Mac apps are moving to fully
 native rendering**, so they must run the onboarding conversations natively,
