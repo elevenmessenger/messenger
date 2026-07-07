@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"net"
@@ -29,6 +30,11 @@ var (
 	instanceDataDir   = envOr("LCHAT_DATA_DIR", "/data")        // <host>.db + <host>.env live here
 	instanceSocketDir = envOr("LCHAT_SOCKET_DIR", "/run/lchat") // <host>.sock lives here
 )
+
+// routerHTTPSAddr is where the local router serves TLS — prewarmCert dials it to
+// trigger cert issuance for a new host. Loopback by default (the router binds
+// :443 on the same box); overridable if the router listens elsewhere.
+var routerHTTPSAddr = envOr("LCHAT_ROUTER_HTTPS_ADDR", "127.0.0.1:443")
 
 var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
@@ -214,6 +220,14 @@ func addInstance(reg *Registry, opts addInstanceOpts) (*addInstanceResult, error
 	if err := systemctl("reload", routerUnit); err != nil {
 		return nil, fmt.Errorf("reload %s: %v (route added; run: systemctl reload %s)", routerUnit, err, routerUnit)
 	}
+
+	// Warm the TLS cert now, so the setup link below works the instant it's
+	// clicked. Without this the first visitor triggers autocert's on-demand ACME
+	// issuance mid-handshake (a few seconds) and the browser shows a scary "not
+	// private" warning until it completes — exactly the wrong first impression for
+	// a freshly-provisioned space. Best-effort: a failure just falls back to
+	// today's on-first-hit behaviour.
+	prewarmCert(host, routerHTTPSAddr)
 
 	// The first-user setup link: claiming it makes you the instance's admin and
 	// lands you in the chat view, where the Eleven setup conversation takes over.
@@ -515,6 +529,29 @@ func rollbackLive(host, prev, unit, socket string) {
 	}
 	_ = systemctl("restart", unit)
 	_ = waitHealthy(socket, 20*time.Second)
+}
+
+// prewarmCert makes the local router obtain host's TLS certificate now, so the
+// first real visitor to a freshly-created instance doesn't hit autocert's
+// seconds-long on-demand ACME issuance mid-handshake (which shows a browser "not
+// secure" warning until it lands). It just completes a TLS handshake to the
+// router's :443 with host as the SNI — that alone triggers `GetCertificate(host)`
+// and caches the result; no HTTP request is needed. Best-effort with a couple of
+// retries (the router may not have finished reloading the new route on the first
+// try); any failure falls back to today's issue-on-first-hit behaviour. A var so
+// tests can stub it. See docs/cloud-provisioner.md.
+var prewarmCert = func(host, httpsAddr string) {
+	dialer := &tls.Dialer{Config: &tls.Config{ServerName: host}}
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		conn, err := dialer.DialContext(ctx, "tcp", httpsAddr)
+		cancel()
+		if err == nil {
+			conn.Close()
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // socketClient returns an HTTP client that dials an instance's unix socket

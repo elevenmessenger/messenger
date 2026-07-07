@@ -20,10 +20,11 @@ import (
 func controlTestEnv(t *testing.T) *Registry {
 	t.Helper()
 
-	oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk := instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes
+	oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldWarm := instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, prewarmCert
 	t.Cleanup(func() {
-		instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes = oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk
+		instanceDataDir, instanceSocketDir, optDir, selfPath, systemctl, freeDiskBytes, prewarmCert = oldData, oldSock, oldOpt, oldSelf, oldSysctl, oldDisk, oldWarm
 	})
+	prewarmCert = func(string, string) {} // no router to dial in tests
 
 	instanceDataDir = t.TempDir()
 	optDir = t.TempDir()
@@ -150,6 +151,22 @@ func TestControldCreatesInstance(t *testing.T) {
 	}
 	if !strings.HasSuffix(admin, env["LCHAT_ADMIN_TOKEN"]) {
 		t.Error("admin_link token does not match the env file")
+	}
+}
+
+func TestControldPrewarmsCert(t *testing.T) {
+	reg := controlTestEnv(t)
+	var warmed string
+	prewarmCert = func(host, addr string) { warmed = host }
+	srv, token := newTestControld(t, reg, 40)
+
+	if resp := controlCreate(t, srv, token, "warm.example.com"); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", resp.StatusCode)
+	}
+	// The cert is warmed for the new host, so the returned setup link works on
+	// first click instead of racing autocert's on-demand issuance.
+	if warmed != "warm.example.com" {
+		t.Errorf("prewarmCert called with %q, want warm.example.com", warmed)
 	}
 }
 

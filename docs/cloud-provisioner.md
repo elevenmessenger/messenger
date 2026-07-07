@@ -91,7 +91,14 @@ are public in certificate-transparency logs regardless. User-chosen slugs (or
 custom domains) are a possible later feature, deliberately not v1.
 
 The base domain (`LCHAT_CLOUD_BASE_DOMAIN`) needs **wildcard DNS** pointing at
-the box; certs then issue lazily per host on first hit, as usual.
+the box. There's no wildcard *certificate* — each space gets its own cert
+(autocert HTTP-01), and provisioning **pre-warms** it: after the instance is
+healthy, `add-instance` completes one TLS handshake to the local router with the
+new host's SNI, which triggers issuance and caches the cert *before* the setup
+link is returned. Without that, the first visitor would race the seconds-long
+on-demand issuance and see a browser "not secure" warning until it lands — the
+wrong first impression for a brand-new space. Pre-warm is best-effort; if it
+fails, the cert still issues on the genuine first hit.
 
 A wildcard record also means typo'd or retired subdomains resolve to the
 router. Set the router's `LCHAT_FALLBACK_URL` (e.g. the apex marketing site) so
