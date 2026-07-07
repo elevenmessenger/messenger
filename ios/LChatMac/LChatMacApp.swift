@@ -88,7 +88,7 @@ struct LChatMacApp: App {
             TabView {
                 MacSettingsView()
                     .tabItem { Label("General", systemImage: "gearshape") }
-                GeneralSettingsView(updater: appDelegate.updaterController.updater)
+                UpdatesSettingsView(updater: appDelegate.updaterController.updater)
                     .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
             }
             .environmentObject(app)

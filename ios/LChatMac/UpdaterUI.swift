@@ -31,7 +31,9 @@ struct CheckForUpdatesView: View {
 // updates (rather than separate "check" and "download" toggles) — "Check for
 // Updates…" in the app menu always works for a manual kick-off regardless of
 // this setting.
-struct GeneralSettingsView: View {
+// The Updates pane of Settings. (Formerly misnamed GeneralSettingsView — the
+// General pane is MacSettingsView.)
+struct UpdatesSettingsView: View {
     let updater: SPUUpdater
     @State private var automaticUpdates: Bool
 
@@ -52,6 +54,10 @@ struct GeneralSettingsView: View {
                 }
         }
         .padding(20)
-        .frame(width: 360)
+        // A FIXED frame, matching the General pane's width: SwiftUI's Settings
+        // window sizes itself per tab, and a content-sized pane doesn't reliably
+        // regrow the window when you switch back to a taller tab — explicit
+        // heights make every switch land on the right size.
+        .frame(width: 420, height: 100)
     }
 }
