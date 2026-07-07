@@ -121,7 +121,15 @@ struct ThreadListView: View {
             refreshPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 refreshPending = false
-                Task { await store.refresh() }
+                Task {
+                    #if DEBUG
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    await store.refresh()
+                    HitchLogger.shared.note("live store.refresh \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000))ms")
+                    #else
+                    await store.refresh()
+                    #endif
+                }
             }
         }
         socket?.start()

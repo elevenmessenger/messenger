@@ -108,12 +108,27 @@ public final class ThreadStore: ObservableObject {
 
         instanceName = await api.groupName()
 
+        let serverThreads = await api.threads()
+        // The per-thread key unwrap is a P-256 ECDH agreement — milliseconds
+        // EACH, and refresh() fires on any instance activity via the live
+        // sockets. On the main actor that was the remaining intermittent
+        // scroll stall; unwrap the whole batch detached, then fold cheaply.
+        let priv = instance.userPriv
+        let unwrappedKeys: [String: Data] = await Task.detached(priority: .userInitiated) {
+            var out: [String: Data] = [:]
+            for t in serverThreads {
+                guard let wrapped = t.wrapped, !wrapped.isEmpty,
+                      let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: priv)
+                else { continue }
+                out[t.id] = raw
+            }
+            return out
+        }.value
+
         var rows: [ChatThread] = []
-        for t in await api.threads() {
+        for t in serverThreads {
             // No usable key → can't decrypt anything about this thread; skip it.
-            guard let wrapped = t.wrapped, !wrapped.isEmpty,
-                  let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv)
-            else { continue }
+            guard let raw = unwrappedKeys[t.id] else { continue }
             let key = try? GroupKey(rawKey: raw)
             var preview = ""
             var lastMine = false
