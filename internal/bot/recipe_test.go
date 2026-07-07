@@ -72,34 +72,34 @@ func TestRecipeHandler(t *testing.T) {
 	h := r.handler("Eleven", false)
 
 	// Watcher fires on an unaddressed group message, template fills the sender.
-	rep, ok := h(Incoming{Kind: "group", Sender: "Paul", Text: "morning guys", Triggered: false})
+	rep, ok := h(nil, Incoming{Kind: "group", Sender: "Paul", Text: "morning guys", Triggered: false})
 	if !ok || rep.Text != `Hey Paul — how about "folks"?` {
 		t.Fatalf("nudge: ok=%v %+v", ok, rep)
 	}
 	// Unaddressed, no keyword → silent (commands rule is mention-gated).
-	if _, ok := h(Incoming{Kind: "group", Sender: "Paul", Text: "morning all", Triggered: false}); ok {
+	if _, ok := h(nil, Incoming{Kind: "group", Sender: "Paul", Text: "morning all", Triggered: false}); ok {
 		t.Fatal("unaddressed non-match must stay silent")
 	}
 	// Addressed command answers via the floor (mention stripped first).
-	rep, ok = h(Incoming{Kind: "group", Sender: "Paul", Text: "@Eleven /dark", Triggered: true})
+	rep, ok = h(nil, Incoming{Kind: "group", Sender: "Paul", Text: "@Eleven /dark", Triggered: true})
 	if !ok || rep.Actions[0]["appearance"] != "dark" {
 		t.Fatalf("command via recipe: ok=%v %+v", ok, rep)
 	}
 	// Addressed non-command falls through the commands rule to the hint.
-	rep, ok = h(Incoming{Kind: "dm", Sender: "Paul", Text: "hello", Triggered: true})
+	rep, ok = h(nil, Incoming{Kind: "dm", Sender: "Paul", Text: "hello", Triggered: true})
 	if !ok || rep.Text != degradeText {
 		t.Fatalf("degrade via recipe: ok=%v %+v", ok, rep)
 	}
 	// Rule order: an addressed message that ALSO matches the watcher gets the
 	// first rule's action, not the floor.
-	rep, _ = h(Incoming{Kind: "group", Sender: "Paul", Text: "@Eleven you guys ok?", Triggered: true})
+	rep, _ = h(nil, Incoming{Kind: "group", Sender: "Paul", Text: "@Eleven you guys ok?", Triggered: true})
 	if !strings.Contains(rep.Text, "folks") {
 		t.Fatalf("first matching rule must win: %+v", rep)
 	}
 
 	// Keyword gate is case-insensitive substring.
 	r2 := mustRecipe(t, `{"rules":[{"on":"message","match":"any","keyword":"standup","action":"reply","text":"Logged."}]}`)
-	if _, ok := r2.handler("Bot", false)(Incoming{Text: "STANDUP done", Sender: "P"}); !ok {
+	if _, ok := r2.handler("Bot", false)(nil, Incoming{Text: "STANDUP done", Sender: "P"}); !ok {
 		t.Fatal("keyword must match case-insensitively")
 	}
 	if r2.Watches() != true {
@@ -114,7 +114,7 @@ func TestRecipeHandler(t *testing.T) {
 	if d.Watches() {
 		t.Fatal("default recipe must not watch")
 	}
-	if _, ok := d.handler("Bot", false)(Incoming{Kind: "group", Text: "/help", Triggered: false}); ok {
+	if _, ok := d.handler("Bot", false)(nil, Incoming{Kind: "group", Text: "/help", Triggered: false}); ok {
 		t.Fatal("default recipe must ignore unaddressed messages")
 	}
 }

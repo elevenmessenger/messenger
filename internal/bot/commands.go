@@ -113,9 +113,9 @@ func mentionStripper(name string) func(string) string {
 // answered in place and anything else gets the no-AI hint — the exact
 // behaviour of the Node sidecar running without an ANTHROPIC_API_KEY.
 // (Recipes fold the same floor in via the "commands" action.)
-func CommandFloor(name string, aiEnabled bool) func(Incoming) (Reply, bool) {
+func CommandFloor(name string, aiEnabled bool) func(*ThreadCtx, Incoming) (Reply, bool) {
 	strip := mentionStripper(name)
-	return func(in Incoming) (Reply, bool) {
+	return func(_ *ThreadCtx, in Incoming) (Reply, bool) {
 		if !in.Triggered {
 			return Reply{}, false
 		}

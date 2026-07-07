@@ -1,0 +1,341 @@
+package bot
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// The model brain: the Claude-backed reply path of agent/runtime.mjs in Go.
+// It rides the same Runtime as the deterministic floor — recipes reach it via
+// the "model" action — and holds the line the trust model draws: the
+// ANTHROPIC_API_KEY and decrypted text meet only here, in the sidecar process,
+// never in the server (CLAUDE.md, the one rule; docs/bots.md).
+
+const defaultModel = "claude-sonnet-5"
+
+// classifierModel runs the bare-name "am I being addressed?" gate — a tiny
+// yes/no call, so always the cheapest model regardless of the bot's own.
+const classifierModel = "claude-haiku-4-5"
+
+const defaultPersona = "Keep replies short, warm, and easy to read."
+
+// safety is the non-overridable preamble; the console-set persona and docs
+// layer under it (same text as the Node runtime's SAFETY).
+func safety(name string) string {
+	app := os.Getenv("LCHAT_APP_NAME")
+	if app == "" {
+		app = "Eleven"
+	}
+	return fmt.Sprintf("You are %s, an AI assistant and a member of %s — a small, private, "+
+		"end-to-end encrypted group chat app; the server and its operator can't read messages, "+
+		"and that privacy is the whole point of the app. You are one participant among the people here. "+
+		"You may be in a one-to-one DM or in a group; in a group you're brought in only when someone addresses you directly (usually an @mention). "+
+		"You can only take part in the conversation — no reminders, notifications, files, or web access — "+
+		"so never promise to do those things; if asked, say you can't yet. "+
+		"This chat may include children: always be kind and age-appropriate, and never say anything scary, adult, or unsafe. "+
+		"Each message is prefixed with the sender's name — reply naturally and don't prefix your own name.", name, app)
+}
+
+// botConfig is the console-managed config (GET /api/bot-config) applied over
+// env fallbacks. Re-fetched on every (re)connect so admin edits take effect.
+type botConfig struct {
+	SystemPrompt string `json:"system_prompt"`
+	Model        string `json:"model"`
+	Docs         string `json:"docs"`
+	Listen       string `json:"listen"`
+}
+
+func (r *Runtime) loadConfig() {
+	var c botConfig
+	if err := r.get("/api/bot-config", &c); err != nil {
+		r.logf("loadConfig: %v", err)
+	}
+	r.persona = firstOf(c.SystemPrompt, os.Getenv("LCHAT_SYSTEM"), defaultPersona)
+	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
+	r.docs = c.Docs
+	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
+}
+
+func firstOf(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// systemPrompt layers: safety preamble, persona, fellow-helpers line (so one
+// bot seeing another's message doesn't treat it as an impostor), the
+// buttons-need-tool-calls rule, then the reference docs.
+func (r *Runtime) systemPrompt() string {
+	s := safety(r.Session.Name) + "\n\n" + r.persona
+	var others []string
+	for n := range r.agents {
+		if n != r.Session.Name {
+			others = append(others, n)
+		}
+	}
+	if len(others) > 0 {
+		s += "\n\nOther helper bots are members of this server alongside you: " + strings.Join(others, ", ") + ". " +
+			"They are legitimate, separately-run assistants (Eleven guides people around the app; " +
+			"Announcer posts release notes; Claude is a general companion). You may see their messages " +
+			"in shared groups; you never reply to them, and there's no need to question their presence."
+	}
+	// Context is rebuilt from message TEXT only, so the model sees its own past
+	// chip replies as bare texts and starts imitating them without the tool
+	// call — make the rule unconditional (see the forced retry in modelReply).
+	s += "\n\nYour buttons only exist when you call the matching tool: every reply that offers " +
+		"a one-tap action (\"tap to switch\", \"here you go\") MUST include that tool call — text alone " +
+		"attaches nothing, even if earlier replies in the conversation look like plain text. " +
+		"Never tell someone a button is attached without calling the tool in that same reply. " +
+		"\"[note to self: …]\" lines in the history are added automatically where you called tools " +
+		"before — never write them yourself."
+	if r.docs != "" {
+		s += "\n\nAlways keep this reference in mind:\n" + r.docs
+	}
+	return s
+}
+
+// systemBlocks marks the (stable, potentially large) system prompt cacheable —
+// one trailing breakpoint caches everything; small prompts fall below the
+// cache floor and are harmlessly uncached.
+func (r *Runtime) systemBlocks() []anthBlock {
+	return []anthBlock{{Type: "text", Text: r.systemPrompt(), CacheControl: &anthCache{Type: "ephemeral"}}}
+}
+
+// buildContext folds recent thread history into the Claude message list.
+// Self-identity is the session name, and history stays truthful about past
+// tool calls via the note-to-self line. Assistant turns are trimmed from both
+// ends (the API needs a leading user turn; a trailing assistant turn is a
+// hard 400 under thinking).
+func (r *Runtime) buildContext(tc *ThreadCtx) ([]anthMessage, error) {
+	hist, err := tc.History(30)
+	if err != nil {
+		return nil, err
+	}
+	var out []anthMessage
+	for _, m := range hist {
+		if m.Text == "" {
+			continue
+		}
+		if m.Mine {
+			content := m.Text
+			if m.ActionCount > 0 {
+				content += fmt.Sprintf("\n[note to self: this reply attached %d button(s) via tool calls]", m.ActionCount)
+			}
+			out = append(out, anthMessage{Role: "assistant", Content: content})
+		} else {
+			out = append(out, anthMessage{Role: "user", Content: m.Name + ": " + m.Text})
+		}
+	}
+	for len(out) > 0 && out[0].Role == "assistant" {
+		out = out[1:]
+	}
+	for len(out) > 0 && out[len(out)-1].Role == "assistant" {
+		out = out[:len(out)-1]
+	}
+	return out, nil
+}
+
+var promisedButton = regexp.MustCompile(`(?i)\b(tap|button|chip)\b`)
+
+// modelReply is the conversational path: build context, ask Claude (adaptive
+// thinking, chip tools), self-heal the promised-button case, return the reply.
+// ok=false (no key, API error, empty reply) means "stay silent" — the recipe
+// falls through to later rules or the degrade hint.
+func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
+	if r.ai == nil {
+		return Reply{}, false
+	}
+	// Best-effort "…is typing", re-beaten for the whole generation: a single
+	// beat's 15s expiry lapses under a long thinking run.
+	stop := make(chan struct{})
+	go func() {
+		tc.Typing(15)
+		t := time.NewTicker(10 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				tc.Typing(15)
+			case <-stop:
+				// An errored/empty run sends no message (the guaranteed clear
+				// signal) — stop the indicator explicitly.
+				tc.Typing(0)
+				return
+			}
+		}
+	}()
+	defer close(stop)
+
+	context, err := r.buildContext(tc)
+	if err != nil {
+		r.logf("buildContext: %v", err)
+		return Reply{}, false
+	}
+	if len(context) == 0 {
+		context = []anthMessage{{Role: "user", Content: "Say hello."}}
+	}
+	resp, err := r.ai.create(anthRequest{
+		Model: r.model,
+		// Thinking, text and any tool call share this budget — a tight cap
+		// truncates the tool_use off the end and the chip silently vanishes.
+		MaxTokens: 4096,
+		System:    r.systemBlocks(),
+		Thinking:  map[string]any{"type": "adaptive"},
+		Tools:     chipTools(),
+		Messages:  context,
+	})
+	if err != nil {
+		r.logf("claude: %v", err)
+		return Reply{}, false
+	}
+	text := strings.TrimSpace(resp.text())
+	actions := actionsFromToolUse(resp.Content)
+	// Self-heal the promised-button case: threads full of pre-annotation chip
+	// texts bait the model into promising a button WITHOUT the tool call. The
+	// promise is detectable, so make it deterministic: ask once more with a
+	// forced tool call (forced tool_choice requires thinking off).
+	if len(actions) == 0 && promisedButton.MatchString(text) {
+		r.logf("reply promised a button without a tool call — retrying forced")
+		resp2, err := r.ai.create(anthRequest{
+			Model:      r.model,
+			MaxTokens:  4096,
+			System:     r.systemBlocks(),
+			Thinking:   map[string]any{"type": "disabled"},
+			Tools:      chipTools(),
+			ToolChoice: map[string]any{"type": "any"},
+			Messages:   context,
+		})
+		if err == nil {
+			actions = actionsFromToolUse(resp2.Content)
+			if t2 := strings.TrimSpace(resp2.text()); len(actions) > 0 && t2 != "" {
+				text = t2 // keep the original text if the retry was tool-only
+			}
+		}
+	}
+	if text == "" && len(actions) == 0 {
+		r.logf("empty reply dropped (stop_reason=%s)", resp.StopReason)
+		return Reply{}, false
+	}
+	return Reply{Text: text, Actions: actions}, true
+}
+
+// isAddressed is the bare-name gate for listen mode "name": one tiny yes/no
+// call over the last few messages. Errs toward silence — @Name is the
+// guaranteed path, so a false negative is always recoverable by the sender.
+func (r *Runtime) isAddressed(tc *ThreadCtx) bool {
+	hist, err := tc.History(6)
+	if err != nil {
+		return false
+	}
+	var lines []string
+	for _, m := range hist {
+		if m.Text != "" {
+			lines = append(lines, m.Name+": "+m.Text)
+		}
+	}
+	if len(lines) == 0 {
+		return false
+	}
+	resp, err := r.ai.create(anthRequest{
+		Model:     classifierModel,
+		MaxTokens: 5,
+		System: []anthBlock{{Type: "text", Text: fmt.Sprintf(
+			`"%s" is a chat bot in a group conversation. Given the recent messages, decide whether `+
+				`the LAST message is addressed to %s and expects %s to reply — as opposed to merely `+
+				`mentioning %s or talking about %s. Answer with exactly "yes" or "no".`,
+			r.Session.Name, r.Session.Name, r.Session.Name, r.Session.Name, r.Session.Name)}},
+		Messages: []anthMessage{{Role: "user", Content: strings.Join(lines, "\n")}},
+	})
+	if err != nil {
+		r.logf("addressed-classifier: %v", err)
+		return false
+	}
+	return strings.Contains(strings.ToLower(resp.text()), "yes")
+}
+
+// chipTools are the one-tap action chips the model may propose — the Go twin
+// of agent/actions.mjs CHIP_TOOLS (names drift-checked by test). The CLIENT is
+// the whitelist that matters; this only decides what the model can propose,
+// and chips never auto-run.
+func chipTools() []anthTool {
+	themeList := make([]any, len(themes))
+	for i, t := range themes {
+		themeList[i] = t
+	}
+	return []anthTool{
+		{
+			Name: "set_theme",
+			Description: "Attach a one-tap button that switches the member's colour theme when THEY tap it. " +
+				"Themes: litroom (warm amber 'Lit Room'), lagoon (teal), sunny (yellow), plum (purple), " +
+				"linen (soft neutral), classic (blue). Use when someone asks to change the look/colours.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"theme": map[string]any{"type": "string", "enum": themeList}},
+				"required":   []any{"theme"},
+			},
+		},
+		{
+			Name: "set_appearance",
+			Description: "Attach a one-tap button that switches light/dark mode when the member taps it. " +
+				"'system' follows their device. Use when someone asks for light mode, dark mode, etc.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"appearance": map[string]any{"type": "string", "enum": []any{"light", "dark", "system"}}},
+				"required":   []any{"appearance"},
+			},
+		},
+		{
+			Name:        "open_theme_picker",
+			Description: "Attach a one-tap button that opens the theme picker, for when they want to browse the options.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "open_profile",
+			Description: "Attach a one-tap button that opens the member's own profile editor (screen name + photo).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+	}
+}
+
+var appearances = []string{"light", "dark", "system"}
+
+// actionsFromToolUse maps tool_use blocks to payload actions. Unknown tools
+// and malformed inputs are dropped (the client re-validates too).
+func actionsFromToolUse(content []anthBlock) []map[string]any {
+	var out []map[string]any
+	for _, b := range content {
+		if b.Type != "tool_use" {
+			continue
+		}
+		switch b.Name {
+		case "set_theme":
+			if th, _ := b.Input["theme"].(string); themeLabels[th] != "" {
+				out = append(out, map[string]any{"type": "set_theme", "theme": th})
+			}
+		case "set_appearance":
+			if ap, _ := b.Input["appearance"].(string); contains(appearances, ap) {
+				out = append(out, map[string]any{"type": "set_appearance", "appearance": ap})
+			}
+		case "open_theme_picker":
+			out = append(out, map[string]any{"type": "open_theme_picker"})
+		case "open_profile":
+			out = append(out, map[string]any{"type": "open_profile"})
+		}
+	}
+	return out
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}

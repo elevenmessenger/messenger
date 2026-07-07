@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,6 +123,18 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// awaitReady blocks until the bot is live (reading frames). A message posted
+// before then is past the connect-time cursor and would only surface on a
+// reconnect — so tests that post-then-assert must wait for this first.
+func awaitReady(t *testing.T, ready <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bot never became ready")
+	}
+}
+
 // TestBotRunCommandFloor drives the live runtime end-to-end against the real
 // router: a provisioned bot connects over WebSocket, and the deterministic
 // command floor answers a group @mention and a DM — with the non-mention group
@@ -132,19 +146,13 @@ func TestBotRunCommandFloor(t *testing.T) {
 	eleven := provisionNamed(t, ts.URL, "Eleven", true)
 	groupID, groupKey := createGroupWith(t, ts.URL, s, owner, eleven)
 
+	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rt := &bot.Runtime{Base: ts.URL, Session: eleven, Handler: bot.CommandFloor("Eleven", false), Logf: t.Logf}
+	rt := &bot.Runtime{Base: ts.URL, Session: eleven, Handler: bot.CommandFloor("Eleven", false),
+		Ready: func() { close(ready) }, Logf: t.Logf}
 	go rt.Run(ctx)
-
-	// declareKind runs during connect setup, so the stored kind doubles as
-	// "the bot is connected and listening".
-	uid, _ := s.db.deviceTokenUser(eleven.Token)
-	waitFor(t, "bot to connect", func() bool {
-		var kind string
-		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
-		return kind == "bot"
-	})
+	awaitReady(t, ready)
 
 	// A plain group message must not trigger the bot; the @mention after it must.
 	postAs(t, ts.URL, owner, groupID, groupKey, "just chatting amongst ourselves")
@@ -192,17 +200,13 @@ func TestBotRunIgnoresOtherAgents(t *testing.T) {
 	// Announcer in Eleven's (connections-only) roster.
 	threadID, threadKey := createThreadKind(t, ts.URL, s, "group", owner, eleven, announcer)
 
+	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rt := &bot.Runtime{Base: ts.URL, Session: eleven, Handler: bot.CommandFloor("Eleven", false), Logf: t.Logf}
+	rt := &bot.Runtime{Base: ts.URL, Session: eleven, Handler: bot.CommandFloor("Eleven", false),
+		Ready: func() { close(ready) }, Logf: t.Logf}
 	go rt.Run(ctx)
-
-	uid, _ := s.db.deviceTokenUser(eleven.Token)
-	waitFor(t, "bot to connect", func() bool {
-		var kind string
-		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
-		return kind == "bot"
-	})
+	awaitReady(t, ready)
 
 	// An agent-authored mention must be skipped; prove it with an ordinary
 	// mention after it that gets the (single) reply.
@@ -246,21 +250,17 @@ func TestBotEngineRecipe(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath, Recipe: recipe, Logf: t.Logf}
+	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath, Recipe: recipe,
+		Ready: func() { close(ready) }, Logf: t.Logf}
 	go eng.Run(ctx)
+	awaitReady(t, ready)
 
 	// The changelog poller baselines silently on its first tick.
 	statePath := bot.StatePathFor(sessionPath)
 	waitFor(t, "announce baseline", func() bool { _, err := os.Stat(statePath); return err == nil })
-
-	uid, _ := s.db.deviceTokenUser(eleven.Token)
-	waitFor(t, "bot to connect", func() bool {
-		var kind string
-		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
-		return kind == "bot"
-	})
 
 	// Unaddressed keyword → the watcher's templated nudge.
 	postAs(t, ts.URL, owner, groupID, groupKey, "morning guys")
@@ -302,4 +302,99 @@ func TestBotEngineRecipe(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// fakeAnthropic stands in for the Messages API: it records the last request and
+// returns a scripted reply (optionally with a tool_use chip). Pointed at via
+// ANTHROPIC_BASE_URL, it lets the model path run end-to-end with no network.
+type fakeAnthropic struct {
+	srv     *httptest.Server
+	mu      sync.Mutex
+	lastReq map[string]any
+	reply   string
+	tool    map[string]any // e.g. {"name":"set_theme","input":{"theme":"lagoon"}}
+	calls   int
+}
+
+func newFakeAnthropic(t *testing.T, reply string, tool map[string]any) *fakeAnthropic {
+	f := &fakeAnthropic{reply: reply, tool: tool}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.lastReq = req
+		f.calls++
+		f.mu.Unlock()
+		content := []map[string]any{}
+		if f.reply != "" {
+			content = append(content, map[string]any{"type": "text", "text": f.reply})
+		}
+		if f.tool != nil {
+			content = append(content, map[string]any{
+				"type": "tool_use", "name": f.tool["name"], "input": f.tool["input"],
+			})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"content": content, "stop_reason": "end_turn"})
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// TestBotEngineModelReply drives the model action end-to-end: a mentioned
+// message with no matching command reaches the "model" rule, which asks the
+// (fake) Claude endpoint and posts its reply with the chip it proposed.
+func TestBotEngineModelReply(t *testing.T) {
+	fake := newFakeAnthropic(t, "Sure — switching you to Lagoon.",
+		map[string]any{"name": "set_theme", "input": map[string]any{"theme": "lagoon"}})
+	t.Setenv("ANTHROPIC_BASE_URL", fake.srv.URL)
+
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	groupID, groupKey := createGroupWith(t, ts.URL, s, owner, eleven)
+
+	dir := t.TempDir()
+	sessionPath := dir + "/eleven.session.json"
+	if err := eleven.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	// Default recipe (commands then model) covers this — no recipe file needed.
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	eng := &bot.Engine{Base: ts.URL, Session: eleven, SessionPath: sessionPath,
+		Recipe: bot.DefaultRecipe(), AIKey: "test-key",
+		Ready: func() { close(ready) }, Logf: t.Logf}
+	go eng.Run(ctx)
+
+	awaitReady(t, ready)
+	// A model brain badges "ai".
+	uid, _ := s.db.deviceTokenUser(eleven.Token)
+	waitFor(t, "bot badge ai", func() bool {
+		var kind string
+		s.db.sql.QueryRow("SELECT COALESCE(kind, '') FROM bot_configs WHERE user_id = ?", uid).Scan(&kind)
+		return kind == "ai"
+	})
+
+	postAs(t, ts.URL, owner, groupID, groupKey, "@Eleven make it lagoon please")
+	waitFor(t, "model reply", func() bool { return len(botReplies(t, s, groupID, groupKey, "Eleven")) > 0 })
+	replies := botReplies(t, s, groupID, groupKey, "Eleven")
+	if replies[0].Text != "Sure — switching you to Lagoon." {
+		t.Fatalf("bad model reply text: %+v", replies[0])
+	}
+	if len(replies[0].Actions) != 1 || replies[0].Actions[0]["theme"] != "lagoon" {
+		t.Fatalf("model reply missing chip: %+v", replies[0])
+	}
+
+	// The request carried the cacheable system prompt and the triggering line.
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	sys, _ := fake.lastReq["system"].([]any)
+	if len(sys) == 0 {
+		t.Fatal("no system blocks sent")
+	}
+	block := sys[0].(map[string]any)
+	if _, ok := block["cache_control"]; !ok {
+		t.Error("system block not marked cacheable")
+	}
 }

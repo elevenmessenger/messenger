@@ -127,15 +127,25 @@ drift-pinned to `web/static/bot-commands.js` by a test), so a keyless Go bot
 answers exactly like a keyless Node one. One process hosts many identities
 (one session file per bot on the command line), and one deliberate divergence:
 the Go runtime answers the *first* message of a newly-seen thread (Node
-baselines the cursor past it and stays silent). Remaining for full Node
-parity: the model layer (Claude API + Eleven's persona; welcome stays
-client-side, see `docs/conversation-scripts.md`). **And recipes**: the runtime
-is now recipe-shaped (`internal/bot/recipe.go`, schema + rationale in
+baselines the cursor past it and stays silent). **And recipes**: the runtime
+is recipe-shaped (`internal/bot/recipe.go`, schema + rationale in
 `docs/bot-recipes.md`) — behaviour as an ordered trigger→action rule list from
-a bounded palette (message × trigger/any/keyword/regex → commands/reply;
+a bounded palette (message × trigger/any/keyword/regex → commands/reply/model;
 changelog → announce), validated fail-closed, one `<session>.recipe.json` per
-identity, watcher rules loudly flagged. The Announcer is expressible as a
-recipe, and the planned `model` action is where the Claude layer lands.
+identity, watcher rules loudly flagged. **And the model layer**: `brain.go` is
+the Claude-backed reply path (`internal/bot/anthropic.go`, a minimal net/http
+Messages client — no new dependency) reached via the recipe `model` action.
+Set `ANTHROPIC_API_KEY` and the bot self-declares kind `ai` and upgrades from
+the command floor to conversational replies — same layered system prompt
+(non-overridable safety preamble → console persona → fellow-helpers line →
+docs), cache-marked system block, adaptive thinking, the chip tools
+(drift-pinned to `actions.mjs`), the promised-button forced-retry self-heal,
+and the listen-mode "name" classifier gate — all as in `runtime.mjs`. **The Go
+port now reaches Node parity for the three shipped bots** (Announcer, the
+deterministic floor, and conversational Eleven/Claude); what stays in Node is
+only the connected-services capability ops (`handleConnect`/`handleOAuthExchange`)
+and Eleven's onboarding welcomer, which is deliberately moving client-side as
+data (`docs/conversation-scripts.md`), not into the sidecar.
 
 ## What exists today (`agent/`)
 
