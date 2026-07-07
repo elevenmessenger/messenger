@@ -811,27 +811,29 @@ private struct ImageViewer: View {
             }
     }
 
+    // Instagram-style peek zoom: pinch stretches the photo (with a little
+    // over-zoom give), and RELEASING springs the whole pose — zoom, pan and
+    // twist — back home. Double-tap remains the way to zoom and stay zoomed.
     private var pinch: some Gesture {
         MagnificationGesture()
             .onChanged { v in scale = min(5, max(0.8, pinchBase * v)) }
             .onEnded { _ in
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    scale = min(4, max(1, scale))
-                    if scale == 1 {
-                        offset = .zero
-                        panBase = .zero
-                    }
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                    scale = 1
+                    offset = .zero
                 }
-                pinchBase = scale
+                panBase = .zero
+                pinchBase = 1
             }
     }
 
-    // Twist it around while zooming; letting go springs it back level.
+    // Twist while zooming — RESISTANT (the photo turns at half your fingers'
+    // angle, like it has some weight) and springs back level on release.
     private var rotate: some Gesture {
         RotationGesture()
-            .onChanged { rotation = $0 }
+            .onChanged { rotation = Angle(degrees: $0.degrees * 0.45) }
             .onEnded { _ in
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.6)) { rotation = .zero }
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) { rotation = .zero }
             }
     }
 }
