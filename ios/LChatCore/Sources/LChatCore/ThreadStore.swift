@@ -151,6 +151,15 @@ public final class ThreadStore: ObservableObject {
                 preview = blurb
             }
             let lastAt = t.last_at ?? 0
+            // Fold the server's read watermark (advanced by ANY of this user's
+            // devices) into the local one — reading a chat on the phone clears
+            // the dot here too. Forward-only, like the server: a stale local
+            // value advances, a newer one (this device read something the
+            // server hasn't confirmed yet) stands.
+            serverReadMarks[t.id] = max(serverReadMarks[t.id] ?? 0, t.last_read_at ?? 0)
+            if let sm = t.last_read_at, sm > ReadState.lastSeen(instance: instance.id, thread: t.id) {
+                ReadState.setLastSeen(instance: instance.id, thread: t.id, at: sm)
+            }
             // Park the key + decrypted title for the notification extension: a
             // push's ciphertext is decrypted on-device against this store.
             SharedThreadKeys.save(threadID: t.id, entry: .init(
@@ -162,7 +171,9 @@ public final class ThreadStore: ObservableObject {
                 title: threadTitle(t, key: key),
                 preview: preview,
                 lastAt: lastAt,
-                unread: !lastMine && lastAt > ReadState.lastSeen(instance: instance.id, thread: t.id),
+                unread: Self.isUnread(lastAt: lastAt, lastMine: lastMine,
+                                      seen: ReadState.lastSeen(instance: instance.id, thread: t.id),
+                                      manualUnreadAt: ReadState.manualUnreadAt(instance: instance.id, thread: t.id)),
                 pinned: t.pinned ?? false,
                 hidden: t.hidden ?? false,
                 members: t.members ?? [],
@@ -266,20 +277,55 @@ public final class ThreadStore: ObservableObject {
     /// has no per-thread notification-centre entries yet.
     public static var onMarkRead: ((String) -> Void)?
 
-    /// Clear a thread's unread state once it's opened.
+    // The server's last-known read watermark per thread, so markRead only POSTs
+    // when it actually advances the synced mark (opening an already-read chat,
+    // or a refresh-tail re-mark, stays a local no-op).
+    private var serverReadMarks: [String: Int64] = [:]
+
+    // The one unread rule, shared by refresh() and applyReadFrame(): someone
+    // else's message newer than the watermark — or an explicit device-local
+    // mark-as-unread of exactly the current newest message (a newer arrival or
+    // the watermark passing it retires the manual flag naturally).
+    nonisolated static func isUnread(lastAt: Int64, lastMine: Bool, seen: Int64, manualUnreadAt: Int64) -> Bool {
+        !lastMine && (lastAt > seen || manualUnreadAt == lastAt)
+    }
+
+    /// Clear a thread's unread state once it's opened — locally, and via the
+    /// server to the user's other devices ("read here, read everywhere").
     public func markRead(_ thread: ChatThread) {
+        ReadState.setManualUnread(instance: instance.id, thread: thread.id, at: 0)
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
         Self.onMarkRead?(thread.id)
+        if thread.lastAt > (serverReadMarks[thread.id] ?? 0) {
+            serverReadMarks[thread.id] = thread.lastAt
+            let (tid, at) = (thread.id, thread.lastAt)
+            Task { await api?.setRead(thread: tid, lastReadAt: at) }
+        }
     }
 
-    /// markRead's toggle partner: wind lastSeen back to just before the newest
-    /// message so the thread reads as unread again. (If the newest message is
-    /// your own, a refresh recomputes it read — "unread" means someone else's
-    /// message awaits.)
+    /// markRead's toggle partner: flag the newest message as deliberately
+    /// unread again. Device-local by design — the server mark is forward-only
+    /// (and the web has no mark-unread), so the flag lives beside the watermark
+    /// rather than in it and survives the server fold on refresh.
     public func markUnread(_ thread: ChatThread) {
-        ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: max(0, thread.lastAt - 1))
+        ReadState.setManualUnread(instance: instance.id, thread: thread.id, at: thread.lastAt)
         if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = true }
+    }
+
+    /// A "read" frame — this user's watermark advanced on another of their
+    /// devices (the server routes these to the owner's connections only). Fold
+    /// it in and clear the row's dot if the mark covers the newest message.
+    public func applyReadFrame(threadID: String, lastReadAt: Int64) {
+        serverReadMarks[threadID] = max(serverReadMarks[threadID] ?? 0, lastReadAt)
+        if lastReadAt > ReadState.lastSeen(instance: instance.id, thread: threadID) {
+            ReadState.setLastSeen(instance: instance.id, thread: threadID, at: lastReadAt)
+        }
+        guard let i = threads.firstIndex(where: { $0.id == threadID }),
+              threads[i].unread, threads[i].lastAt <= lastReadAt else { return }
+        // Reading it anywhere trumps a manual unread left on this device.
+        ReadState.setManualUnread(instance: instance.id, thread: threadID, at: 0)
+        threads[i].unread = false
     }
 
     // Built-in mini-app display titles, for app-threads created before the title was
@@ -480,6 +526,8 @@ public final class ThreadStore: ObservableObject {
 // Per-thread read state (last-seen message time). Just timestamps — no secrets —
 // so UserDefaults is fine (the keys + private material stay in the Keychain).
 // Public: the iOS screen reads the pre-tap watermark to anchor unreads.
+// The local value is a floor: refresh() folds the server's synced watermark
+// forward into it, so reads on the user's other devices land here too.
 public enum ReadState {
     private static func key(_ instance: String, _ thread: String) -> String {
         "lchat.seen|\(instance)|\(thread)"
@@ -489,5 +537,24 @@ public enum ReadState {
     }
     public static func setLastSeen(instance: String, thread: String, at: Int64) {
         UserDefaults.standard.set(Int(at), forKey: key(instance, thread))
+    }
+
+    // A deliberate device-local "mark as unread": the lastAt of the message it
+    // was applied to (0 = none). Kept beside the watermark, not inside it — the
+    // server fold is forward-only and would immediately erase a wound-back
+    // timestamp. Retires itself once anything newer arrives (the stored value
+    // stops matching the thread's lastAt).
+    private static func unreadKey(_ instance: String, _ thread: String) -> String {
+        "lchat.unread|\(instance)|\(thread)"
+    }
+    public static func manualUnreadAt(instance: String, thread: String) -> Int64 {
+        Int64(UserDefaults.standard.integer(forKey: unreadKey(instance, thread)))
+    }
+    public static func setManualUnread(instance: String, thread: String, at: Int64) {
+        if at <= 0 {
+            UserDefaults.standard.removeObject(forKey: unreadKey(instance, thread))
+        } else {
+            UserDefaults.standard.set(Int(at), forKey: unreadKey(instance, thread))
+        }
     }
 }

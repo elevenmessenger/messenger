@@ -33,6 +33,9 @@ struct ComposerField: UIViewRepresentable {
         tv.onEditLast = onEditLast
         tv.delegate = context.coordinator
         tv.font = .preferredFont(forTextStyle: .body)
+        // Live-track the system Text Size (Dynamic Type) — preferredFont only
+        // sizes at creation without this.
+        tv.adjustsFontForContentSizeCategory = true
         tv.backgroundColor = .clear
         tv.textContainerInset = .zero
         tv.textContainer.lineFragmentPadding = 0
@@ -136,6 +139,7 @@ final class GrowingTextView: UITextView {
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
         placeholderLabel.font = .preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.textColor = .placeholderText
         placeholderLabel.numberOfLines = 1
         addSubview(placeholderLabel)

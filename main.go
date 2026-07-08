@@ -362,6 +362,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+	mux.HandleFunc("POST /api/threads/{id}/read", s.postThreadRead)
 
 	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
 	// snapshots. Both carry only client-encrypted blobs; both are member-gated.
@@ -1384,6 +1385,47 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.setThreadPinned(uid, threadID, body.Pinned); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadRead advances the caller's read watermark for a thread — "read
+// here, read everywhere". last_read_at is the time of the newest message the
+// device has shown; when the mark advances, it fans out over WebSocket to the
+// caller's OTHER connections so their unread dots clear live. Forward-only (a
+// lagging device can't re-light dots), per-user only (never other members),
+// and just a timestamp — the server still can't read anything.
+func (s *Server) postThreadRead(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		LastReadAt int64  `json:"last_read_at"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.LastReadAt <= 0 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	advanced, err := s.db.setThreadRead(uid, threadID, body.LastReadAt)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if advanced {
+		out, _ := json.Marshal(wsReadOut{Type: "read", ThreadID: threadID, LastReadAt: body.LastReadAt})
+		s.hub.broadcast <- outbound{members: map[string]bool{uid: true}, data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

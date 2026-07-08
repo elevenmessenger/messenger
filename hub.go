@@ -191,6 +191,15 @@ type wsTypingOut struct {
 	Blob     string `json:"blob"`
 }
 
+// wsReadOut tells a user's other devices their read watermark for a thread
+// advanced, so their unread dots clear live. Routed only to that user's own
+// connections — never to other members; reading habits aren't shared.
+type wsReadOut struct {
+	Type       string `json:"type"`
+	ThreadID   string `json:"thread_id"`
+	LastReadAt int64  `json:"last_read_at"`
+}
+
 // allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
 // the (plaintext) emoji column to known values — no arbitrary strings.
 var allowedReactions = map[string]bool{
