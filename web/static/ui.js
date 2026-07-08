@@ -26,6 +26,22 @@ export function colorScheme(appearance) {
   return "light dark";
 }
 
+// ---- text size ------------------------------------------------------------
+// The desktop message text size, in px — the stops of the "Text size" slider
+// (theme sheet), same idea as Mac iMessage's seven-notch slider. The default
+// matches Messages on the Mac; touch devices aren't governed by this at all
+// (they follow the system text size via -apple-system-body in style.css).
+// A purely local preference, like the theme. Applied as --msg-font-size on
+// <html>; the native Mac app drives the same CSS variable from its own pref.
+export const TEXT_SIZES = [11, 12, 13, 14, 16, 18, 20];
+export const DEFAULT_TEXT_SIZE = 13;
+
+// Coerce a stored (possibly stale/garbage) value to a valid size.
+export function normalizeTextSize(v) {
+  const n = Number(v);
+  return TEXT_SIZES.includes(n) ? n : DEFAULT_TEXT_SIZE;
+}
+
 // shouldSend decides whether a keydown in the composer should send the message.
 //
 // Desktop (precise pointer): Enter sends, Shift+Enter inserts a newline.
