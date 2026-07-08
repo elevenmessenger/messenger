@@ -43,7 +43,10 @@ async function announceNew(ctx) {
     const posted = new Set();
     for (let attempt = 0; attempt < 15; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, 2000));
-      const seen = new Set(ctx.getState().seen || []);
+      // getState() is undefined until the thread's FIRST event folds — and on a
+      // brand-new Admin thread the baseline we're about to post IS that first
+      // event, so guard the empty store.
+      const seen = new Set((ctx.getState() || {}).seen || []);
       let unsent = false;
       if (!seen.size && !posted.size) {
         // First run: baseline silently — record everything current, post nothing.
