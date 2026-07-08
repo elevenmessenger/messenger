@@ -36,6 +36,7 @@ import {
   keyedList,
   appWantsChatView,
   appChatOnly,
+  appDefaultView,
   noticeParts,
   noticeIsCompact,
   noticeCalmsDown,
@@ -1305,11 +1306,36 @@ await test("setup: chat-only projection — completed steps become action lines"
   assert.equal(setupApp.scope, "system", "never offered in the Apps menu");
 });
 
-await test("admin: system-scope takeover, badged as an app-persona's opposite", () => {
+await test("admin: interface-first companion with a read-only update stream", () => {
   assert.equal(adminApp.scope, "system", "never offered in the Apps menu");
-  assert.equal(appWantsChatView("admin"), false, "no chatMessage → takeover (the panel IS the thread)");
+  // The panel leads: a companion (chatMessage → Chat view exists) that opens in
+  // its Interface, with the update stream one toggle away — and read-only there.
+  assert.equal(appWantsChatView("admin"), true, "chatMessage → companion (the update stream is the Chat view)");
+  assert.equal(appChatOnly("admin"), false, "the Interface (settings panel) is a real view");
+  assert.equal(appDefaultView("admin"), "interface", "opens as the app, not the split");
+  assert.equal(appDefaultView("todo"), "split", "companions without a preference keep the split default");
+  assert.equal(adminApp.chatReadOnly, true, "the app posts into the stream; the admin doesn't");
   assert.equal(adminApp.senderKind, undefined, "Admin reads as an APP; only setup overrides to BOT");
   assert.equal(setupApp.senderKind, "bot", "the setup thread presents as Eleven (BOT), not APP");
+});
+
+await test("admin: release notes fold as a seen-watermark and project as Admin bubbles", () => {
+  const r = adminApp.reduce;
+  // A posted note records its id; re-folding the same id is a no-op (two devices
+  // may race the same entry).
+  let s = r(undefined, { type: "admin.note", id: "2026-07-08-read-sync", text: "Unread dots now sync." });
+  assert.deepEqual(s.seen, ["2026-07-08-read-sync"]);
+  assert.equal(r(s, { type: "admin.note", id: "2026-07-08-read-sync", text: "dup" }), s, "duplicate id → unchanged");
+  assert.equal(r(s, { type: "admin.note", text: "no id" }), s, "id-less note → unchanged");
+  // First-run baseline: everything current marked seen, and merges are a union.
+  s = r(undefined, { type: "admin.baseline", ids: ["a", "b"] });
+  assert.deepEqual(s.seen, ["a", "b"]);
+  assert.deepEqual(r(s, { type: "admin.baseline", ids: ["b", "c"] }).seen, ["a", "b", "c"], "second baseline merges");
+  // Projections: a note is a bubble from Admin (a string, not an action line);
+  // the baseline is silent housekeeping.
+  assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x", text: "Shipped a thing." }), "Shipped a thing.");
+  assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x" }), null, "text-less note → silent");
+  assert.equal(adminApp.chatMessage({ type: "admin.baseline", ids: ["a"] }), null);
 });
 
 await test("welcome: the joiner conversation mirrors setup's shape", () => {

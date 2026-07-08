@@ -283,6 +283,27 @@ export function appWantsChatView(name) {
   return !!(app && typeof app.chatMessage === "function");
 }
 
+// appDefaultView is the view a companion app-thread opens in when the user
+// hasn't picked one this session: "split" unless the app says otherwise. An
+// interface-first companion (the Admin app — a settings panel whose chat is a
+// read-only notice stream) declares `defaultView: "interface"` so it opens as
+// the app, with the conversation one toggle away.
+export function appDefaultView(name) {
+  const app = appByName(name);
+  const v = app && app.defaultView;
+  return v === "chat" || v === "interface" ? v : "split";
+}
+
+// appChatReadOnly: the owning app declares its Chat view is a read-only stream
+// (`chatReadOnly: true`) — the app posts into it, the user doesn't. The chat
+// app hides its composer for these threads (like the native embed, where the
+// shell owns the composer). Keyed by thread so chat.js can ask about the one
+// it's rendering.
+export function appChatReadOnly(threadId) {
+  const app = threadOwnerApp(threadId);
+  return !!(app && app.chatReadOnly);
+}
+
 // appChatOnly is the third presentation: a companion that is ONLY its chat view
 // (chatMessage projections, no Interface, no view toggle). For app-threads that
 // are purely a conversation — the setup thread, whose old progress card the

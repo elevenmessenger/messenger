@@ -1,6 +1,6 @@
 // Tests for text formatting (link detection, file sizes).  node test/format.test.mjs
 import assert from "node:assert/strict";
-import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs, changelogDateParts } from "../web/static/format.js";
+import { tokenizeText, richTokens, blockTokens, firstLink, formatBytes, replySnippet, emojiOnlyCount, typingSummary, autoGroupTitle, nameList, membershipLine, youtubeId, changelogParagraphs } from "../web/static/format.js";
 import { emojify, emojiMatches } from "../web/static/emoji.js";
 
 let failures = 0;
@@ -400,7 +400,7 @@ await test("youtubeId rejects non-video and lookalike URLs", () => {
   assert.equal(youtubeId("ftp://youtu.be/dQw4w9WgXcQ"), null);
 });
 
-// ── changelog helpers (Admin app "What's New") ──
+// ── changelog cleaning (the Admin app's update stream) ──
 
 await test("changelogParagraphs drops the 🤖 authorship marker", () => {
   assert.deepEqual(changelogParagraphs("🤖 Unread dots now sync across your devices."), [
@@ -422,12 +422,6 @@ await test("changelogParagraphs handles no marker, blank, and non-string", () =>
   assert.deepEqual(changelogParagraphs("Plain note, no marker."), ["Plain note, no marker."]);
   assert.deepEqual(changelogParagraphs("   "), []);
   assert.deepEqual(changelogParagraphs(undefined), []);
-});
-
-await test("changelogDateParts reads the id's date prefix", () => {
-  assert.deepEqual(changelogDateParts("2026-07-08-read-sync"), { year: 2026, month: 7, day: 8 });
-  assert.equal(changelogDateParts("no-date-here"), null);
-  assert.equal(changelogDateParts(""), null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

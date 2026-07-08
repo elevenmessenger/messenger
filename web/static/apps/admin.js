@@ -7,51 +7,65 @@
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. Its thread's event log stays empty by design.
+// calls of its own. The one thing that DOES live in the thread's event log is
+// the update stream: release notes the app posts (admin.note), read in the
+// companion Chat view — see announceNew below.
 import { defineApp, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
-import { changelogParagraphs, changelogDateParts } from "../format.js";
+import { changelogParagraphs } from "../format.js";
 
-// A release note, formatted for the read-only What's New feed: a date eyebrow
-// over the cleaned prose (authorship marker dropped, hard wraps collapsed —
-// changelogParagraphs). is-new tints the border for notes past the watermark.
-function noteBubble(entry, isNew) {
-  const b = document.createElement("div");
-  b.className = "admin-bubble" + (isNew ? " is-new" : "");
-  const meta = document.createElement("div");
-  meta.className = "admin-bubble-meta";
-  meta.textContent = formatNoteDate(entry.id) || "Update";
-  const body = document.createElement("div");
-  body.className = "admin-bubble-body";
-  for (const para of changelogParagraphs(entry.text)) {
-    const p = document.createElement("p");
-    p.textContent = para; // trusted (binary-embedded), but text nodes on principle
-    body.appendChild(p);
-  }
-  b.append(meta, body);
-  return b;
-}
-
-function feedDivider(label) {
-  const d = document.createElement("div");
-  d.className = "admin-divider";
-  const s = document.createElement("span");
-  s.textContent = label;
-  d.appendChild(s);
-  return d;
-}
-
-// The id's date prefix (2026-07-08-…) in the viewer's locale, e.g. "Jul 8, 2026".
-function formatNoteDate(id) {
-  const d = changelogDateParts(id);
-  if (!d) return "";
+// ── Release notes → the Chat view ─────────────────────────────────────────
+// In place of the retired Announcer bot, the Admin app POSTS each new release
+// note into this thread as an ordinary encrypted event; chatMessage projects it
+// as a bubble from "Admin", so updates read as a conversation — the same
+// one-log-two-views model as To-do, with the chat side read-only (chatReadOnly).
+// State is just the ids already posted; the first-ever run baselines silently
+// (records everything current, posts nothing) so a new admin isn't greeted by
+// the whole backlog — exactly the Announcer's first-tick behaviour.
+//
+// Runs once per thread per page load, when the app renders. The check needs
+// state AFTER the history fold, which is exactly when render() first fires.
+//
+// An emit on a closed socket returns false — and right after a reload the
+// Admin thread often renders BEFORE the WebSocket is up (it reopens as the
+// active thread during boot). An idle thread may never render again (no events
+// arrive to trigger one), so a failed send can't wait for the next render: it
+// retries here, briefly, re-reading state each attempt. `posted` guards the
+// same pass re-sending an entry whose echo hasn't folded back yet.
+const announcedFor = new Set();
+async function announceNew(ctx) {
+  if (announcedFor.has(ctx.threadId)) return;
+  announcedFor.add(ctx.threadId);
   try {
-    return new Date(d.year, d.month - 1, d.day).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
+    const bridge = setupBridge();
+    if (!bridge || !bridge.changelog) return;
+    const entries = await bridge.changelog(); // oldest-first, [] on failure
+    if (!entries.length) return;
+    const posted = new Set();
+    for (let attempt = 0; attempt < 15; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 2000));
+      const seen = new Set(ctx.getState().seen || []);
+      let unsent = false;
+      if (!seen.size && !posted.size) {
+        // First run: baseline silently — record everything current, post nothing.
+        if (await ctx.emit({ type: "admin.baseline", ids: entries.map((e) => e.id) })) return;
+        unsent = true;
+      } else {
+        for (const e of entries) {
+          if (!e.id || seen.has(e.id) || posted.has(e.id)) continue;
+          const text = changelogParagraphs(e.text).join("\n\n");
+          if (!text) continue;
+          if (await ctx.emit({ type: "admin.note", id: e.id, text })) posted.add(e.id);
+          else {
+            unsent = true;
+            break;
+          }
+        }
+      }
+      if (!unsent) return;
+    }
+    announcedFor.delete(ctx.threadId); // still unsent after ~30s — a later render retries
   } catch {
-    return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
+    announcedFor.delete(ctx.threadId);
   }
 }
 
@@ -75,8 +89,31 @@ export const app = defineApp({
   glyph: "🛠️",
   scope: "system",
   snapshot: false,
-  initialState: () => ({}),
-  events: {},
+  // A companion app that leads with its Interface: opening Admin shows the
+  // settings panel (not the split), with the read-only update stream one
+  // Chat-toggle away.
+  defaultView: "interface",
+  chatReadOnly: true,
+  initialState: () => ({ seen: [] }),
+  events: {
+    // One event per release note posted into this thread; `seen` (the posted
+    // ids) is the cross-device watermark deciding what's still new.
+    "admin.note": (s, e) =>
+      typeof e.id === "string" && e.id && !(s.seen || []).includes(e.id) ? { seen: [...(s.seen || []), e.id] } : s,
+    // First-run baseline: mark everything current as seen, posting nothing.
+    "admin.baseline": (s, e) =>
+      Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+  },
+
+  // A posted note reads as a message from Admin; the baseline is silent
+  // housekeeping. This hook is also the companion-view opt-in (see apps.js).
+  chatMessage(e) {
+    if (e.type === "admin.note" && e.text) return e.text;
+    return null;
+  },
+
+  // The empty-state intro shown at the top of the Chat view.
+  chatIntro: "Updates about this space are posted here — you'll see the release notes whenever your space updates itself.",
 
   styles: `
 .admin-root { max-width: 480px; margin: 0 auto; padding: 28px 20px 48px; }
@@ -138,47 +175,6 @@ export const app = defineApp({
 @media (prefers-reduced-motion: reduce) {
   .admin-switch .knob, .admin-switch .knob::after { transition: none; }
 }
-
-/* ── View switcher (Settings | What's New) + the read-only release-note feed ── */
-.admin-tabs {
-  display: flex; gap: 4px; padding: 4px; margin: 0 0 20px;
-  background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 12px;
-}
-.admin-tab {
-  flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  padding: 8px 10px; border: 0; border-radius: 9px; background: transparent;
-  font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer;
-}
-.admin-tab.active {
-  background: var(--panel); color: var(--ink);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 12%, transparent);
-}
-.admin-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.admin-tab-dot {
-  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
-  background: var(--accent); color: #fff; font-size: 11px; font-weight: 700;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-
-.admin-feed { display: flex; flex-direction: column; gap: 12px; }
-.admin-feed-empty { color: var(--muted); font-size: 14px; text-align: center; padding: 44px 0; }
-.admin-bubble {
-  align-self: flex-start; max-width: 100%;
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: 16px; border-top-left-radius: 5px; padding: 12px 15px;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 6%, transparent);
-}
-.admin-bubble.is-new { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
-.admin-bubble-meta {
-  font-size: 11px; font-weight: 700; letter-spacing: 0.02em; color: var(--muted); margin-bottom: 5px;
-}
-.admin-bubble-body p { margin: 0 0 8px; font-size: 14px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
-.admin-bubble-body p:last-child { margin-bottom: 0; }
-.admin-divider {
-  display: flex; align-items: center; gap: 10px; color: var(--muted);
-  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.09em; margin: 4px 0;
-}
-.admin-divider::before, .admin-divider::after { content: ""; flex: 1 1 0; height: 1px; background: var(--border); }
 `,
 
   // Full-pane takeover. render() is sync; the data arrives via the bridge, so
@@ -190,110 +186,9 @@ export const app = defineApp({
     el.appendChild(root);
     if (!bridge) return;
 
-    // ── Two views of this one Admin thread: Settings (default, full-screen) and
-    //    What's New — the release notes, read-only (no composer, you can't post).
-    //    In place of the retired Announcer, this is the admin-only home for
-    //    "🚀 Just shipped": no separate feed, no second sidebar entry — the App
-    //    and its "chat" are the same thread.
-    const settingsPane = document.createElement("div");
-    settingsPane.className = "admin-view";
-    const updatesPane = document.createElement("div");
-    updatesPane.className = "admin-view";
-    updatesPane.hidden = true;
-
-    const tabs = document.createElement("div");
-    tabs.className = "admin-tabs";
-    const mkTab = (label) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "admin-tab";
-      const t = document.createElement("span");
-      t.textContent = label;
-      const dot = document.createElement("span");
-      dot.className = "admin-tab-dot";
-      dot.hidden = true;
-      b.append(t, dot);
-      return { b, dot };
-    };
-    const settingsTab = mkTab("Settings");
-    const updatesTab = mkTab("What's New");
-    settingsTab.b.classList.add("active");
-    tabs.append(settingsTab.b, updatesTab.b);
-    root.append(tabs, settingsPane, updatesPane);
-
-    // Seen-watermark: the id of the newest release note the admin has viewed, in
-    // per-origin localStorage (each space is its own origin — no collision). The
-    // tab's dot lights while unseen notes exist; opening What's New clears it.
-    // (Server-side push handles the closed-app case; a cross-device sync of this
-    // marker can come later.)
-    const SEEN_KEY = "lchat_admin_changelog_seen";
-    const getSeen = () => {
-      try {
-        return localStorage.getItem(SEEN_KEY) || "";
-      } catch {
-        return "";
-      }
-    };
-    const setSeen = (id) => {
-      try {
-        localStorage.setItem(SEEN_KEY, id);
-      } catch {}
-    };
-    let newestId = "";
-    let onOpenUpdates = () => {};
-    const selectTab = (which) => {
-      const updates = which === "updates";
-      settingsTab.b.classList.toggle("active", !updates);
-      updatesTab.b.classList.toggle("active", updates);
-      settingsPane.hidden = updates;
-      updatesPane.hidden = !updates;
-      if (updates) onOpenUpdates();
-    };
-    settingsTab.b.onclick = () => selectTab("settings");
-    updatesTab.b.onclick = () => selectTab("updates");
-
-    // Fill What's New from the embedded changelog (the host bridge fetches it —
-    // the app holds no token of its own).
-    const feed = document.createElement("div");
-    feed.className = "admin-feed";
-    const loading = document.createElement("div");
-    loading.className = "admin-feed-empty";
-    loading.textContent = "Loading…";
-    feed.appendChild(loading);
-    updatesPane.appendChild(feed);
-
-    bridge.changelog().then((entries) => {
-      feed.replaceChildren();
-      const ordered = (Array.isArray(entries) ? entries : []).slice().reverse(); // newest first
-      if (!ordered.length) {
-        const empty = document.createElement("div");
-        empty.className = "admin-feed-empty";
-        empty.textContent = "No updates yet. New release notes will show up here.";
-        feed.appendChild(empty);
-        return;
-      }
-      newestId = ordered[0].id;
-      const seenAtOpen = getSeen();
-      const firstEver = !seenAtOpen;
-      const seenIdx = ordered.findIndex((e) => e.id === seenAtOpen);
-      // Unseen = notes newer than the watermark. A first-ever open baselines to
-      // "all seen" (no backlog blast), mirroring the server-side announce.
-      const unseen = firstEver ? 0 : seenIdx === -1 ? ordered.length : seenIdx;
-      ordered.forEach((e, i) => {
-        if (unseen > 0 && i === unseen) feed.appendChild(feedDivider("Earlier"));
-        feed.appendChild(noteBubble(e, i < unseen));
-      });
-      const paintDot = (n) => {
-        updatesTab.dot.hidden = n <= 0;
-        updatesTab.dot.textContent = n > 0 ? (n > 9 ? "9+" : String(n)) : "";
-      };
-      paintDot(unseen);
-      onOpenUpdates = () => {
-        setSeen(newestId);
-        paintDot(0);
-      };
-      if (firstEver) setSeen(newestId); // baseline silently
-    });
+    // Post any release notes that shipped since the last visit into the Chat
+    // view (this thread's read-only stream) — see announceNew below.
+    announceNew(ctx);
 
     const section = (title) => {
       const s = document.createElement("div");
@@ -302,7 +197,7 @@ export const app = defineApp({
       h.className = "admin-eyebrow";
       h.textContent = title;
       s.appendChild(h);
-      settingsPane.appendChild(s);
+      root.appendChild(s);
       return s;
     };
     const statusLine = (parent) => {
@@ -359,11 +254,11 @@ export const app = defineApp({
     previewSub.className = "admin-preview-sub";
     previewSub.textContent = "Private, end-to-end encrypted chat.";
     preview.append(previewGlyph, previewPhoto, previewTitle, previewSub);
-    settingsPane.appendChild(preview);
+    root.appendChild(preview);
     const previewCaption = document.createElement("div");
     previewCaption.className = "admin-preview-caption";
     previewCaption.textContent = "What people see when you invite them";
-    settingsPane.appendChild(previewCaption);
+    root.appendChild(previewCaption);
 
     const paintPreview = (name, hasPhoto, alt) => {
       previewTitle.textContent = "You're invited to " + (name || "your space");

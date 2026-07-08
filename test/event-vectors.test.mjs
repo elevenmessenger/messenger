@@ -360,4 +360,46 @@ allVectors.groupapps.forEach((vector) => {
   });
 });
 
+// Admin app fold handlers (web/static/apps/admin.js) — the update stream.
+// `seen` is the posted-entry watermark; note folds are idempotent, baselines merge.
+function testAdminNoteFold(state, event) {
+  if (typeof event.id !== "string" || !event.id || (state.seen || []).includes(event.id)) return state;
+  return { seen: [...(state.seen || []), event.id] };
+}
+
+function testAdminBaselineFold(state, event) {
+  if (!Array.isArray(event.ids)) return state;
+  return { seen: [...new Set([...(state.seen || []), ...event.ids.filter((x) => typeof x === "string" && x)])] };
+}
+
+// The chat projection: a note is a bubble from Admin (a plain string — never an
+// action line); a baseline is silent (null).
+function testAdminChatProjection(event) {
+  if (event.type === "admin.note" && event.text) return event.text;
+  return null;
+}
+
+// Test admin vectors (the update stream in place of the retired Announcer)
+allVectors.admin.forEach((vector) => {
+  test(`admin: ${vector.name} — folds to the expected state`, () => {
+    const state = { seen: (vector.initial_state && vector.initial_state.seen) || [] };
+    const result = vector.event.type === "admin.baseline" ? testAdminBaselineFold(state, vector.event) : testAdminNoteFold(state, vector.event);
+    assert.deepStrictEqual(result.seen, vector.expected_state_update.seen, "seen watermark should match the vector exactly");
+  });
+
+  if ("expected_chat_projection" in vector) {
+    test(`admin: ${vector.name} — chat projection matches`, () => {
+      const line = testAdminChatProjection(vector.event);
+      const expected = vector.expected_chat_projection;
+      if (expected === null) {
+        assert.strictEqual(line, null, "projection should be silent");
+      } else {
+        assert.strictEqual(typeof line, "string", "a note projects as a message bubble (a string), not an action line");
+        assert.strictEqual(line, expected.text, "bubble text should match");
+        assert.strictEqual(expected.action, false, "a note is never an action line");
+      }
+    });
+  }
+});
+
 if (fails) process.exit(1);

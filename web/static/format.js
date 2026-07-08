@@ -330,14 +330,13 @@ export function formatBytes(n) {
   return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
 }
 
-// ── Changelog / release-note formatting (for the Admin app's "What's New") ──
-
-// Release notes ship inside the binary as markdown-ish prose that (a) opens with
-// an authorship marker (🤖 / 👨 …) meant for the repo, not readers, and (b) is
-// hard-wrapped at ~72 columns. changelogParagraphs cleans both: it drops a
-// leading marker, then returns the note as display paragraphs — blank lines
-// split paragraphs, and the single newlines inside a paragraph (the hard wraps)
-// collapse back to spaces. Pure, so it's unit-tested.
+// Release notes ship inside the binary as prose that (a) opens with an
+// authorship marker (🤖 / 👨 …) meant for the repo, not readers, and (b) is
+// hard-wrapped at ~72 columns. changelogParagraphs cleans both for display —
+// the Admin app posts each note into its update stream through this: it drops
+// a leading marker, then returns display paragraphs — blank lines split
+// paragraphs, and the single newlines inside one (the hard wraps) collapse
+// back to spaces. Pure, so it's unit-tested.
 export function changelogParagraphs(text) {
   if (typeof text !== "string") return [];
   const clean = text.replace(/^\s*(?:🤖|👨|👤|🧑|👩)\s+/u, "");
@@ -345,13 +344,4 @@ export function changelogParagraphs(text) {
     .split(/\n[ \t]*\n/)
     .map((p) => p.replace(/[ \t]*\n[ \t]*/g, " ").trim())
     .filter(Boolean);
-}
-
-// A changelog id is a date-prefixed filename, e.g. "2026-07-08-read-sync".
-// changelogDateParts pulls the leading Y-M-D (or null) so the app can format the
-// date in the viewer's locale without this helper touching Date (stays pure).
-export function changelogDateParts(id) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(id || "");
-  if (!m) return null;
-  return { year: +m[1], month: +m[2], day: +m[3] };
 }

@@ -81,6 +81,7 @@ import {
   appByName,
   appForType,
   appWantsChatView,
+  appDefaultView,
   appChatOnly,
   personalApps,
   groupCapableApps,
@@ -2322,7 +2323,7 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] || (companion ? "split" : "chat");
+  const view = appThreadView[id] || (companion ? appDefaultView(owner) : "chat");
   // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
   // active and the (desktop-only) Split button is hidden.
   const narrow = matchMedia("(max-width: 720px)").matches;
@@ -2377,7 +2378,7 @@ function paintViewToggle(id) {
 // instant, no re-render or re-fetch (a group's app pane re-renders from
 // already-folded state).
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] || (threadApp[id] ? "split" : "chat");
+  const cur = appThreadView[id] || (threadApp[id] ? appDefaultView(threadApp[id]) : "chat");
   if (cur === view) return;
   if (!threadApp[id] && !groupAppsFor(id).length) return;
   appThreadView[id] = view;
@@ -3412,11 +3413,11 @@ setSetupBridge({
       return false;
     }
   },
-  // The embedded release notes (changelog) for the Admin app's "What's New"
-  // view, oldest-first as the server stores them. Non-secret, non-user-content
-  // (ships in the binary, announced publicly — branding-class), so it reads in
-  // the clear; the app just needs the session token to fetch it (it holds none
-  // of its own). Returns [] on any failure.
+  // The embedded release notes (changelog), oldest-first as the server stores
+  // them — the Admin app posts new ones into its update stream (admin.note).
+  // Non-secret, non-user-content (ships in the binary, announced publicly —
+  // branding-class), so it reads in the clear; the app just needs the session
+  // token to fetch it (it holds none of its own). Returns [] on any failure.
   changelog: async () => {
     try {
       const r = await fetch(`/api/changelog?token=${encodeURIComponent(session.token)}`);
@@ -3839,7 +3840,7 @@ function renderAppFor(id) {
     // view by default, its interface in the "interface" view.
     if (!appWantsChatView(owner)) return owner;
     if (appChatOnly(owner)) return "chat";
-    return appThreadView[id] === "interface" ? owner : "chat";
+    return (appThreadView[id] || appDefaultView(owner)) === "interface" ? owner : "chat";
   }
   return chatAppFor(id);
 }
@@ -4046,7 +4047,8 @@ function applyAppThreadView(id) {
   // bar is the way in); a normal chat OR a takeover app-thread has NO view
   // attribute (→ the single pane fills, the empty interface pane hides), so
   // neither can inherit a stale one.
-  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]))
+    tv.dataset.appView = appThreadView[id] || appDefaultView(threadApp[id]);
   else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
