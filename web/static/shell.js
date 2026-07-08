@@ -90,6 +90,7 @@ import "/static/apps/todo.js";
 import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
+import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
