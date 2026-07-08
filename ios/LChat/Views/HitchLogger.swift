@@ -22,6 +22,17 @@ final class HitchLogger {
         let l = CADisplayLink(target: self, selector: #selector(tick))
         l.add(to: .main, forMode: .common)
         link = l
+        // A suspension pauses the display link, so the first tick back reads
+        // as a giant dt. Reset the baseline on re-activation instead of
+        // dt-thresholding — a threshold can't tell a suspension from exactly
+        // the multi-second freeze this logger exists to catch.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.lastTimestamp = 0
+            self?.note("app became active")
+        }
         note("logger started")
     }
 
@@ -38,7 +49,6 @@ final class HitchLogger {
         let dt = l.timestamp - lastTimestamp
         let expected = l.duration > 0 ? l.duration : 1.0 / 60.0
         guard dt > expected * 1.6 else { return } // a properly dropped frame
-        guard dt < 2 else { return } // display link paused (app suspended), not a hitch
         let ms = Int(dt * 1000)
         pending.append("HITCH \(ms)ms at \(String(format: "%.3f", l.timestamp)) | recent: "
                        + recentNotes.joined(separator: " · "))

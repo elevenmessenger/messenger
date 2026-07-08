@@ -486,9 +486,15 @@ public struct MessageBubble: View {
     @MainActor private static var blockMemo: [String: [BlockToken]] = [:]
     @MainActor private static var tokenMemo: [String: [RichToken]] = [:]
 
+    // Cap sizing matters: these used to wipe at 600, and the prewarm fills
+    // them with WHOLE PAGES for the top chats at once — a big chat's open
+    // could bust the cap mid-render, dump every prewarmed parse, and put all
+    // the long-message regex work right back on the main thread. Token/block
+    // arrays are tiny (bytes per message), so the caps are generous; the wipe
+    // is a backstop, not a working set manager.
     @MainActor static func cachedBlocks(_ text: String) -> [BlockToken] {
         if let hit = blockMemo[text] { return hit }
-        if blockMemo.count > 600 { blockMemo.removeAll() } // crude cap; parses are cheap to redo
+        if blockMemo.count > 5000 { blockMemo.removeAll() } // crude cap; parses are cheap to redo
         let parsed = blockTokens(text)
         blockMemo[text] = parsed
         return parsed
@@ -496,7 +502,7 @@ public struct MessageBubble: View {
 
     @MainActor private static func cachedRichTokens(_ text: String) -> [RichToken] {
         if let hit = tokenMemo[text] { return hit }
-        if tokenMemo.count > 900 { tokenMemo.removeAll() } // crude cap, like blockMemo
+        if tokenMemo.count > 8000 { tokenMemo.removeAll() } // crude cap, like blockMemo
         let parsed = richTokens(text)
         tokenMemo[text] = parsed
         return parsed
@@ -538,7 +544,7 @@ public struct MessageBubble: View {
         // ⌘+ / Text Size change must rebuild, not replay the old size.
         let key = "\(fontSize)|\(text)"
         if let hit = Self.richMemo[key] { return hit }
-        if Self.richMemo.count > 600 { Self.richMemo.removeAll() }
+        if Self.richMemo.count > 3000 { Self.richMemo.removeAll() }
         let built = buildRichText(text)
         Self.richMemo[key] = built
         return built
