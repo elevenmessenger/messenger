@@ -104,10 +104,23 @@
       </header>
       <div class="chat-search hidden" id="chat-search">
         <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off" />
-        <!-- Show only chats with a person online right now (shell.js). -->
-        <button type="button" id="online-toggle" class="online-toggle" aria-pressed="false" title="Show only chats with someone online">
-          <span class="dot" aria-hidden="true"></span>Online
-        </button>
+        <!-- List filters: online-only + People/Bots/Apps categories (shell.js). -->
+        <div class="menu-wrap">
+          <button type="button" id="filter-btn" class="icon-btn filter-btn" aria-label="Filter chats" title="Filter chats"
+                  aria-haspopup="true" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+            </svg>
+          </button>
+          <div class="menu filter-menu hidden" id="filter-menu">
+            <label class="toggle-row filter-row"><input type="checkbox" id="flt-online" /><span>Show online only</span></label>
+            <div class="filter-sep" role="separator"></div>
+            <label class="toggle-row filter-row"><input type="checkbox" id="flt-people" checked /><span>People</span></label>
+            <label class="toggle-row filter-row"><input type="checkbox" id="flt-bots" checked /><span>Bots</span></label>
+            <label class="toggle-row filter-row"><input type="checkbox" id="flt-apps" checked /><span>Apps</span></label>
+          </div>
+        </div>
       </div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->

@@ -101,21 +101,33 @@ export function memberCountLabel(people, bots, agents = 0) {
 }
 
 // ---- presence --------------------------------------------------------------
-// Which chats the sidebar's Online filter keeps: at least one OTHER member is
-// a person who's online right now. Bots/agents don't count — their sidecars
-// hold sockets around the clock, so every bot chat would match forever and
-// drown the actual folks. `others` is roster info for every member except the
-// viewer: [{ agent, presence }] (a Notes/app thread has none → filtered out).
-// Away doesn't count either: the filter answers "who can I reach right now".
+// Which chats the filter menu's "Show online only" keeps. `others` is roster
+// info for every member except the viewer: [{ agent, presence }]. People
+// decide when a chat has any: at least one person online right now (bots'
+// always-on sockets would otherwise match every mixed room forever, and Away
+// doesn't count — the filter answers "who can I reach right now"). A chat
+// with only bots falls back to the bots' own status, i.e. is the sidecar up.
+// A Notes/app thread has no others → filtered out.
 export function onlineFilterKeeps(others) {
-  return others.some((o) => o && !o.agent && o.presence === "online");
+  const people = others.filter((o) => o && !o.agent);
+  if (people.length) return people.some((o) => o.presence === "online");
+  return others.some((o) => o && o.agent && o.presence === "online");
+}
+
+// Which filter-menu category a chat belongs to: "apps" (mini-app threads),
+// "bots" (every other member is an agent — a bot DM, an all-bot room), else
+// "people" (anything with another person in it, plus your own Notes).
+export function chatCategory(isApp, others) {
+  if (isApp) return "apps";
+  if (others.length && others.every((o) => o && o.agent)) return "bots";
+  return "people";
 }
 
 // The status line under a DM partner's name (and beside members in the member
-// sheet): "Online" / "Away". Offline shows nothing — we don't track last-seen,
-// and an absent line reads neutral where "Offline" would read like a verdict.
+// sheet). All three states read out — each wears a coloured dot in the UI
+// (green/yellow/red). "" = unknown (a keyless invitee, an old server): no line.
 export function presenceLabel(presence) {
-  return presence === "online" ? "Online" : presence === "away" ? "Away" : "";
+  return presence === "online" ? "Online" : presence === "away" ? "Away" : presence === "offline" ? "Offline" : "";
 }
 
 // ---- chat list ordering --------------------------------------------------

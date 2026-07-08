@@ -14,6 +14,7 @@ import {
   ownMessage,
   memberCountLabel,
   onlineFilterKeeps,
+  chatCategory,
   presenceLabel,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
@@ -247,18 +248,26 @@ await test("memberCountLabel: all helpers → no '0 members'", () => {
   assert.equal(memberCountLabel(0, 1, 1), "1 bot, 1 AI agent");
 });
 
-await test("onlineFilterKeeps: only chats with a PERSON online now", () => {
+await test("onlineFilterKeeps: people decide; pure-bot chats fall back to the bot", () => {
   // A DM with an online person stays; away or offline drops.
   assert.equal(onlineFilterKeeps([{ agent: false, presence: "online" }]), true);
   assert.equal(onlineFilterKeeps([{ agent: false, presence: "away" }]), false);
   assert.equal(onlineFilterKeeps([{ agent: false, presence: "offline" }]), false);
-  // Bots don't count — always-connected sidecars would match every bot chat forever.
-  assert.equal(onlineFilterKeeps([{ agent: true, presence: "online" }]), false);
-  // A mixed group stays if any other person is online, whatever the bots do.
+  // A chat with ONLY bots keeps iff the bot is online (sidecar health).
+  assert.equal(onlineFilterKeeps([{ agent: true, presence: "online" }]), true);
+  assert.equal(onlineFilterKeeps([{ agent: true, presence: "offline" }]), false);
+  // In a mixed room only the PEOPLE count — an always-on bot must not make
+  // every room it sits in read "someone's online".
   assert.equal(
     onlineFilterKeeps([
       { agent: true, presence: "online" },
       { agent: false, presence: "offline" },
+    ]),
+    false,
+  );
+  assert.equal(
+    onlineFilterKeeps([
+      { agent: true, presence: "offline" },
       { agent: false, presence: "online" },
     ]),
     true,
@@ -268,10 +277,33 @@ await test("onlineFilterKeeps: only chats with a PERSON online now", () => {
   assert.equal(onlineFilterKeeps([null, { agent: false, presence: "" }]), false);
 });
 
-await test("presenceLabel: Online/Away text, offline reads blank", () => {
+await test("chatCategory: apps, then all-bot chats, else people", () => {
+  assert.equal(chatCategory(true, []), "apps");
+  assert.equal(chatCategory(true, [{ agent: true, presence: "online" }]), "apps"); // app wins
+  assert.equal(chatCategory(false, [{ agent: true, presence: "offline" }]), "bots");
+  assert.equal(
+    chatCategory(false, [
+      { agent: true, presence: "online" },
+      { agent: true, presence: "online" },
+    ]),
+    "bots",
+  );
+  // Any person in the room makes it a people chat, bots present or not.
+  assert.equal(
+    chatCategory(false, [
+      { agent: true, presence: "online" },
+      { agent: false, presence: "offline" },
+    ]),
+    "people",
+  );
+  assert.equal(chatCategory(false, [{ agent: false, presence: "online" }]), "people");
+  assert.equal(chatCategory(false, []), "people"); // your own Notes
+});
+
+await test("presenceLabel: all three states read out; unknown reads blank", () => {
   assert.equal(presenceLabel("online"), "Online");
   assert.equal(presenceLabel("away"), "Away");
-  assert.equal(presenceLabel("offline"), "");
+  assert.equal(presenceLabel("offline"), "Offline");
   assert.equal(presenceLabel(""), "");
   assert.equal(presenceLabel(undefined), "");
 });

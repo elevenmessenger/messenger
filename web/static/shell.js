@@ -37,6 +37,7 @@ import {
   sanitizeActions,
   memberCountLabel,
   onlineFilterKeeps,
+  chatCategory,
   presenceLabel,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
@@ -480,7 +481,9 @@ const unread = {}; // thread id -> bool
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
-let chatOnlineOnly = false; // the Online pill beside search: only chats with a person online now
+// The funnel menu beside search: online-only plus category checkboxes. All
+// categories on + online off = the unfiltered default (funnel unhighlighted).
+const chatFilters = { online: false, people: true, bots: true, apps: true };
 let activeId = null;
 let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let ws = null;
@@ -1056,6 +1059,19 @@ function rosterPresence(userId) {
   return (e && e.presence) || "";
 }
 
+// Fill `el` with a status line — a coloured dot (green/yellow/red) + the
+// Online/Away/Offline text. Empties the element when the state is unknown.
+function setPresenceLine(el, presence) {
+  el.textContent = "";
+  const label = presenceLabel(presence);
+  if (!label) return;
+  const dot = document.createElement("span");
+  dot.className = "p-dot " + presence;
+  dot.setAttribute("aria-hidden", "true");
+  el.appendChild(dot);
+  el.appendChild(document.createTextNode(label));
+}
+
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
 // Accent by default (a discovery cue in pickers/lists); pass muted=true inline
@@ -1557,16 +1573,38 @@ function renderApp() {
       renderThreadList();
     };
 
-  // The Online pill beside search: narrow the list to chats where a person is
-  // online right now. Composes with the text filter (both apply).
-  const onlineBtn = document.getElementById("online-toggle");
-  if (onlineBtn)
-    onlineBtn.onclick = () => {
-      chatOnlineOnly = !chatOnlineOnly;
-      onlineBtn.classList.toggle("active", chatOnlineOnly);
-      onlineBtn.setAttribute("aria-pressed", String(chatOnlineOnly));
-      renderThreadList();
+  // The funnel beside search: a small menu of list filters ("Show online
+  // only" + People/Bots/Apps). Checkboxes apply live and the panel stays open
+  // while ticking; it closes on outside click like the kebab. The funnel
+  // highlights whenever any filter deviates from the show-everything default.
+  const filterBtn = document.getElementById("filter-btn");
+  const filterMenu = document.getElementById("filter-menu");
+  if (filterBtn && filterMenu) {
+    filterBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = filterMenu.classList.toggle("hidden");
+      filterBtn.setAttribute("aria-expanded", String(!open));
     };
+    document.addEventListener("click", (e) => {
+      if (e.target !== filterBtn && !filterBtn.contains(e.target) && !filterMenu.contains(e.target)) {
+        filterMenu.classList.add("hidden");
+        filterBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+    for (const key of ["online", "people", "bots", "apps"]) {
+      const cb = document.getElementById(`flt-${key}`);
+      if (!cb) continue;
+      cb.checked = chatFilters[key];
+      cb.oninput = () => {
+        chatFilters[key] = cb.checked;
+        filterBtn.classList.toggle(
+          "active",
+          chatFilters.online || !chatFilters.people || !chatFilters.bots || !chatFilters.apps,
+        );
+        renderThreadList();
+      };
+    }
+  }
 
   // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
@@ -1724,20 +1762,29 @@ function renderThreadList() {
   let base = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
     : threads.filter((t) => !hidden[t.id]);
-  // The Online pill: keep only chats where a person (not a bot) is online now.
-  if (chatOnlineOnly) {
+  // The funnel menu: category checkboxes (People/Bots/Apps), then online-only.
+  const filtering = chatFilters.online || !chatFilters.people || !chatFilters.bots || !chatFilters.apps;
+  if (filtering) {
     const others = (t) =>
       (t.members || [])
         .filter((id) => id !== myUserId)
         .map((id) => roster.find((x) => x.user_id === id))
         .map((e) => ({ agent: !!(e && e.is_agent), presence: (e && e.presence) || "" }));
-    base = base.filter((t) => !threadApp[t.id] && onlineFilterKeeps(others(t)));
+    base = base.filter((t) => {
+      const o = others(t);
+      if (!chatFilters[chatCategory(!!threadApp[t.id], o)]) return false;
+      return !chatFilters.online || onlineFilterKeeps(o);
+    });
   }
   const shown = pinnedFirst(base, (t) => pinned[t.id], recencyOf);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
-    empty.textContent = chatOnlineOnly ? "No one else is online right now." : "No chats match your search.";
+    empty.textContent = chatFilters.online
+      ? "No one's online right now."
+      : filtering
+        ? "No chats match your filters."
+        : "No chats match your search.";
     list.appendChild(empty);
     return;
   }
@@ -2118,11 +2165,11 @@ function paintThreadHeader(id) {
     sub.textContent =
       memberCountLabel(members.length - bots - agents, bots, agents) + (online ? ` · ${online} online` : "");
   } else if (t && t.kind === "dm") {
-    // The WhatsApp-style status line under the person's name. Offline shows
-    // nothing (we don't track last-seen). Bots read Online while their sidecar
-    // is connected — an honest health light.
+    // The status line under the person's name: dot + Online/Away/Offline.
+    // Bots read Online while their sidecar is connected — an honest health
+    // light. Blank only when the state is unknown (keyless invitee).
     const other = members.find((id) => id !== myUserId);
-    sub.textContent = presenceLabel(rosterPresence(other));
+    setPresenceLine(sub, rosterPresence(other));
   } else {
     sub.textContent = "";
   }
@@ -5329,12 +5376,11 @@ function showMembers() {
     const entry = roster.find((x) => x.user_id === uid);
     if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
     // Presence beside the name — this sheet is where a mixed room's status
-    // lives (the header shows only the people-online count). Offline = blank.
-    const status = presenceLabel(entry ? entry.presence : "");
-    if (status) {
+    // lives (the header shows only the people-online count).
+    if (entry && presenceLabel(entry.presence)) {
       const st = document.createElement("span");
       st.className = "member-presence";
-      st.textContent = status;
+      setPresenceLine(st, entry.presence);
       lbl.appendChild(st);
     }
     main.appendChild(lbl);
