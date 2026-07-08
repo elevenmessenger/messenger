@@ -45,6 +45,7 @@ import {
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
+import { startBootScene, finishBootScene } from "/static/bootscene.js";
 import { MESSAGE_TYPE_TYPING } from "/static/message.js";
 import {
   setEmitTransport,
@@ -556,191 +557,9 @@ let reconnectStatusTimer = null; // delays the "Reconnecting…" pill past a bri
 // dead zone and every custom app silently skips on a same-tick boot.
 const CUSTOM_APPS_TIMEOUT_MS = 4000;
 
-// The boot amp knob (see index.html): labels 1–11 around a 300° pot (1 at 7
-// o'clock, 11 at 5 o'clock, 30° apart). While loading, the fill + pointer ease
-// from 1 towards 10 — and the knob starts to SHAKE as the volume climbs. The
-// finish is choreographed to feel like a human turning it, never instant:
-// hideLoading eases the rest of the way to 10 (a minimum total turn even on a
-// fast load), holds a beat, snaps to eleven, and lets it glow.
-// (All declared above route()'s synchronous boot() call — the TDZ rule.)
-let clockRaf = 0;
-let dialStarted = false; // did this boot show the amp knob? (embed/no-invite/A2HS don't)
-let dialT0 = 0;
-let dialSweep = 0;
-const DIAL_MIN_TURN_MS = 1800; // a fast load still gets a human-speed turn to 10
-// Stage dust: particles resting along the loader's bottom edge that the volume
-// bounces around — still at 1, leaping ever higher as the dial climbs, and at
-// ELEVEN launched to between the middle and the top of the viewport. The
-// canvas is full-height so nothing clips them.
-let dust = null;
-const DUST_GRAVITY = 0.62; // heavy, so hops are snappy
-// resolveThemeColor turns a CSS variable into a canvas-usable "rgb(…)": assigning
-// it to a real element's `color` is what makes the browser fully resolve it
-// (light-dark() included) before we read it back.
-function resolveThemeColor(varName) {
-  const el = document.createElement("span");
-  el.style.color = `var(${varName})`;
-  document.body.appendChild(el);
-  const c = getComputedStyle(el).color;
-  el.remove();
-  return c;
-}
-function initDust() {
-  const canvas = document.getElementById("amp-dust");
-  if (!canvas || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const dpr = window.devicePixelRatio || 1;
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  const g = canvas.getContext("2d");
-  if (!g) return;
-  g.scale(dpr, dpr);
-  // Dust must contrast with the floor it sits on: dark specks (muted) on a light
-  // background, LIGHT specks (ink) on a dark one — muted-on-dark all but
-  // vanishes. Judge dark by the RESOLVED page background (the user's theme +
-  // color-scheme decide it, not the OS media query alone).
-  // NB: reading a custom property directly returns the RAW `light-dark(…)` token,
-  // which canvas fillStyle can't parse (it silently stays black — the dust was
-  // black in every theme). resolveThemeColor() resolves through a real `color`
-  // property instead.
-  const bgRGB = ((getComputedStyle(document.body).backgroundColor || "").match(/\d+/g) || []).map(Number);
-  const darkMode = bgRGB.length >= 3 && 0.299 * bgRGB[0] + 0.587 * bgRGB[1] + 0.114 * bgRGB[2] < 128;
-  const ink = resolveThemeColor(darkMode ? "--ink" : "--muted") || "#888";
-  const accent = resolveThemeColor("--accent") || "#7c7cf4";
-  const parts = Array.from({ length: Math.min(110, Math.max(60, Math.round(w / 14))) }, () => ({
-    x: Math.random() * w,
-    y: h - 2 - Math.random() * 2,
-    vx: 0,
-    vy: 0,
-    r: 0.8 + Math.random() * 2.1,
-    c: Math.random() < 0.18 ? accent : ink,
-    a: 0.3 + Math.random() * 0.5,
-  }));
-  // fade: the whole cloud's opacity — clickDialToEleven dims it during the bow
-  // so the motes fade out with the knob, still mid-flight.
-  dust = { g, w, h, parts, fade: 1 };
-}
-function stepDust(level) {
-  if (!dust) return;
-  const { g, w, h, parts } = dust;
-  g.clearRect(0, 0, w, h);
-  for (const p of parts) {
-    // Volume kicks: both the odds and the violence grow with the level. Sharp
-    // impulses + heavy gravity = a BOUNCE, not a float. Every kick is sized as
-    // a fraction of the viewport height it should peak at: climbing the dial
-    // the hops grow fast (level², so they're already leaping mid-climb), and
-    // AT eleven (level > 1 — only the snap goes there) they reach between the
-    // middle and the top of the page.
-    if (level > 0 && p.vy === 0 && Math.random() < 0.02 + level * 0.2) {
-      const peak =
-        level > 1
-          ? 0.5 + Math.random() * 0.4
-          : level * level * (0.12 + Math.random() * 0.22);
-      p.vy = -Math.sqrt(2 * DUST_GRAVITY * h * peak);
-      p.vx += (Math.random() - 0.5) * 2.2 * level;
-    }
-    p.vy += DUST_GRAVITY;
-    p.y += p.vy;
-    p.x += p.vx;
-    p.vx *= 0.97;
-    if (p.y >= h - 2) {
-      p.y = h - 2;
-      p.vy = p.vy > 1.2 ? p.vy * -0.42 : 0; // crisp rebound, quick rest
-    }
-    if (p.x < -4) p.x += w + 8;
-    else if (p.x > w + 4) p.x -= w + 8;
-    g.globalAlpha = p.a * dust.fade;
-    g.fillStyle = p.c;
-    g.beginPath();
-    g.arc(p.x, p.y, p.r, 0, 7);
-    g.fill();
-  }
-  g.globalAlpha = 1;
-}
-function dialPaint(knob, fill, body, sweep, shakeScale) {
-  fill.style.setProperty("--sweep", sweep.toFixed(1) + "deg");
-  body.style.transform = `rotate(${(-150 + sweep).toFixed(1)}deg)`;
-  // Loudness shake: nothing below ~5, building to a visible tremble by 10–11.
-  const level = Math.max(0, (sweep - 120) / 180) * (shakeScale == null ? 1 : shakeScale);
-  stepDust(level); // the stage dust dances to the same level
-  if (level > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const a = 1.7 * level;
-    knob.style.transform = `translate(${((Math.random() - 0.5) * 2 * a).toFixed(2)}px, ${((Math.random() - 0.5) * 2 * a).toFixed(2)}px) rotate(${((Math.random() - 0.5) * 1.6 * level).toFixed(2)}deg)`;
-  } else {
-    knob.style.transform = "";
-  }
-}
-function startLoadingDial() {
-  const knob = document.getElementById("amp-knob");
-  const fill = document.getElementById("amp-fill");
-  const body = knob && knob.querySelector(".amp-body");
-  if (!knob || !fill || !body) return;
-  dialStarted = true;
-  for (let n = 1; n <= 11; n++) {
-    const num = document.createElement("span");
-    num.className = "amp-num";
-    num.dataset.n = String(n);
-    num.textContent = String(n);
-    num.style.setProperty("--a", -150 + (n - 1) * 30 + "deg");
-    knob.appendChild(num);
-  }
-  initDust();
-  // Pose at 1 BEFORE revealing: paint the first frame, then fade the knob in
-  // on the next frame so it never shows unposed.
-  dialPaint(knob, fill, body, 0);
-  requestAnimationFrame(() => knob.classList.add("ready"));
-  dialT0 = Date.now();
-  const tick = () => {
-    const t = (Date.now() - dialT0) / 1000;
-    dialSweep = 270 * (1 - Math.exp(-t / 2.5)); // 0° = volume 1 … 270° = volume 10, never arriving
-    dialPaint(knob, fill, body, dialSweep);
-    clockRaf = requestAnimationFrame(tick);
-  };
-  clockRaf = requestAnimationFrame(tick);
-}
-function clickDialToEleven() {
-  if (!dialStarted) return 0; // boot paths that never showed the knob just fade
-  const knob = document.getElementById("amp-knob");
-  const fill = document.getElementById("amp-fill");
-  const body = knob && knob.querySelector(".amp-body");
-  if (!knob || !fill || !body) return 0;
-  cancelAnimationFrame(clockRaf);
-  // Choreography: finish the turn to 10 at human speed (topping the total turn
-  // up to the minimum), hold a beat, SNAP to eleven, then glow — shaking harder
-  // all the way, easing off as the glow fades.
-  const toTen = Math.max(350, DIAL_MIN_TURN_MS - (Date.now() - dialT0));
-  const beat = 850; // sit at 10, trembling — let the anticipation really build
-  const eleven = 620; // AT eleven the shake goes wild (this IS the loudest it goes)
-  const bow = 330; // …and it fades out still rattling, before the chat appears
-  const CRANKED = 2.3; // shake multiplier at 11 — well past the 10 tremble
-  const from = dialSweep;
-  const t0 = Date.now();
-  const run = () => {
-    const t = Date.now() - t0;
-    if (t < toTen) {
-      const k = t / toTen;
-      dialPaint(knob, fill, body, from + (270 - from) * (1 - (1 - k) * (1 - k)));
-    } else if (t < toTen + beat) {
-      dialPaint(knob, fill, body, 270);
-    } else if (t < toTen + beat + eleven + bow) {
-      // The SNAP: no travel, no ease — one frame it's at 10, the next it's AT
-      // eleven, lit, shaking uncontrollably (and fading, during the bow).
-      // The dust takes the bow with the knob: same window, fading while it
-      // still rattles and flies. (Clamped to 1 until the bow starts.)
-      if (dust) dust.fade = Math.min(1, Math.max(0, 1 - (t - (toTen + beat + eleven)) / bow));
-      dialPaint(knob, fill, body, 300, CRANKED);
-      knob.classList.add("pop");
-      if (t >= toTen + beat + eleven) knob.classList.add("out");
-    } else {
-      knob.classList.add("out");
-      return;
-    }
-    requestAnimationFrame(run);
-  };
-  requestAnimationFrame(run);
-  return toTen + beat + eleven + bow;
-}
+// The boot loading scene (smoke, dust, and an unseen meter climbing to
+// eleven) lives in bootscene.js — boot() starts it, hideLoading() finishes it.
+// Paths that never start it (embed, signed-out, A2HS) get 0 back and just fade.
 
 // If we've just returned from the home server's /restore page, adopt the
 // recovered session before routing (checkRestoreReturn writes it to storage).
@@ -832,7 +651,7 @@ async function loadMemberAppsNow() {
 
 async function boot() {
   try {
-    startLoadingDial();
+    startBootScene();
     await loadCustomApps();
     await ensurePubkey();
     // Role + first-run state, fetched in parallel with the heavy loads:
@@ -892,15 +711,17 @@ async function boot() {
 }
 
 // Fade out and remove the full-screen loading cover (shown until the app's first
-// meaningful paint). Idempotent — safe to call from any entry path. If a loading
-// line is mid-display, the reveal waits until it's been readable (≥1.1s).
+// meaningful paint). Idempotent — safe to call from any entry path. If a quote
+// is mid-display on the boot scene, the reveal waits until it's been readable.
 function hideLoading() {
   const el = document.getElementById("app-loading");
   if (!el) return;
-  const clicked = clickDialToEleven(); // the dial clicks to 11 — let it land
+  const clicked = finishBootScene(); // the scene punches to eleven — let it land
   setTimeout(() => {
-    el.classList.add("hidden");
-    setTimeout(() => el.remove(), 250); // after the CSS fade
+    // cover-out, NOT the global .hidden — that's display:none !important and
+    // would snap the cover off with no cross-fade.
+    el.classList.add("cover-out");
+    setTimeout(() => el.remove(), 400); // after the CSS fade (0.35s with .scene-out)
   }, clicked);
 }
 
@@ -6816,11 +6637,17 @@ function showNoInvite() {
   // Public branding: reveal the server photo once /api/group confirms one is
   // set (the name is already substituted server-side). Same flag join.js uses.
   fetch("/api/group").then((r) => r.json()).then((g) => {
-    if (g && g.avatar) {
-      const img = document.getElementById("join-brand-photo");
-      if (!img) return;
+    const img = document.getElementById("join-brand-photo");
+    if (!img || !g) return;
+    if (g.avatar) {
       img.alt = g.avatar_alt || "";
       img.src = "/api/server-avatar";
+      img.classList.remove("hidden");
+    } else if (!g.name_set) {
+      // No photo AND no admin-chosen name: an unbranded instance. Show the
+      // Eleven mark rather than a bare default — never a hand-rolled glyph.
+      img.alt = "";
+      img.src = "/static/icon-192.png";
       img.classList.remove("hidden");
     }
   }).catch(() => {});

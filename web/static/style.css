@@ -163,6 +163,13 @@ html, body {
   transition: opacity 0.25s ease;
 }
 .app-loading.hidden { opacity: 0; pointer-events: none; }
+/* The cover's EXIT class (hideLoading): opacity-only, unlike the global
+   `.hidden` utility whose display:none !important would snap the cover off
+   with no transition. The boot scene's exit is two quick fades — the scene
+   bows to the bare cover (bootscene.js), then this fades the cover to the
+   chat (.scene-out tunes the second fade's length). */
+.app-loading.cover-out { opacity: 0; pointer-events: none; }
+.app-loading.scene-out { transition-duration: 0.35s; }
 /* The join page's "Plugging in…" flash between claiming and the app. */
 .plugging-in {
   min-height: 22px;
@@ -174,74 +181,117 @@ html, body {
   transition: opacity 0.3s ease, transform 0.3s ease;
 }
 .plugging-in.show { opacity: 1; transform: none; }
-/* The loader's stage dust: particles resting along the bottom edge. The canvas
-   covers the whole viewport so the eleven-snap bounces can clear the top. */
-.amp-dust {
+/* The boot scene (bootscene.js): its elements start invisible and are posed
+   per-frame from JS (ease-in at start, the bow at the end) — so the embed and
+   signed-out paths, which never start the scene, only ever show the plain
+   theme bg. (Scoped to the scene's own classes: join.html shares .app-loading
+   for its plain spinner.) The rules here are layout + type only. */
+.boot-canvas, .boot-brand, .boot-spin, .boot-quote, .boot-goesto { opacity: 0; }
+.boot-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
 }
-/* The boot amp knob (labelled 1–11): the pie arc fills and the pointer turns
-   from 1 towards 10 while loading; on ready it goes to eleven, then glows.
-   The pot sweeps 300° — 1 at 7 o'clock round to 11 at 5 o'clock. */
-.amp-knob {
-  width: 92px;
-  height: 92px;
-  border-radius: 50%;
+/* Whose space this is — the same photo + name lockup as the join card. */
+.boot-brand {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 18%;
+  text-align: center;
+  pointer-events: none;
+}
+.boot-avatar {
   position: relative;
-  /* Hidden until the engine has posed it at 1 (labels built, pointer turned) —
-     the raw pre-JS knob would flash pointing at nothing, mid-dial. */
-  opacity: 0;
+  width: 88px;
+  height: 88px;
+  margin: 0 auto 16px;
+  border-radius: 22px;
+  overflow: hidden;
+  background: linear-gradient(160deg, #6b6cf0, #4a48c8);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3);
 }
-.amp-knob.ready { animation: amp-in 0.35s ease both; }
-/* After eleven: the knob takes its bow — fades out on the still-solid cover
-   BEFORE the chat is revealed. (Declared after .ready so it wins.) */
-.amp-knob.out { animation: amp-out 0.32s ease both; }
-@keyframes amp-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+.boot-avatar-letter {
+  display: block;
+  color: #fff;
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 88px;
 }
-@keyframes amp-out {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-.amp-fill {
+.boot-avatar img {
   position: absolute;
-  inset: 14px;
-  border-radius: 50%;
-  background: conic-gradient(from 210deg, var(--accent) var(--sweep, 0deg), color-mix(in srgb, var(--border) 55%, transparent) var(--sweep, 0deg) 300deg, transparent 300deg);
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
-.amp-body {
-  position: absolute;
-  inset: 24px;
-  border-radius: 50%;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.18);
+.boot-name {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink);
 }
-.amp-pointer {
-  position: absolute;
-  left: calc(50% - 1.5px);
-  top: 2px;
-  width: 3px;
-  height: 11px;
-  border-radius: 2px;
-  background: var(--ink);
-}
-.amp-num {
+/* A quiet spinner dead centre — the app's own, at a zen 2.4s/rev. */
+.boot-spin {
   position: absolute;
   left: 50%;
   top: 50%;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--muted);
-  transform: translate(-50%, -50%) rotate(var(--a)) translateY(-41px) rotate(calc(var(--a) * -1));
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-top-color: var(--accent);
+  animation: spin 2.4s linear infinite;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
 }
-/* Hitting eleven: the 11 lights up, a breath, and the whole cover fades fast
-   (hideLoading's fade — no theatrics). */
-.amp-knob.pop .amp-num[data-n="11"] { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  .boot-spin { animation: none; }
+}
+/* The quotes: what a member actually reads while the green drifts. A quiet
+   serif, so they read as words from somewhere else, not UI. */
+.boot-quote {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 66%;
+  padding: 0 28px;
+  text-align: center;
+  pointer-events: none;
+}
+.boot-quote-text {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-style: italic;
+  font-size: 21px;
+  line-height: 1.55;
+  color: var(--ink);
+  max-width: 38ch;
+  margin: 0 auto 12px;
+  text-wrap: balance;
+}
+.boot-quote-attr {
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+/* The one clickable thing on the cover — where all this came from. */
+.boot-goesto {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 16px;
+  text-align: center;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-decoration: none;
+}
+.boot-goesto b { font-weight: 600; color: var(--accent); }
+.boot-goesto:hover { color: var(--ink); }
 
 /* The join page's card yields entirely to the full-screen loader while a claim
    is in flight (see showLoader/showCard in join.js). */

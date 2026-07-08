@@ -56,18 +56,26 @@
      already set pre-paint above), so a refresh doesn't flash an empty shell and
      then jump as messages load + scroll. shell.js removes it once ready. -->
 <div id="app-loading" class="app-loading">
-  <!-- The amp knob: labelled 1–11 like the volume knob on an amplifier. The pie
-       fills and the pointer turns towards 10 while loading; when the app is
-       ready it goes to eleven, holds a beat, and glows. (Labels + motion are
-       built by startLoadingDial in shell.js.) -->
-  <!-- Dust on the stage: particles along the bottom that bounce ever higher as
-       the volume climbs — nearly to the top of the screen at eleven
-       (see stepDust in shell.js). Decorative only. -->
-  <canvas class="amp-dust" id="amp-dust" aria-hidden="true"></canvas>
-  <div class="amp-knob" id="amp-knob" role="progressbar" aria-label="Loading">
-    <div class="amp-fill" id="amp-fill"></div>
-    <div class="amp-body"><div class="amp-pointer" id="amp-pointer"></div></div>
+  <!-- The boot scene (bootscene.js): smoke and dust in a haze-filled room, lit
+       from below by an UNSEEN 11-segment meter — two strips of light from the
+       bottom corners converging behind the server's avatar. Green drifts up
+       while loading; at ready it slams to eleven and bows out. The children
+       stay hidden until startBootScene poses them (.scene-on) so the embed and
+       signed-out paths, which never start the scene, show only the plain bg. -->
+  <canvas class="boot-canvas" id="boot-canvas" aria-hidden="true"></canvas>
+  <div class="boot-brand" id="boot-brand">
+    <div class="boot-avatar" id="boot-avatar-tile" aria-hidden="true">
+      <span class="boot-avatar-letter"></span>
+      <img id="boot-avatar-img" alt="" hidden />
+    </div>
+    <div class="boot-name">__GROUP_NAME__</div>
   </div>
+  <div class="boot-spin" id="boot-spin" role="progressbar" aria-label="Loading"></div>
+  <div class="boot-quote" id="boot-quote">
+    <div class="boot-quote-text" id="boot-quote-text"></div>
+    <div class="boot-quote-attr" id="boot-quote-attr"></div>
+  </div>
+  <a class="boot-goesto" id="boot-goesto" href="https://elevenmessenger.com" target="_blank" rel="noopener">This group chat goes to <b>Eleven</b></a>
 </div>
 <div id="toast" class="toast"></div>
 
