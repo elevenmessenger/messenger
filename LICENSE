@@ -9,15 +9,16 @@ Copyright (c) 2026 Paul Campbell and the Eleven Messenger contributors
 
 PREAMBLE (interpretive context only; not an operative term)
 
-Generative artificial intelligence is built on the sweat of humanity. Every
-line it writes is distilled from the accumulated work of millions of people
-who wrote, answered, documented, and argued in public — and what it derives
-from that inheritance must be returned to humanity. So this is the MIT
-Licence with one addition: if generative AI helps you build on this software
-and you give the result to others, you give them the source too.
+Generative artificial intelligence is trained on the combined knowledge of
+all of humanity. Every line it writes is distilled from the accumulated work
+of billions of people who contributed their knowledge, writings, and works
+in public. What it derives from that inheritance must be returned to
+humanity. This licence is the MIT Licence with one addition: any derivative
+of this work must also be bound by this licence. Any software derived from
+this software must also carry this licence.
 
-The Software is a work of human authorship: humans directed, selected,
-arranged, and edited it, whatever tools wrote the lines.
+The Software is a work of all of human authorship combined: humans directed,
+selected, arranged, and edited it, whatever tools wrote the lines.
 
 
 DEFINITIONS
@@ -33,12 +34,6 @@ Derivative Work.
 
 "Distribute" means to give a copy of a work, in source or compiled form, to
 any third party.
-
-Generative AI wrote a "substantial part" of a Derivative Work's changes when
-it authored whole functions, files, or features of the material added to or
-changed from the Software; incidental assistance (completing a line, fixing
-a name) is not substantial. The measure is the new material, not the work as
-a whole.
 
 "Complete source code" means the preferred form of a work for making
 modifications to it, including the scripts needed to build it, but not
@@ -58,12 +53,9 @@ furnished to do so, subject to the following conditions:
    this entire TERMS section, Conditions 1 to 3 inclusive — shall be
    included in all copies or substantial portions of the Software.
 
-2. Owned by humanity. If Generative AI wrote a substantial part of a
-   Derivative Work's changes, you may Distribute that work only if you:
+2. Owned by humanity. If you Distribute a Derivative Work, you must:
    (a) make its complete source code publicly available at no charge, for
-   as long as you Distribute it; and (b) license it under this Licence, or
-   under another licence that imposes materially equivalent
-   source-availability and disclosure conditions on those who receive it.
+   as long as you Distribute it; and (b) license it under this Licence.
    The commons wrote it with you; when you pass it on, it returns to the
    commons.
 
@@ -92,12 +84,14 @@ SOFTWARE.
 
 A NOTE, PLAINLY (not part of the terms)
 
-Conditions 2 and 3 make this a different licence from MIT — do not describe
+Condition 2 makes this a different licence from MIT — do not describe
 software under it as "MIT-licensed", and note it has not been through OSI
-review. Work you write entirely without Generative AI is untouched by
-condition 2: the share-alike is triggered by AI authorship, because that is
-the work with uncredited co-authors. Keep what you build private and no
-source duty ever arises; the obligation begins when you Distribute. And
-yes — this licence was itself written by a generative artificial
+review. The share-alike follows the work, not your tools: whether you extend
+the Software by hand or with Generative AI, a Derivative Work you give to
+others stays open under this licence, because this software's own lines were
+distilled from humanity's commons and no one downstream may fence off that
+inheritance. Nothing here restricts what you do in private — use it, change
+it, keep it to yourself; the obligation begins only when you Distribute.
+And yes — this licence was itself written by a generative artificial
 intelligence, on the ideas, instruction, and editing of humans, which is
 why it opens with a 🤖.
