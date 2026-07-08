@@ -296,6 +296,7 @@ struct RootView: View {
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+            routeChangelogTap()
         }
         // Sign-in restore populates instances while the first-run screen is
         // up — carry the user straight into their spaces rather than leaving
@@ -308,6 +309,7 @@ struct RootView: View {
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
+        .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
         // Coming back to the app re-fetches the active server's chats, so a chat
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
@@ -350,6 +352,18 @@ struct RootView: View {
             nav.selectInstance(inst)
         }
         if path.last != threadID { path.append(threadID) }
+    }
+
+    // A tapped "What's new" banner (the release-notes push, announce.go). The
+    // payload carries no thread id — the Admin thread's name rides encrypted, so
+    // the server can't address it — so resolve locally: open the CURRENT space's
+    // Admin app-thread if it has one, else just land in the app. The banner
+    // title names the space, so a multi-space admin can see which one updated.
+    private func routeChangelogTap() {
+        guard push.pendingChangelogTap else { return }
+        push.pendingChangelogTap = false
+        guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
+        if path.last != admin.id { path.append(admin.id) }
     }
 
     private func select(_ inst: SavedInstance) {
