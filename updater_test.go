@@ -96,6 +96,13 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 	releaseManifestURL = ts.URL + "/manifest.json"
 	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
 
+	// Pin the box arch so feed tests are deterministic on any dev machine
+	// (an arm64 Mac would otherwise resolve the arm64 variant everywhere);
+	// arch-specific tests override AFTER calling startFeed.
+	prevArch := updaterArch
+	updaterArch = "amd64"
+	t.Cleanup(func() { updaterArch = prevArch })
+
 	setChannels := func(channels map[string]string) {
 		m := &releaseManifest{Channels: map[string]releaseEntry{}}
 		for ch, ver := range channels {
@@ -320,12 +327,11 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 func TestUpdatePassStagesTheRightArch(t *testing.T) {
 	withTempOpt(t)
 	stubSystemctl(t)
-	prevArch := updaterArch
-	updaterArch = "arm64"
-	t.Cleanup(func() { updaterArch = prevArch })
 
 	_, setChannels := startFeed(t, map[string]string{"new1234": "binary-content"})
 	setChannels(map[string]string{"stable": "new1234"})
+	// After startFeed (which pins amd64): this box is arm64.
+	updaterArch = "arm64"
 
 	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
 	if err != nil {
