@@ -70,6 +70,15 @@ func TestCertForMatchesExactlyOneLabel(t *testing.T) {
 			t.Errorf("%s: wildcard wrongly served", host)
 		}
 	}
+
+	// A cert past its real expiry must NOT be served — fall back to per-host
+	// issuance instead of hard-failing every space handshake (the sustained-
+	// renewal-outage case).
+	expired, _ := selfSignedWildcard(t, "11ch.at", time.Now().Add(-time.Hour))
+	w.certs["11ch.at"].Store(expired)
+	if w.certFor("abc.11ch.at") != nil {
+		t.Fatal("expired wildcard cert still served")
+	}
 }
 
 func TestWrappedGetCertificateFallsThrough(t *testing.T) {

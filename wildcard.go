@@ -88,8 +88,8 @@ func (w *wildcardManager) pemPath(domain string) string {
 
 // certFor returns the wildcard cert for serverName, or nil when the name isn't
 // exactly one label under a configured domain (a wildcard doesn't cover the
-// apex or deeper levels) or no cert is loaded yet — nil sends the handshake to
-// the per-host autocert path.
+// apex or deeper levels) or no usable cert is loaded — nil sends the handshake
+// to the per-host autocert path.
 func (w *wildcardManager) certFor(serverName string) *tls.Certificate {
 	sn := strings.ToLower(strings.TrimSuffix(serverName, "."))
 	for _, d := range w.domains {
@@ -97,7 +97,14 @@ func (w *wildcardManager) certFor(serverName string) *tls.Certificate {
 		if !ok || sub == "" || strings.Contains(sub, ".") {
 			continue
 		}
-		return w.certs[d].Load()
+		cert := w.certs[d].Load()
+		if cert == nil || time.Now().After(cert.Leaf.NotAfter) {
+			// Never serve a dead cert: a wildcard whose renewal has been broken
+			// past its actual expiry falls back to per-host issuance (today's
+			// behaviour) instead of hard-failing every space handshake.
+			return nil
+		}
+		return cert
 	}
 	return nil
 }
@@ -255,7 +262,13 @@ func (w *wildcardManager) accountKey() (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	raw := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	// Temp + rename, like the cert PEM: a crash mid-write must not leave a
+	// corrupt account key that reads fine but never works.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
 		return nil, err
 	}
 	return key, nil
