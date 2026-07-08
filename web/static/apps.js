@@ -82,8 +82,35 @@ injectStyles(
 }`,
 );
 
+// namespace(ns) is the one-declaration helper an app uses to derive every string
+// it prefixes with its own name — so the prefix lives in ONE place and can never
+// drift (Invariant #4: event types are globally unique, namespaced by app). It
+// returns a tiny resolver:
+//   N.ev("add")  → "todo.add"   — an event TYPE (joined with ".", the wire string
+//                                  that crosses to native — see the event-vector
+//                                  contract; the helper only spells it, it does
+//                                  not change it)
+//   N.cls("item")→ "todo-item"  — a CSS CLASS name (joined with "-")
+// Use it for the `events` map keys (computed: `[N.ev("add")]: …`), for `ctx.emit`
+// types, for `e.type === N.ev("add")` comparisons, and for className / selector
+// strings in render. `ev` passes a name that already carries a "." through
+// untouched, so a full type ("chat.msg") or another app's type still resolves —
+// which keeps migration a safe find-and-replace. Pure + exported so it's unit
+// tested without a DOM, and mirrored in the sandbox SDK (sandbox-frame.js) so a
+// member app gets the identical helper.
+export function namespace(ns) {
+  const base = String(ns || "");
+  return {
+    ns: base,
+    ev: (name) => (name != null && String(name).includes(".") ? String(name) : base + "." + name),
+    cls: (name) => base + "-" + name,
+  };
+}
+
 // defineApp registers a mini-app. Called at module load by each app file. Fields:
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
+//   namespace — the prefix for event types + CSS classes (defaults to `name`);
+//          reach it as app.ns / ctx.ev / ctx.cls (see namespace() above)
 //   personal: true  — the app may have a PERSONAL instance: its own single-member
 //          app-thread, opened from the Apps menu and rendered full-pane. Drives the
 //          sidebar/Apps-menu machinery, personal-command routing, and defaultCommand.
@@ -127,6 +154,13 @@ export function defineApp(spec) {
   // Reconcile the legacy `scope` enum with the capability flags it's dissolving
   // into (#405), so both old scope-checks and new flag-reads see a consistent app.
   normalizeScope(app);
+  // The app's namespace drives its event-type and CSS-class prefixes. It defaults
+  // to `name` (the historical convention), so an app that declares nothing keeps
+  // behaving exactly as before; app.ns is the resolver render/commands reach via
+  // ctx.ev / ctx.cls. The module-level namespace() gives the same thing for the
+  // `events` map keys, which are evaluated before this app object exists.
+  app.namespace = app.namespace || app.name;
+  app.ns = namespace(app.namespace);
   // Normalise each command to { run, desc, args } so a bare handler function and
   // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
   app.commands = normalizeCommands(app.commands);
@@ -859,6 +893,12 @@ function makeCtx(threadId, app) {
     // A stable unique id for app entities (todo items, etc). Mint one per new
     // entity in the emit; later events (done/remove) reuse that id.
     id: () => crypto.randomUUID(),
+    // Namespace resolvers bound to THIS app: ctx.ev("add") → "todo.add",
+    // ctx.cls("item") → "todo-item". The same strings the app's `events` map
+    // declares (via the module-level namespace()) — one source of truth for the
+    // prefix, so a render/command reference can never drift from the fold's keys.
+    ev: app.ns.ev,
+    cls: app.ns.cls,
     // The current user's id — for per-user logic (whose vote, etc).
     me: currentUser,
     // Your screen name — lets an app recognise your own legacy (uid-less)

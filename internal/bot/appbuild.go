@@ -69,7 +69,7 @@ var (
 // allowedAppImports mirrors ALLOWED_IMPORTS in web/static/sandbox-frame.js —
 // the sandbox SDK surface (drift-pinned by TestAppImportsMatchSandbox).
 var allowedAppImports = []string{
-	"defineApp", "addItem", "updateItem", "removeItem",
+	"defineApp", "namespace", "addItem", "updateItem", "removeItem",
 	"partitionByGrace", "DONE_GRACE_MS", "keyedList",
 }
 

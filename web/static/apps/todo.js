@@ -6,7 +6,14 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
+import { defineApp, namespace, addItem, updateItem, removeItem, partitionByGrace } from "../apps.js";
+
+// One declaration of the app's prefix, reused everywhere: N.ev("add") → the
+// "todo.add" wire type (used as the `events` keys and in every emit/compare),
+// N.cls("item") → the "todo-item" CSS class. Change "todo" here and every string
+// below follows — the prefix can't drift. (Inside render/commands the same helper
+// is on ctx as ctx.ev / ctx.cls.)
+const N = namespace("todo");
 
 // How long a checked-off to-do lingers (struck through, with its countdown ring)
 // before it tucks into Completed — short, since ticking a to-do is usually
@@ -36,12 +43,12 @@ export const app = defineApp({
   groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
-    "todo.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, done: false, doneAt: 0, by: e.name || "" }) } : s),
+    [N.ev("add")]: (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, done: false, doneAt: 0, by: e.name || "" }) } : s),
     // Record WHEN it was checked off (the sender's send time) so every device folds
     // the same doneAt and the grace→archive transition converges.
-    "todo.done": (s, e) => ({ items: updateItem(s.items, e.id, { done: true, doneAt: e.ts || 0 }) }),
-    "todo.reopen": (s, e) => ({ items: updateItem(s.items, e.id, { done: false, doneAt: 0 }) }),
-    "todo.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    [N.ev("done")]: (s, e) => ({ items: updateItem(s.items, e.id, { done: true, doneAt: e.ts || 0 }) }),
+    [N.ev("reopen")]: (s, e) => ({ items: updateItem(s.items, e.id, { done: false, doneAt: 0 }) }),
+    [N.ev("remove")]: (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
     // The global routing verb: /todo typed in ANY chat files into your app-thread.
@@ -66,7 +73,7 @@ export const app = defineApp({
   // done/reopen/remove happen in the Interface view and carry no text, so they
   // don't clutter the chat. In a group the host prefixes the actor's name.
   chatMessage(e) {
-    if (e.type === "todo.add") return { text: `added “${e.text}”`, action: true };
+    if (e.type === N.ev("add")) return { text: `added “${e.text}”`, action: true };
     return null;
   },
 
@@ -146,9 +153,9 @@ export const app = defineApp({
     const tid = ctx.threadId;
 
     const form = document.createElement("form");
-    form.className = "todo-add";
+    form.className = N.cls("add");
     const input = document.createElement("input");
-    input.className = "todo-input";
+    input.className = N.cls("input");
     input.placeholder = "Add a to-do…";
     input.maxLength = 200;
     const add = document.createElement("button");
@@ -159,7 +166,7 @@ export const app = defineApp({
       ev.preventDefault();
       const t = input.value.trim();
       if (t) {
-        ctx.emit({ type: "todo.add", id: ctx.id(), text: t });
+        ctx.emit({ type: N.ev("add"), id: ctx.id(), text: t });
         input.value = "";
       }
       input.focus();
@@ -167,15 +174,15 @@ export const app = defineApp({
     el.appendChild(form);
 
     const count = document.createElement("div");
-    count.className = "todo-count";
+    count.className = N.cls("count");
     el.appendChild(count);
 
     const list = document.createElement("ul");
-    list.className = "todo-list";
+    list.className = N.cls("list");
     el.appendChild(list);
 
     const completed = document.createElement("div");
-    completed.className = "todo-completed";
+    completed.className = N.cls("completed");
     el.appendChild(completed);
 
     // paint() rebuilds ONLY the count + list + completed containers (never the
@@ -204,7 +211,7 @@ export const app = defineApp({
         const open = !!completedOpen[tid];
         const toggle = document.createElement("button");
         toggle.type = "button";
-        toggle.className = "todo-completed-toggle";
+        toggle.className = N.cls("completed-toggle");
         toggle.textContent = `${open ? "▾" : "▸"} Completed (${archived.length})`;
         toggle.onclick = () => {
           completedOpen[tid] = !completedOpen[tid];
@@ -213,7 +220,7 @@ export const app = defineApp({
         completed.appendChild(toggle);
         if (open) {
           const ul = document.createElement("ul");
-          ul.className = "todo-list todo-list--done";
+          ul.className = `${N.cls("list")} ${N.cls("list--done")}`;
           for (const item of [...archived].sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0))) {
             ul.appendChild(buildRow(item, now, ctx));
           }
@@ -250,7 +257,7 @@ export const app = defineApp({
         return;
       }
       const nowArchived = new Set(archived.map((i) => i.id));
-      const rows = [...list.querySelectorAll(".todo-item")].filter((li) => nowArchived.has(li.dataset.id));
+      const rows = [...list.querySelectorAll("." + N.cls("item"))].filter((li) => nowArchived.has(li.dataset.id));
       if (!rows.length || reducedMotion()) {
         paint();
         scheduleTuck();
@@ -279,7 +286,7 @@ export const app = defineApp({
 function addTodo(args, ctx, verb) {
   const text = args.trim();
   if (!text) return ctx.reply({ text: `Usage: ${verb} <task> — e.g. ${verb} buy milk` });
-  ctx.emit({ type: "todo.add", id: ctx.id(), text });
+  ctx.emit({ type: N.ev("add"), id: ctx.id(), text });
   // `short` is the terse one-liner the reply calms down to (~30s): "To-do
   // added “…”", vs. the loud "Added “…” to your to-do list." card.
   ctx.reply({ text: `Added “${text}” to your to-do list.`, short: `added “${text}”`, actions: [{ label: "View to-do", run: ctx.open }] });
@@ -296,14 +303,14 @@ const completedOpen = {};
 function buildRow(item, now, ctx) {
   const grace = !!(item.done && item.doneAt && now - item.doneAt < TODO_GRACE_MS);
   const li = document.createElement("li");
-  li.className = "todo-item" + (item.done ? " done" : "") + (grace ? " grace" : "");
+  li.className = N.cls("item") + (item.done ? " done" : "") + (grace ? " grace" : "");
   li.dataset.id = item.id; // so the ticker can find the row to fold up on expiry
   if (grace) li.title = "Tap to undo";
-  li.onclick = () => ctx.emit({ type: item.done ? "todo.reopen" : "todo.done", id: item.id });
+  li.onclick = () => ctx.emit({ type: item.done ? N.ev("reopen") : N.ev("done"), id: item.id });
 
   const check = document.createElement("button");
   check.type = "button";
-  check.className = "todo-check";
+  check.className = N.cls("check");
   check.setAttribute("aria-label", item.done ? "Reopen" : "Mark done");
   // No own handler: the click bubbles to the row's toggle. Keeping it a real
   // <button> means it stays keyboard-focusable and labelled (Space/Enter works).
@@ -314,17 +321,17 @@ function buildRow(item, now, ctx) {
   }
 
   const text = document.createElement("span");
-  text.className = "todo-text";
+  text.className = N.cls("text");
   text.textContent = item.text; // textContent — never innerHTML for user content
 
   const rm = document.createElement("button");
   rm.type = "button";
-  rm.className = "todo-remove";
+  rm.className = N.cls("remove");
   rm.setAttribute("aria-label", "Remove");
   rm.textContent = "×";
   rm.onclick = (e) => {
     e.stopPropagation(); // remove the item — don't also toggle the row
-    ctx.emit({ type: "todo.remove", id: item.id });
+    ctx.emit({ type: N.ev("remove"), id: item.id });
   };
 
   li.append(check, text, rm);
@@ -339,23 +346,23 @@ function buildRow(item, now, ctx) {
 function graceRing(elapsed) {
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "todo-ring");
+  svg.setAttribute("class", N.cls("ring"));
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const track = document.createElementNS(NS, "circle");
-  track.setAttribute("class", "todo-ring-track");
+  track.setAttribute("class", N.cls("ring-track"));
   track.setAttribute("cx", "12");
   track.setAttribute("cy", "12");
   track.setAttribute("r", "10");
   const fill = document.createElementNS(NS, "circle");
-  fill.setAttribute("class", "todo-ring-fill");
+  fill.setAttribute("class", N.cls("ring-fill"));
   fill.setAttribute("cx", "12");
   fill.setAttribute("cy", "12");
   fill.setAttribute("r", "10");
   fill.style.animation = `todo-ring-deplete ${TODO_GRACE_MS}ms ${RING_EASE} forwards`;
   fill.style.animationDelay = `-${Math.max(0, Math.round(elapsed))}ms`;
   const check = document.createElementNS(NS, "path");
-  check.setAttribute("class", "todo-ring-check");
+  check.setAttribute("class", N.cls("ring-check"));
   check.setAttribute("d", "M7.5 12.5 L10.5 15.5 L16.5 8.5"); // ✓ centred on (12,12)
   svg.append(track, fill, check);
   return svg;

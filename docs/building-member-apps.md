@@ -59,8 +59,9 @@ These fields still do **nothing** in a member app — do not emit them:
 1. **Exactly one file**, a **plain ES module** — no TypeScript, no JSX, no
    `require()`, no build step.
 2. **Imports are allowed ONLY from `"../apps.js"` and `"../format.js"`.**
-   From `../apps.js`: `defineApp`, `addItem`, `updateItem`, `removeItem`,
-   `partitionByGrace`, `DONE_GRACE_MS`, `keyedList`. From `../format.js` (pure
+   From `../apps.js`: `defineApp`, `namespace`, `addItem`, `updateItem`,
+   `removeItem`, `partitionByGrace`, `DONE_GRACE_MS`, `keyedList`. From
+   `../format.js` (pure
    text helpers): `tokenizeText`, `richTokens`, `blockTokens`, `firstLink`,
    `youtubeId`, `replySnippet`, `emojiOnlyCount`, `typingSummary`,
    `autoGroupTitle`, `formatBytes`. Nothing else — no other paths, no URLs, no
@@ -78,7 +79,11 @@ These fields still do **nothing** in a member app — do not emit them:
 7. **Use `ctx.interval(fn, ms)`, never bare `setInterval`, inside `render`.**
 8. **Every event type is prefixed with the app's `name`.** `name: "habit"` →
    types `habit.add`, `habit.tick`. Lowercase; only letters, digits, `_`, `-`
-   and `.` after the prefix.
+   and `.` after the prefix. Declare the prefix once with `namespace(name)` and
+   derive both event types and CSS classes from it, so it can't drift:
+   `const N = namespace("habit")` → `N.ev("add")` is `"habit.add"`, `N.cls("row")`
+   is `"habit-row"`. Inside `render`/`commands` the same helper is `ctx.ev` /
+   `ctx.cls`. (The prefix must equal `name` — the sandbox validates it.)
 9. **Reducers are pure, immutable, and idempotent by entity id.** Folding the
    same add twice must produce one item (the collection helpers guarantee it).
 10. **Never carry app data in `name`, `ts`, or `uid`** — the transport
@@ -109,7 +114,7 @@ export const app = defineApp({ /* fields below */ });
 
 | field          | required | what it is |
 | -------------- | -------- | ---------- |
-| `name`         | ✓ | Unique lowercase id (letters, digits, dashes; starts with a letter; ≤ 24 chars). Also the prefix for your event types. |
+| `name`         | ✓ | Unique lowercase id (letters, digits, dashes; starts with a letter; ≤ 24 chars). Also the prefix for your event types + CSS classes (via `namespace(name)`). |
 | `title`        | ✓ | Human name shown in the Apps list (≤ 40 chars). |
 | `glyph`        | ✓ | One emoji used as the app's avatar. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed the empty state. |
