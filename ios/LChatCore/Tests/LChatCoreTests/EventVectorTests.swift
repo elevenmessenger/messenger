@@ -155,15 +155,46 @@ final class EventVectorTests: XCTestCase {
     XCTAssertEqual(att?.poster, "blob-vid-1-poster", "video poster should be set")
   }
 
-  func testReactionFrame() {
-    // Reactions are stored separately from payloads.
-    let reaction = Reaction(emoji: "👍", count: 1, mine: false)
-    XCTAssertEqual(reaction.emoji, "👍", "emoji should match")
-    XCTAssertEqual(reaction.count, 1, "count should be 1")
-    XCTAssertFalse(reaction.isMine, "mine should default to false")
+  func testReactionEvent() {
+    // Reactions are now encrypted events (type="reaction") that fold into message reactions.
+    let reactionAdd = MessagePayload(
+      type: "reaction",
+      uid: "user-alice-1",
+      name: "Alice",
+      text: nil,
+      ts: 1700000010000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil,
+      targetSid: 12345,
+      emoji: "👍",
+      on: true
+    )
 
-    let myReaction = Reaction(emoji: "❤️", count: 2, mine: true)
-    XCTAssertTrue(myReaction.isMine, "isMine should return the mine flag")
+    XCTAssertTrue(reactionAdd.isReactionEvent, "should be identified as a reaction event")
+    XCTAssertEqual(reactionAdd.type, "reaction", "type should be 'reaction'")
+    XCTAssertEqual(reactionAdd.targetSid, 12345, "targetSid should be the message id")
+    XCTAssertEqual(reactionAdd.emoji, "👍", "emoji should match")
+    XCTAssertTrue(reactionAdd.on ?? false, "on should be true for adding")
+    XCTAssertEqual(reactionAdd.uid, "user-alice-1", "uid should be the reactor's id")
+    XCTAssertEqual(reactionAdd.name, "Alice", "name should be the reactor's name")
+
+    let reactionRemove = MessagePayload(
+      type: "reaction",
+      uid: "user-bob-1",
+      name: "Bob",
+      text: nil,
+      ts: 1700000015000,
+      action: nil,
+      attachments: nil,
+      replyTo: nil,
+      targetSid: 12346,
+      emoji: "❤️",
+      on: false
+    )
+
+    XCTAssertTrue(reactionRemove.isReactionEvent, "should be identified as a reaction event")
+    XCTAssertFalse(reactionRemove.on ?? true, "on should be false for removing")
   }
 
   func testEditedMessage() {

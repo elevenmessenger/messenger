@@ -1961,11 +1961,10 @@ func (db *DB) cancelUserInvite(threadID, inviterID string) (bool, error) {
 // ---- messages -----------------------------------------------------------
 
 type Message struct {
-	ID        int64          `json:"id"`
-	CreatedAt int64          `json:"created_at"`
-	Blob      string         `json:"blob"`
-	EditedAt  int64          `json:"edited_at,omitempty"`
-	Reactions []ReactionView `json:"reactions,omitempty"`
+	ID        int64  `json:"id"`
+	CreatedAt int64  `json:"created_at"`
+	Blob      string `json:"blob"`
+	EditedAt  int64  `json:"edited_at,omitempty"`
 }
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
@@ -2742,91 +2741,3 @@ func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 // the server can count and de-duplicate them; message content stays encrypted.
 // The token identifies the reactor for toggling, never their screen name.
 
-// ReactionCount is an emoji and how many people used it (for live broadcast).
-type ReactionCount struct {
-	Emoji string `json:"emoji"`
-	Count int    `json:"count"`
-}
-
-// ReactionView adds whether the requesting token is one of the reactors.
-type ReactionView struct {
-	Emoji string `json:"emoji"`
-	Count int    `json:"count"`
-	Mine  bool   `json:"mine"`
-}
-
-// Reactions are keyed by `actor` — a stable per-user id, so all a person's
-// devices share one reaction (and can't double-count). Stored in the legacy
-// `token` column.
-func (db *DB) addReaction(messageID int64, actor, emoji string) error {
-	_, err := db.sql.Exec(
-		"INSERT OR IGNORE INTO reactions(message_id, token, emoji, created_at) VALUES(?, ?, ?, ?)",
-		messageID, actor, emoji, time.Now().Unix(),
-	)
-	return err
-}
-
-func (db *DB) removeReaction(messageID int64, actor, emoji string) error {
-	_, err := db.sql.Exec(
-		"DELETE FROM reactions WHERE message_id = ? AND token = ? AND emoji = ?",
-		messageID, actor, emoji,
-	)
-	return err
-}
-
-// reactionCounts returns the per-emoji totals for one message, oldest emoji first.
-func (db *DB) reactionCounts(messageID int64) ([]ReactionCount, error) {
-	rows, err := db.sql.Query(
-		"SELECT emoji, COUNT(*) FROM reactions WHERE message_id = ? GROUP BY emoji ORDER BY MIN(created_at)",
-		messageID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ReactionCount{}
-	for rows.Next() {
-		var rc ReactionCount
-		if err := rows.Scan(&rc.Emoji, &rc.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, rc)
-	}
-	return out, rows.Err()
-}
-
-// reactionsForMessages returns per-message reaction views for the given message
-// ids, flagging which emojis the supplied token reacted with (for the toggle UI).
-func (db *DB) reactionsForMessages(ids []int64, actor string) (map[int64][]ReactionView, error) {
-	out := map[int64][]ReactionView{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	ph := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, actor) // first ? in the CASE expression (mine = this user)
-	for i, id := range ids {
-		ph[i] = "?"
-		args = append(args, id)
-	}
-	q := "SELECT message_id, emoji, COUNT(*), " +
-		"SUM(CASE WHEN token = ? THEN 1 ELSE 0 END) " +
-		"FROM reactions WHERE message_id IN (" + strings.Join(ph, ",") + ") " +
-		"GROUP BY message_id, emoji ORDER BY MIN(created_at)"
-	rows, err := db.sql.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var mid int64
-		var rv ReactionView
-		var mine int
-		if err := rows.Scan(&mid, &rv.Emoji, &rv.Count, &mine); err != nil {
-			return nil, err
-		}
-		rv.Mine = mine > 0
-		out[mid] = append(out[mid], rv)
-	}
-	return out, rows.Err()
-}

@@ -2727,10 +2727,25 @@ setChatAppHost({
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "self";
   },
-  react: (threadId, messageId, emoji, on) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
-    return true;
+  react: async (threadId, targetSid, emoji, on) => {
+    const key = threadKeys[threadId];
+    if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    const payload = {
+      type: "reaction",
+      targetSid,
+      emoji,
+      on,
+      name: myName(),
+      uid: session.uid,
+      ts: Date.now(),
+    };
+    try {
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+      return true;
+    } catch {
+      return false;
+    }
   },
   del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -3605,6 +3620,10 @@ function chatAppFor(id) {
 async function chatAppFoldMessage(threadId, m) {
   try {
     const data = await decrypt(threadKeys[threadId], m.blob);
+    if (data.type === "reaction") {
+      foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
+      return;
+    }
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       // The event also projects into the conversation — the same one-log-two-
@@ -3620,9 +3639,6 @@ async function chatAppFoldMessage(threadId, m) {
     }
     if (data.type || (!data.text && !data.attachments)) return;
     foldHostEvent(threadId, "chat", chatMsgEvent(data), { id: m.id, ts: data.ts || m.created_at * 1000 });
-    if (m.reactions && m.reactions.length) {
-      foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
-    }
     if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
   } catch {}
 }
@@ -4843,16 +4859,6 @@ function connectWS() {
       // module load (custom apps, or a code update to an app already loaded).
       loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
       if (!hasUnsentDraft()) offerAppReload();
-      return;
-    }
-    if (msg.type === "reaction") {
-      // Chat app: reactions fold into the app's state (rev-bumped, so exactly
-      // that bubble re-renders). The frame is server-computed — hostEvents keep
-      // it unspoofable by wire payloads.
-      if (chatAppFor(msg.thread_id)) {
-        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
-        if (msg.thread_id === activeId) renderActiveSurfaces();
-      }
       return;
     }
     if (msg.type === "edit") {

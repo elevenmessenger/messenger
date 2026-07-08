@@ -729,18 +729,6 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
-	// Attach reactions (with a "mine" flag for this caller's token).
-	ids := make([]int64, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID
-	}
-	if reMap, err := s.db.reactionsForMessages(ids, userID); err == nil {
-		for i := range msgs {
-			if rs := reMap[msgs[i].ID]; len(rs) > 0 {
-				msgs[i].Reactions = rs
-			}
-		}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
 }
 

@@ -7,8 +7,9 @@ import Foundation
 // never here.
 public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     // One hub frame, decoded leniently: the hub sends several shapes (msg /
-    // edit / delete / react / typing) that share `type` + `thread_id`; fields
-    // the shape doesn't carry just stay nil.
+    // edit / delete / typing) that share `type` + `thread_id`; fields
+    // the shape doesn't carry just stay nil. Reactions are now encrypted events
+    // (type="reaction") inside "msg" frames.
     public struct Frame: Decodable {
         public let type: String
         public let thread_id: String?
@@ -17,8 +18,6 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let blob: String?
         public let edited_at: Int64?
         public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
-        public let message_id: Int64?  // "reaction" frames
-        public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
         public let user_id: String?    // "presence" / "label" frames: whose state changed
         public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
