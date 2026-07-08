@@ -249,6 +249,12 @@ open with the note itself) carry the 🤖 on their first line.
   writes a `lastActiveAt` heartbeat to IndexedDB that the SW checks — more
   reliable than `clients.matchAll().focused` on iOS). The admin "test" push
   always shows.
+- **Reaction notifications** (encrypted events as of PR #393): reactions push to
+  all thread members except the reactor, same as message push. Ideally we'd notify
+  only the message author, but since reactions are encrypted, the server can't
+  read the target message id to filter. Future: client-side filtering in the SW,
+  or add plaintext `targetSid` metadata (E2E trade-off). For now, members get
+  notifications for reactions on thread messages they didn't send.
 - Match the surrounding code's style and comment density. Comment the **why**,
   not the what.
 - **User-visible changes add a changelog entry**: a short, user-facing note in
