@@ -39,6 +39,7 @@ async function init() {
   wireGroupName();
   wireServerAvatar();
   wireUserInvites();
+  wireUpdates();
   wireCustomApps();
   wireTestPush();
   wireCreateAdmin();
@@ -63,6 +64,65 @@ async function wireUserInvites() {
     }
     toast(box.checked ? "Members can now invite people" : "Only you can invite now");
   };
+}
+
+// ---- updates (auto-update settings + what the channel offers) -----------
+
+// Feedback is inline (the status + feedback lines occupy layout space) — no
+// floating toast, per the convention in CLAUDE.md.
+async function wireUpdates() {
+  const auto = document.getElementById("updateAuto");
+  const dl = document.getElementById("updateDownload");
+  const chan = document.getElementById("updateChannel");
+  const status = document.getElementById("updateStatus");
+  const feedback = document.getElementById("updateFeedback");
+
+  const flash = (msg, isError = false) => {
+    feedback.textContent = msg;
+    feedback.style.color = isError ? "#c0392b" : "";
+    setTimeout(() => {
+      if (feedback.textContent === msg) feedback.textContent = "";
+    }, 4000);
+  };
+
+  const renderStatus = (s) => {
+    const u = s.update || {};
+    let line = `Running build ${u.build || "unknown"}`;
+    if (u.available_version && u.available_version !== u.build) {
+      line += ` — ${u.available_version} is available on ${s.update_channel}`;
+    } else if (u.checked_at) {
+      line += ` — up to date on ${s.update_channel}`;
+    } else {
+      line += " — hasn't checked for updates yet";
+    }
+    status.textContent = line + ".";
+  };
+
+  let prevChannel = "stable";
+  try {
+    const s = await (await api("GET", "/api/admin/settings")).json();
+    auto.checked = !!s.update_auto;
+    dl.checked = !!s.update_download;
+    chan.value = prevChannel = s.update_channel || "stable";
+    renderStatus(s);
+  } catch {}
+
+  const save = async (body, revert) => {
+    const res = await api("POST", "/api/admin/settings", body);
+    if (!res.ok) {
+      revert();
+      return flash("Couldn't save that", true);
+    }
+    prevChannel = chan.value;
+    // Re-read so the status line reflects the (possibly new) channel at once.
+    try {
+      renderStatus(await (await api("GET", "/api/admin/settings")).json());
+    } catch {}
+    flash("Saved");
+  };
+  auto.onchange = () => save({ update_auto: auto.checked }, () => (auto.checked = !auto.checked));
+  dl.onchange = () => save({ update_download: dl.checked }, () => (dl.checked = !dl.checked));
+  chan.onchange = () => save({ update_channel: chan.value }, () => (chan.value = prevChannel));
 }
 
 // ---- this space (name + optional administrator identity) ----------------
