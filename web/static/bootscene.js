@@ -145,8 +145,9 @@ const ROAD_SIGMA = 0.042; // half-thickness of a strip at its near end
 const ROAD_CONV = 1.0; //   …and MEET at the far end, behind the avatar
 const SCALE_TOP = 0.78; //  the far end sits at 22% height — the lockup's spot
 const PUNCH = 190; //       green → eleven, DeLorean fast
-const HOLD = 950; //        let the red land
-const BOW = 320; //         a quick fade to the bare cover, then the cover fades to the chat
+const HOLD = 400; //        let the red land — a beat, not a pause
+const BOW = 380; //         fade one: the scene fades out to the bare cover
+const REST = 140; //        a breath on the bare cover, so the two fades read as two
 const MIN_READ = 3200; //   a quote on stage gets at least this before the punch
 const Q_FADE = 2200,
   Q_HOLD = 7600; //         one quote every ~12s — genuinely slow
@@ -315,7 +316,7 @@ export function finishBootScene() {
   S.punchAt = now + wait;
   S.phase = "armed";
   S.cover.classList.add("scene-out");
-  return Math.round(wait + PUNCH + HOLD + BOW);
+  return Math.round(wait + PUNCH + HOLD + BOW + REST);
 }
 
 function sizeScene(S) {
