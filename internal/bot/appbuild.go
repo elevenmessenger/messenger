@@ -140,6 +140,9 @@ type memberAppManifest struct {
 	// enforces. By is their display name, for the client's "Built by …" byline.
 	Owner string `json:"owner,omitempty"`
 	By    string `json:"by,omitempty"`
+	// BuiltBy is the bot's own name, so the client can show "you + <bot>" — you
+	// own it, this bot wrote it. Absent for hand-written (App Studio) apps.
+	BuiltBy string `json:"builtBy,omitempty"`
 }
 
 type memberAppDoc struct {
@@ -640,7 +643,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		V: 1, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
 		Scope: "personal", Types: types, Commands: req.Commands, Chat: sourceHasChatMessage(source),
 		DefaultCommand: sourceDefaultCommand(source),
-		Owner:          requesterUID, By: requester,
+		Owner:          requesterUID, By: requester, BuiltBy: r.Session.Name,
 	}
 	blob, err := e2ee.EncryptJSON(instKey, memberAppDoc{Source: source, Manifest: manifest})
 	if err != nil {

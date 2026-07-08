@@ -88,6 +88,7 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		Token   string `json:"token"`
 		Blob    string `json:"blob"`
 		OwnerID string `json:"owner_id"`
+		BasedOn int    `json:"based_on"` // on a revert: the version this code came from
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberAppBytes+4096)).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -120,7 +121,7 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusForbidden, "only the app's author or owner may update it")
 			return
 		}
-		if err := s.db.putMemberApp(id, body.Blob, uid); err != nil {
+		if err := s.db.putMemberApp(id, body.Blob, uid, body.BasedOn); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

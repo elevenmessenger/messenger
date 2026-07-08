@@ -399,6 +399,7 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
   blob       TEXT NOT NULL,
   author_id  TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  based_on   INTEGER,   -- the version this one was reverted from ("based on vN"), or NULL
   PRIMARY KEY (app_id, version)
 );`)
 	if err != nil {
@@ -486,6 +487,8 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
 		// requester). Nullable: apps deployed before this stay owner-less and remain
 		// managed by their author, as before.
 		"ALTER TABLE member_apps ADD COLUMN owner_id TEXT",
+		// The version a reverted deploy was based on ("based on vN"), or NULL.
+		"ALTER TABLE member_app_versions ADD COLUMN based_on INTEGER",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -2493,7 +2496,8 @@ const maxMemberAppVersions = 25
 // (owner = author); an update keeps the original author_id AND owner_id
 // (ownership never transfers via an overwrite) and bumps version. Each deploy
 // records the blob in member_app_versions (the history the member can restore).
-func (db *DB) putMemberApp(id, blob, authorID string) error {
+// basedOn > 0 marks a revert — the version this deploy's code came from.
+func (db *DB) putMemberApp(id, blob, authorID string, basedOn int) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
@@ -2512,18 +2516,23 @@ func (db *DB) putMemberApp(id, blob, authorID string) error {
 	if err := tx.QueryRow("SELECT version FROM member_apps WHERE id = ?", id).Scan(&version); err != nil {
 		return err
 	}
-	if err := recordMemberAppVersion(tx, id, version, blob, authorID, now); err != nil {
+	if err := recordMemberAppVersion(tx, id, version, blob, authorID, now, basedOn); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// recordMemberAppVersion writes one version row and prunes the app's history to
-// the most recent maxMemberAppVersions. Runs inside the deploy's transaction.
-func recordMemberAppVersion(tx *sql.Tx, appID string, version int, blob, authorID string, now int64) error {
+// recordMemberAppVersion writes one version row (basedOn > 0 records the version
+// a revert came from) and prunes the app's history to the most recent
+// maxMemberAppVersions. Runs inside the deploy's transaction.
+func recordMemberAppVersion(tx *sql.Tx, appID string, version int, blob, authorID string, now int64, basedOn int) error {
+	var based any
+	if basedOn > 0 {
+		based = basedOn
+	}
 	if _, err := tx.Exec(
-		"INSERT OR REPLACE INTO member_app_versions(app_id, version, blob, author_id, created_at) VALUES(?, ?, ?, ?, ?)",
-		appID, version, blob, authorID, now,
+		"INSERT OR REPLACE INTO member_app_versions(app_id, version, blob, author_id, created_at, based_on) VALUES(?, ?, ?, ?, ?, ?)",
+		appID, version, blob, authorID, now, based,
 	); err != nil {
 		return err
 	}
@@ -2607,7 +2616,7 @@ func (db *DB) createMemberApp(id, blob, authorID, ownerID string, globalCap, own
 	); err != nil {
 		return err
 	}
-	if err := recordMemberAppVersion(tx, id, 1, blob, authorID, now); err != nil {
+	if err := recordMemberAppVersion(tx, id, 1, blob, authorID, now, 0); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2635,12 +2644,14 @@ func (db *DB) deleteMemberApp(id string) (bool, error) {
 }
 
 // MemberAppVersion is one entry in an app's history, blob included (only clients
-// can open it). Newest first.
+// can open it). Newest first. BasedOn is the version a revert came from (0 = not
+// a revert).
 type MemberAppVersion struct {
 	Version   int    `json:"version"`
 	Blob      string `json:"blob"`
 	AuthorID  string `json:"author_id"`
 	CreatedAt int64  `json:"created_at"`
+	BasedOn   int    `json:"based_on,omitempty"`
 }
 
 // backfillMemberAppVersions records each app's current version into the history
@@ -2657,7 +2668,7 @@ func (db *DB) backfillMemberAppVersions() error {
 // listMemberAppVersions returns an app's stored versions, newest first.
 func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 	rows, err := db.sql.Query(
-		"SELECT version, blob, author_id, created_at FROM member_app_versions WHERE app_id = ? ORDER BY version DESC", appID)
+		"SELECT version, blob, author_id, created_at, COALESCE(based_on, 0) FROM member_app_versions WHERE app_id = ? ORDER BY version DESC", appID)
 	if err != nil {
 		return nil, err
 	}
@@ -2665,7 +2676,7 @@ func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 	out := []MemberAppVersion{}
 	for rows.Next() {
 		var v MemberAppVersion
-		if err := rows.Scan(&v.Version, &v.Blob, &v.AuthorID, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.Version, &v.Blob, &v.AuthorID, &v.CreatedAt, &v.BasedOn); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

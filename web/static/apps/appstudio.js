@@ -156,7 +156,8 @@ export const app = defineApp({
           const row = el("div", "row");
           const meta = el("div", "meta");
           meta.appendChild(el("div", "t", `Version ${v.version}${v.current ? " · current" : ""}`));
-          meta.appendChild(el("div", "by", new Date(v.at * 1000).toLocaleString() + (v.byMe ? " · by you" : "")));
+          const sub = new Date(v.at * 1000).toLocaleString() + (v.byMe ? " · by you" : "") + (v.based_on ? ` · based on version ${v.based_on}` : "");
+          meta.appendChild(el("div", "by", sub));
           row.appendChild(meta);
           if (v.source) {
             const dl = el("button", "icon-btn");
@@ -166,13 +167,13 @@ export const app = defineApp({
             row.appendChild(dl);
           }
           if (!v.current && v.source) {
-            const restore = el("button", "primary", "Restore");
-            restore.onclick = async () => {
-              if (!confirm(`Restore version ${v.version}? It deploys as a new version — nothing is lost.`)) return;
-              restore.disabled = true;
-              const r = await deployMemberApp(v.source, { id: historyFor });
+            const revert = el("button", "primary", "Revert to this");
+            revert.onclick = async () => {
+              if (!confirm(`Revert to version ${v.version}? It deploys as a new version (marked "based on version ${v.version}") — nothing is lost.`)) return;
+              revert.disabled = true;
+              const r = await deployMemberApp(v.source, { id: historyFor, basedOn: v.version });
               if (r.error) {
-                restore.disabled = false;
+                revert.disabled = false;
                 row.after(el("div", "note err", r.error));
                 return;
               }
@@ -181,7 +182,7 @@ export const app = defineApp({
               historyData = null;
               rerender();
             };
-            row.appendChild(restore);
+            row.appendChild(revert);
           }
           panel.appendChild(row);
         }
@@ -214,21 +215,25 @@ export const app = defineApp({
         row.appendChild(el("span", "g", m.glyph || "▦"));
         const meta = el("div", "meta");
         meta.appendChild(el("div", "t", m.title || m.name || a.id));
-        // Ownership ("by you") and authorship (a bot icon when AI-generated) are
-        // independent — you can own an app Claude wrote for you.
+        // Ownership and authorship are independent: you can own an app a bot wrote
+        // for you. Show "you + <bot>" (with a bot icon) for those, "by you" for
+        // hand-written, "by <name>" for someone else's.
         const by = el("div", "by");
-        if (a.mine) {
+        if (a.mine && a.byBot) {
+          by.appendChild(document.createTextNode("you + "));
+          const bot = el("span", "bot-badge");
+          bot.innerHTML = ICON_BOT;
+          bot.title = "AI-generated — this bot wrote it, you own it";
+          by.appendChild(bot);
+          by.appendChild(document.createTextNode(" " + (m.builtBy || "a bot")));
+        } else if (a.mine) {
           by.appendChild(document.createTextNode("by you"));
-          if (a.byBot) {
-            const bot = el("span", "bot-badge");
-            bot.innerHTML = ICON_BOT;
-            bot.title = "AI-generated — built for you by a bot. You own it.";
-            by.appendChild(bot);
-          }
+        } else {
+          by.appendChild(document.createTextNode("by " + (m.by || "another member")));
+        }
+        if (a.mine) {
           const extra = (m.chat ? " · chat view" : "") + ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "");
           if (extra) by.appendChild(document.createTextNode(extra));
-        } else {
-          by.textContent = "by " + (m.by || "another member");
         }
         meta.appendChild(by);
         row.appendChild(meta);

@@ -166,6 +166,15 @@ func TestMemberAppsVersionHistory(t *testing.T) {
 		t.Fatalf("oldest version wrong: %+v", hist.Versions[1])
 	}
 
+	// A revert deploys as a new version marked "based on" the source version.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-hist", fmt.Sprintf(`{"token":"%s","blob":"v1","based_on":1}`, tok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("revert: %d", r.StatusCode)
+	}
+	vs, _ := s.db.listMemberAppVersions("app-hist")
+	if len(vs) != 3 || vs[0].Version != 3 || vs[0].BasedOn != 1 {
+		t.Fatalf("revert should record based_on=1 on v3: %+v", vs)
+	}
+
 	// Deleting the app reclaims its history.
 	if r := doReq(t, "DELETE", ts.URL+"/api/member-apps/app-hist?token="+tok, ""); r.StatusCode != http.StatusOK {
 		t.Fatalf("delete: %d", r.StatusCode)
@@ -234,7 +243,7 @@ func TestMemberAppsDeployCap(t *testing.T) {
 	ts, s := newTestServer(t)
 	tok, uid, _ := joinedMember(t, s, "Ana")
 	for i := 0; i < maxMemberApps; i++ {
-		if err := s.db.putMemberApp(fmt.Sprintf("app-cap-%03d", i), "b", uid); err != nil {
+		if err := s.db.putMemberApp(fmt.Sprintf("app-cap-%03d", i), "b", uid, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -254,7 +263,7 @@ func TestMemberAppsPerAuthorCap(t *testing.T) {
 	tokA, uidA, _ := joinedMember(t, s, "Ana")
 	tokB, _, _ := joinedMember(t, s, "Bo")
 	for i := 0; i < maxMemberAppsPerAuthor; i++ {
-		if err := s.db.putMemberApp(fmt.Sprintf("app-ana-%03d", i), "b", uidA); err != nil {
+		if err := s.db.putMemberApp(fmt.Sprintf("app-ana-%03d", i), "b", uidA, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -280,7 +289,7 @@ func TestMemberAppsConcurrentCap(t *testing.T) {
 	// Seed to one below the global cap, then fire many concurrent new deploys.
 	for i := 0; i < maxMemberApps-1; i++ {
 		uid, _ := s.db.deviceTokenUser(tokens[i%len(tokens)])
-		if err := s.db.putMemberApp(fmt.Sprintf("app-seed-%03d", i), "b", uid); err != nil {
+		if err := s.db.putMemberApp(fmt.Sprintf("app-seed-%03d", i), "b", uid, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

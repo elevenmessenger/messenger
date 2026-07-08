@@ -853,7 +853,8 @@ export async function listAppVersions(id) {
 
 // deployMemberApp validates + deploys pasted source directly (App Studio's
 // Deploy). Pass { id } to UPDATE an app you already own (same thread + state);
-// omit it to create a new one. Returns { ok, id, updated } or { error }.
+// omit it to create a new one. Pass { basedOn: N } on a revert to mark the new
+// version as "based on version N". Returns { ok, id, updated } or { error }.
 export async function deployMemberApp(source, opts = {}) {
   const admin = memberAdmin && memberAdmin();
   if (!admin || !admin.instanceKey) return { error: "your space key hasn't loaded yet — try again in a moment" };
@@ -881,10 +882,12 @@ export async function deployMemberApp(source, opts = {}) {
   }
   let res;
   try {
+    const put = { token: admin.token, blob };
+    if (updating && opts.basedOn > 0) put.based_on = opts.basedOn;
     res = await fetch(`/api/member-apps/${encodeURIComponent(id)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: admin.token, blob }),
+      body: JSON.stringify(put),
     });
   } catch {
     return { error: "couldn't reach the server" };
