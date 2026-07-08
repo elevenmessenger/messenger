@@ -1265,10 +1265,14 @@ async function loadThreads() {
         // Seed the unread dot from the synced watermark, applying the same
         // gates as a live frame: your own last message never lights it (you
         // sent it, or replying elsewhere means you read it), and app events
-        // only light it if the app says so (silent state changes don't).
+        // only light it if the app says so. A silent app event neither lights
+        // nor clears — an earlier lit dot stays lit, matching the live path.
         if (t.id !== activeId) {
-          const lights = isAppType(payload.type) ? appUnread(payload) : true;
-          unread[t.id] = lights && (t.last_at || 0) > readMarks[t.id] && !ownMessage(payload, myUserId, session.name);
+          if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
+            unread[t.id] = false;
+          } else if (!isAppType(payload.type) || appUnread(payload)) {
+            unread[t.id] = true;
+          }
         }
       } catch {}
     }
