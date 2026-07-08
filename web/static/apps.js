@@ -435,6 +435,51 @@ export function appStateFor(threadId, appName) {
   return threadStore(threadId).get(appName);
 }
 
+// installMemberAppState swaps a sandboxed member app's frame-reported fold in
+// as the proxy's value (sandbox.js; docs/member-apps.md). The proxy's store
+// state is { v, vUpTo, pend }: `v` is the app's real folded state as reported
+// by its sandbox frame through message id `vUpTo`, `pend` the events queued
+// since. The swap is horizon-neutral — v+trimmed-pend represents exactly the
+// same fold as before, just pre-reduced — so it deliberately does NOT touch
+// maxFolded/foldedIds; it only re-dirties the thread so the snapshot debounce
+// persists the compacted form. Gated on the memberApp marker: this doorway
+// exists for sandbox proxies alone.
+export function installMemberAppState(threadId, appName, value, upTo, chat) {
+  const app = appByName(appName);
+  if (!app || !app.memberApp) return;
+  const states = threadStore(threadId);
+  const prev = states.get(appName) || {};
+  // Monotonic horizon only: a second frame (e.g. a transient command frame that
+  // briefly coexists with the thread's visible one) can report an OLDER horizon
+  // than the store already holds; applying it would regress `v` to an earlier
+  // fold while the trim below drops the intervening pend. Ignore stale reports —
+  // the live frame's next report (and reseed on reopen) is authoritative.
+  if ((prev.vUpTo || 0) > (upTo || 0)) return;
+  const pend = (prev.pend || []).filter((p) => p && p.meta && p.meta.id > upTo);
+  // Preserve `lost`: it records that a MAX_PEND overflow permanently dropped
+  // events (sandbox.js queueEvent), and the frame — which doesn't know about
+  // it — must not wipe it on its next state report, or the "missing items"
+  // warning vanishes and the lossy snapshot propagates silently.
+  // `chat` (companion projections) is snapshotted alongside so the Chat view
+  // survives the message window; keep the previous value when not reported.
+  states.set(appName, {
+    v: value,
+    vUpTo: upTo || 0,
+    pend,
+    chat: chat !== undefined ? chat : prev.chat,
+    lost: prev.lost,
+  });
+  dirty.add(threadId);
+  scheduleSnapshotSave(threadId);
+}
+
+// memberCtx builds a host ctx bound to a thread for a sandbox proxy — used by
+// sandbox.js for an off-thread command's transient logic frame, where no
+// render() supplied one. Same emit/schedule/etc. transports every app ctx has.
+export function memberCtx(threadId, app) {
+  return makeCtx(threadId, app);
+}
+
 // foldEvent routes a decrypted app-event payload into its owning app's reducer and
 // stores the new state. Returns the owning app (so the caller can refresh its
 // surface / render an inline line), or null if no app owns the type OR this exact
