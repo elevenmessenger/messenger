@@ -68,6 +68,9 @@ public struct RosterEntry: Codable, Equatable {
     public var avatar: String?
     public var is_agent: Bool? // an agent/bot helper, not a person (BOT badge in pickers)
     public var kind: String? = nil // "ai" = LLM-backed (AI badge); anything else = deterministic bot
+    // "online" | "away" | "offline" — the effective state the server stamps on
+    // the roster (presence.go); kept live between refreshes by "presence" frames.
+    public var presence: String? = nil
 
     public var isAgent: Bool { is_agent ?? false }
     public var isAI: Bool { kind == "ai" }
@@ -206,6 +209,9 @@ public struct ChatThread: Identifiable, Equatable {
     public var appId: String?        // the mini-app's id ("todo", "remind", …) when isApp
     public var glyph: String?        // the app's emoji face for lists/headers (apps have no member photo)
     public var badge: String?        // list chip: "AI" / "BOT" (a DM with a helper) or "APP" (mini-app thread)
+    // The row's presence dot ("online" | "away"; nil = none) — set for DM/self
+    // rows only, from the other member's (or your own) roster presence.
+    public var presence: String? = nil
 }
 
 // A one-line snippet for the sidebar: "Name: text" in groups, just text in DMs —

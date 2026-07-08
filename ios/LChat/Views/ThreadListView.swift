@@ -236,6 +236,12 @@ struct ThreadListView: View {
         guard liveSocket == nil, let base = store.instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
         socket?.onFrame = { frame in
+            // Presence needs no refetch — fold the transition straight into the
+            // store (rows re-render off the published change).
+            if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
+                store.applyPresence(userID: uid, state: state)
+                return
+            }
             guard frame.ephemeral != true,
                   ["msg", "edit", "delete"].contains(frame.type) else { return }
             guard !refreshPending else { return }

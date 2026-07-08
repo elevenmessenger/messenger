@@ -205,6 +205,12 @@ struct NativeChatView: View {
                                             theme.sidebar.resolved(scheme), lineWidth: 2))
                                 }
                             }
+                            // Presence rides the collapsed rail too — it IS the
+                            // thread list there (unread top-right, presence
+                            // bottom-right, same corners as the full rows).
+                            .overlay(alignment: .bottomTrailing) {
+                                PresenceDot(thread.presence, ring: theme.sidebar.resolved(scheme))
+                            }
                             .overlay {
                                 if thread.id == selectedID {
                                     Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
@@ -768,6 +774,11 @@ struct NativeChatView: View {
         } label: {
             HStack(spacing: 10) {
                 ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
+                    // DM/self rows wear the member's presence (green online,
+                    // yellow away — the web list's dot).
+                    .overlay(alignment: .bottomTrailing) {
+                        PresenceDot(t.presence, ring: theme.sidebar.resolved(scheme))
+                    }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -883,6 +894,12 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+            // Presence needs no refetch — fold the transition straight into the
+            // store (rows re-render off the published change).
+            if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
+                store.applyPresence(userID: uid, state: state)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh.

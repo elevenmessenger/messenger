@@ -13,9 +13,18 @@ struct MacSettingsView: View {
     @State private var note: String?
     @State private var selectedInstanceID: String?
     @FocusState private var nameFocused: Bool
+    @State private var away = false
+    @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (load, revert)
+    @State private var awayLoaded = false // gate the toggle until /api/me answers
+    @State private var awayNote: String?
 
     private var instance: SavedInstance? {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
+    }
+
+    private var api: LChatAPI? {
+        guard let inst = instance, let base = inst.baseURL else { return nil }
+        return LChatAPI(baseURL: base, token: inst.deviceToken)
     }
 
     var body: some View {
@@ -50,6 +59,14 @@ struct MacSettingsView: View {
                         }
                     }
                 }
+                // Presence: pin your dot to away (activity won't flip it back).
+                // Applies immediately, per server, synced across your devices.
+                Toggle("Set yourself as away", isOn: $away)
+                    .disabled(!awayLoaded)
+                    .onChange(of: away) { _, next in setAway(next) }
+                if let awayNote {
+                    Text(awayNote).font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
@@ -61,10 +78,39 @@ struct MacSettingsView: View {
         .onAppear {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
+            loadAway()
         }
         .onChange(of: selectedInstanceID) { _, _ in
             name = instance?.screenName ?? ""
             note = nil
+            loadAway()
+        }
+    }
+
+    private func loadAway() {
+        awayLoaded = false
+        awayNote = nil
+        Task {
+            if let current = await api?.away() {
+                savedAway = current
+                away = current
+                awayLoaded = true
+            } else {
+                awayNote = "Couldn't load your status."
+            }
+        }
+    }
+
+    private func setAway(_ next: Bool) {
+        guard awayLoaded, next != savedAway else { return } // skip programmatic sets (load, revert)
+        awayNote = nil
+        Task {
+            if await api?.setAway(next) == true {
+                savedAway = next
+            } else {
+                away = savedAway // didn't stick — put the switch back, say so inline
+                awayNote = "Couldn't update — try again."
+            }
         }
     }
 

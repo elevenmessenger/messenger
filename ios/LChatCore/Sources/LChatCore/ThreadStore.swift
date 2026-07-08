@@ -156,6 +156,7 @@ public final class ThreadStore: ObservableObject {
             SharedThreadKeys.save(threadID: t.id, entry: .init(
                 key: raw, title: threadTitle(t, key: key),
                 origin: instance.origin, group: t.kind == "group"))
+            let isApp = isAppThread(t, key: key)
             rows.append(ChatThread(
                 id: t.id,
                 kind: t.kind,
@@ -169,13 +170,15 @@ public final class ThreadStore: ObservableObject {
                 threadKeyB64: raw.base64urlEncodedString(),
                 // App threads show the app's emoji face — a self-thread's
                 // member photo (your own) would be wrong there.
-                avatar: isAppThread(t, key: key) ? nil
+                avatar: isApp ? nil
                     : avatarSource(kind: t.kind, threadAvatar: t.avatar, threadKey: raw,
                                    members: t.members ?? [], rosterAvatars: rosterAvatars),
-                isApp: isAppThread(t, key: key),
+                isApp: isApp,
                 appId: appId(t, key: key),
                 glyph: appId(t, key: key).map { Self.appGlyphs[$0] ?? "▦" },
-                badge: threadBadge(t, key: key)
+                badge: threadBadge(t, key: key),
+                presence: isApp ? nil : presenceUserID(kind: t.kind, members: t.members ?? [])
+                    .flatMap { uid in people.first { $0.user_id == uid }?.presence }
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -188,6 +191,42 @@ public final class ThreadStore: ObservableObject {
     // Pinned chats first, then most-recent activity — mirrors the web list.
     public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
+    }
+
+    // Whose presence a row's dot shows: yours on the Notes/self row, the other
+    // member's on a DM; groups (and app threads) carry none — matching the web
+    // list (shell.js renderThreadList).
+    private func presenceUserID(kind: String, members: [String]) -> String? {
+        switch kind {
+        case "self": return myUserId.isEmpty ? nil : myUserId
+        case "dm": return members.first { $0 != myUserId }
+        default: return nil
+        }
+    }
+
+    /// Fold one live "presence" frame (uid → online/away/offline) into the
+    /// roster and any DM/self row showing that member — the between-refresh
+    /// counterpart of the stamp refresh() reads off /api/roster.
+    public func applyPresence(userID: String, state: String) {
+        if let i = roster.firstIndex(where: { $0.user_id == userID }) {
+            roster[i].presence = state
+        }
+        for i in threads.indices where !threads[i].isApp
+            && presenceUserID(kind: threads[i].kind, members: threads[i].members) == userID {
+            threads[i].presence = state
+        }
+    }
+
+    /// Pin/unpin yourself Away (POST /api/presence). The server broadcasts the
+    /// transition, so our own rows update via applyPresence like anyone else's.
+    @discardableResult
+    public func setAway(_ away: Bool) async -> Bool {
+        await api?.setAway(away) ?? false
+    }
+
+    /// The pinned Away flag for the settings toggle (nil = couldn't load).
+    public func loadAway() async -> Bool? {
+        await api?.away()
     }
 
     /// Pin or unpin a chat: update locally (re-sorting so it floats/settles), then
