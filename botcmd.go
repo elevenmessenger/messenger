@@ -111,7 +111,19 @@ func runBotRun(args []string) {
 	}
 	paths := fs.Args()
 	if len(paths) == 0 {
-		paths = []string{envOr("LCHAT_SESSION", "session.json")}
+		// No sessions on the command line: source them from the env the sidecar
+		// unit provides, running whichever identities are set — so the generic
+		// lchat-bot@.service template needs no per-host args, and a full trio or an
+		// Eleven-only box both work. Falls back to a lone session.json for a
+		// hand-run bot with nothing set.
+		for _, ev := range []string{"LCHAT_SESSION", "LCHAT_ELEVEN_SESSION", "LCHAT_ANNOUNCER_SESSION"} {
+			if p := strings.TrimSpace(os.Getenv(ev)); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) == 0 {
+			paths = []string{"session.json"}
+		}
 	}
 	for _, path := range paths {
 		sess, err := bot.LoadSession(path)

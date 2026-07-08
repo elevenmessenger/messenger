@@ -40,7 +40,11 @@ struct LChatMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // Window, NOT WindowGroup: the root surface is one window, full stop —
+        // WindowGroup let `open`/URL callbacks and reopen events spawn extra
+        // copies of the whole app UI. Windows for breaking specific features
+        // out (a lightbox, an app) can be their own scenes later.
+        Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
@@ -51,6 +55,12 @@ struct LChatMacApp: App {
                 // https invite arriving here still works). add(url:) de-dupes
                 // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
+                    // The browser sign-in handoff returns here
+                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    if MacHomeSignIn.handleCallback(url, into: app) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        return
+                    }
                     guard let raw = inviteLink(fromOpenedURL: url),
                           isValidInvite(raw) else { return }
                     app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -240,7 +250,11 @@ final class MacAppState: ObservableObject {
         chats = MacChatsStore.load()
         recent = MacChatsStore.loadRecent()
         instances = InstancesStore.load()
-        selection = chats.first?.id // didSet doesn't fire during init
+        // Launch into the space last open on this Mac (recent[0] — selection's
+        // didSet keeps it current), falling back to the top of the rail.
+        let chatIDs = Set(chats.map(\.id))
+        selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        // didSet doesn't fire during init
     }
 
     // Store (or refresh) the native identity for an origin, extracted from the
@@ -375,7 +389,8 @@ final class MacAppState: ObservableObject {
                                      screenName: creds.name ?? s.name ?? "",
                                      userPub: creds.userPub, userPriv: creds.userPriv,
                                      groupName: s.name ?? "",
-                                     starred: s.isStarred ? true : nil)
+                                     starred: s.isStarred ? true : nil,
+                                     archived: s.isArchived ? true : nil)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
@@ -441,6 +456,23 @@ final class MacAppState: ObservableObject {
             chats = starredChats + [moved] + otherChats
             MacChatsStore.save(chats)
         }
+        syncHome()
+    }
+
+    /// Archived: hidden from the rail and the overflow list, reachable via the
+    /// "…" menu's Archived group. Same identity-flag shape as starring (and
+    /// synced to the vault the same way); no reordering — position is kept for
+    /// when it's unarchived.
+    func isArchived(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.first { $0.origin == origin }?.isArchived ?? false
+    }
+
+    func toggleArchive(_ chat: SavedChat) {
+        guard let origin = chat.origin?.absoluteString,
+              let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
+        instances[i].archived = instances[i].isArchived ? nil : true
+        InstancesStore.save(instances)
         syncHome()
     }
 

@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import {
   partitionServers,
+  partitionArchived,
+  setArchived,
   toggleStar,
   moveInGroup,
   orderServers,
@@ -132,6 +134,66 @@ await test("orderServers ignores unknown urls and keeps unlisted entries at the 
   const servers = [{ url: "a" }, { url: "b" }, { url: "c" }];
   const next = orderServers(servers, ["c", "zzz"]); // 'zzz' unknown; a,b unlisted
   assert.deepEqual(urls(next), ["c", "a", "b"]);
+});
+
+await test("partitionArchived splits archived from active, keeping array order", () => {
+  const servers = [
+    { url: "a", starred: true },
+    { url: "b", archived: true },
+    { url: "c" },
+    { url: "d", archived: true },
+  ];
+  const { active, archived } = partitionArchived(servers);
+  assert.deepEqual(urls(active), ["a", "c"]);
+  assert.deepEqual(urls(archived), ["b", "d"]);
+});
+
+await test("partitionArchived tolerates null/empty", () => {
+  assert.deepEqual(partitionArchived(null), { active: [], archived: [] });
+  assert.deepEqual(partitionArchived([]), { active: [], archived: [] });
+});
+
+await test("setArchived archives: sets the flag, drops starred, doesn't mutate input", () => {
+  const servers = [{ url: "a", starred: true }, { url: "b" }];
+  const next = setArchived(servers, "a", true);
+  const entry = next.find((s) => s.url === "a");
+  assert.equal(entry.archived, true);
+  assert.equal("starred" in entry, false, "an archived space leaves the rail");
+  assert.equal(servers[0].starred, true, "input entry untouched");
+  assert.equal("archived" in servers[0], false, "input entry untouched");
+});
+
+await test("archiving sends the item to the TOP of the archived group, active kept in order", () => {
+  // x active, y already archived; archive 'x' → it lands above y (top of archive).
+  const servers = [
+    { url: "s", starred: true },
+    { url: "x" },
+    { url: "z" },
+    { url: "y", archived: true },
+  ];
+  const { active, archived } = partitionArchived(setArchived(servers, "x", true));
+  assert.deepEqual(urls(active), ["s", "z"], "active keeps order minus x");
+  assert.deepEqual(urls(archived), ["x", "y"], "x is the top of the archive");
+});
+
+await test("unarchiving sends the item to the BOTTOM of the active list", () => {
+  const servers = [
+    { url: "s", starred: true },
+    { url: "a" },
+    { url: "z", archived: true },
+    { url: "y", archived: true },
+  ];
+  const next = setArchived(servers, "z", false);
+  const entry = next.find((s) => s.url === "z");
+  assert.equal("archived" in entry, false, "unarchived entry carries no flag");
+  const { active, archived } = partitionArchived(next);
+  assert.deepEqual(urls(active), ["s", "a", "z"], "z rejoins at the bottom, after kept spaces");
+  assert.deepEqual(urls(archived), ["y"], "y stays archived");
+});
+
+await test("setArchived leaves unknown urls unchanged", () => {
+  const servers = [{ url: "a", name: "A" }];
+  assert.deepEqual(setArchived(servers, "zzz", true), servers);
 });
 
 await test("fuzzyMatch is a case-insensitive subsequence match", () => {

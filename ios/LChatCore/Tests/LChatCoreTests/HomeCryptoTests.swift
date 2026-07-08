@@ -7,7 +7,7 @@ import XCTest
 // DEK. If Swift opens it to the expected server list, the KEK derivation,
 // AES-GCM primitive layout, DEK unwrap, padding and envelope framing all match
 // the web byte-for-byte — so a backup written on the web restores on the phone.
-// Regenerate with /tmp/genhomevec.mjs against the JS crypto.
+// Regenerate with `node home/test/gen-home-vector.mjs`.
 final class HomeCryptoTests: XCTestCase {
     // Base64url inputs from the JS generator.
     let prf = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
@@ -39,7 +39,7 @@ final class HomeCryptoTests: XCTestCase {
         }
         let blob = try JSONDecoder().decode(Blob.self, from: objJSON)
         XCTAssertEqual(blob.v, 1)
-        XCTAssertEqual(blob.servers.first?.url, "https://test.luan.chat")
+        XCTAssertEqual(blob.servers.first?.url, "https://test.example.com")
         XCTAssertEqual(blob.servers.first?.name, "Test")
     }
 

@@ -68,6 +68,26 @@ public enum ECIES {
         }
     }
 
+    /// Arbitrary-length variant of `unwrap`, taking a live private key: the
+    /// browser sign-in handoff wraps a JSON session (home's `wrapToPublicKey`,
+    /// same layout + info string), not a 32-byte thread key.
+    public static func unwrapBytes(wrappedB64: String, priv: P256.KeyAgreement.PrivateKey) throws -> Data {
+        guard let blob = Data(base64urlEncoded: wrappedB64), blob.count > 65 + 12 else {
+            throw CryptoError.badWrap
+        }
+        let ephPub = blob.prefix(65)
+        let sealed = blob.suffix(from: blob.startIndex + 65) // iv || ciphertext || tag
+        do {
+            let eph = try P256.KeyAgreement.PublicKey(x963Representation: ephPub)
+            let shared = try priv.sharedSecretFromKeyAgreement(with: eph)
+            let aes = shared.hkdfDerivedSymmetricKey(
+                using: SHA256.self, salt: Data(), sharedInfo: info, outputByteCount: 32)
+            return try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: aes)
+        } catch {
+            throw CryptoError.badWrap
+        }
+    }
+
     /// Unwraps a wrapped key blob (base64url) with a user private key (base64url
     /// PKCS#8), returning the 32-byte raw AES key.
     public static func unwrap(wrappedB64: String, privPkcs8B64: String) throws -> Data {

@@ -573,7 +573,20 @@ struct NativeFeedView: View {
                                                         mimeType: att.type, isImage: att.isImage,
                                                         fetch: { await model.blobData(att) })
                           },
-                          unfurl: { url in await model.unfurl(url) },
+                          unfurl: { url in
+                              let card = await model.unfurl(url)
+                              // The link card loads AFTER the send pin ran and
+                              // grows the bubble below the viewport — if this
+                              // is the last row and the reader is at the
+                              // bottom, re-pin so the posted link stays
+                              // visible (verified, like every other pin).
+                              if card != nil, m.id == model.messages.last?.id,
+                                 let f = frames.rows[m.id],
+                                 f.minY < frames.viewport.height + 150 {
+                                  DispatchQueue.main.async { pinUntilSettled(proxy) }
+                              }
+                              return card
+                          },
                           onYouTube: { videoID, start, frame in
                               app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
                                                                         sourceFrame: frame)
@@ -1016,7 +1029,8 @@ struct NativeFeedView: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        // Replying to a reply continues its thread: target the TOP message.
+        replyTo = model.replyTarget(for: m)
         composerFocused = true
     }
 

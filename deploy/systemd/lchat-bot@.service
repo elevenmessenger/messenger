@@ -7,11 +7,14 @@ Wants=network-online.target
 # add-bot writes /data/%i-bot.env (0600) with LCHAT_BASE, the three agent invites,
 # session paths, and (optionally) ANTHROPIC_API_KEY.
 EnvironmentFile=-/data/%i-bot.env
-WorkingDirectory=/opt/lchat/agent
-# The sidecar is Node (not the static Go binary): the box needs a node runtime and
-# `npm ci` in /opt/lchat/agent (see deploy/README.md). It connects to its instance
-# over the public URL, backfills on reconnect, so a deploy is just a restart.
-ExecStart=/usr/bin/node /opt/lchat/agent/agent.mjs
+# The sidecar is the SAME versioned Go binary as its instance: exec the per-host
+# live symlink (/opt/lchat/live/%i → versions/<ver>/lchat) that lchat@%i.service
+# runs, so the bot's code stays in lock-step with the app by construction. `bot run`
+# with no positional args reads LCHAT_BASE + the LCHAT_*_SESSION paths from the
+# EnvironmentFile above, running whichever identities are set (a full trio or an
+# Eleven-only box both work). A deploy/update repoints that symlink and restarts this
+# unit (deployHostVersion → restartBotSidecar), so the bot always tracks the version.
+ExecStart=/opt/lchat/live/%i bot run
 Restart=always
 RestartSec=2
 
@@ -41,8 +44,7 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-# NOTE: no MemoryDenyWriteExecute — V8's JIT maps writable+executable memory, so
-# enabling it (as the Go units do) would crash Node on boot.
+MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native

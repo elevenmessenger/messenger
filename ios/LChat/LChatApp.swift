@@ -35,6 +35,16 @@ final class AppState: ObservableObject {
 
     init() { instances = InstancesStore.load() }
 
+    #if DEBUG
+    /// Dev reset (the drawer's "Reset app"): DevReset has already wiped the
+    /// stores — drop the in-memory mirror so the UI folds back to first-run
+    /// without relaunching (nothing here re-persists).
+    func devReset() {
+        instances = []
+        serverAvatars = [:]
+    }
+    #endif
+
     /// Fetch each server's photo for the switcher. /api/group is public and reports
     /// whether a photo is set, so this works with no key and only fetches the bytes
     /// when one exists (and only when we don't already have it). Cheap + idempotent —
@@ -87,10 +97,11 @@ final class AppState: ObservableObject {
     /// device already has, and its array order (device-only servers tail, in
     /// their existing relative order). One save, no push — the caller pushes
     /// once after the whole merge, so the write-back reflects the merged state.
-    func applyVault(_ entries: [(url: String, starred: Bool, name: String?)]) {
+    func applyVault(_ entries: [(url: String, starred: Bool, archived: Bool, name: String?)]) {
         for e in entries {
             guard let i = instances.firstIndex(where: { $0.origin == e.url }) else { continue }
             instances[i].starred = e.starred ? true : nil
+            instances[i].archived = e.archived ? true : nil
             if let n = e.name, !n.isEmpty { instances[i].groupName = n }
         }
         var rest = instances
@@ -126,6 +137,15 @@ final class AppState: ObservableObject {
         let starred = instances.filter { $0.id != inst.id && $0.isStarred }
         let others = instances.filter { $0.id != inst.id && !$0.isStarred }
         instances = starred + [updated] + others
+        InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
+    }
+
+    /// Archive or unarchive a space: hidden from the drawer's main lists,
+    /// grouped under Archived. No reordering — position is kept for unarchive.
+    func toggleArchive(_ inst: SavedInstance) {
+        guard let i = instances.firstIndex(where: { $0.id == inst.id }) else { return }
+        instances[i].archived = instances[i].isArchived ? nil : true
         InstancesStore.save(instances)
         HomeSync.pushSoon(instances: instances)
     }
@@ -367,6 +387,18 @@ struct RootView: View {
                 onAdd: {
                     showServers = false
                     showAdd = true
+                },
+                onReset: {
+                    // Dev reset: wipe the stores, then fold the RUNNING app
+                    // back to first-run in place — an exit(0) here read as a
+                    // crash. Order matters: wipe first, then drop the
+                    // in-memory mirrors so nothing re-persists.
+                    DevReset.wipeAll()
+                    app.devReset()
+                    signIn.refreshSession()
+                    path = []
+                    nav.selectInstance(nil)
+                    showServers = false
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

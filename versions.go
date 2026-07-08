@@ -330,6 +330,7 @@ func runRollback(args []string) {
 		if err := reg.upsert(*rt); err != nil {
 			die("rollback %s: record: %v", host, err)
 		}
+		restartBotSidecar(host)
 		fmt.Printf("rolled back %s to %s\n", host, prev)
 	}
 }

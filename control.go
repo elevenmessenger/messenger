@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -609,7 +610,20 @@ func deployHostVersion(reg *Registry, rt *Route, unit, ver string) (changed bool
 	if err := reg.upsert(*rt); err != nil {
 		return true, fmt.Errorf("record version: %v", err)
 	}
+	restartBotSidecar(host)
 	return true, nil
+}
+
+// restartBotSidecar best-effort re-execs a host's bot sidecar so it picks up the
+// same versioned binary the instance now runs — the bot execs /opt/lchat/live/<host>
+// too (deploy/systemd/lchat-bot@.service), so restarting it after the live symlink
+// moves keeps the bot's code in lock-step with the app. `try-restart` is a no-op when
+// no sidecar is active, so instances without a bot are untouched; a bot hiccup only
+// logs and never fails an otherwise-healthy instance deploy.
+func restartBotSidecar(host string) {
+	if err := systemctl("try-restart", "lchat-bot@"+host); err != nil {
+		log.Printf("deploy: bot sidecar restart for %s failed (instance is healthy on the new version): %v", host, err)
+	}
 }
 
 // acquireDeployLock serialises everything that runs the repoint/restart/

@@ -120,6 +120,73 @@
       }
     },
     {
+      "name": "reply_in_thread_targets_root",
+      "description": "Replying to a message that is itself a reply continues that thread: the composer stages the thread's TOP message, so the payload's replyTo carries the ROOT's id/name/snippet — never the tapped reply's.",
+      "note": "Compose-side contract (web replyTarget in chat.js; native ChatFeedModel.replyTarget). Here Dana replied to message 12347 (Charlie's reply), but the staged replyTo names root 12345. The fold treats it like any reply; grouping is pinned by reply_thread_grouping.",
+      "decrypted_payload": {
+        "name": "Dana",
+        "text": "Same here!",
+        "ts": 1700000004000,
+        "uid": "user-dana-1",
+        "replyTo": {
+          "id": 12345,
+          "name": "Alice",
+          "snippet": "Hello everyone"
+        }
+      },
+      "server_message": {
+        "id": 12349,
+        "created_at": 1700000004,
+        "blob": "encrypted(decrypted_payload)"
+      },
+      "expected_fold_event": {
+        "type": "chat.msg",
+        "name": "Dana",
+        "text": "Same here!",
+        "ts": 1700000004000,
+        "uid": "user-dana-1",
+        "replyTo": {
+          "id": 12345,
+          "name": "Alice",
+          "snippet": "Hello everyone"
+        },
+        "attachments": []
+      }
+    },
+    {
+      "name": "reply_thread_grouping",
+      "description": "Reply threads group on the resolved ROOT message: new replies point straight at the root; a legacy chain (a reply quoting another reply) resolves transitively through loaded messages. The root's tally counts every message in its thread, and the first reply is the tally's jump target.",
+      "note": "Multi-message vector: fold the sequence, then derive the thread rollup (web viewItems replyRoot/replyCount in chat.js; native ChatFeedModel.threadRoots/refreshReplyCounts). Message 102 is a LEGACY chain — it quotes reply 101, not the root — and must still resolve to root 100.",
+      "message_sequence": [
+        {
+          "server_message": { "id": 100, "created_at": 1700000000 },
+          "decrypted_payload": { "name": "Alice", "text": "Hello everyone", "ts": 1700000000000, "uid": "user-alice-1" }
+        },
+        {
+          "server_message": { "id": 101, "created_at": 1700000001 },
+          "decrypted_payload": { "name": "Bob", "text": "Hi Alice", "ts": 1700000001000, "uid": "user-bob-1", "replyTo": { "id": 100, "name": "Alice", "snippet": "Hello everyone" } }
+        },
+        {
+          "server_message": { "id": 102, "created_at": 1700000002 },
+          "decrypted_payload": { "name": "Charlie", "text": "Welcome!", "ts": 1700000002000, "uid": "user-charlie-1", "replyTo": { "id": 101, "name": "Bob", "snippet": "Hi Alice" } }
+        },
+        {
+          "server_message": { "id": 103, "created_at": 1700000003 },
+          "decrypted_payload": { "name": "Dana", "text": "Good to be here", "ts": 1700000003000, "uid": "user-dana-1", "replyTo": { "id": 100, "name": "Alice", "snippet": "Hello everyone" } }
+        }
+      ],
+      "expected_threads": {
+        "roots": { "101": 100, "102": 100, "103": 100 },
+        "reply_counts": { "100": 3 },
+        "first_reply": { "100": 101 }
+      },
+      "expected_reply_target": {
+        "note": "Replying to ANY message in the thread (here the legacy chain reply 102) stages the root's id with a fresh snapshot of the root's name/text.",
+        "for_message": 102,
+        "replyTo": { "id": 100, "name": "Alice", "snippet": "Hello everyone" }
+      }
+    },
+    {
       "name": "action_line",
       "description": "A /me-style action line (e.g., 'added milk' from a to-do app).",
       "decrypted_payload": {

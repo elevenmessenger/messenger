@@ -18,8 +18,10 @@ func TestEmbeddedUnits(t *testing.T) {
 	if !strings.Contains(unitInstance, "ExecStart=/opt/lchat/live/%i --socket /run/lchat/%i.sock --db /data/%i.db") {
 		t.Error("instance unit missing its versioned ExecStart line")
 	}
-	if !strings.Contains(unitBot, "ExecStart=/usr/bin/node /opt/lchat/agent/agent.mjs") {
-		t.Error("bot unit missing its node ExecStart line")
+	// The bot execs the SAME per-instance live symlink as its instance, so its
+	// binary tracks the app version (deployHostVersion restarts it on a move).
+	if !strings.Contains(unitBot, "ExecStart=/opt/lchat/live/%i bot run") {
+		t.Error("bot unit missing its versioned `bot run` ExecStart line")
 	}
 	if !strings.Contains(unitBot, "EnvironmentFile=-/data/%i-bot.env") {
 		t.Error("bot unit missing its EnvironmentFile")

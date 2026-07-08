@@ -89,16 +89,17 @@ func (c *controld) handler() http.Handler {
 	return mux
 }
 
-// statsHandler reports a space's member count — the reaper's emptiness signal
-// (zero = never claimed). Read-only against the live instance DB. validHost
-// guards the DB path against traversal before it's joined with the data dir.
+// statsHandler reports the reaper's guards for a space — setup_complete, member
+// count, and has_content (any message or thread). Read-only against the live
+// instance DB. validHost guards the DB path against traversal before it's joined
+// with the data dir.
 func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
 	if !validHost(host) {
 		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
 		return
 	}
-	n, err := instanceMembers(host)
+	members, setupComplete, hasContent, err := instanceStatus(host)
 	if err != nil {
 		if os.IsNotExist(err) {
 			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
@@ -108,7 +109,7 @@ func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
 		writeControlErr(w, http.StatusInternalServerError, "stats_failed", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": n})
+	writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent})
 }
 
 // deleteHandler deprovisions one instance (self-serve space deletion, reached

@@ -1,5 +1,9 @@
 import assert from "assert";
 import { allVectors } from "./event-vectors/index.js";
+// The reply-thread rollup is tested against the REAL implementation (chat.js
+// exports both as pure functions), not a reconstruction — grouping rules are
+// too easy to fork silently.
+import { viewItems, replyTarget } from "../web/static/apps/chat.js";
 
 // Import chat.js fold handlers — the ones we're testing.
 // The app.hostEvents from web/static/apps/chat.js.
@@ -176,6 +180,37 @@ allVectors.chat.forEach((vector) => {
         assert.strictEqual(msg.reply.snippet, vector.expected_fold_event.replyTo.snippet, "reply snippet should match");
       } else {
         assert.strictEqual(msg.reply, null, "reply should be null");
+      }
+    });
+  }
+
+  // Reply-thread grouping vectors: fold the whole sequence, then assert the
+  // thread rollup (every reply resolves to its ROOT — legacy chains included)
+  // and the compose-side contract (replying anywhere in a thread stages the root).
+  if (vector.expected_threads) {
+    test(`chat threads: ${vector.name} — replies group on the resolved root`, () => {
+      let state = { msgs: [] };
+      for (const step of vector.message_sequence) {
+        const event = { type: "chat.msg", ...step.decrypted_payload };
+        const meta = { id: step.server_message.id, ts: step.server_message.created_at * 1000 };
+        state = testChatMsgFold(state, event, meta);
+      }
+      const items = viewItems(state.msgs);
+      const bySid = new Map(items.map((i) => [i.sid, i]));
+      for (const [sid, root] of Object.entries(vector.expected_threads.roots)) {
+        assert.strictEqual(bySid.get(Number(sid))?.replyRoot, root, `message ${sid} should resolve to root ${root}`);
+      }
+      for (const [root, count] of Object.entries(vector.expected_threads.reply_counts)) {
+        assert.strictEqual(bySid.get(Number(root))?.replyCount, count, `root ${root} should tally ${count} thread messages`);
+      }
+      for (const [root, first] of Object.entries(vector.expected_threads.first_reply)) {
+        const firstReply = items.find((i) => i.replyRoot === Number(root));
+        assert.strictEqual(firstReply && firstReply.sid, first, `first reply in root ${root}'s thread should be ${first}`);
+      }
+      const rt = vector.expected_reply_target;
+      if (rt) {
+        const m = state.msgs.find((x) => x.sid === rt.for_message);
+        assert.deepStrictEqual(replyTarget(state.msgs, m), rt.replyTo, "replyTarget should stage the thread's top message");
       }
     });
   }

@@ -13,13 +13,18 @@ struct ServerDrawer: View {
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
+    // The dev reset, owned by RootView (it must also fold nav/session state).
+    var onReset: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
+    @State private var showArchived = false
     @State private var confirmReset = false
 
-    private var starred: [SavedInstance] { app.instances.filter(\.isStarred) }
-    private var others: [SavedInstance] { app.instances.filter { !$0.isStarred } }
+    private var active: [SavedInstance] { app.instances.filter { !$0.isArchived } }
+    private var starred: [SavedInstance] { active.filter(\.isStarred) }
+    private var others: [SavedInstance] { active.filter { !$0.isStarred } }
+    private var archived: [SavedInstance] { app.instances.filter(\.isArchived) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -35,7 +40,7 @@ struct ServerDrawer: View {
             // it's the flat, drag-reorderable list.
             List {
                 if starred.isEmpty {
-                    ForEach(app.instances) { inst in serverRow(inst) }
+                    ForEach(active) { inst in serverRow(inst) }
                         .onMove { app.move(from: $0, to: $1) }
                 } else {
                     // Each group drags independently (home's independent lists);
@@ -55,6 +60,20 @@ struct ServerDrawer: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                     }
+                }
+                // Archived spaces fold at the bottom — out of the way, never
+                // gone (context menu: Unarchive). Synced to home like starring.
+                if !archived.isEmpty {
+                    DisclosureGroup(isExpanded: $showArchived) {
+                        ForEach(archived) { inst in serverRow(inst) }
+                    } label: {
+                        Text("Archived")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                 }
             }
             .listStyle(.plain)
@@ -117,7 +136,7 @@ struct ServerDrawer: View {
                     Button {
                         Task { await signIn.backUp(into: app) }
                     } label: {
-                        Text("New to Eleven? Back up this device")
+                        Text("New to Eleven? Save your spaces")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,10 +174,7 @@ struct ServerDrawer: View {
             .buttonStyle(.plain)
             .confirmationDialog("Erase every server, key, and message from this device?",
                                 isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Erase Everything", role: .destructive) {
-                    DevReset.wipeAll()
-                    exit(0)
-                }
+                Button("Erase Everything", role: .destructive, action: onReset)
             }
             #endif
         }
@@ -173,8 +189,8 @@ struct ServerDrawer: View {
     private var statusLine: String? {
         switch signIn.phase {
         case .failed(let msg): return msg
-        case .emptyBackup: return "Signed in — no spaces backed up yet."
-        case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
+        case .emptyBackup: return "Signed in — no spaces saved yet."
+        case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil
@@ -225,6 +241,10 @@ struct ServerDrawer: View {
             Button { app.toggleStar(inst) } label: {
                 Label(inst.isStarred ? "Unstar" : "Star",
                       systemImage: inst.isStarred ? "star.slash" : "star")
+            }
+            Button { app.toggleArchive(inst) } label: {
+                Label(inst.isArchived ? "Unarchive" : "Archive",
+                      systemImage: inst.isArchived ? "tray.and.arrow.up" : "archivebox")
             }
             Button(role: .destructive) { app.remove(inst) } label: {
                 Label("Remove", systemImage: "trash")

@@ -206,12 +206,28 @@ would otherwise sit there forever: empty, but holding a slot and a disk. The
   disables it**; a value comfortably past the 7-day invite expiry, e.g. 14, is
   the intent).
 - For each candidate it asks the control daemon `GET /instances/{host}/stats`,
-  which reads the instance DB **read-only** and returns its member count. Zero
-  members = never claimed. **Anything non-empty, or whose count can't be read, is
-  left untouched** — a stats error is always a skip, never a delete.
-- An empty candidate is deprovisioned through the normal controld delete, which
+  which reads the instance DB **read-only** and returns `setup_complete`, member
+  count, and `has_content`. A candidate is reaped only when **all three guards**
+  agree it's an abandoned shell:
+  1. **`setup_complete` absent** — the admin never finished the setup conversation.
+     (The signal is `setup_complete`, **not** member count: `add-instance`
+     pre-seeds the admin user so the setup invite has an identity, and claiming
+     *becomes* that user — so a space has exactly one member whether or not it was
+     ever set up.)
+  2. **`members <= 1`** — nobody beyond the seeded admin joined.
+  3. **`has_content` false** — zero messages and zero threads. The instant anyone
+     posts anything, the space is protected regardless of the other signals; this
+     is the decisive guard against a false positive on a used-but-not-marked space.
+
+  **Anything set up, joined, with content, or whose status can't be read is left
+  untouched** — a stats error is always a skip, never a delete.
+- A reaped candidate is deprovisioned through the normal controld delete, which
   **archives** the DB/env to `/data/trash` (never destroys), so a false positive
   is recoverable. Its ledger row is cleared, freeing the quota slot.
+- **Per-sweep cap:** `LCHAT_CLOUD_REAP_MAX_PER_SWEEP` (default 5) bounds how many a
+  single sweep reclaims; the rest defer to the next sweep. This caps the blast
+  radius of any future mis-classification to a handful of recoverable archives
+  before an operator would notice.
 - `LCHAT_CLOUD_REAP_DRY_RUN=1` logs exactly what it *would* reclaim without
   deleting — run it once before arming the real sweep.
 
