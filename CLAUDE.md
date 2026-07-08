@@ -35,13 +35,17 @@ message text). This was an explicit, accepted trade-off and is easy to gate
 behind a setting later.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
-it's admin-set, never user content. Two things: the **group name** (`config`
-`group_name`), and the optional **server avatar** (`instance_avatar` table, served
-in the clear at `GET /api/server-avatar`). Both must render where no key exists
-yet — the join/onboarding cards, the native add-chat screens, and the home
-Save-passkey card — so they can't be E2E-encrypted like profile/group photos.
-Keep branding to this narrow set; anything that is *user* content still gets
-encrypted client-side.
+it's admin-set, never user content. Three things: the **group name** (`config`
+`group_name`), the optional **server avatar** (`instance_avatar` table, served
+in the clear at `GET /api/server-avatar`), and the optional **space description**
+(`config` `group_description`). All must render where no key exists yet — the
+join/onboarding cards, the native add-chat screens, and the home Save-passkey
+card — so they can't be E2E-encrypted like profile/group photos. The description
+(like the admin name/email) is gated a notch tighter than the other two: served
+to members and to valid invite-link holders (`GET /api/key-invite/{id}`), never
+on the fully-public reads. Keep branding to this narrow set; anything that is
+*user* content still gets encrypted client-side (e.g. a member's own "about me",
+`users.description_blob`, under the instance key).
 
 **Bots** are the rule's scoped, disclosed exception-by-membership: a bot is an
 ordinary E2EE member whose "device" is a machine the operator runs (`agent/`),

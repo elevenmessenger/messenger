@@ -52,6 +52,14 @@ export const app = defineApp({
 .admin-preview-glyph { font-size: 44px; line-height: 64px; margin-bottom: 12px; }
 .admin-preview-title { font-size: 18px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .admin-preview-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+/* mirrors .welcome-desc on the real join card: the description is content to
+   read, not chrome — a tinted panel with full-strength text. */
+.admin-preview-desc {
+  font-size: 12px; color: var(--ink); text-align: left;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 10px; padding: 8px 10px; margin-top: 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .admin-preview-caption {
   text-align: center; font-size: 12px; color: var(--muted); margin: 10px 0 6px;
 }
@@ -65,11 +73,14 @@ export const app = defineApp({
 }
 .admin-row { display: flex; gap: 10px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
 .admin-row label { flex: 0 0 104px; font-size: 14px; color: var(--muted); }
-.admin-row input[type="text"], .admin-row input[type="email"], .admin-row select {
+.admin-row input[type="text"], .admin-row input[type="email"], .admin-row select, .admin-row textarea {
   flex: 1 1 160px; min-width: 0; font: inherit; padding: 8px 12px;
   border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--ink);
 }
-.admin-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.admin-row textarea { resize: vertical; }
+.admin-row-top { align-items: flex-start; } /* textarea rows: label hugs the top */
+.admin-row-top label { padding-top: 8px; }
+.admin-row input:focus-visible, .admin-row textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
 .admin-row button { flex: none; }
 .admin-status { font-size: 13px; color: var(--muted); min-height: 1.2em; }
 .admin-photo { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }
@@ -167,7 +178,12 @@ export const app = defineApp({
     const previewSub = document.createElement("div");
     previewSub.className = "admin-preview-sub";
     previewSub.textContent = "Private, end-to-end encrypted chat.";
-    preview.append(previewGlyph, previewPhoto, previewTitle, previewSub);
+    // The space description renders on the real join card (below the sub line),
+    // so the miniature mirrors it — live as the admin types, hidden when empty.
+    const previewDesc = document.createElement("div");
+    previewDesc.className = "admin-preview-desc";
+    previewDesc.style.display = "none";
+    preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
     root.appendChild(preview);
     const previewCaption = document.createElement("div");
     previewCaption.className = "admin-preview-caption";
@@ -198,6 +214,23 @@ export const app = defineApp({
     const photoState = { has: false, alt: "" };
     nameInput.addEventListener("input", () => paintPreview(nameInput.value.trim(), photoState.has, photoState.alt));
 
+    const descRow = document.createElement("div");
+    descRow.className = "admin-row admin-row-top";
+    const descLabel = document.createElement("label");
+    descLabel.textContent = "Description";
+    const descInput = document.createElement("textarea");
+    descInput.rows = 3;
+    descInput.maxLength = 500;
+    descInput.placeholder = "What is this space? Members and the people they invite can read this.";
+    descRow.append(descLabel, descInput);
+    space.appendChild(descRow);
+    const paintPreviewDesc = () => {
+      const d = descInput.value.trim();
+      previewDesc.textContent = d;
+      previewDesc.style.display = d ? "" : "none";
+    };
+    descInput.addEventListener("input", paintPreviewDesc);
+
     const emailRow = document.createElement("div");
     emailRow.className = "admin-row";
     const emailLabel = document.createElement("label");
@@ -216,7 +249,11 @@ export const app = defineApp({
     const spaceStatus = statusLine(space);
 
     save.onclick = async () => {
-      const result = await bridge.saveSpace({ name: nameInput.value.trim(), email: emailInput.value.trim() });
+      const result = await bridge.saveSpace({
+        name: nameInput.value.trim(),
+        email: emailInput.value.trim(),
+        description: descInput.value.trim(),
+      });
       flash(
         spaceStatus,
         result === "ok"
@@ -402,6 +439,8 @@ export const app = defineApp({
     bridge.groupInfo().then((info) => {
       if (!info) return flash(spaceStatus, "Couldn't load settings — are you an admin?");
       nameInput.value = info.name || "";
+      descInput.value = info.description || "";
+      paintPreviewDesc();
       emailInput.value = info.email || "";
       invCheck.checked = !!info.userInvites;
       autoCheck.checked = !!info.updateAuto;

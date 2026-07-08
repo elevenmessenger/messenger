@@ -80,6 +80,11 @@ async function start() {
     return showError("This invite has been used or is no longer valid. Ask for a new one.");
   }
 
+  // The space's description rides on the invite lookup (holders of a valid link
+  // only — it's never on the public read), so the welcome card can say what
+  // this place is before the joiner holds any key.
+  const spaceDesc = typeof info.description === "string" ? info.description : "";
+
   // Note whether this instance has a branding photo (a public flag), so the
   // onboarding cards below can show it instead of the placeholder emoji.
   try {
@@ -126,22 +131,29 @@ async function start() {
     // in the pending marker). The native add-chat webview keeps the form: it
     // hands a NAMED identity straight back to the shell.
     if (window.__lchatEmbed) {
-      return showWelcome("join", () =>
-        showForm(fragName, async (name) => {
-          showStatus("Setting up…");
-          const kp = await generateUserKeypair();
-          const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-          finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
-        }),
+      return showWelcome(
+        "join",
+        () =>
+          showForm(fragName, async (name) => {
+            showStatus("Setting up…");
+            const kp = await generateUserKeypair();
+            const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+            finish(id, name, kp.publicKey, kp.privateKey, wrappedSelf);
+          }),
+        spaceDesc,
       );
     }
-    return showWelcome("join", async () => {
-      showStatus("Setting up…");
-      const kp = await generateUserKeypair();
-      const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
-      markWelcomePending(fragName);
-      finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
-    });
+    return showWelcome(
+      "join",
+      async () => {
+        showStatus("Setting up…");
+        const kp = await generateUserKeypair();
+        const wrappedSelf = await wrapThreadKey(payload.threadKey, kp.publicKey);
+        markWelcomePending(fragName);
+        finish(id, "", kp.publicKey, kp.privateKey, wrappedSelf);
+      },
+      spaceDesc,
+    );
   }
 
   // Setup invite (admin-granting): if already logged in, promote the existing
@@ -184,20 +196,27 @@ async function start() {
   // New person: same chat-first dance — the name is Eleven's first question,
   // not a form (native add-chat keeps its form).
   if (window.__lchatEmbed) {
-    return showWelcome("join", () =>
-      showForm(fragName, async (name) => {
-        showStatus("Setting up…");
-        const kp = await generateUserKeypair();
-        finish(id, name, kp.publicKey, kp.privateKey);
-      }),
+    return showWelcome(
+      "join",
+      () =>
+        showForm(fragName, async (name) => {
+          showStatus("Setting up…");
+          const kp = await generateUserKeypair();
+          finish(id, name, kp.publicKey, kp.privateKey);
+        }),
+      spaceDesc,
     );
   }
-  showWelcome("join", async () => {
-    showStatus("Setting up…");
-    const kp = await generateUserKeypair();
-    markWelcomePending(fragName);
-    finish(id, "", kp.publicKey, kp.privateKey);
-  });
+  showWelcome(
+    "join",
+    async () => {
+      showStatus("Setting up…");
+      const kp = await generateUserKeypair();
+      markWelcomePending(fragName);
+      finish(id, "", kp.publicKey, kp.privateKey);
+    },
+    spaceDesc,
+  );
 }
 
 // The pending marker hands the joiner to Eleven's welcome conversation on the
@@ -217,7 +236,8 @@ function markWelcomePending(suggested) {
 // The welcome card: the invite is inspected (a non-consuming GET) but nothing is
 // claimed until a button is pressed. In the native add-chat flow (__lchatEmbed)
 // the person already chose explicitly in the app, so continue straight on.
-function showWelcome(kind, onContinue) {
+// `spaceDesc` is the space's admin-set description (from the invite lookup).
+function showWelcome(kind, onContinue, spaceDesc = "") {
   if (window.__lchatEmbed) return onContinue();
   card.classList.add("onboard");
   card.classList.remove("status");
@@ -226,6 +246,11 @@ function showWelcome(kind, onContinue) {
   const tpl = document.getElementById("welcome-tpl");
   card.appendChild(tpl.content.cloneNode(true));
   applyServerPhoto(card);
+  if (spaceDesc) {
+    const d = card.querySelector("#welcome-desc");
+    d.textContent = spaceDesc.slice(0, 600);
+    d.classList.remove("hidden");
+  }
   if (kind === "device") {
     // document.title carries the substituted group name.
     card.querySelector("#welcome-title").textContent = `Sign in to ${document.title} on this device`;

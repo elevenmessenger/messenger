@@ -1594,6 +1594,15 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
    air between it and the button it annotates. (.card selectors so this outranks
    the generic .card p margin rule.) */
 .card .welcome-caveat { font-size: 13px; color: var(--muted); margin: 20px auto 4px; max-width: 42ch; }
+/* the space's own description on the welcome card: the admin's note to the
+   person joining — content to read, not chrome. A tinted panel with
+   full-strength text sets it apart from the muted boilerplate around it. */
+.card .welcome-desc {
+  font-size: 15px; color: var(--ink); text-align: left; line-height: 1.5;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 12px; padding: 12px 16px; margin: 2px auto 18px; max-width: 46ch;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .steps {
   text-align: left;
   color: var(--muted);

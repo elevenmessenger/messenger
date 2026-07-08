@@ -911,6 +911,11 @@ async function decryptRosterLabels() {
           e.avatarAlt = await decrypt(instanceKey, e.avatar_alt_blob);
         } catch {}
       }
+      if (e.description_blob) {
+        try {
+          e.about = await decrypt(instanceKey, e.description_blob);
+        } catch {}
+      }
     }),
   );
 }
@@ -932,6 +937,26 @@ async function publishMyLabel() {
     if (me) {
       me.label = session.name;
       me.label_blob = blob;
+    }
+  } catch {}
+}
+
+// Publish our "about me" text, encrypted under the instance key ("" clears it).
+// The server stores only the blob and serves it to our connections, who decrypt
+// it like the display name.
+async function publishMyDescription(text) {
+  if (!instanceKey || !myUserId) return;
+  try {
+    const blob = text ? await encrypt(instanceKey, text) : "";
+    await fetch("/api/description", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, description_blob: blob }),
+    });
+    const me = roster.find((e) => e.user_id === myUserId);
+    if (me) {
+      me.about = text;
+      me.description_blob = blob;
     }
   } catch {}
 }
@@ -986,7 +1011,8 @@ function agentTag(muted, kind) {
 }
 
 // A picker row's name: the label, plus for agents the BOT tag and the admin's
-// one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
+// one-line description (the Helpers catalog blurb — the "what am I adding?"
+// hint), or for a person their own "about me" line (decrypted from the roster).
 function pickerName(e) {
   const nm = document.createElement("span");
   // Name + badge on a centered flex line; the description (if any) sits below.
@@ -997,10 +1023,11 @@ function pickerName(e) {
   line.appendChild(txt);
   if (e.is_agent) line.appendChild(agentTag(false, e.kind));
   nm.appendChild(line);
-  if (e.is_agent && e.description) {
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
     const d = document.createElement("span");
     d.className = "helper-desc";
-    d.textContent = e.description;
+    d.textContent = blurb;
     nm.appendChild(d);
   }
   return nm;
@@ -1091,6 +1118,14 @@ function refreshProfilePhotoBtn() {
   if (b && instanceKey) {
     b.disabled = false;
     b.textContent = "Change photo";
+  }
+  // The "About you" field in the same sheet waits on the key too.
+  const a = document.getElementById("me-about");
+  if (a && instanceKey && a.disabled) {
+    a.disabled = false;
+    a.placeholder = "A line or two about yourself";
+    const e = roster.find((x) => x.user_id === myUserId);
+    if (!a.value) a.value = (e && e.about) || "";
   }
 }
 
@@ -1559,6 +1594,7 @@ function renderApp() {
       closeMenu();
       fn();
     });
+  wireItem("menu-about", showSpaceInfo);
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
@@ -2075,7 +2111,13 @@ function stashAppPane(id) {
 function paintThreadHeader(id) {
   const t = threads.find((x) => x.id === id);
   const isGroup = t && t.kind === "group";
-  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  const title = document.getElementById("thread-title");
+  title.textContent = threadName[id] || "Chat";
+  // In a DM, the name in the header opens the other person's profile card
+  // (photo + "about me") — the counterpart of a group's tappable member count.
+  const other = !isGroup && t ? (t.members || []).find((uid) => uid !== myUserId) : null;
+  title.onclick = other ? () => viewProfile(other) : null;
+  title.style.cursor = other ? "pointer" : "";
   const sub = document.getElementById("thread-sub");
   // Count people, deterministic bots, and AI agents separately (roster is_agent
   // + kind), so the subtitle reads "2 members, 2 bots, 1 AI agent" — mirroring
@@ -3136,8 +3178,24 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
-  // The admin panel saves name + contact together (one Save for the section).
-  saveSpace: ({ name, email }) => saveGroupSettings({ name, admin_email: email }),
+  // The admin panel saves name + contact together (one Save for the section);
+  // the description rides along to its own endpoint (also fed by the /admin
+  // console and the About-this-space sheet). Omitting it leaves it unchanged.
+  saveSpace: async ({ name, email, description }) => {
+    const r = await saveGroupSettings({ name, admin_email: email });
+    if (description === undefined) return r;
+    try {
+      const d = await fetch("/api/group-description", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ description }),
+      });
+      if (r !== "ok") return r; // the trio's failure is the headline
+      return d.ok ? "ok" : d.status === 400 ? "invalid" : "error";
+    } catch {
+      return "error";
+    }
+  },
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
@@ -3252,6 +3310,7 @@ setSetupBridge({
         name: g.name || "",
         nameSet: !!g.name_set,
         email: g.admin_email || "",
+        description: g.description || "",
         avatar: !!g.avatar,
         avatarAlt: g.avatar_alt || "",
         userInvites: !!s.user_invites,
@@ -4790,6 +4849,19 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "description") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) {
+        e.description_blob = msg.description_blob;
+        e.about = "";
+        if (msg.description_blob && instanceKey) {
+          try {
+            e.about = await decrypt(instanceKey, msg.description_blob);
+          } catch {}
+        }
+      }
+      return;
+    }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e) {
@@ -5342,7 +5414,17 @@ function showMembers() {
       setPresenceLine(st, entry.presence);
       lbl.appendChild(st);
     }
-    main.appendChild(lbl);
+    // Name (+badge +presence) with their "about me" line stacked beneath.
+    const idcol = document.createElement("span");
+    idcol.style.minWidth = "0";
+    idcol.appendChild(lbl);
+    if (entry && !entry.is_agent && entry.about) {
+      const d = document.createElement("span");
+      d.className = "helper-desc";
+      d.textContent = entry.about;
+      idcol.appendChild(d);
+    }
+    main.appendChild(idcol);
     if (!me)
       main.onclick = async () => {
         backdrop.remove();
@@ -5374,6 +5456,122 @@ function showMembers() {
     list.appendChild(row);
   }
   card.appendChild(list);
+}
+
+// A member's profile card: photo, name (with the BOT/AI badge for agents), and
+// their "about me" — for agents, the admin's Helpers-catalog blurb. Opened by
+// tapping a DM's header title; groups show the same lines in the member list.
+function viewProfile(uid) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const av = avatarEl(e.label || "?", () => avatarFor(uid));
+  av.classList.add("avatar-lg");
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  card.appendChild(avWrap);
+  const name = document.createElement("h2");
+  name.style.cssText = "display:flex;align-items:center;justify-content:center";
+  const nm = document.createElement("span");
+  nm.textContent = e.label || "Someone";
+  name.appendChild(nm);
+  if (e.is_agent) name.appendChild(agentTag(false, e.kind));
+  card.appendChild(name);
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.cssText = "text-align:center;white-space:pre-wrap;margin:8px 0 4px";
+    p.textContent = blurb;
+    card.appendChild(p);
+  }
+}
+
+// The group info incl. the space description — plaintext branding-adjacent
+// metadata like the admin name/email, member-gated on /api/group.
+async function fetchSpaceInfo() {
+  const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+  return { g, about: g.description || "" };
+}
+
+// "About this space": the group name, its free-text description, and who runs
+// it. The description is admin-authored, plaintext like the group name — it
+// also greets invitees on the join card. Role-admins edit it here (their
+// device token passes the admin API); it's editable from /admin too.
+async function showSpaceInfo() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = document.title; // carries the substituted group name
+  card.appendChild(h);
+
+  let info = { g: {}, about: "" };
+  try {
+    info = await fetchSpaceInfo();
+  } catch {}
+
+  const meEntry = roster.find((x) => x.user_id === myUserId);
+  const canEdit = !!(meEntry && meEntry.role === "admin");
+
+  if (canEdit) {
+    const lbl = document.createElement("label");
+    lbl.className = "field-label";
+    lbl.textContent = "Description";
+    const ta = document.createElement("textarea");
+    ta.rows = 4;
+    ta.maxLength = 500;
+    ta.placeholder = "What is this space? Members and the people they invite can read this.";
+    ta.value = info.about;
+    card.appendChild(lbl);
+    card.appendChild(ta);
+    const note = document.createElement("p");
+    note.className = "sub";
+    card.appendChild(note);
+    const foot = document.createElement("div");
+    foot.className = "sheet-foot";
+    const cancel = document.createElement("button");
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => backdrop.remove();
+    const save = document.createElement("button");
+    save.textContent = "Save";
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        const r = await fetch("/api/group-description", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+          body: JSON.stringify({ description: ta.value.trim().slice(0, 500) }),
+        });
+        if (!r.ok) throw new Error("save failed");
+        backdrop.remove();
+      } catch {
+        note.textContent = "Couldn't save — try again.";
+        save.disabled = false;
+      }
+    };
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    card.appendChild(foot);
+  } else {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.whiteSpace = "pre-wrap"; // the description keeps its line breaks
+    p.textContent = info.about || "No description yet.";
+    card.appendChild(p);
+  }
+
+  // Who runs the space (member-gated fields; empty until the admin sets them).
+  const who = info.g.admin_name || "";
+  const mail = info.g.admin_email || "";
+  if (who || mail) {
+    const run = document.createElement("p");
+    run.className = "sub";
+    run.textContent = "Run by " + (who || mail) + (who && mail ? ` (${mail})` : "");
+    card.appendChild(run);
+  }
 }
 
 // Remove another member from the current group (any member may; no key rotation —
@@ -6403,6 +6601,25 @@ function editProfile() {
   card.appendChild(label);
   card.appendChild(input);
 
+  // "About you": free text encrypted under the instance key, shown under your
+  // name to the people you chat with. Needs the key to encrypt — until it
+  // arrives the field waits, like the photo button (which already nudges).
+  const meEntry = () => roster.find((x) => x.user_id === myUserId);
+  const aboutLabel = document.createElement("label");
+  aboutLabel.className = "field-label";
+  aboutLabel.style.marginTop = "14px"; // air between the name field and this one
+  aboutLabel.textContent = "About you";
+  const about = document.createElement("textarea");
+  about.id = "me-about"; // so refreshProfilePhotoBtn() can enable it live
+  about.rows = 3;
+  about.maxLength = 280;
+  about.placeholder = instanceKey ? "A line or two about yourself" : "Syncing keys…";
+  about.disabled = !instanceKey;
+  const e = meEntry();
+  about.value = (e && e.about) || "";
+  card.appendChild(aboutLabel);
+  card.appendChild(about);
+
   // Away: pins your presence dot to away, so activity doesn't flip it back to
   // online. Applies immediately (server-stored, follows you across devices) —
   // Save is only for the name.
@@ -6471,6 +6688,9 @@ function editProfile() {
       // republish it. The welcome/setup bridge already does the same.
       publishMyLabel();
     }
+    const nextAbout = about.value.trim().slice(0, 280);
+    const cur = meEntry();
+    if (!about.disabled && nextAbout !== ((cur && cur.about) || "")) publishMyDescription(nextAbout);
     backdrop.remove();
   };
   foot.appendChild(cancel);
