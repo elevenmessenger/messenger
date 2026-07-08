@@ -459,9 +459,13 @@ public final class ChatFeedModel: ObservableObject {
         // falls back to sid "". So the guard here is ONLY trap-safety; the
         // server stays the one range authority for both platforms.
         let sec = when / 1000
-        if let api, sec.isFinite, sec > 0, sec < 9e18, // Int64-conversion safety, not policy
-           let blob = try? key.encryptJSON(fire) {
-            sid = await api.schedule(thread: threadID, deliverAt: Int64(sec), blob: blob)
+        if let api, sec.isFinite, sec > 0, sec < 9e18 { // Int64-conversion safety, not policy
+            let sendable = fire
+            let blob = await Task.detached(priority: .userInitiated,
+                                           operation: { try? key.encryptJSON(sendable) }).value
+            if let blob {
+                sid = await api.schedule(thread: threadID, deliverAt: Int64(sec), blob: blob)
+            }
         }
         let sent = sendAppEvent(type: "remind.add", text: text, id: id, when: when, sid: sid ?? "")
         if !sent, let sid, let api {
