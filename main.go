@@ -892,10 +892,20 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
 }
 
-// getMe reports facts about the caller's own account — currently just how many
-// devices they have signed in, so the client can warn before signing out the last
-// one (which loses their keys, and the chats encrypted to them, for good).
+// getMe reports facts about the caller's own account — how many devices they
+// have signed in (so the client can warn before signing out the last one, which
+// loses their keys, and the chats encrypted to them, for good), and for admins
+// whether they are the SOLE admin (so the home server's client can refuse to
+// drop the last recovery copy of the only admin key without a teardown).
+//
+// The home page runs on a different origin, so this one endpoint answers CORS
+// for exactly that origin — the response reveals nothing without a valid device
+// token, and only the caller's own facts with one.
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o == s.homeOrigin {
+		w.Header().Set("Access-Control-Allow-Origin", o)
+		w.Header().Set("Vary", "Origin")
+	}
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
 		httpError(w, http.StatusForbidden, "not a member")
@@ -907,7 +917,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pinned, _ := s.db.userPresenceInfo(uid)
-	writeJSON(w, http.StatusOK, map[string]any{
+	me := map[string]any{
 		"user_id":      uid,
 		"device_count": s.db.deviceCount(uid),
 		"role":         s.db.userRole(uid),
@@ -917,7 +927,12 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		// setup_complete gates the first-run setup conversation. It's instance
 		// state (not a secret), but only an admin's client acts on it.
 		"setup_complete": s.db.setupComplete(),
-	})
+	}
+	// Only admins learn the admin headcount fact — members have no use for it.
+	if me["role"] == "admin" {
+		me["sole_admin"] = s.db.adminCount() == 1
+	}
+	writeJSON(w, http.StatusOK, me)
 }
 
 // signout revokes the caller's own device token (sign out on this device) and drops

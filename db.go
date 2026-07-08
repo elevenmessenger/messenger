@@ -1043,6 +1043,15 @@ func (db *DB) userRole(id string) string {
 	return r
 }
 
+// adminCount reports how many members hold the admin role. Removed users are
+// hard-deleted rows, so this is the live count — 1 means the caller (if admin)
+// holds the only admin key on the instance.
+func (db *DB) adminCount() int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&n)
+	return n
+}
+
 func (db *DB) setUserRole(id, role string) error {
 	_, err := db.sql.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
 	return err
