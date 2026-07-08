@@ -269,4 +269,10 @@
   </div>
 </template>
 
+<!-- bootscene.js is loaded DIRECTLY (not just via shell.js's import graph) so
+     the cover's chrome — avatar, name, spinner, quote, footer — appears the
+     moment this one small file lands; the smoke and lights fade in later,
+     when the shell has booted. Module caching makes this the same instance
+     shell.js imports. -->
+<script type="module" src="/static/bootscene.js"></script>
 <script type="module" src="/static/shell.js"></script>
