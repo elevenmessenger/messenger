@@ -24,6 +24,7 @@ import {
   toggleStar, moveInGroup, orderServers, filterServers,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
+import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -931,18 +932,28 @@ apiJSON("/api/features")
   })
   .catch(() => { /* older home server without the endpoint: leave the + hidden */ });
 
+// The ambient smoke + motes background (bootscene.js) drifts behind every state
+// of the page, for everyone — started once, left running.
+startHomeLoader();
+
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
-// sessionStorage, so the vault can reopen without a ceremony.
+// sessionStorage, so the vault can reopen without a ceremony. The loading chrome
+// (the Eleven lockup + tagline, already up pre-paint via html.booting) hides the
+// Sign-in flash until the list has decrypted; finishHomeLoader lifts it — fading
+// the content in over the smoke — whether we land on the vault or, if the session
+// went stale, back on Sign-in.
 if (state.token && state.dek) {
   (async () => {
     try {
       const got = await fetchBlob(state.token);
-      if (!got) return;
-      dekKey = await importDEK(state.dek);
-      const opened = await openBlob(got.bytes, dekKey);
-      vault = { obj: opened.obj, keys: opened.keys, version: got.version };
-      setStatus("");
-      showVault();
+      if (got) {
+        dekKey = await importDEK(state.dek);
+        const opened = await openBlob(got.bytes, dekKey);
+        vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+        setStatus("");
+        showVault();
+      }
     } catch { /* token or DEK went stale; the button still works */ }
+    finally { finishHomeLoader(); }
   })();
 }

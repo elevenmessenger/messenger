@@ -24,7 +24,7 @@
      display font. */
   .brand-word {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-    font-weight: 800; font-size: 26px; letter-spacing: -0.02em;
+    font-weight: 500; font-size: 26px; letter-spacing: -0.02em;
   }
   #signin { width: 100%; }
   /* The after-failure panel: a quiet inset, left-aligned so the longer copy
@@ -55,7 +55,7 @@
   .screen { animation: screen-in .18s ease; }
   @media (prefers-reduced-motion: reduce) { .screen { animation: none; } }
   .vault-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 6px; }
-  #vault h2 { font-size: 19px; font-weight: 700; margin: 0; font-family: var(--font-display); letter-spacing: -0.01em; }
+  #vault h2 { font-size: 19px; font-weight: 400; margin: 0; font-family: var(--font-display); letter-spacing: -0.01em; }
   /* The + that starts a new space, inline with the heading. */
   .icon-add {
     flex: none; width: 30px; height: 30px; border-radius: 50%;
@@ -87,7 +87,7 @@
   .icon-back:hover { filter: brightness(0.97); }
   .icon-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .create-title {
-    font-family: var(--font-display); font-size: 23px; font-weight: 700;
+    font-family: var(--font-display); font-size: 23px; font-weight: 400;
     line-height: 1.2; letter-spacing: -0.015em; margin: 20px 0 4px;
   }
   .create-sub { color: var(--muted); font-size: 14px; margin: 0 0 24px; }
@@ -165,7 +165,7 @@
     animation: spin .7s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-  #create-building h3 { font-size: 17px; font-weight: 700; margin: 0 0 4px; }
+  #create-building h3 { font-size: 17px; font-weight: 400; margin: 0 0 4px; }
   #create-building p { color: var(--muted); font-size: 14px; margin: 0; }
   /* Reduced motion: no strobe, no spinner spin, no transitions — states still
      change, instantly. (Dust, confetti, shake, and VU flicker are skipped in
@@ -307,12 +307,70 @@
   }
   ul.servers li.dragging .drag-handle { opacity: 1; color: var(--ink); }
   @media (prefers-reduced-motion: reduce) { .drag-handle { transition: none; } }
+
+  /* Ambient smoke + motes (bootscene.js), pinned behind ALL content (z-index -1,
+     above the page bg but under the card/text). Started on load for everyone and
+     left running — the page's living backdrop. Dimmed as a background; fuller
+     during the loader splash (html.booting), so it recedes as the content lands. */
+  .boot-canvas {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    z-index: -1; pointer-events: none;
+    opacity: .4; transition: opacity .6s ease;
+  }
+  html.booting .boot-canvas { opacity: 1; }
+  /* The returning-member loading chrome: the Eleven lockup + tagline centred over
+     the smoke while the spaces list decrypts. Shown only when html.booting (a
+     live session, set pre-paint), which also hides the content beneath so the
+     Sign-in screen never flashes. On finish bootscene.js fades this out
+     (.cover-out) and drops html.booting — the card fades in, the smoke stays. */
+  .app-loading {
+    position: fixed; inset: 0; z-index: 2;
+    display: none; place-items: center; align-content: center;
+    transition: opacity .5s ease;
+  }
+  html.booting .app-loading { display: grid; }
+  /* Hide the content (card + its outside-the-card reassurance) beneath the loader
+     so nothing flashes; both fade back in when booting drops. */
+  html.booting main.card, html.booting .reassure { opacity: 0; }
+  main.card, .reassure { transition: opacity .5s ease; }
+  .app-loading.cover-out { opacity: 0; pointer-events: none; }
+  .boot-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .boot-goesto {
+    position: absolute; left: 0; right: 0; bottom: 18px; margin: 0;
+    text-align: center; color: var(--muted); font-size: 13px; letter-spacing: .02em;
+  }
 </style>
+<script>
+  // Pre-paint gate: if this browser holds a live session, show the loading
+  // cover from the very first frame so a refresh doesn't flash the Sign-in
+  // screen before the spaces list decrypts. Signed-out visitors skip it.
+  try {
+    if (sessionStorage.getItem("home_token") && sessionStorage.getItem("home_dek"))
+      document.documentElement.classList.add("booting");
+  } catch (e) {}
+</script>
 </head>
 <body class="landing">
+<!-- Persistent ambient background (bootscene.js): soft smoke + rising dust motes
+     drifting behind everything. Started on load for all visitors and left running
+     — the returning-member loading chrome (below) fades over it, then lifts to
+     leave the smoke as the page's living backdrop. -->
+<canvas class="boot-canvas" id="boot-canvas" aria-hidden="true"></canvas>
 <!-- Stage for the create-fader's dust + confetti (fader.js) — full-viewport,
      behind the card, drawn only while the create screen is live. -->
 <canvas id="stage-dust" aria-hidden="true"></canvas>
+<!-- The returning-member loading chrome: the Eleven lockup + tagline over the
+     smoke while the spaces list decrypts, so a refresh doesn't flash the Sign-in
+     screen first. Shown only when html.booting (a live session — see the
+     pre-paint gate above); it fades out once the list is ready, and the smoke
+     behind it stays. -->
+<div id="app-loading" class="app-loading" aria-hidden="true">
+  <div class="boot-brand">
+    <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
+    <div class="brand-word">Eleven</div>
+  </div>
+  <p class="boot-goesto">The group chat of dreams</p>
+</div>
 <main class="card">
   <div class="brand">
     <img class="brand-mark" src="/static/icon-512.png" width="64" height="64" alt="Eleven" />
