@@ -110,6 +110,11 @@ struct LChatMacApp: App {
                     .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
             }
             .environmentObject(app)
+            // ONE fixed frame for the whole Settings window, here on the
+            // TabView — per-pane frames made the window resize on every tab
+            // switch (and shrink-and-stick after visiting the short Updates
+            // pane). Panes size to fill; a grouped Form scrolls if it must.
+            .frame(width: 600, height: 560)
         }
     }
 }

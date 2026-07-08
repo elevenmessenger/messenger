@@ -53,11 +53,8 @@ struct UpdatesSettingsView: View {
                     updater.automaticallyDownloadsUpdates = enabled
                 }
         }
-        .padding(20)
-        // A FIXED frame, matching the General pane's width: SwiftUI's Settings
-        // window sizes itself per tab, and a content-sized pane doesn't reliably
-        // regrow the window when you switch back to a taller tab — explicit
-        // heights make every switch land on the right size.
-        .frame(width: 420, height: 100)
+        // Grouped like the General pane; the TabView in LChatMacApp owns the
+        // Settings window's one fixed frame, so no size is pinned here.
+        .formStyle(.grouped)
     }
 }
