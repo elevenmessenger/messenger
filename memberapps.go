@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // memberAppID is the deploy slug: client-minted, random, and meaningless by
@@ -185,7 +186,7 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 // shell — it contains only the runtime, never app code or member data; those
 // arrive over postMessage from a client that already holds the keys.
 func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
-	runtime, err := webFS.ReadFile("web/static/sandbox-frame.js")
+	runtime, err := sandboxBundle()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "sandbox runtime missing")
 		return
@@ -217,6 +218,42 @@ func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 		`<style>html,body{margin:0;padding:0;height:100%}</style></head><body>` +
 		`<script type="module">` + string(runtime) +
 		`</script></body></html>`))
+}
+
+// sandboxFmtImport matches sandbox-frame.js's `import { … } from "./format.js"`
+// line, which the browser bundle drops (format.js is prepended instead).
+var sandboxFmtImport = regexp.MustCompile(`(?s)import\s*\{[^}]*\}\s*from\s*"\./format\.js";`)
+
+var (
+	sandboxBundleOnce  sync.Once
+	sandboxBundleBytes []byte
+	sandboxBundleErr   error
+)
+
+// sandboxBundle builds the single module script inlined into /app-sandbox:
+// format.js VERBATIM (its pure text helpers, which member apps may import),
+// followed by sandbox-frame.js with its own `import … from "./format.js"`
+// removed — so the frame's references resolve to format.js's top-level
+// definitions in one self-contained module (an opaque-origin frame can't fetch
+// a second module). Computed once; the bytes are static. Both files are pinned
+// not to contain "</script" (TestSandboxFrameInlinable), and the concatenation
+// has no top-level name collisions (TestSandboxBundle).
+func sandboxBundle() ([]byte, error) {
+	sandboxBundleOnce.Do(func() {
+		fmtSrc, err := webFS.ReadFile("web/static/format.js")
+		if err != nil {
+			sandboxBundleErr = err
+			return
+		}
+		frame, err := webFS.ReadFile("web/static/sandbox-frame.js")
+		if err != nil {
+			sandboxBundleErr = err
+			return
+		}
+		frame = sandboxFmtImport.ReplaceAll(frame, []byte("/* format.js bundled above */"))
+		sandboxBundleBytes = append(append(append([]byte{}, fmtSrc...), '\n'), frame...)
+	})
+	return sandboxBundleBytes, sandboxBundleErr
 }
 
 // adminBearer is requireAdmin's check without the error write, for handlers

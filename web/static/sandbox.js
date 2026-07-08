@@ -25,8 +25,20 @@
 //   - state reports are size-capped and JSON-normalized.
 // Nothing else crosses: no keys, no tokens, no other threads' data, no DOM.
 
-import { defineApp, appByName, isAppType, installMemberAppState } from "./apps.js";
+import { defineApp, appByName, isAppType, installMemberAppState, memberCtx, foldHostEvent } from "./apps.js";
 import { decrypt } from "./crypto.js";
+
+// Injected by shell.js: seed a member app's snapshot state before an off-thread
+// command runs its (transient) logic frame, and re-render the active surfaces
+// after companion chat projections fold in. Both no-ops until set.
+let memberSeeder = null;
+export function setMemberSeeder(fn) {
+  memberSeeder = fn;
+}
+let surfaceRefresh = null;
+export function setSurfaceRefresh(fn) {
+  surfaceRefresh = fn;
+}
 
 // How many queued-but-unfolded events a proxy retains while no frame is alive
 // to fold them (the frame drains the queue whenever the app is open). Beyond
@@ -54,6 +66,7 @@ const THEME_VARS = [
 
 const NAME_RE = /^[a-z][a-z0-9-]{1,23}$/;
 const TYPE_TAIL_RE = /^[a-z0-9_-]{1,40}(\.[a-z0-9_-]{1,40})*$/;
+const CMD_RE = /^\/[a-z][a-z0-9-]{0,30}$/;
 
 // validateManifest checks a decrypted member-app manifest and returns an
 // error string, or null when it's sound. The manifest is untrusted (any
@@ -71,6 +84,19 @@ export function validateManifest(m) {
     if (typeof t !== "string" || !t.startsWith(m.name + ".")) return `event type "${t}" must be prefixed "${m.name}."`;
     if (!TYPE_TAIL_RE.test(t.slice(m.name.length + 1))) return `bad event type "${t}"`;
   }
+  // Optional command METADATA (names + typeahead text); the handlers live in
+  // the app source and run in the frame. Only the shapes are checked here.
+  if (m.commands !== undefined) {
+    if (!Array.isArray(m.commands) || m.commands.length > 16) return "bad commands list";
+    for (const c of m.commands) {
+      if (!c || typeof c !== "object") return "bad command";
+      if (typeof c.name !== "string" || !CMD_RE.test(c.name)) return `bad command name "${c && c.name}"`;
+      if (c.desc !== undefined && (typeof c.desc !== "string" || c.desc.length > 80)) return "bad command desc";
+      if (c.args !== undefined && (typeof c.args !== "string" || c.args.length > 40)) return "bad command args";
+    }
+  }
+  // Optional companion opt-in: the app projects each event into a Chat view.
+  if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
   return null;
 }
 
@@ -174,7 +200,7 @@ function themeSnapshot() {
 
 function seedFrom(state) {
   const s = state || {};
-  return { v: s.v === undefined ? null : s.v, vUpTo: s.vUpTo || 0, pend: s.pend || [] };
+  return { v: s.v === undefined ? null : s.v, vUpTo: s.vUpTo || 0, pend: s.pend || [], chat: s.chat || [] };
 }
 
 // initMount is driven by the iframe's `load` event (see registerMemberApp),
@@ -245,7 +271,17 @@ function onFrameMessage(rec, ev) {
       } catch {
         return;
       }
-      installMemberAppState(ctx.threadId, app.name, state, upTo);
+      const chat = app.memberApp.manifest.chat ? sanitizeChat(m.chat) : undefined;
+      installMemberAppState(ctx.threadId, app.name, state, upTo, chat);
+      if (chat && chat.length) foldCompanionChat(ctx.threadId, app, chat);
+      break;
+    }
+    case "command-reply": {
+      const w = rec.cmdWaiters && rec.cmdWaiters.get(m.seq);
+      if (w) {
+        rec.cmdWaiters.delete(m.seq);
+        w(m.spec && typeof m.spec === "object" ? m.spec : null);
+      }
       break;
     }
     case "emit":
@@ -308,6 +344,172 @@ function allowSend(rec) {
   return true;
 }
 
+// ---- companion chat ---------------------------------------------------------
+
+// sanitizeChat cleans a frame's reported companion chat lines to plain data:
+// each { mid, ts, text, action } with clamped strings. Untrusted, so bounded.
+export function sanitizeChat(lines) {
+  if (!Array.isArray(lines)) return [];
+  const out = [];
+  for (const l of lines.slice(-CHAT_CAP)) {
+    if (!l || typeof l !== "object") continue;
+    const mid = l.mid;
+    const text = typeof l.text === "string" ? l.text : "";
+    if (mid == null || !text) continue;
+    out.push({
+      mid,
+      ts: Number.isFinite(l.ts) ? l.ts : 0,
+      text: text.slice(0, 2000),
+      action: !!l.action,
+    });
+  }
+  return out;
+}
+const CHAT_CAP = 500;
+
+// foldCompanionChat folds the frame's projected lines into the thread's Chat
+// view — the SAME path a trusted companion uses (foldAppEventBubble), a
+// chat.msg attributed to the app, deduped by server message id. Then refresh
+// the surfaces so the Chat pane repaints.
+function foldCompanionChat(threadId, app, lines) {
+  for (const l of lines) {
+    foldHostEvent(
+      threadId,
+      "chat",
+      { type: "chat.msg", name: app.title || app.name, text: l.text, uid: "app:" + app.name, ts: l.ts || Date.now(), action: l.action },
+      { id: l.mid, ts: l.ts },
+    );
+  }
+  if (surfaceRefresh) {
+    try {
+      surfaceRefresh(threadId);
+    } catch {}
+  }
+}
+
+// ---- logic frames + commands ------------------------------------------------
+
+// A member app's command handler is untrusted, so it runs in a frame. When the
+// app's thread is open its live frame handles it; otherwise a transient hidden
+// frame is mounted (seeded from the snapshot) just to execute the command, then
+// torn down. Hidden frames live in one offscreen container.
+function hiddenContainer() {
+  let el = document.getElementById("sandbox-hidden");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "sandbox-hidden";
+    el.setAttribute("aria-hidden", "true");
+    el.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;border:0;left:-9999px;top:0";
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+// ensureLogicFrame returns a live frame (with a ready port) bound to
+// (app, threadId): a mounted visible/companion frame if one exists, else a
+// freshly-mounted transient hidden frame seeded from the snapshot.
+async function ensureLogicFrame(app, threadId) {
+  for (const rec of mounts.values()) {
+    if (rec.app === app && rec.ctx && rec.ctx.threadId === threadId && rec.port) return rec;
+  }
+  // Load the app-thread's snapshot so the frame's getState is accurate for a
+  // state-reading command (a bare emit doesn't need it, but correctness first).
+  if (memberSeeder) {
+    try {
+      await memberSeeder(threadId);
+    } catch {}
+  }
+  return mountHiddenFrame(app, threadId);
+}
+
+function mountHiddenFrame(app, threadId) {
+  const iframe = document.createElement("iframe");
+  iframe.className = "sandbox-frame";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.setAttribute("allow", "");
+  iframe.referrerPolicy = "no-referrer";
+  iframe.src = "/app-sandbox";
+  const rec = {
+    iframe,
+    el: hiddenContainer(),
+    app,
+    ctx: memberCtx(threadId, app),
+    port: null,
+    sent: new Set(),
+    emits: [],
+    transient: true,
+  };
+  mounts.set(iframe, rec);
+  return new Promise((resolve) => {
+    rec.onReady = () => resolve(rec);
+    iframe.addEventListener("load", () => {
+      rec.port = null;
+      initMount(rec);
+      if (rec.onReady) {
+        const r = rec.onReady;
+        rec.onReady = null;
+        r();
+      }
+    });
+    hiddenContainer().appendChild(iframe);
+    // Never hang a command on a frame that fails to load.
+    setTimeout(() => {
+      if (rec.onReady) {
+        rec.onReady = null;
+        resolve(rec);
+      }
+    }, 6000);
+  });
+}
+
+function teardownTransient(rec) {
+  if (!rec || !rec.transient || rec.tornDown) return;
+  rec.tornDown = true;
+  // Small grace so a late state report / reply still lands before removal.
+  setTimeout(() => {
+    mounts.delete(rec.iframe);
+    if (rec.iframe.parentNode) rec.iframe.remove();
+  }, 4000);
+}
+
+// runMemberCommand executes one slash command in a frame and shows its reply
+// where the user typed. Invoked by the proxy's command wrapper; `hostCtx` is
+// the apps.js ctx bound to the app's thread (with ctx.reply set by runCommand).
+async function runMemberCommand(app, hostCtx, cmdName, args) {
+  const rec = await ensureLogicFrame(app, hostCtx.threadId);
+  if (!rec || !rec.port) return;
+  const spec = await sendCommand(rec, cmdName, args);
+  if (spec && hostCtx.reply) hostCtx.reply(sanitizeReply(spec, app, hostCtx));
+  teardownTransient(rec);
+}
+
+let cmdSeq = 0;
+function sendCommand(rec, cmd, args) {
+  if (!rec.cmdWaiters) rec.cmdWaiters = new Map();
+  const seq = ++cmdSeq;
+  return new Promise((resolve) => {
+    rec.cmdWaiters.set(seq, resolve);
+    rec.port.postMessage({ type: "command", seq, cmd, args: String(args || "") });
+    setTimeout(() => {
+      if (rec.cmdWaiters.delete(seq)) resolve(null);
+    }, 15000);
+  });
+}
+
+// sanitizeReply reduces a frame's command reply to a private confirmation:
+// clamped text/short, and a host-owned "Open <app>" chip so the member can
+// jump to the app after a quick capture (the ONLY action — the app can't ship
+// arbitrary clickable code into the host).
+function sanitizeReply(spec, app, hostCtx) {
+  const text = String(spec.text || "").slice(0, 500);
+  if (!text) return { text: "" };
+  const out = { text, short: spec.short != null ? String(spec.short).slice(0, 200) : undefined };
+  if (hostCtx && typeof hostCtx.open === "function") {
+    out.actions = [{ label: `Open ${app.title || app.name}`, run: hostCtx.open }];
+  }
+  return out;
+}
+
 // The queue fold every proxy type shares: append, bounded. Dropping the
 // oldest breaks v-continuity, so mark the state `lost` — the app still works
 // forward, and the flag is visible for debugging. (The frame drains the
@@ -339,6 +541,17 @@ export function registerMemberApp({ id, manifest, source, author }) {
   const events = {};
   for (const t of manifest.types) events[t] = queueEvent;
 
+  // Command METADATA → proxy handlers. The handler forwards to the app-thread's
+  // frame (runMemberCommand); the untrusted logic never runs in the page.
+  const commands = {};
+  for (const c of manifest.commands || []) {
+    commands[c.name] = {
+      desc: c.desc || "",
+      args: c.args || "",
+      run: (args, ctx) => runMemberCommand(app, ctx, c.name, args),
+    };
+  }
+
   const app = defineApp({
     name: manifest.name,
     title: manifest.title,
@@ -346,8 +559,14 @@ export function registerMemberApp({ id, manifest, source, author }) {
     blurb: author ? `Built by ${author}` : "A member-built app",
     scope: "personal",
     incremental: true, // the iframe must survive re-renders; we pump instead
-    initialState: () => ({ v: null, vUpTo: 0, pend: [] }),
+    initialState: () => ({ v: null, vUpTo: 0, pend: [], chat: [] }),
     events,
+    commands,
+    // A companion app opts in with manifest.chat: give the proxy a chatMessage
+    // so appWantsChatView() sees it as a companion (Chat + Interface views).
+    // It returns null — the real projection runs in the frame and folds into
+    // the Chat view via foldCompanionChat, so foldAppEventBubble adds nothing.
+    ...(manifest.chat ? { chatMessage: () => null } : {}),
     // memberApp marks the proxy (apps.js gates installMemberAppState on it)
     // and carries what the frame needs at init.
     memberApp: { id, source, manifest, author: author || "" },

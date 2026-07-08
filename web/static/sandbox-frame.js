@@ -18,20 +18,56 @@
 // TestSandboxFrameInlinable).
 //
 // Bridge protocol (all messages are plain JSON-able objects):
-//   frame → parent window: { type: "lchat-sandbox-ready" }   (once, on load)
 //   parent → frame window: { type: "lchat-sandbox-init",
 //       source, manifest, threadId, me: { uid, name },
-//       theme: { vars, font, dark }, seed: { v, vUpTo, pend } } + [port]
+//       theme: { vars, font, dark }, seed: { v, vUpTo, pend, chat } } + [port]
 //   host → frame (port): { type: "events", batch: [{ e, meta }] }
+//                        { type: "command", seq, cmd, args }
 //                        { type: "ephemeral-in", event }
 //                        { type: "theme", vars, font, dark }
 //                        { type: "rpc-reply", seq, value }
-//   frame → host (port): { type: "state", state, upTo }
+//   frame → host (port): { type: "state", state, upTo, chat? }
 //                        { type: "emit", event }
 //                        { type: "schedule", seq, event, when }
 //                        { type: "unschedule", seq, sid }
 //                        { type: "ephemeral", event }
+//                        { type: "command-reply", seq, spec }
 //                        { type: "error", message }
+
+// The pure text helpers from ../format.js — the SAME module the trusted apps
+// use, so a member app's linkifying/formatting behaves identically. In Node
+// (tests) this import resolves normally; in the browser the /app-sandbox
+// handler BUNDLES format.js ahead of this file (stripping this line), so the
+// names below resolve to format.js's own top-level definitions in the one
+// inlined module. See memberapps.go serveAppSandbox + sandboxBundle.
+import {
+  tokenizeText,
+  richTokens,
+  blockTokens,
+  firstLink,
+  youtubeId,
+  replySnippet,
+  emojiOnlyCount,
+  typingSummary,
+  autoGroupTitle,
+  formatBytes,
+} from "./format.js";
+
+// FMT is the exact ../format.js surface a member app may import (mirrors the
+// "Allowed imports" table in docs/building-member-apps.md).
+const FMT = {
+  tokenizeText,
+  richTokens,
+  blockTokens,
+  firstLink,
+  youtubeId,
+  replySnippet,
+  emojiOnlyCount,
+  typingSummary,
+  autoGroupTitle,
+  formatBytes,
+};
+export const ALLOWED_FMT = Object.keys(FMT);
 
 // ---- SDK helper copies ----------------------------------------------------
 // Verbatim copies of the collection helpers from apps.js: the sandbox SDK
@@ -160,31 +196,41 @@ export function stripCode(code) {
   return out;
 }
 
+// rewriteImport turns `import { a, b as c } from "…"` into a destructure of
+// the injected object `objName`, validating each name against `allowed`.
+function rewriteImport(names, allowed, objName) {
+  const bindings = [];
+  for (const part of names.split(",")) {
+    const p = part.trim();
+    if (!p) continue;
+    const m = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(p);
+    if (!m) throw new Error(`unsupported import binding: "${p}"`);
+    if (!allowed.includes(m[1])) {
+      throw new Error(`"${m[1]}" is not an allowed import — allowed: ${allowed.join(", ")}`);
+    }
+    bindings.push(m[2] ? `${m[1]}: ${m[2]}` : m[1]);
+  }
+  return `const { ${bindings.join(", ")} } = ${objName};`;
+}
+
 // transformModuleSource rewrites a member-app ES module into a strict-mode
-// Function body that takes the SDK as `__sdk`. Throws with a human-readable
-// message on anything outside the authoring contract.
+// Function body that takes the SDK as `__sdk` and the format helpers as
+// `__fmt`. Throws with a human-readable message on anything outside the
+// authoring contract.
 export function transformModuleSource(src) {
   if (typeof src !== "string" || !src.trim()) throw new Error("empty app source");
   let out = src;
 
-  // The one legal import: named bindings from "../apps.js" (or its absolute
-  // twin). Rename support: `addItem as add` → `addItem: add`.
+  // The two legal import sources: named bindings from "../apps.js" (the SDK)
+  // and "../format.js" (the pure text helpers). Rename support:
+  // `addItem as add` → `addItem: add`.
   out = out.replace(
     /import\s*\{([^}]*)\}\s*from\s*(["'])(?:\.\.\/|\/static\/)apps\.js\2\s*;?/g,
-    (_, names) => {
-      const bindings = [];
-      for (const part of names.split(",")) {
-        const p = part.trim();
-        if (!p) continue;
-        const m = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(p);
-        if (!m) throw new Error(`unsupported import binding: "${p}"`);
-        if (!ALLOWED_IMPORTS.includes(m[1])) {
-          throw new Error(`"${m[1]}" is not an allowed import — allowed: ${ALLOWED_IMPORTS.join(", ")}`);
-        }
-        bindings.push(m[2] ? `${m[1]}: ${m[2]}` : m[1]);
-      }
-      return `const { ${bindings.join(", ")} } = __sdk;`;
-    },
+    (_, names) => rewriteImport(names, ALLOWED_IMPORTS, "__sdk"),
+  );
+  out = out.replace(
+    /import\s*\{([^}]*)\}\s*from\s*(["'])(?:\.\.\/|\/static\/)format\.js\2\s*;?/g,
+    (_, names) => rewriteImport(names, ALLOWED_FMT, "__fmt"),
   );
 
   // Exports: strip the keyword (declarations stay), neutralise `default`,
@@ -196,7 +242,7 @@ export function transformModuleSource(src) {
   // Anything import/export-shaped that survived is outside the contract.
   const stripped = stripCode(out);
   if (/(^|[^.\w$])import\b/.test(stripped)) {
-    throw new Error('imports are allowed only from "../apps.js"');
+    throw new Error('imports are allowed only from "../apps.js" and "../format.js"');
   }
   if (/(^|[^.\w$])export\b/.test(stripped)) {
     throw new Error("unsupported export form");
@@ -237,15 +283,31 @@ export function evalMemberApp(source, expectedName) {
     },
   };
   const body = transformModuleSource(source);
-  new Function("__sdk", body)(sdk);
+  new Function("__sdk", "__fmt", body)(sdk, FMT);
   if (!captured) throw new Error("the app never called defineApp");
   if (expectedName && captured.name !== expectedName) {
     throw new Error(`app name "${captured.name}" does not match its manifest ("${expectedName}")`);
   }
+  captured.commands = normalizeCommands(captured.commands);
   return captured;
 }
 
+// normalizeCommands mirrors apps.js: a bare handler function and the richer
+// { run, desc, args } form both become { run, desc, args }.
+export function normalizeCommands(cmds) {
+  const out = {};
+  for (const [name, v] of Object.entries(cmds || {})) {
+    if (typeof v === "function") out[name] = { run: v, desc: "", args: "" };
+    else if (v && typeof v.run === "function") out[name] = { run: v.run, desc: v.desc || "", args: v.args || "" };
+  }
+  return out;
+}
+
 // ---- frame boot -----------------------------------------------------------
+
+// How many companion chat lines the frame keeps + reports. Bounds the snapshot
+// (like the ~100-message chat window); older projected lines drop off.
+const CHAT_CAP = 500;
 
 function bootFrame() {
   let port = null;
@@ -257,6 +319,9 @@ function bootFrame() {
   let rpcSeq = 0;
   const rpcWaiters = new Map();
   let root = null;
+  // Companion: each event projected via the app's chatMessage into a chat line
+  // { mid, ts, text, action }. Seeded from the snapshot, appended on fold.
+  let chatLines = [];
 
   const uuid = () =>
     crypto.randomUUID
@@ -368,6 +433,26 @@ function bootFrame() {
     }
   };
 
+  // Project one event into a companion chat line via the app's chatMessage,
+  // if it opted in. Pure of state; a throw is swallowed (a bad projection must
+  // not break the fold).
+  const project = (e, id, meta) => {
+    if (id == null || !spec || typeof spec.chatMessage !== "function") return;
+    let line = null;
+    try {
+      line = spec.chatMessage(e);
+    } catch {}
+    const text = typeof line === "string" ? line : line && line.text;
+    if (!text) return;
+    chatLines.push({
+      mid: id,
+      ts: (e && e.ts) || (meta && meta.ts) || 0,
+      text: String(text),
+      action: typeof line === "object" && !!line.action,
+    });
+    if (chatLines.length > CHAT_CAP) chatLines = chatLines.slice(chatLines.length - CHAT_CAP);
+  };
+
   // Fold one wire event. Reducer throws must never take the frame down — a
   // hostile/malformed event is a legal input that folds to a no-op.
   const fold = (e, meta) => {
@@ -382,6 +467,7 @@ function bootFrame() {
     } catch (err) {
       console.error("member app reducer failed:", err);
     }
+    project(e, id, meta);
   };
 
   const reportState = () => {
@@ -394,7 +480,36 @@ function bootFrame() {
       send({ type: "error", message: "app state is not serializable" });
       return;
     }
-    send({ type: "state", state: snap, upTo: maxFolded });
+    const msg = { type: "state", state: snap, upTo: maxFolded };
+    // A companion app also reports its projected chat lines; the host folds
+    // them into the thread's Chat view (idempotent by mid).
+    if (spec && typeof spec.chatMessage === "function") msg.chat = chatLines;
+    send(msg);
+  };
+
+  // Run a slash command's handler (untrusted) in here, where it belongs. Its
+  // ctx.emit/schedule bridge out exactly like the surface's; ctx.reply is
+  // captured and returned to the host, which shows it as the private "only
+  // visible to you" confirmation where the user typed. Emits happen through the
+  // normal path, so a command that fires before we reply is still ordered.
+  const runCommand = async (m) => {
+    const handler = spec && spec.commands && spec.commands[m.cmd];
+    let replySpec = null;
+    if (handler && typeof handler.run === "function") {
+      const cctx = Object.assign({}, ctx, {
+        reply: (r) => {
+          if (r && typeof r === "object") {
+            replySpec = { text: String(r.text || ""), short: r.short != null ? String(r.short) : undefined };
+          }
+        },
+      });
+      try {
+        await handler.run(String(m.args || ""), cctx);
+      } catch (e) {
+        console.error("member command failed:", e);
+      }
+    }
+    send({ type: "command-reply", seq: m.seq, spec: replySpec });
   };
 
   const onPortMessage = (ev) => {
@@ -404,6 +519,8 @@ function bootFrame() {
       for (const it of m.batch) if (it && it.e) fold(it.e, it.meta);
       reportState();
       draw();
+    } else if (m.type === "command") {
+      runCommand(m);
     } else if (m.type === "ephemeral-in") {
       if (spec && typeof spec.ephemeral === "function") {
         try {
@@ -454,18 +571,21 @@ function bootFrame() {
       st.textContent = String(spec.styles);
       document.head.appendChild(st);
     }
-    // Unsupported hooks are ignored — say so where the author can see it.
-    for (const k of ["commands", "messageAction", "renderEvent", "notify", "chatMessage", "preview", "unread", "hostEvents"]) {
+    // Hooks that still don't work in the sandbox — say so where the author can
+    // see it. (commands, chatMessage, and ../format.js imports ARE supported.)
+    for (const k of ["messageAction", "renderEvent", "notify", "preview", "unread", "hostEvents"]) {
       if (spec[k]) console.warn(`member app "${spec.name}": "${k}" is not available in the sandbox — ignored`);
     }
 
     // Seed: the host's snapshot of our own last report, plus the queued
-    // events it accumulated while no frame was alive.
+    // events it accumulated while no frame was alive, plus the companion chat
+    // lines projected before the last compaction.
     const seed = m.seed || {};
     if (seed.v !== null && seed.v !== undefined) {
       state = seed.v;
       maxFolded = seed.vUpTo || 0;
     }
+    chatLines = Array.isArray(seed.chat) ? seed.chat.slice(-CHAT_CAP) : [];
     for (const it of seed.pend || []) if (it && it.e) fold(it.e, it.meta);
     reportState();
     draw();

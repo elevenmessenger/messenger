@@ -161,11 +161,41 @@ proxies before rendering. A native Apps launcher entry is follow-up work;
 until then an app thread created on the web appears in the native thread
 list like any thread.
 
+## Commands, companion chat, and formatting (in the frame)
+
+Three capabilities cross the sandbox boundary by running the app's untrusted
+logic in the frame and letting the host act on the (validated) result:
+
+- **`../format.js`** — the pure text helpers are bundled *ahead of* the runtime
+  into the one `/app-sandbox` module (memberapps.go `sandboxBundle`), so a
+  member app's `import { richTokens } from "../format.js"` resolves with no
+  extra fetch. The CSP hash covers the whole bundle.
+- **Slash commands** — the manifest carries command *metadata* (names, for the
+  `/` typeahead); the handlers live in the source and run in a frame. When the
+  app's thread is open its live frame runs the command; otherwise the host
+  mounts a transient hidden frame (seeded from the snapshot) just to execute
+  it. The handler's `ctx.emit` bridges out; its `ctx.reply({text,short})` comes
+  back and shows as the private confirmation where the user typed, with a
+  host-owned "Open <app>" chip (the app can't ship clickable code into the
+  host). Bridge: host→frame `{type:"command",…}`, frame→host
+  `{type:"command-reply",spec}`.
+- **Companion chat** — the manifest flags `chat:true` (derived by the bot from
+  the source's `chatMessage`); the proxy gains a `chatMessage` so the framework
+  treats it as a companion (Chat + Interface views). The real projection runs
+  in the frame: it computes `chatMessage(event)` on fold and reports the chat
+  lines alongside state (snapshotted in the proxy's `{v,vUpTo,pend,chat}` so the
+  Chat view survives the window). The host folds each line into the thread's
+  Chat view via the same `chat.msg` path a trusted companion uses, deduped by
+  server message id.
+
+All three stay inside the trust model: only the app's own thread data, its own
+manifest event types, and the projected/replied strings ever cross, all
+size-capped and rate-limited; keys, tokens, other threads, and the parent DOM
+never enter the frame.
+
 ## Follow-ups (deliberately out of scope)
 
-- Slash commands / messageAction / companion chat view for sandboxed apps —
-  each needs a bridge design of its own.
-- `format.js` helpers inside the sandbox SDK.
+- `messageAction` / `notify` / `preview` / `unread` for sandboxed apps.
 - Shared-scope (group) member apps — the cage generalises; the surface
   (panel-above-feed) and abuse story need thought first.
 - An admin-console list of member apps (delete works via API today).

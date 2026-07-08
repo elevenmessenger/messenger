@@ -40,28 +40,29 @@ You also get, for free:
   it alerts the member (in-app, system notification, or push), wording
   end-to-end encrypted.
 
-## What a member app CANNOT use
+## What a member app can and can't use
 
-The sandbox supports a deliberate subset of the full mini-app SDK. These
-fields and hooks do **nothing** in a member app — do not emit them:
+The sandbox now supports **slash commands**, a **companion Chat view**, and the
+pure **`../format.js`** text helpers, in addition to the surface + events core.
+These fields still do **nothing** in a member app — do not emit them:
 
-- `commands` (no slash commands) — put every interaction in the surface
-  itself: an add form, buttons, checkboxes.
-- `messageAction`, `renderEvent`, `chatMessage`, `preview`, `unread`,
-  `notify`, `hostEvents`, `requiresService`, `chatOnly` — host-side hooks.
+- `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `hostEvents`,
+  `requiresService`, `chatOnly` — host-side hooks.
 - `scope` — member apps are always `"personal"`: the member's own private
-  tool, its own thread in the sidebar, rendered full-pane. Omit the field or
-  set `"personal"`.
-- `ctx.reply`, `ctx.open`, `ctx.host` — absent in the sandbox.
-- Imports from `"../format.js"` — not available in the sandbox (yet).
+  tool, its own thread in the sidebar. Omit the field or set `"personal"`.
+- `ctx.open`, `ctx.host` — absent in the sandbox. (`ctx.reply` **is**
+  available inside a command handler; see Commands.)
 
 ## Hard constraints — self-check every one before delivering
 
 1. **Exactly one file**, a **plain ES module** — no TypeScript, no JSX, no
    `require()`, no build step.
-2. **Imports are allowed ONLY from `"../apps.js"`**, and only these exports:
-   `defineApp`, `addItem`, `updateItem`, `removeItem`, `partitionByGrace`,
-   `DONE_GRACE_MS`, `keyedList`. Nothing else — no other paths, no URLs, no
+2. **Imports are allowed ONLY from `"../apps.js"` and `"../format.js"`.**
+   From `../apps.js`: `defineApp`, `addItem`, `updateItem`, `removeItem`,
+   `partitionByGrace`, `DONE_GRACE_MS`, `keyedList`. From `../format.js` (pure
+   text helpers): `tokenizeText`, `richTokens`, `blockTokens`, `firstLink`,
+   `youtubeId`, `replySnippet`, `emojiOnlyCount`, `typingSummary`,
+   `autoGroupTitle`, `formatBytes`. Nothing else — no other paths, no URLs, no
    dynamic `import()`.
 3. **No network calls** — no `fetch`, `XMLHttpRequest`, `WebSocket`,
    `EventSource`, `sendBeacon`. (The sandbox blocks them; an app that needs
@@ -101,6 +102,8 @@ export const app = defineApp({ /* fields below */ });
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed the empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `render`       | ✓ | `(state, el, ctx) => void`. Draws the whole surface. |
+| `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. Slash commands (see Commands). |
+| `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
 | `incremental`  |   | `true` to keep the surface between renders and reconcile with `keyedList`. |
 | `ephemeral`    |   | `(event, ctx) => void`. Relay-only events (live presence), rarely needed. |
@@ -156,6 +159,7 @@ fold redraw.
 | `ctx.me` / `ctx.meName`     | The member's user id / screen name. |
 | `ctx.getState()`            | The latest folded state. |
 | `ctx.threadId`              | The app's thread id. |
+| `ctx.reply({ text, short })`| **Commands only** — a private "only visible to you" confirmation where the user typed. |
 | `ctx.interval(fn, ms)`      | A ticker cleared for you on each redraw. |
 | `ctx.onCleanup(fn)`         | Run `fn` before the next redraw. |
 
@@ -169,6 +173,72 @@ const sid = await ctx.schedule(
 );
 ctx.emit({ type: "water.set", id, sid: sid || "" });
 ```
+
+## Commands — quick capture from any chat
+
+A member app can offer slash commands. A command typed in **any** chat is
+routed into the app's own thread, so `/habit water` files a habit without
+opening the app. A command handler runs the same way as a click: it emits
+events and optionally replies with a private "only visible to you"
+confirmation via `ctx.reply({ text, short? })`.
+
+```js
+commands: {
+  "/habit": (args, ctx) => {
+    const name = args.trim();
+    if (!name) return ctx.reply({ text: "Usage: /habit <name> — e.g. /habit drink water" });
+    ctx.emit({ type: "habit.add", id: ctx.id(), text: name });
+    ctx.reply({ text: `Tracking “${name}”.`, short: `tracking ${name}` });
+  },
+},
+```
+
+Rules: reply with a usage line on bad input (never fail silently); the handler
+gets the same `ctx` (emit/schedule/id/getState/me), plus `ctx.reply`. The reply
+automatically gets an **Open <app>** button so the member can jump in — you
+don't add it. `ctx.reply` accepts only `{ text, short }` (no custom buttons).
+The command's UI effect is always its emitted events folding into your state.
+
+## Companion chat — the thread reads as a conversation
+
+By default a member app **takes over** its thread (the surface is the whole
+view). Implement **`chatMessage(event)`** and the thread instead offers two
+views, toggled in the header: a **Chat** conversation and the app's
+**Interface**. `chatMessage` projects each event into a chat line — return
+`{ text, action: true }` for a `/me`-style action line, `{ text }` for a bot
+bubble, or `null` to keep the event out of the chat. Both views fold from the
+one event log, so an action in the Interface shows in the Chat.
+
+```js
+chatMessage(e) {
+  if (e.type === "habit.add") return { text: `started tracking “${e.text}”`, action: true };
+  if (e.type === "habit.tick") return { text: `✓ done for today`, action: true };
+  return null; // housekeeping events stay silent
+},
+```
+
+Use companion for list-like tools where "added X" reads naturally as a
+conversation; use takeover (omit `chatMessage`) for boards, games, dashboards.
+
+## Formatting — safe rich text from `../format.js`
+
+Import the pure text helpers to linkify and format user text **without**
+`innerHTML`. `richTokens(text)` / `tokenizeText(text)` split text into tokens
+you render as DOM nodes (plain text → a text node, a `{ href }` → an `<a>`, a
+`{ mark }` → a `<b>`/`<i>`/`<code>`), which is what keeps it XSS-safe:
+
+```js
+import { richTokens } from "../format.js";
+// …in render:
+for (const t of richTokens(item.text)) {
+  if (t.href) { const a = document.createElement("a"); a.href = t.href; a.textContent = t.text; row.appendChild(a); }
+  else if (t.mark) { const el = document.createElement(t.mark === "code" ? "code" : t.mark); el.textContent = t.text; row.appendChild(el); }
+  else row.appendChild(document.createTextNode(t.text));
+}
+```
+
+Also available: `blockTokens`, `firstLink`, `youtubeId`, `replySnippet`,
+`emojiOnlyCount`, `typingSummary`, `autoGroupTitle`, `formatBytes` — all pure.
 
 ## Rendering the surface
 

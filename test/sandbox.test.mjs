@@ -26,11 +26,14 @@ import {
   partitionByGrace,
   DONE_GRACE_MS,
   ALLOWED_IMPORTS,
+  ALLOWED_FMT,
   stripCode,
   transformModuleSource,
   evalMemberApp,
+  normalizeCommands,
 } from "../web/static/sandbox-frame.js";
-import { validateManifest, cleanJSON, sanitizeAppEvent, registerMemberApp } from "../web/static/sandbox.js";
+import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp } from "../web/static/sandbox.js";
+import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
 
 // ---- SDK drift pins: the sandbox copies must behave exactly like apps.js ----
 
@@ -70,12 +73,21 @@ test("transformModuleSource rewrites the legal import and strips exports", () =>
 
 test("transformModuleSource rejects contract violations", () => {
   assert.throws(() => transformModuleSource(`import { foldEvent } from "../apps.js";`), /not an allowed import/);
-  assert.throws(() => transformModuleSource(`import { defineApp } from "../format.js";`), /apps\.js/);
+  assert.throws(() => transformModuleSource(`import { defineApp } from "../format.js";`), /not an allowed import/);
+  assert.throws(() => transformModuleSource(`import { nameList } from "../format.js";`), /not an allowed import/);
   assert.throws(() => transformModuleSource(`import x from "https://evil.example/x.js";`), /apps\.js/);
   assert.throws(() => transformModuleSource(`const m = await import("x");`), /apps\.js/);
   assert.throws(() => transformModuleSource(""), /empty/);
   // Prose mentioning import in comments/strings is fine.
   transformModuleSource(`// never use import() here\nconst s = "import nothing";\nconst app = 1;`);
+});
+
+test("transformModuleSource accepts format.js helper imports", () => {
+  const out = transformModuleSource(
+    `import { defineApp } from "../apps.js";\nimport { tokenizeText, formatBytes as fb } from "../format.js";\nconst app = 1;`,
+  );
+  assert.match(out, /const \{ defineApp \} = __sdk;/);
+  assert.match(out, /const \{ tokenizeText, formatBytes: fb \} = __fmt;/);
 });
 
 test("stripCode drops comments and string contents", () => {
@@ -123,6 +135,110 @@ test("evalMemberApp enforces the manifest name and single registration", () => {
   );
 });
 
+// ---- format helpers in the sandbox -----------------------------------------
+
+test("format helpers are wired into the sandbox and behave like format.js", () => {
+  assert.deepEqual(ALLOWED_FMT.sort(), [
+    "autoGroupTitle", "blockTokens", "emojiOnlyCount", "firstLink", "formatBytes",
+    "replySnippet", "richTokens", "tokenizeText", "typingSummary", "youtubeId",
+  ].sort());
+  // An app that imports and uses a format helper runs, and the helper produces
+  // the same result as the real format.js module.
+  const src = `
+    import { defineApp } from "../apps.js";
+    import { tokenizeText, formatBytes } from "../format.js";
+    globalThis.__fmtProbe = { toks: tokenizeText("see http://x.com"), size: formatBytes(2048) };
+    const app = defineApp({ name: "fx", title: "FX", glyph: "F", initialState: () => ({}), events: { "fx.e": (s) => s }, render() {} });
+  `;
+  evalMemberApp(src, "fx");
+  assert.deepEqual(globalThis.__fmtProbe.toks, realTokenize("see http://x.com"));
+  assert.equal(globalThis.__fmtProbe.size, realBytes(2048));
+  delete globalThis.__fmtProbe;
+});
+
+// ---- commands in the sandbox -----------------------------------------------
+
+test("evalMemberApp normalizes commands and the handler runs against a ctx", () => {
+  const src = `
+    import { defineApp } from "../apps.js";
+    const app = defineApp({
+      name: "cmd", title: "Cmd", glyph: "C",
+      initialState: () => ({ items: [] }),
+      events: { "cmd.add": (s, e) => ({ items: [...s.items, e.text] }) },
+      commands: {
+        "/cmd": { desc: "add", args: "<t>", run: (args, ctx) => {
+          if (!args) return ctx.reply({ text: "usage" });
+          ctx.emit({ type: "cmd.add", id: ctx.id(), text: args });
+          ctx.reply({ text: "added " + args, short: "added" });
+        } },
+      },
+      render() {},
+    });
+  `;
+  const spec = evalMemberApp(src, "cmd");
+  assert.equal(typeof spec.commands["/cmd"].run, "function");
+  assert.equal(spec.commands["/cmd"].desc, "add");
+  const emits = [];
+  let replied = null;
+  const ctx = { emit: (e) => emits.push(e), id: () => "id1", reply: (r) => (replied = r) };
+  spec.commands["/cmd"].run("buy milk", ctx);
+  assert.deepEqual(emits, [{ type: "cmd.add", id: "id1", text: "buy milk" }]);
+  assert.deepEqual(replied, { text: "added buy milk", short: "added" });
+  // Bad input → usage reply, no emit.
+  emits.length = 0;
+  spec.commands["/cmd"].run("", ctx);
+  assert.equal(emits.length, 0);
+  assert.deepEqual(replied, { text: "usage" });
+});
+
+test("normalizeCommands accepts a bare function or a {run} object", () => {
+  const fn = () => {};
+  const out = normalizeCommands({ "/a": fn, "/b": { run: fn, desc: "d", args: "x" }, "/c": { desc: "no run" } });
+  assert.deepEqual(Object.keys(out), ["/a", "/b"]); // "/c" has no run → dropped
+  assert.equal(out["/a"].run, fn);
+  assert.equal(out["/b"].desc, "d");
+});
+
+// ---- companion projection --------------------------------------------------
+
+test("a companion app's chatMessage projects events into chat lines", () => {
+  const src = `
+    import { defineApp, addItem } from "../apps.js";
+    const app = defineApp({
+      name: "todo", title: "To-do", glyph: "T", chat: true,
+      initialState: () => ({ items: [] }),
+      events: { "todo.add": (s, e) => ({ items: addItem(s.items, { id: e.id, text: e.text }) }),
+                "todo.done": (s) => s },
+      chatMessage: (e) => {
+        if (e.type === "todo.add") return { text: "added “" + e.text + "”", action: true };
+        return null; // done is silent
+      },
+      render() {},
+    });
+  `;
+  const spec = evalMemberApp(src, "todo");
+  assert.equal(typeof spec.chatMessage, "function");
+  const add = spec.chatMessage({ type: "todo.add", text: "milk" });
+  assert.deepEqual(add, { text: "added “milk”", action: true });
+  assert.equal(spec.chatMessage({ type: "todo.done", id: "x" }), null);
+});
+
+test("sanitizeChat clamps and drops malformed companion lines", () => {
+  const clean = sanitizeChat([
+    { mid: 5, ts: 100, text: "hi", action: true },
+    { mid: 6, text: "no ts" }, // ts defaults to 0
+    { text: "no mid" }, // dropped
+    { mid: 7, text: "" }, // empty text dropped
+    "nope", // dropped
+    { mid: 8, ts: 1, text: "x".repeat(5000), action: "truthy" },
+  ]);
+  assert.equal(clean.length, 3); // "no mid", empty text, and "nope" dropped
+  assert.deepEqual(clean[0], { mid: 5, ts: 100, text: "hi", action: true });
+  assert.equal(clean[1].ts, 0);
+  assert.equal(clean[2].text.length, 2000);
+  assert.equal(clean[2].action, true);
+});
+
 // ---- manifest + event validation ---------------------------------------------
 
 const MANIFEST = { v: 1, name: "notes", title: "Notes", glyph: "📝", types: ["notes.add", "notes.remove"] };
@@ -138,6 +254,14 @@ test("validateManifest accepts the good and names the bad", () => {
   assert.match(validateManifest({ ...MANIFEST, types: [] }), /types/);
   assert.match(validateManifest({ ...MANIFEST, types: ["other.add"] }), /prefixed/);
   assert.match(validateManifest({ ...MANIFEST, types: ["notes.<x>"] }), /bad event type/);
+  // Optional commands + chat.
+  assert.equal(validateManifest({ ...MANIFEST, commands: [{ name: "/note", desc: "d", args: "<t>" }] }), null);
+  assert.equal(validateManifest({ ...MANIFEST, chat: true }), null);
+  assert.match(validateManifest({ ...MANIFEST, commands: "no" }), /commands list/);
+  assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "note" }] }), /command name/); // no leading slash
+  assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/UP" }] }), /command name/);
+  assert.match(validateManifest({ ...MANIFEST, commands: [{ name: "/n", desc: "x".repeat(90) }] }), /command desc/);
+  assert.match(validateManifest({ ...MANIFEST, chat: "yes" }), /chat flag/);
 });
 
 test("cleanJSON admits plain data and rejects the hostile", () => {

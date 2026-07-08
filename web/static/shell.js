@@ -93,7 +93,7 @@ import { startSetup } from "/static/apps/setup.js"; // the first-run setup conve
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
-import { loadMemberApps } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
+import { loadMemberApps, setMemberSeeder, setSurfaceRefresh } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -716,6 +716,14 @@ async function loadCustomApps() {
 // proxies. Time-boxed like loadCustomApps — registration is a boot dependency
 // (thread rendering + live folds need the proxies), but a slow fetch must
 // never hold the whole app hostage. No-op until the instance key is here.
+// Give the sandbox host what it needs from the shell: seed an app-thread's
+// snapshot before an off-thread command runs (so the frame's getState is
+// accurate), and repaint surfaces after companion chat projections fold in.
+setMemberSeeder(seedAppState);
+setSurfaceRefresh((tid) => {
+  if (tid === activeId) renderActiveSurfaces();
+});
+
 async function loadMemberAppsNow() {
   try {
     const load = loadMemberApps({

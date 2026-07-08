@@ -48,8 +48,8 @@ func TestValidateMemberAppSource(t *testing.T) {
 		{"network", strings.Replace(validAppSource, "document.createElement", "fetch(x); document.createElement", 1), "fetch"},
 		{"storage", strings.Replace(validAppSource, "document.createElement", "localStorage.x; document.createElement", 1), "localStorage"},
 		{"innerHTML", strings.Replace(validAppSource, "row.textContent = it.text", "row.innerHTML = it.text", 1), "innerHTML"},
-		{"bad import", strings.Replace(validAppSource, `"../apps.js"`, `"../format.js"`, 1), "only \"../apps.js\""},
-		{"bad import name", strings.Replace(validAppSource, "addItem,", "foldEvent, addItem,", 1), "not an allowed import"},
+		{"bad import source", strings.Replace(validAppSource, `"../apps.js"`, `"../other.js"`, 1), `only "../apps.js" and "../format.js"`},
+		{"bad import name", strings.Replace(validAppSource, "addItem,", "foldEvent, addItem,", 1), "not importable"},
 		{"dynamic import", strings.Replace(validAppSource, "render(state, el, ctx) {", "render(state, el, ctx) { import(\"https://x\");", 1), "../apps.js"},
 		{"two defineApps", validAppSource + "\ndefineApp({});", "exactly once"},
 		{"wrong name", strings.Replace(validAppSource, `name: "notes"`, `name: "other"`, 1), "name field"},
@@ -153,30 +153,106 @@ func TestExtractCodeBlock(t *testing.T) {
 	}
 }
 
-// TestAppImportsMatchSandbox pins the Go validator's allowed-import list to
-// the sandbox runtime's ALLOWED_IMPORTS (web/static/sandbox-frame.js) — the
-// same drift-proofing pattern as TestCommandsMatchJS. If the sandbox SDK
-// grows an export, both sides update in the same PR or this fails.
+// TestAppImportsMatchSandbox pins the Go validator's allowed-import lists to
+// the sandbox runtime's ALLOWED_IMPORTS / ALLOWED_FMT (web/static/sandbox-frame.js)
+// — the same drift-proofing pattern as TestCommandsMatchJS. If either SDK
+// surface grows an export, both sides update in the same PR or this fails.
 func TestAppImportsMatchSandbox(t *testing.T) {
 	raw, err := os.ReadFile("../../web/static/sandbox-frame.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?s)export const ALLOWED_IMPORTS = \[(.*?)\]`).FindSubmatch(raw)
-	if m == nil {
-		t.Fatal("ALLOWED_IMPORTS not found in sandbox-frame.js")
-	}
-	var js []string
-	for _, im := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(string(m[1]), -1) {
-		js = append(js, im[1])
-	}
-	if len(js) != len(allowedAppImports) {
-		t.Fatalf("sandbox allows %d imports, Go validator %d", len(js), len(allowedAppImports))
-	}
-	for i := range js {
-		if js[i] != allowedAppImports[i] {
-			t.Errorf("import %d: sandbox %q, validator %q", i, js[i], allowedAppImports[i])
+	check := func(jsVar string, goList []string) {
+		m := regexp.MustCompile(`(?s)export const ` + jsVar + ` = \[(.*?)\]`).FindSubmatch(raw)
+		if m == nil {
+			t.Fatalf("%s not found in sandbox-frame.js", jsVar)
 		}
+		var js []string
+		for _, im := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(string(m[1]), -1) {
+			js = append(js, im[1])
+		}
+		if len(js) != len(goList) {
+			t.Fatalf("%s: sandbox has %d, Go validator %d", jsVar, len(js), len(goList))
+		}
+		for i := range js {
+			if js[i] != goList[i] {
+				t.Errorf("%s[%d]: sandbox %q, validator %q", jsVar, i, js[i], goList[i])
+			}
+		}
+	}
+	check("ALLOWED_IMPORTS", allowedAppImports)
+	// ALLOWED_FMT is `Object.keys(FMT)` in the sandbox, not a literal array, so
+	// pin against the FMT object's keys.
+	fm := regexp.MustCompile(`(?s)const FMT = \{(.*?)\};`).FindSubmatch(raw)
+	if fm == nil {
+		t.Fatal("FMT not found in sandbox-frame.js")
+	}
+	var fmtKeys []string
+	for _, k := range regexp.MustCompile(`(?m)^\s*(\w+),`).FindAllStringSubmatch(string(fm[1]), -1) {
+		fmtKeys = append(fmtKeys, k[1])
+	}
+	if len(fmtKeys) != len(allowedFmtImports) {
+		t.Fatalf("FMT: sandbox has %d keys, Go validator %d", len(fmtKeys), len(allowedFmtImports))
+	}
+	for i := range fmtKeys {
+		if fmtKeys[i] != allowedFmtImports[i] {
+			t.Errorf("FMT[%d]: sandbox %q, validator %q", i, fmtKeys[i], allowedFmtImports[i])
+		}
+	}
+}
+
+func TestValidatorAcceptsFormatImports(t *testing.T) {
+	src := strings.Replace(
+		validAppSource,
+		`import { defineApp, addItem, removeItem } from "../apps.js";`,
+		`import { defineApp, addItem, removeItem } from "../apps.js";`+"\n"+`import { tokenizeText, formatBytes as fb } from "../format.js";`,
+		1,
+	)
+	if _, problems := validateMemberAppSource("notes", src); len(problems) != 0 {
+		t.Errorf("valid format import rejected: %v", problems)
+	}
+	// A non-format name from format.js is rejected.
+	bad := strings.Replace(src, "tokenizeText, formatBytes as fb", "membershipLine", 1)
+	if _, problems := validateMemberAppSource("notes", bad); !hasProblem(problems, "not importable") {
+		t.Errorf("membershipLine from format.js should be rejected: %v", problems)
+	}
+}
+
+func TestSourceHasChatMessageAndCommands(t *testing.T) {
+	if !sourceHasChatMessage(`chatMessage: (e) => null,`) {
+		t.Error("chatMessage property not detected")
+	}
+	if !sourceHasChatMessage(`chatMessage(e) { return null; }`) {
+		t.Error("chatMessage method not detected")
+	}
+	if sourceHasChatMessage(`// no chatMessage here\nconst x = "chatMessage: fake";`) {
+		t.Error("chatMessage in comment/string should not count")
+	}
+	if !commandDefinedInSource(`commands: { "/habit": (a, c) => {} }`, "/habit") {
+		t.Error("command handler not detected")
+	}
+	if commandDefinedInSource(`commands: { "/other": (a, c) => {} }`, "/habit") {
+		t.Error("absent command wrongly detected")
+	}
+}
+
+func TestParseAppBuildReqCommands(t *testing.T) {
+	req, err := parseAppBuildReq(map[string]any{
+		"name": "habit", "title": "Habit", "glyph": "🌱", "spec": "track",
+		"commands": []any{map[string]any{"name": "/habit", "desc": "add", "args": "<t>"}},
+	})
+	if err != nil {
+		t.Fatalf("valid commands rejected: %v", err)
+	}
+	if len(req.Commands) != 1 || req.Commands[0].Name != "/habit" || req.Commands[0].Desc != "add" {
+		t.Fatalf("bad parsed commands: %+v", req.Commands)
+	}
+	// Bad command name.
+	if _, err := parseAppBuildReq(map[string]any{
+		"name": "habit", "title": "H", "glyph": "🌱", "spec": "s",
+		"commands": []any{map[string]any{"name": "habit"}},
+	}); err == nil {
+		t.Error("command without leading slash accepted")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -215,29 +216,58 @@ func TestAppSandboxHeaders(t *testing.T) {
 	if !strings.Contains(string(body), "lchat-sandbox-init") {
 		t.Error("sandbox page doesn't contain the inlined runtime")
 	}
-	// The CSP hash must be the sha256 of the exact inlined runtime bytes, or
-	// the browser refuses to run it.
-	runtime, err := webFS.ReadFile("web/static/sandbox-frame.js")
+	// The CSP hash must be the sha256 of the exact inlined bundle bytes
+	// (format.js + the frame runtime), or the browser refuses to run it.
+	bundle, err := sandboxBundle()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(runtime)
+	sum := sha256.Sum256(bundle)
 	want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	if !strings.Contains(csp, want) {
-		t.Errorf("CSP hash doesn't match the inlined runtime.\n want %s\n csp  %s", want, csp)
+		t.Errorf("CSP hash doesn't match the inlined bundle.\n want %s\n csp  %s", want, csp)
 	}
 }
 
-// TestSandboxFrameInlinable: the runtime is inlined into a <script> tag, so
-// the literal sequence "</script" anywhere in it would terminate the tag
-// early and break (or worse, split) the document.
+// TestSandboxFrameInlinable: both bundled files are inlined into a <script>
+// tag, so the literal sequence "</script" anywhere in either would terminate
+// the tag early and break (or worse, split) the document.
 func TestSandboxFrameInlinable(t *testing.T) {
-	b, err := webFS.ReadFile("web/static/sandbox-frame.js")
+	for _, f := range []string{"web/static/sandbox-frame.js", "web/static/format.js"} {
+		b, err := webFS.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(string(b)), "</script") {
+			t.Fatalf("%s contains \"</script\" — it cannot be safely inlined", f)
+		}
+	}
+}
+
+// TestSandboxBundle: the served frame is format.js (its helpers, which member
+// apps may import) followed by the runtime with its own format import removed —
+// one self-contained module with no top-level name collisions.
+func TestSandboxBundle(t *testing.T) {
+	bundle, err := sandboxBundle()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.ToLower(string(b)), "</script") {
-		t.Fatal(`sandbox-frame.js contains "</script" — it cannot be safely inlined`)
+	s := string(bundle)
+	if !strings.Contains(s, "export function tokenizeText") {
+		t.Error("bundle missing format.js helpers")
+	}
+	if !strings.Contains(s, "function evalMemberApp") {
+		t.Error("bundle missing the frame runtime")
+	}
+	if strings.Contains(s, `from "./format.js"`) {
+		t.Error("frame's format.js import should be stripped in the bundle")
+	}
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^export function (\w+)`).FindAllStringSubmatch(s, -1) {
+		if seen[m[1]] {
+			t.Errorf("duplicate top-level export function %q in the bundle", m[1])
+		}
+		seen[m[1]] = true
 	}
 }
 

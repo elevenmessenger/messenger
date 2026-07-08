@@ -72,6 +72,14 @@ var allowedAppImports = []string{
 	"partitionByGrace", "DONE_GRACE_MS", "keyedList",
 }
 
+// allowedFmtImports mirrors ALLOWED_FMT in web/static/sandbox-frame.js — the
+// pure text helpers a member app may import from "../format.js"
+// (drift-pinned by TestAppImportsMatchSandbox).
+var allowedFmtImports = []string{
+	"tokenizeText", "richTokens", "blockTokens", "firstLink", "youtubeId",
+	"replySnippet", "emojiOnlyCount", "typingSummary", "autoGroupTitle", "formatBytes",
+}
+
 // forbiddenApp pairs a human label with a boundary-aware regex, scanned on
 // comment/string-stripped source. Advisory quality gate (the sandbox blocks
 // all of this at runtime): an app reaching for any of these is wrong per the
@@ -102,16 +110,28 @@ var forbiddenApp = []struct {
 	{"setInterval", regexp.MustCompile(`\bsetInterval\s*\(`), " (use ctx.interval)"},
 }
 
+// manifestCommand is one slash command's METADATA (the handler lives in the
+// source and runs in the frame) — feeds the "/" typeahead.
+type manifestCommand struct {
+	Name string `json:"name"`
+	Desc string `json:"desc,omitempty"`
+	Args string `json:"args,omitempty"`
+}
+
 // memberAppManifest is the plaintext half of a member-app blob — everything
 // the client proxy needs to register the app without running its code. It
 // rides INSIDE the encrypted blob, so none of it is server-visible.
 type memberAppManifest struct {
-	V     int      `json:"v"`
-	Name  string   `json:"name"`
-	Title string   `json:"title"`
-	Glyph string   `json:"glyph"`
-	Scope string   `json:"scope"`
-	Types []string `json:"types"`
+	V        int               `json:"v"`
+	Name     string            `json:"name"`
+	Title    string            `json:"title"`
+	Glyph    string            `json:"glyph"`
+	Scope    string            `json:"scope"`
+	Types    []string          `json:"types"`
+	Commands []manifestCommand `json:"commands,omitempty"`
+	// Chat marks a companion app (its source implements chatMessage): the thread
+	// gets a Chat view alongside the Interface. Derived from the source.
+	Chat bool `json:"chat,omitempty"`
 	// Owner is the requesting member's user id — the update gate this file
 	// enforces. By is their display name, for the client's "Built by …" byline.
 	Owner string `json:"owner,omitempty"`
@@ -158,7 +178,23 @@ func createAppTool() anthTool {
 					"type": "string",
 					"description": "A precise build specification: the core entity and its lifecycle (one event " +
 						"type per transition), what the surface shows and in what order, the interactions " +
-						"(forms/buttons), the empty state, and any time-based behaviour (schedules/notices).",
+						"(forms/buttons), the empty state, any time-based behaviour (schedules/notices), and — " +
+						"if useful — slash commands for quick capture from any chat and whether the thread " +
+						"should also read as a conversation (a companion Chat view via chatMessage).",
+				},
+				"commands": map[string]any{
+					"type": "array",
+					"description": "Optional slash commands the app offers (implement each in the source's `commands`). " +
+						"Quick capture from any chat, e.g. /habit water. Omit if the app is surface-only.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name": map[string]any{"type": "string", "description": "e.g. \"/habit\" — lowercase, leading slash"},
+							"desc": map[string]any{"type": "string", "description": "one-line help for the / typeahead"},
+							"args": map[string]any{"type": "string", "description": "argument hint, e.g. \"<name>\""},
+						},
+						"required": []any{"name"},
+					},
 				},
 			},
 			"required": []any{"name", "title", "glyph", "spec"},
@@ -167,11 +203,12 @@ func createAppTool() anthTool {
 }
 
 type appBuildReq struct {
-	AppID string
-	Name  string
-	Title string
-	Glyph string
-	Spec  string
+	AppID    string
+	Name     string
+	Title    string
+	Glyph    string
+	Spec     string
+	Commands []manifestCommand
 }
 
 // parseAppBuildReq validates the model's tool input — same rules the client
@@ -197,8 +234,29 @@ func parseAppBuildReq(input map[string]any) (appBuildReq, error) {
 	if req.AppID != "" && !appIDRe.MatchString(req.AppID) {
 		return req, fmt.Errorf("bad app_id")
 	}
+	if raw, ok := input["commands"].([]any); ok {
+		if len(raw) > 16 {
+			return req, fmt.Errorf("at most 16 commands")
+		}
+		for _, r := range raw {
+			c, _ := r.(map[string]any)
+			name, _ := c["name"].(string)
+			name = strings.TrimSpace(name)
+			if !cmdNameRe.MatchString(name) {
+				return req, fmt.Errorf("bad command name %q (want e.g. /habit)", name)
+			}
+			desc, _ := c["desc"].(string)
+			args, _ := c["args"].(string)
+			if len(desc) > 80 || len(args) > 40 {
+				return req, fmt.Errorf("command %q: desc/args too long", name)
+			}
+			req.Commands = append(req.Commands, manifestCommand{Name: name, Desc: strings.TrimSpace(desc), Args: strings.TrimSpace(args)})
+		}
+	}
 	return req, nil
 }
+
+var cmdNameRe = regexp.MustCompile(`^/[a-z][a-z0-9-]{0,30}$`)
 
 // stripJS drops comments and string/template contents so token scans don't
 // trip on prose — the Go twin of the strip pass in tools/check-app.mjs and
@@ -259,11 +317,18 @@ func validateMemberAppSource(name, src string) (types []string, problems []strin
 		problems = append(problems, fmt.Sprintf("must call defineApp exactly once (found %d calls)", c))
 	}
 
-	// Imports: every statement must pull allowed names from "../apps.js".
+	// Imports: named bindings from "../apps.js" (SDK) or "../format.js" (pure
+	// text helpers) only, each name in its source's allow-list.
 	legal := 0
 	for _, m := range importRe.FindAllStringSubmatch(src, -1) {
-		if m[2] != "../apps.js" {
-			problems = append(problems, fmt.Sprintf("import from %q — only \"../apps.js\" is allowed", m[2]))
+		var allow []string
+		switch m[2] {
+		case "../apps.js":
+			allow = allowedAppImports
+		case "../format.js":
+			allow = allowedFmtImports
+		default:
+			problems = append(problems, fmt.Sprintf("import from %q — only \"../apps.js\" and \"../format.js\" are allowed", m[2]))
 			continue
 		}
 		legal++
@@ -273,21 +338,21 @@ func validateMemberAppSource(name, src string) (types []string, problems []strin
 				continue
 			}
 			ok := false
-			for _, a := range allowedAppImports {
+			for _, a := range allow {
 				if bare == a {
 					ok = true
 					break
 				}
 			}
 			if !ok {
-				problems = append(problems, fmt.Sprintf("%q is not an allowed import (allowed: %s)", bare, strings.Join(allowedAppImports, ", ")))
+				problems = append(problems, fmt.Sprintf("%q is not importable from %q (allowed: %s)", bare, m[2], strings.Join(allow, ", ")))
 			}
 		}
 	}
 	// Any import the legal pattern didn't consume (side-effect imports,
 	// dynamic import(), namespace imports) is a violation.
 	if extra := len(regexp.MustCompile(`(^|[^.\w$])import\b`).FindAllString(stripped, -1)) - legal; extra > 0 {
-		problems = append(problems, `imports must be exactly: import { … } from "../apps.js"`)
+		problems = append(problems, `imports must be exactly: import { … } from "../apps.js" (or "../format.js")`)
 	}
 
 	// Exports: mirror what the sandbox transform (sandbox-frame.js
@@ -357,6 +422,20 @@ func validateMemberAppSource(name, src string) (types []string, problems []strin
 		problems = append(problems, "too many event types (max 64)")
 	}
 	return types, problems
+}
+
+// sourceHasChatMessage reports whether the app source implements chatMessage
+// (companion opt-in) — scanned on stripped source so a mention in a comment or
+// string doesn't count.
+func sourceHasChatMessage(src string) bool {
+	return regexp.MustCompile(`\bchatMessage\s*[:(]`).MatchString(stripJS(src))
+}
+
+// commandDefinedInSource reports whether the source registers a handler for the
+// given "/name" command (a `"/name":` key in the commands object). Checked on
+// raw source since the key is a string literal.
+func commandDefinedInSource(src, name string) bool {
+	return regexp.MustCompile(`["']` + regexp.QuoteMeta(name) + `["']\s*:`).MatchString(src)
 }
 
 // extractCodeBlock pulls the module out of the model's reply: the largest
@@ -445,9 +524,13 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		return
 	}
 
+	// Companion (Chat view) is derived from the source (chatMessage present),
+	// so a manifest can't claim a view the code doesn't project. Commands are
+	// the declared metadata; generateApp verified each has a handler.
 	manifest := memberAppManifest{
 		V: 1, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
-		Scope: "personal", Types: types, Owner: requesterUID, By: requester,
+		Scope: "personal", Types: types, Commands: req.Commands, Chat: sourceHasChatMessage(source),
+		Owner: requesterUID, By: requester,
 	}
 	blob, err := e2ee.EncryptJSON(instKey, memberAppDoc{Source: source, Manifest: manifest})
 	if err != nil {
@@ -517,6 +600,13 @@ func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []str
 			problems = []string{"reply contained no fenced code block"}
 		} else {
 			types, problems = validateMemberAppSource(req.Name, source)
+			// Every declared command must have a handler in the source, or the
+			// manifest would advertise a "/" command that does nothing.
+			for _, c := range req.Commands {
+				if !commandDefinedInSource(source, c.Name) {
+					problems = append(problems, fmt.Sprintf("declared command %q has no handler — add %q to the app's `commands`", c.Name, c.Name))
+				}
+			}
 		}
 		if len(problems) == 0 {
 			return source, types, nil

@@ -131,7 +131,9 @@ func (r *Runtime) systemPrompt() string {
 			"the build runs in the background and you post the result when it's done, so your reply " +
 			"alongside the call should only say you've started. To change an app you built earlier, " +
 			"call create_app again with its app_id from your earlier reply. Apps are personal to the " +
-			"member who asked and appear in their Apps menu (＋ New chat)."
+			"member who asked and appear in their Apps menu (＋ New chat). An app can also offer slash " +
+			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +
+			"its activity reads as a conversation — include those in the spec when they fit."
 	}
 	if r.docs != "" {
 		s += "\n\nAlways keep this reference in mind:\n" + r.docs
