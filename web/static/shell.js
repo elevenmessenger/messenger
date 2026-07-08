@@ -31,6 +31,9 @@ import {
   normalizeTheme,
   normalizeAppearance,
   colorScheme,
+  normalizeTextSize,
+  TEXT_SIZES,
+  DEFAULT_TEXT_SIZE,
   composerToken,
   pinnedFirst,
   ownMessage,
@@ -50,6 +53,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadHasBot,
+  setThreadIsGroup,
   setThreadOwner,
   setThreadOpener,
   setHostBridge,
@@ -72,9 +76,13 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appForType,
   appWantsChatView,
   appChatOnly,
   personalApps,
+  groupCapableApps,
+  groupAppsFor,
+  emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
 } from "/static/apps.js";
@@ -85,6 +93,7 @@ import "/static/apps/todo.js";
 import "/static/apps/remind.js";
 import "/static/apps/bookmarks.js";
 import "/static/apps/poll.js";
+import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
@@ -92,7 +101,9 @@ import { startTour } from "/static/apps/tutorial.js"; // also registers the /tut
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
+import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
+import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -150,6 +161,9 @@ function applyTheme(theme, appearance) {
     (appearance !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", THEME_META[theme].panel[dark ? "dark" : "light"]);
+  // Live-push the new theme to any mounted sandbox frames so they re-tint
+  // in place, rather than waiting to be re-displayed.
+  pushTheme();
 }
 function setTheme(theme) {
   localStorage.setItem(THEME_KEY, theme);
@@ -164,6 +178,27 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   if (currentAppearance() === "system") applyTheme(currentTheme(), "system");
 });
 applyTheme(currentTheme(), currentAppearance());
+
+// ---- text size ------------------------------------------------------------
+// Desktop-only, like the Mac iMessage slider: the picked size drives the
+// --msg-font-size variable (bubbles + composer). Touch devices skip all of
+// this — they follow the system text size via -apple-system-body in style.css.
+// Local preference only, same as the theme. The native Mac app sets the same
+// variable from its own View-menu / Settings pref instead of this key.
+const TEXT_SIZE_KEY = "lchat_text_size";
+const currentTextSize = () => normalizeTextSize(localStorage.getItem(TEXT_SIZE_KEY));
+function applyTextSize(px) {
+  if (isCoarse) return;
+  // At the default, clear the override so the stylesheet's value (and any
+  // future retune of it) rules; only a deliberate choice pins an inline size.
+  if (px === DEFAULT_TEXT_SIZE) document.documentElement.style.removeProperty("--msg-font-size");
+  else document.documentElement.style.setProperty("--msg-font-size", px + "px");
+}
+function setTextSize(px) {
+  localStorage.setItem(TEXT_SIZE_KEY, String(px));
+  applyTextSize(px);
+}
+applyTextSize(currentTextSize());
 
 // ---- action chips ---------------------------------------------------------
 // One-tap buttons a helper attaches to its reply ("Switch to dark" etc.).
@@ -279,6 +314,36 @@ function showThemePicker() {
     grid.appendChild(b);
   }
   card.appendChild(grid);
+
+  // Text size (desktop only — touch follows the system setting): the iMessage
+  // slider, A…A over the sizes in ui.js. Applies live so the feed behind the
+  // sheet previews the choice.
+  if (!isCoarse) {
+    const tsLabel = document.createElement("label");
+    tsLabel.className = "field-label";
+    tsLabel.textContent = "Text size";
+    tsLabel.style.marginTop = "14px";
+    card.appendChild(tsLabel);
+
+    const row = document.createElement("div");
+    row.className = "text-size-row";
+    const small = document.createElement("span");
+    small.className = "text-size-a small";
+    small.textContent = "A";
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = String(TEXT_SIZES.length - 1);
+    slider.step = "1";
+    slider.value = String(TEXT_SIZES.indexOf(currentTextSize()));
+    slider.setAttribute("aria-label", "Text size");
+    slider.oninput = () => setTextSize(TEXT_SIZES[+slider.value]);
+    const big = document.createElement("span");
+    big.className = "text-size-a big";
+    big.textContent = "A";
+    row.append(small, slider, big);
+    card.appendChild(row);
+  }
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
@@ -456,12 +521,19 @@ const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thre
 // views (custom, per-thread) are planned — a view dropdown, not just this toggle.
 // Sticks per thread for the session. Only meaningful when threadApp[id] is set.
 const appThreadView = {}; // thread id -> "chat" | "interface"
+// For a GROUP chat with apps added (see groupAppsFor): which added app its
+// Interface pane shows. Sticks per thread for the session, like appThreadView.
+const groupAppView = {}; // thread id -> app name
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
 // recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
 const inviteLinks = {};
 const unread = {}; // thread id -> bool
+// thread id -> read watermark (the newest message time we've read, in server
+// seconds). Synced from the server so "read on one device" clears the dot on
+// the others; advanced locally first so the UI never waits on the POST.
+const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
@@ -711,6 +783,47 @@ async function loadCustomApps() {
   }
 }
 
+// Member-built apps (sandbox.js): fetch + decrypt + register the sandboxed
+// proxies. Time-boxed like loadCustomApps — registration is a boot dependency
+// (thread rendering + live folds need the proxies), but a slow fetch must
+// never hold the whole app hostage. No-op until the instance key is here.
+// Give the sandbox host what it needs from the shell: seed an app-thread's
+// snapshot before an off-thread command runs (so the frame's getState is
+// accurate), and repaint surfaces after companion chat projections fold in.
+setMemberSeeder(seedAppState);
+setSurfaceRefresh((tid) => {
+  if (tid === activeId) renderActiveSurfaces();
+});
+// App Studio's privileged context: the token + instance key it needs to
+// encrypt/deploy member apps, plus an opener to launch one. An accessor, so it
+// always reads the live instance key (which arrives after boot).
+setMemberAdmin(() => ({
+  token: session.token,
+  instanceKey,
+  uid: myUserId,
+  name: session.name,
+  openApp: async (name) => {
+    const id = await resolveAppThread(name);
+    if (id) openThread(id);
+  },
+}));
+
+async function loadMemberAppsNow() {
+  try {
+    const load = loadMemberApps({
+      token: session.token,
+      instanceKey,
+      authorName: (uid) => {
+        const l = rosterLabel(uid);
+        return l === "Someone" ? "" : l;
+      },
+    });
+    await Promise.race([load, new Promise((res) => setTimeout(res, CUSTOM_APPS_TIMEOUT_MS))]);
+  } catch (e) {
+    console.error("member apps skipped:", e);
+  }
+}
+
 async function boot() {
   try {
     startLoadingDial();
@@ -729,6 +842,11 @@ async function boot() {
     ]);
     await loadRoster();
     await Promise.all([setupInstanceKey(), loadThreads()]);
+    // Member-built apps are sealed under the instance key, so they can only
+    // register now (a late-arriving key retries from onInstanceKeyReady).
+    // Before renderApp + connectWS on purpose: their threads and live events
+    // need the proxies in the registry.
+    await loadMemberAppsNow();
     // Names are encrypted under the instance key, which is only ready now — decrypt
     // the roster and publish our own (new joiner, or migrating an old plaintext name).
     await decryptRosterLabels();
@@ -799,6 +917,9 @@ async function bootEmbed() {
         instanceKey = await importKey(embed.instanceKey);
       } catch {}
     }
+    // The native shell can land straight in a member app's thread too — the
+    // sandboxed proxies must be registered before the render below.
+    await loadMemberAppsNow();
     const tid = embed.threadId;
     threadKeyB64[tid] = embed.threadKey;
     threadKeys[tid] = await importKey(embed.threadKey);
@@ -1190,13 +1311,45 @@ async function loadThreads() {
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
+    // The server's watermark can trail a POST we just made — never regress ours.
+    readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
       try {
-        threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
+        const payload = await decrypt(threadKeys[t.id], t.last_blob);
+        threadPreview[t.id] = previewText(t, payload);
+        // Seed the unread dot from the synced watermark, applying the same
+        // gates as a live frame: your own last message never lights it (you
+        // sent it, or replying elsewhere means you read it), and app events
+        // only light it if the app says so. A silent app event neither lights
+        // nor clears — an earlier lit dot stays lit, matching the live path.
+        if (t.id !== activeId) {
+          if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
+            unread[t.id] = false;
+          } else if (!isAppType(payload.type) || appUnread(payload)) {
+            unread[t.id] = true;
+          }
+        }
       } catch {}
     }
   }
   syncThreadKeysToSW();
+}
+
+// Advance this user's read watermark for a thread to its newest message — the
+// server relays it to their other devices so the dot clears everywhere, and
+// remembers it so a reload doesn't resurrect it. Local-first and deduped: the
+// mark moves before the POST, and an already-current mark makes this a no-op
+// (so calling it on every live message while a thread is open stays cheap).
+function markThreadRead(id) {
+  const t = threads.find((x) => x.id === id);
+  const at = (t && t.last_at) || 0;
+  if (!at || at <= (readMarks[id] || 0)) return;
+  readMarks[id] = at;
+  fetch(`/api/threads/${encodeURIComponent(id)}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, last_read_at: at }),
+  }).catch(() => {});
 }
 
 // Hand the service worker the per-thread keys (+ name/kind) it needs to decrypt
@@ -1266,7 +1419,7 @@ function startHeartbeat() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       checkForUpdate();
-      resyncActive();
+      resyncActive(); // its tail marks the active thread read once caught up
       focusChatComposer();
       clearNotifications();
     }
@@ -1275,7 +1428,18 @@ function startHeartbeat() {
   // another window/app, where the tab stayed "visible" so the handler above
   // doesn't fire). Both routes drop the caret into the composer so you're ready
   // to type — the Mac app does the same on didBecomeActive.
-  window.addEventListener("focus", focusChatComposer);
+  window.addEventListener("focus", () => {
+    focusChatComposer();
+    onSawActiveThread();
+  });
+}
+
+// Coming back to the app with a thread open means you've now seen whatever
+// arrived in it while you were away — advance its synced read watermark
+// (messages landing in the ACTIVE thread never set the local dot, so without
+// this the user's other devices would keep showing one).
+function onSawActiveThread() {
+  if (activeId) markThreadRead(activeId);
 }
 
 // Being in the app means you've seen what the banners were shouting about: close
@@ -1460,6 +1624,8 @@ async function refreshNamesUI() {
 async function onInstanceKeyReady() {
   if (!instanceKey) return;
   await decryptRosterLabels();
+  // Member apps couldn't decrypt at boot without the key — register them now.
+  await loadMemberAppsNow();
   await publishMyLabel();
   await refreshNamesUI();
   refreshAvatars();
@@ -1554,6 +1720,10 @@ function renderApp() {
   document.getElementById("thread-members").onclick = () => {
     closeTMenu();
     showMembers();
+  };
+  document.getElementById("thread-apps").onclick = () => {
+    closeTMenu();
+    manageGroupApps();
   };
   document.getElementById("thread-pin").onclick = () => {
     closeTMenu();
@@ -2012,9 +2182,9 @@ function paintThreadHeader(id) {
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
-  // items (add / edit / members / leave) show only for groups.
+  // items (add / edit / members / apps / leave) show only for groups.
   document.getElementById("thread-menu-wrap").style.display = "";
-  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-leave"]) {
+  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-apps", "thread-leave"]) {
     const el = document.getElementById(gid);
     if (el) el.style.display = isGroup ? "" : "none";
   }
@@ -2023,10 +2193,13 @@ function paintThreadHeader(id) {
   paintHeaderAvatar(id);
 }
 
-// The [Chat | Split | Interface] view toggle sits beside the kebab, but ONLY for
-// app-threads. Chat = the conversation; Split = both side by side (desktop only —
-// there's no room to split on mobile); Interface = the app's interactive UI (its
-// glyph, ⏰ for Reminders). Seed of a fuller view picker (a dropdown) later.
+// The [Chat | Split | Interface] view toggle sits beside the kebab, for two
+// kinds of thread. A COMPANION app-thread gets Chat = the conversation; Split =
+// both side by side (desktop only — there's no room to split on mobile);
+// Interface = the app's interactive UI (its glyph, ⏰ for Reminders). A GROUP
+// chat with apps added (⋮ → Add apps) gets the same bar with one button per
+// added app — the shared widget bar every member sees. Seed of a fuller view
+// picker (a dropdown) later.
 function paintViewToggle(id) {
   const head = document.querySelector(".thread-head");
   const menuWrap = document.getElementById("thread-menu-wrap");
@@ -2035,7 +2208,9 @@ function paintViewToggle(id) {
   // Only a companion app-thread has more than one view to switch between; a
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
-  if (!owner || !head || !appWantsChatView(owner) || appChatOnly(owner)) {
+  const companion = !!owner && appWantsChatView(owner) && !appChatOnly(owner);
+  const groupApps = !owner && chatAppFor(id) ? groupAppsFor(id) : [];
+  if (!head || (!companion && !groupApps.length)) {
     if (toggle) toggle.remove();
     return;
   }
@@ -2047,35 +2222,105 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] || "split";
-  const glyph = (appByName(owner) || {}).glyph || "▦";
+  const view = appThreadView[id] || (companion ? "split" : "chat");
   // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
   // active and the (desktop-only) Split button is hidden.
   const narrow = matchMedia("(max-width: 720px)").matches;
   const active = narrow && view === "split" ? "chat" : view;
   toggle.textContent = "";
-  const mk = (v, label, sym, splitOnly) => {
+  const mk = (label, sym, isActive, splitOnly, onTap) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "view-toggle-btn" + (v === active ? " active" : "") + (splitOnly ? " split-only" : "");
+    b.className = "view-toggle-btn" + (isActive ? " active" : "") + (splitOnly ? " split-only" : "");
     b.title = label;
     b.setAttribute("aria-label", label);
-    b.setAttribute("aria-pressed", String(v === active));
+    b.setAttribute("aria-pressed", String(isActive));
     b.textContent = sym;
-    b.onclick = () => setAppThreadView(id, v);
+    b.onclick = onTap;
     return b;
   };
-  toggle.append(mk("chat", "Chat", "💬", false), mk("split", "Split", "◫", true), mk("interface", "Interface", glyph, false));
+  toggle.append(
+    mk("Chat", "💬", active === "chat", false, () => setAppThreadView(id, "chat")),
+    mk("Split", "◫", active === "split", true, () => setAppThreadView(id, "split")),
+  );
+  if (companion) {
+    const glyph = (appByName(owner) || {}).glyph || "▦";
+    toggle.append(mk("Interface", glyph, active === "interface", false, () => setAppThreadView(id, "interface")));
+    return;
+  }
+  // Group chat: one button per added app. Tapping one shows THAT app — beside
+  // the chat first (desktop), and a SECOND tap gives it the full pane; mobile
+  // has no split, so it goes straight to full-pane. Tapping a DIFFERENT app's
+  // button keeps the current view and just swaps which app the pane shows.
+  const sel = groupAppSelection(id);
+  for (const a of groupApps) {
+    toggle.append(
+      mk(a.title || a.name, a.glyph || "▦", active === "interface" && sel === a.name, false, () => {
+        const cur = appThreadView[id] || "chat";
+        const wasSel = groupAppSelection(id);
+        groupAppView[id] = a.name;
+        if (cur === "chat") setAppThreadView(id, narrow ? "interface" : "split");
+        else if (cur === "split" && (narrow || wasSel === a.name)) setAppThreadView(id, "interface");
+        else if (cur === "interface" && wasSel === a.name) return; // already the active segment
+        else {
+          // Same view, different app — swap the pane in place.
+          renderGroupAppPane(id);
+          paintViewToggle(id);
+        }
+      }),
+    );
+  }
 }
 
-// Switch an app-thread's view (chat | split | interface). Both panes are already
-// mounted, so this only flips the layout — instant, no re-render or re-fetch.
+// Switch an app-thread's (or group-with-apps chat's) view (chat | split |
+// interface). Both panes are already mounted, so this only flips the layout —
+// instant, no re-render or re-fetch (a group's app pane re-renders from
+// already-folded state).
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] || "split";
-  if (cur === view || !threadApp[id]) return;
+  const cur = appThreadView[id] || (threadApp[id] ? "split" : "chat");
+  if (cur === view) return;
+  if (!threadApp[id] && !groupAppsFor(id).length) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
+  renderGroupAppPane(id);
   paintViewToggle(id);
+}
+
+// The added app a group chat's Interface pane shows: the sticky per-session
+// choice while that app is still added, else the first added app (or null).
+function groupAppSelection(id) {
+  const added = groupAppsFor(id);
+  if (!added.length) return null;
+  const pick = groupAppView[id];
+  return added.some((a) => a.name === pick) ? pick : added[0].name;
+}
+
+// Render a group chat's selected added app into the Interface pane — the same
+// pane a companion app-thread uses, so the split CSS applies unchanged. ctx is
+// bound to the GROUP thread: the app's emits land in the group's encrypted log,
+// folded by every member. Cleared in the chat view so #interface-pane:empty
+// collapses it and the conversation takes the full width.
+function renderGroupAppPane(id) {
+  if (threadApp[id]) return; // a companion app-thread's pane isn't ours to touch
+  const iface = document.getElementById("interface-pane");
+  if (!iface || id !== activeId) return;
+  const sel = groupAppSelection(id);
+  if (!sel || (appThreadView[id] || "chat") === "chat") {
+    iface.textContent = "";
+    return;
+  }
+  renderMiniApp(id, sel, iface);
+}
+
+// After a group thread's fold reveals or changes its added apps (open, live
+// event, reconnect catch-up), refresh the three places that reflect them: the
+// header widget bar, the split layout, and the Interface pane itself.
+function refreshGroupAppsUI(id) {
+  if (id !== activeId || threadApp[id] || !chatAppFor(id)) return;
+  if (!groupAppsFor(id).length) delete appThreadView[id]; // last app removed → back to plain chat
+  applyAppThreadView(id);
+  paintViewToggle(id);
+  renderGroupAppPane(id);
 }
 
 async function openThread(id) {
@@ -2097,6 +2342,7 @@ async function openThread(id) {
   activeId = id;
   localStorage.setItem(ACTIVE_KEY, id); // remember where we are, to restore on refresh
   unread[id] = false;
+  markThreadRead(id); // …and tell the server, so your other devices clear too
   // Opening a closed chat reopens it (locally + server, synced to your devices).
   if (hidden[id]) {
     hidden[id] = false;
@@ -2163,6 +2409,33 @@ function toast(msg) {
   t.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+// A NEW/updated app is available (a bot build, App Studio, or a custom-app
+// install). Rather than reload the page out from under someone, surface a
+// subtle, dismissible offer in the sidebar — inline, never a floating toast.
+// "Later" hides it; the next apps_changed re-offers. Reloading is the reliable
+// pickup for every tier (member apps also register live, so they already work).
+function offerAppReload() {
+  const b = document.getElementById("app-update-banner");
+  if (!b) return;
+  b.textContent = "";
+  b.classList.remove("hidden");
+  const msg = document.createElement("div");
+  msg.className = "update-banner-msg";
+  msg.textContent = "A new app is available.";
+  const row = document.createElement("div");
+  row.className = "update-banner-row";
+  const reload = document.createElement("button");
+  reload.className = "update-banner-btn primary";
+  reload.textContent = "Reload";
+  reload.onclick = () => location.reload();
+  const later = document.createElement("button");
+  later.className = "update-banner-btn";
+  later.textContent = "Later";
+  later.onclick = () => b.classList.add("hidden");
+  row.append(reload, later);
+  b.append(msg, row);
 }
 
 // ---- mini-apps ----------------------------------------------------------
@@ -2856,6 +3129,12 @@ setDefaultBot(() => {
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
 setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
+// Which threads can host shared app instances — gates "@here" and the typeahead's
+// shared/personal hints to group chats.
+setThreadIsGroup((id) => {
+  const t = threads.find((x) => x.id === id);
+  return !!t && t.kind === "group";
+});
 // Space info for Eleven's guided tour: the group name plus the optional
 // administrator identity. The admin fields are member-gated, so read /api/group
 // with our token; the tour degrades to just the name if it's unset or fails.
@@ -3398,6 +3677,15 @@ async function chatAppFoldMessage(threadId, m) {
     const data = await decrypt(threadKeys[threadId], m.blob);
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      // The event also projects into the conversation — the same one-log-two-
+      // views idea as a companion app-thread: an app-thread's own event in the
+      // app's voice, a group/DM chat's in the group form (attributed action
+      // line / app bubble). Not gated on foldEvent's return: the event may
+      // already be inside the app's snapshot or a catch-up fold, but the chat
+      // app (snapshot: false) still needs the line, and its own per-message
+      // dedupe makes repeats no-ops.
+      if (threadApp[threadId]) foldAppEventBubble(threadId, threadApp[threadId], data, { id: m.id, ts: data.ts });
+      else foldGroupAppEventBubble(threadId, appForType(data.type), data, { id: m.id, ts: data.ts });
       return;
     }
     if (data.type || (!data.text && !data.attachments)) return;
@@ -3462,6 +3750,35 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
       ts: event.ts || (meta && meta.ts) || Date.now(),
       action: typeof line === "object" && !!line.action,
     },
+    meta,
+  );
+}
+
+// The group-chat sibling of foldAppEventBubble: in a chat with apps added, an
+// app's events project into the conversation too — but ATTRIBUTED. An action
+// projection leads with the actor ("Ciara added “buy milk”" — a group has many
+// hands, unlike a personal app-thread where every act is yours); a message
+// projection (a reminder firing) stays a bubble in the app's own voice. Apps
+// with no chatMessage stay silent in the feed, as everywhere.
+function foldGroupAppEventBubble(threadId, app, event, meta) {
+  if (!app || typeof app.chatMessage !== "function") return;
+  let line = null;
+  try {
+    // The { group: true } hint lets an app word a projection for many readers
+    // (Reminders' fire bubble drops "you asked me" in a group). Apps that
+    // don't care simply ignore the second argument.
+    line = app.chatMessage(event, { group: true });
+  } catch {}
+  const text = typeof line === "string" ? line : line && line.text;
+  if (!text) return;
+  const ts = event.ts || (meta && meta.ts) || Date.now();
+  const action = typeof line === "object" && !!line.action;
+  foldHostEvent(
+    threadId,
+    "chat",
+    action
+      ? { type: "chat.msg", name: event.name || "", text: `${event.name || "Someone"} ${text}`, uid: event.uid || "", ts, action: true }
+      : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts },
     meta,
   );
 }
@@ -3562,7 +3879,12 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     const feed = pane.querySelector(".chatapp-feed");
     if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
     renderMiniApp(id, appName, pane);
-    if (chatAppFor(id)) catchUpActiveMessages();
+    if (chatAppFor(id)) {
+      catchUpActiveMessages();
+      // Added-apps state may have changed while parked (live folds keep it
+      // current), and stashAppPane cleared the Interface pane — refresh both.
+      refreshGroupAppsUI(id);
+    }
     return;
   }
   pane.textContent = "";
@@ -3589,6 +3911,9 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    // The fold may have revealed apps added to this group (snapshot + history)
+    // — the widget bar and Interface pane paint only now that state exists.
+    if (chatAppFor(id)) refreshGroupAppsUI(id);
   } catch (e) {
     console.error("open app-thread", e);
   }
@@ -3601,10 +3926,13 @@ function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
   if (!tv) return;
   // A data-attribute drives the split CSS across the three views (chat | split |
-  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
-  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
-  // interface pane hides), so neither can inherit a stale one.
+  // interface). A COMPANION app-thread defaults to split; a GROUP chat with
+  // apps added defaults to chat (a group is first a conversation — the widget
+  // bar is the way in); a normal chat OR a takeover app-thread has NO view
+  // attribute (→ the single pane fills, the empty interface pane hides), so
+  // neither can inherit a stale one.
   if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
 
@@ -3629,8 +3957,12 @@ function renderActiveSurfaces() {
     return;
   }
   const appName = renderAppFor(activeId);
-  if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
-  else renderSurfaces(activeId, document.getElementById("app-surface"));
+  if (appName) {
+    renderMiniApp(activeId, appName, document.getElementById("app-pane"));
+    // A group chat with an added app in view: its Interface pane folds off the
+    // same log, so redraw it alongside the conversation.
+    renderGroupAppPane(activeId);
+  } else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
 
 // The id of your most recent message that's still editable (yours, has text, and
@@ -4382,6 +4714,7 @@ async function catchUpActiveMessages() {
       if (id !== activeId) return;
       for (const m of r.messages || []) await chatAppFoldMessage(id, m);
       renderActiveSurfaces();
+      refreshGroupAppsUI(id); // an app add/remove may have landed while offline
     } catch (e) {
       console.error("catch up (lab)", e);
     }
@@ -4403,6 +4736,9 @@ async function resyncActive() {
     await loadThreads();
     renderThreadList();
     await catchUpActiveMessages();
+    // Whatever we just caught up on in the open thread, the user is looking at
+    // — advance the synced watermark (only now that last_at is current).
+    if (document.hasFocus()) onSawActiveThread();
   } catch (e) {
     console.error("resync", e);
   } finally {
@@ -4532,11 +4868,35 @@ function connectWS() {
       refreshAvatars();
       return;
     }
+    if (msg.type === "read") {
+      // Our own read watermark advanced on another of this user's devices (the
+      // server routes this frame only to the owner's connections) — clear the
+      // dot if that mark covers the thread's newest message. Also echoes back
+      // to the device that POSTed it; the max() makes that a no-op.
+      const tid = msg.thread_id;
+      readMarks[tid] = Math.max(readMarks[tid] || 0, msg.last_read_at || 0);
+      const t = threads.find((x) => x.id === tid);
+      if (t && unread[tid] && (t.last_at || 0) <= readMarks[tid]) {
+        unread[tid] = false;
+        renderThreadList();
+      }
+      return;
+    }
     if (msg.type === "apps_changed") {
-      // The admin installed, updated, or removed a custom app. Modules are
-      // dynamic-imported once at boot (ES modules can't be hot-swapped), so a
-      // reload is the pickup — skipped if it would clobber an unsent draft.
-      if (!hasUnsentDraft()) location.reload();
+      // Something in the app set changed: a member app (bot build / App Studio),
+      // or an admin-installed custom app (an ES module, which needs a reload).
+      if (recentLocalDeploy()) {
+        // We deployed it ourselves — App Studio already registered it live and
+        // suppressed its own reload; just refresh the surfaces.
+        loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+        return;
+      }
+      // Register any new MEMBER apps live so they're usable immediately (no
+      // reload needed for those), then — rather than yank the page out from
+      // under someone — SUBTLY offer a reload for anything that needs a fresh
+      // module load (custom apps, or a code update to an app already loaded).
+      loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+      if (!hasUnsentDraft()) offerAppReload();
       return;
     }
     if (msg.type === "reaction") {
@@ -4641,7 +5001,15 @@ function connectWS() {
         if (tid === activeId) renderActiveSurfaces();
       } else {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
-        if (tid === activeId) renderActiveSurfaces();
+        // A group/DM chat: the event also projects into the conversation (an
+        // attributed action line / app bubble), like a companion thread's chat view.
+        if (chatAppFor(tid)) foldGroupAppEventBubble(tid, appForType(payload.type), payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) {
+          renderActiveSurfaces();
+          // An app was added or removed: the header widget bar (and possibly
+          // the visible pane) changes for everyone, live.
+          if ((appForType(payload.type) || {}).name === "groupapps") refreshGroupAppsUI(tid);
+        }
       }
       notifyLive(tid, payload);
       const pv = appPreview(payload);
@@ -4651,6 +5019,8 @@ function connectWS() {
       }
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      // Watching the app live counts as reading — advance the synced watermark.
+      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
       renderThreadList();
       return;
     }
@@ -4677,6 +5047,9 @@ function connectWS() {
         maybeNativeNotify(tid, payload, preview);
       }
     }
+    // Actually reading it live (thread open, window focused) advances the
+    // synced watermark — your other devices' dots clear without a tap here.
+    if (tid === activeId && document.hasFocus()) markThreadRead(tid);
     renderThreadList();
     // If the just-joined invitee's message cleared the pending state, drop the
     // waiting card and reveal the normal feed/composer.
@@ -5214,6 +5587,77 @@ function addPeople() {
   foot.appendChild(cancel);
   foot.appendChild(add);
   card.appendChild(foot);
+}
+
+// manageGroupApps adds or removes a trusted first-party app in the open group
+// (⋮ → Add apps): a sheet of the group-capable apps, each with an Add / Remove
+// action. The choice is an EVENT in the group's encrypted log (groupapps.add /
+// .remove) — every member folds it, so the header widget bar appears for the
+// whole group and the act shows as an action line in the conversation. The
+// server never learns which app was added, or that one was. Any member can add
+// or remove, like adding people.
+function manageGroupApps() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const tid = activeId;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Apps";
+  card.appendChild(h);
+  const sub = document.createElement("p");
+  sub.className = "sub";
+  sub.textContent = "An app added here is shared — everyone in the group sees it beside the chat.";
+  card.appendChild(sub);
+  const candidates = groupCapableApps();
+  if (!candidates.length) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = "No apps can be added to groups yet.";
+    card.appendChild(p);
+    return;
+  }
+  const added = new Set(groupAppsFor(tid).map((a) => a.name));
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+  for (const app of candidates) {
+    const row = document.createElement("div");
+    row.className = "list-row static";
+    const av = document.createElement("span");
+    av.className = "avatar app-avatar";
+    av.textContent = app.glyph || "▦";
+    const body = document.createElement("span");
+    body.style.cssText = "flex:1;min-width:0;";
+    const nm = document.createElement("span");
+    nm.textContent = app.title || app.name;
+    body.appendChild(nm);
+    if (app.blurb) {
+      const bl = document.createElement("span");
+      bl.className = "helper-desc";
+      bl.textContent = app.blurb;
+      body.appendChild(bl);
+    }
+    const btn = document.createElement("button");
+    const isAdded = added.has(app.name);
+    btn.textContent = isAdded ? "Remove" : "Add";
+    if (isAdded) btn.className = "secondary";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const ok = await emitAppEvent(tid, { type: isAdded ? "groupapps.remove" : "groupapps.add", app: app.name });
+      if (!ok) {
+        // Socket down — nothing sent; let them retry rather than lie.
+        btn.disabled = false;
+        btn.textContent = "Couldn't send — try again";
+        return;
+      }
+      // The echo folds the change for everyone (us included) and refreshes the
+      // widget bar live — the sheet's job is done.
+      backdrop.remove();
+    };
+    row.append(av, body, btn);
+    list.appendChild(row);
+  }
 }
 
 // Set a group photo: downscaled, encrypted with the THREAD key (so only members
@@ -6340,10 +6784,17 @@ function typeaheadItems(tok) {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
   const q = tok.query.toLowerCase();
-  return roster
-    .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
-    .slice(0, 8)
-    .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " }));
+  // Apps added to THIS chat are mentionable too — "@To-do buy milk" runs the
+  // app's default command in place (see runAppMention). They rank after people.
+  const appMatches = (activeId && !threadApp[activeId] ? groupAppsFor(activeId) : [])
+    .filter((a) => a.defaultCommand && (a.title || a.name).toLowerCase().includes(q))
+    .map((a) => ({ name: a.title || a.name, glyph: a.glyph || "▦", insert: "@" + (a.title || a.name) + " " }));
+  return [
+    ...roster
+      .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
+      .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " })),
+    ...appMatches,
+  ].slice(0, 8);
 }
 
 function renderTypeahead() {

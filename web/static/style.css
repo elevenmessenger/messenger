@@ -10,6 +10,13 @@
 :root,
 [data-theme="litroom"] {
   --radius: 18px;
+  /* Message + composer text size. The desktop default is a touch over Mac
+     iMessage's (we used to inherit the browser's 16px); the coarse-pointer
+     block further down bumps it for touch and layers Dynamic Type on top. A
+     member's picked size (theme sheet slider, lchat_text_size) is applied by
+     shell.js as an inline override on <html> — desktop only; touch follows
+     the system. */
+  --msg-font-size: 15px;
   --font-display: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, system-ui, sans-serif;
   /* depth + status colours are theme-agnostic */
   --shadow: light-dark(rgba(20, 30, 80, 0.10), rgba(0, 0, 0, 0.55));
@@ -19,6 +26,10 @@
   --pill-ink: light-dark(#ffffff, #1c2333);
   /* selected-chat row background; defaults to the hover grey, themes may override */
   --row-active: var(--bubble-them);
+  /* Lifted-panel fill shared by text inputs (chat composer, App Studio, …) — see
+     the .eleven-input class. Derived from --panel via color-mix, so it adapts to
+     every theme; light lifts a touch above the panel, dark blends into the band. */
+  --input-bg: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
 
   /* Lit Room — warm dusk, honey glow */
   --bg: light-dark(#efe3d6, #1b1418);
@@ -425,6 +436,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   padding: 9px 13px;
   border-radius: var(--radius);
   background: var(--bubble-them);
+  font-size: var(--msg-font-size);
   line-height: 1.35;
   white-space: pre-wrap;
   /* break long unbroken strings (e.g. a giant URL) instead of overflowing */
@@ -1090,7 +1102,8 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .reply-quote { text-align: right; }
 .reply-quote-name { font-size: 11px; color: var(--muted); margin-bottom: 1px; }
 .reply-quote-text {
-  font-size: 13px;
+  /* two notches under the bubble text at every size (15→13, touch 17→15) */
+  font-size: calc(var(--msg-font-size) - 2px);
   color: var(--muted);
   max-width: 220px;
   overflow: hidden;
@@ -1316,11 +1329,16 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      core reading + typing text up a notch so messages are comfortable. Desktop
      (fine pointer) keeps its sizes. Composer stays ≥16px so iOS doesn't
      auto-zoom the page when the field is focused. */
-  .msg .bubble { font-size: 17px; }
+  :root { --msg-font-size: 17px; }
+  /* iOS/iPadOS honour the system Text Size (Dynamic Type): -apple-system-body
+     tracks it, so a member who's set large type gets large messages. Browsers
+     without the keyword (Android) drop the whole shorthand and keep the 17px
+     variable from the base rule; the two declarations after it restore what
+     the shorthand resets. Higher-specificity sizes (.jumbo-emoji) still win. */
+  .msg .bubble { font: -apple-system-body; font-family: inherit; line-height: 1.35; }
   .composer textarea { font-size: 17px; }
   .thread-row-name { font-size: 17px; }
   .thread-row-preview { font-size: 14px; }
-  .reply-quote-text { font-size: 15px; }
 }
 .composer-field {
   position: relative;
@@ -1332,9 +1350,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   resize: none;
   max-height: 140px;
   /* 8+8 padding + 22 line + 2 border = 40px at rest. Symmetric so the text is
-     vertically centred in the box; right padding leaves room for the send button. */
+     vertically centred in the box; right padding leaves room for the send button.
+     Type at the reading size; past 16px the 22px line would get cramped, so the
+     line grows with the font from there (and the box grows with it). */
   padding: 8px 46px 8px 14px;
-  line-height: 22px;
+  font-size: var(--msg-font-size);
+  line-height: max(22px, 1.35em);
   min-height: 40px;
   border-radius: 20px;
   font-family: inherit;
@@ -1343,10 +1364,21 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      not hidden. overflow-x stays hidden since the text wraps. */
   overflow-x: hidden;
   overflow-y: auto;
-  /* Light: lift the field a touch above the panel. Dark: no fill — mixing the
-     dark panel toward white read as a bright grey slab, so blend into the band. */
-  background: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
+  /* The shared lifted-panel input fill (see --input-bg / .eleven-input). */
+  background: var(--input-bg);
 }
+
+/* eleven-input — the reusable text-input surface: the same lifted-panel fill the
+   chat composer uses, so inputs across the app and its mini-apps read as one.
+   Layer your own shape (radius override, min-height, monospace, …) on top. */
+.eleven-input {
+  background: var(--input-bg);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: inherit;
+}
+.eleven-input:focus { outline: none; border-color: var(--accent); }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
   position: absolute;
@@ -1614,6 +1646,33 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .backup-banner.hidden { display: none; }
 .backup-banner-title { font-weight: 700; font-size: 14px; color: var(--ink); }
 .backup-banner-body { font-size: 13px; line-height: 1.4; color: var(--muted); }
+
+/* The "a new app is available" offer — a slim inline sidebar nudge, not a
+   forced reload. Deliberately quieter than the backup banner. */
+.update-banner {
+  flex: none;
+  margin: 4px 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bubble-them);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-banner.hidden { display: none; }
+.update-banner-msg { font-size: 13px; color: var(--ink); }
+.update-banner-row { display: flex; gap: 8px; }
+.update-banner-btn {
+  cursor: var(--ui-cursor, pointer);
+  font-size: 13px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--ink);
+}
+.update-banner-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
 /* Full-width + left-aligned so the escalated "I can lose access…" label wraps
    inside the banner instead of overflowing its right edge. */
@@ -1780,6 +1839,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .list-row:hover:not(.static) { background: var(--bubble-them); }
 .list-row.static { cursor: default; }
 .list-row input { width: auto; }
+/* The border is a BETWEEN-rows divider — the last row's would just float under
+   the list (same rule the thread list applies to its rows). */
+.pick-list .list-row:last-child { border-bottom: none; }
 /* Helpers catalog: bots sit under their own picker heading, with a one-line blurb */
 .pick-section {
   padding: 16px 28px 6px; font-size: 12px; font-weight: 700; color: var(--muted);
@@ -1809,6 +1871,12 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .theme-swatch:hover { background: var(--bubble-them); }
 .theme-swatch.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .theme-swatch .disc { width: 26px; height: 26px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12); }
+/* "Text size" slider in the theme sheet (desktop only): A ——◦—— A */
+.text-size-row { display: flex; align-items: center; gap: 12px; }
+.text-size-row input[type="range"] { flex: 1; margin: 0; accent-color: var(--accent); }
+.text-size-a { color: var(--muted); font-weight: 600; line-height: 1; }
+.text-size-a.small { font-size: 12px; }
+.text-size-a.big { font-size: 20px; }
 
 /* mobile: show one pane at a time, toggled by .show-thread */
 @media (max-width: 720px) {

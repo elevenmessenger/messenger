@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -2752,7 +2752,14 @@ function buildSkeleton(el, ctx) {
         c.textContent = ":" + it.code + ":";
         row.append(g, c);
       } else {
-        if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
+        // A group-added app in the @ typeahead wears its glyph avatar (there's
+        // no roster photo to load); people keep the original avatar element.
+        if (it.glyph) {
+          const g = document.createElement("span");
+          g.className = "avatar app-avatar";
+          g.textContent = it.glyph;
+          row.appendChild(g);
+        } else if (host && host.taAvatar) row.appendChild(host.taAvatar(it.name, it.userId));
         const n = document.createElement("span");
         n.className = "ta-name";
         n.textContent = it.name;
@@ -2939,6 +2946,14 @@ function buildSkeleton(el, ctx) {
       resetInput();
       return;
     }
+    // "@To-do buy milk" in a chat with apps added: the mention addresses the
+    // app, the text runs its default command — an EVENT into this thread (shown
+    // as an action line), not a message. Leading-@ only; a mention mid-text is
+    // ordinary conversation. See runAppMention.
+    if (!editing && !replyTo && !pending.length && text && text[0] === "@" && runAppMention(text, ctx.threadId, (r) => addLocalNotice(ctx, r))) {
+      resetInput();
+      return;
+    }
     // Plain text in a default-command thread runs the app's default command
     // instead of sending a message nobody reads — typing "buy milk" into To-do
     // just adds it (defaultCommandFor gates this to app-threads with no bot;
@@ -2946,7 +2961,17 @@ function buildSkeleton(el, ctx) {
     if (!editing && !replyTo && text && text[0] !== "/" && !pending.length) {
       const dc = defaultCmd();
       if (dc) {
-        runCommand(dc.name + " " + text, ctx.threadId, (r) => addLocalNotice(ctx, r));
+        const typed = text;
+        runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
+          addLocalNotice(ctx, r);
+          // A reply with no `short` is the command PUSHING BACK ("when should
+          // I remind you?"), not a confirmation — put the typed text back so
+          // it can be fixed, not retyped (matches the native .rejected path).
+          if (r && !r.short && !input.value) {
+            input.value = typed;
+            refreshSend();
+          }
+        });
         resetInput();
         return;
       }

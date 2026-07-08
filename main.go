@@ -64,7 +64,7 @@ var changelogFS embed.FS
 // The static checker the guide's delivery step points at rides along the same
 // way (GET /api/check-app.mjs), so an author without the repo can still run it.
 //
-//go:embed docs/building-apps.md tools/check-app.mjs
+//go:embed docs/building-apps.md docs/building-member-apps.md tools/check-app.mjs
 var appGuideFS embed.FS
 
 type Server struct {
@@ -322,6 +322,14 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/apps", s.listCustomAppsHandler)
 	mux.HandleFunc("PUT /api/admin/apps/{name}", s.putCustomAppHandler)
 	mux.HandleFunc("DELETE /api/admin/apps/{name}", s.deleteCustomAppHandler)
+	// Member-built apps (memberapps.go): instance-key-encrypted blobs the client
+	// runs only inside the sandbox frame below. Deploying is member-gated.
+	mux.HandleFunc("GET /api/member-apps", s.listMemberAppsHandler)
+	mux.HandleFunc("GET /api/member-apps/{id}/versions", s.memberAppVersionsHandler)
+	mux.HandleFunc("PUT /api/member-apps/{id}", s.putMemberAppHandler)
+	mux.HandleFunc("DELETE /api/member-apps/{id}", s.deleteMemberAppHandler)
+	// The sandbox frame document: an opaque-origin cage for member-app code.
+	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
 	// Chat API (transport auth via invite token; never sees plaintext)
 	mux.HandleFunc("GET /api/messages", s.getMessages)
@@ -354,6 +362,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/threads/{id}/remove", s.postThreadRemove)
 	mux.HandleFunc("POST /api/threads/{id}/hidden", s.postThreadHidden)
 	mux.HandleFunc("POST /api/threads/{id}/pinned", s.postThreadPinned)
+	mux.HandleFunc("POST /api/threads/{id}/read", s.postThreadRead)
 
 	// Mini-apps (miniapps.go): scheduled "future messages" + per-thread state
 	// snapshots. Both carry only client-encrypted blobs; both are member-gated.
@@ -417,6 +426,7 @@ func (s *Server) handler() http.Handler {
 	// binary — never instance data — so, like /api/version, it isn't token-gated:
 	// the whole point is that an external LLM can be pointed straight at it.
 	mux.HandleFunc("GET /api/app-guide", s.getAppGuide)
+	mux.HandleFunc("GET /api/member-app-guide", s.getMemberAppGuide)
 	mux.HandleFunc("GET /api/check-app.mjs", s.getAppChecker)
 	mux.HandleFunc("POST /api/admin/group", s.setGroup)
 
@@ -519,7 +529,9 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// <video> is refused. Without this it falls back to default-src 'self'.
 				"media-src 'self' blob:; "+
 				"connect-src 'self'; "+
-				"frame-src https://www.youtube-nocookie.com; "+
+				// 'self' admits exactly one same-origin frame: /app-sandbox, the
+				// opaque-origin cage member apps run in (memberapps.go).
+				"frame-src 'self' https://www.youtube-nocookie.com; "+
 				"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		// Inject the configurable group name (HTML-escaped — it's admin-set) and the
@@ -646,6 +658,20 @@ func (s *Server) getAppGuide(w http.ResponseWriter, r *http.Request) {
 	w.Write(b)
 }
 
+// getMemberAppGuide serves the sandboxed-tier authoring guide — what the
+// assistant bot's create_app tool builds against (it fetches this exact
+// endpoint, so bot and instance can never disagree on the rules), and what a
+// member points an outside LLM at. Public like /api/app-guide.
+func (s *Server) getMemberAppGuide(w http.ResponseWriter, r *http.Request) {
+	b, err := appGuideFS.ReadFile("docs/building-member-apps.md")
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "guide unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Write(b)
+}
+
 // getAppChecker serves the embedded static app checker, so an author following
 // the guide can run it without a repo checkout (curl -O, then node). Un-gated
 // for the same reason as the guide: static tooling, not instance data.
@@ -762,7 +788,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
-	go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -1359,6 +1385,47 @@ func (s *Server) postThreadPinned(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.setThreadPinned(uid, threadID, body.Pinned); err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postThreadRead advances the caller's read watermark for a thread — "read
+// here, read everywhere". last_read_at is the time of the newest message the
+// device has shown; when the mark advances, it fans out over WebSocket to the
+// caller's OTHER connections so their unread dots clear live. Forward-only (a
+// lagging device can't re-light dots), per-user only (never other members),
+// and just a timestamp — the server still can't read anything.
+func (s *Server) postThreadRead(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		LastReadAt int64  `json:"last_read_at"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil || body.LastReadAt <= 0 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok {
+		httpError(w, http.StatusForbidden, "no user for token")
+		return
+	}
+	threadID := r.PathValue("id")
+	if !s.db.threadMember(threadID, uid) {
+		httpError(w, http.StatusForbidden, "not a thread member")
+		return
+	}
+	advanced, err := s.db.setThreadRead(uid, threadID, body.LastReadAt)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if advanced {
+		out, _ := json.Marshal(wsReadOut{Type: "read", ThreadID: threadID, LastReadAt: body.LastReadAt})
+		s.hub.broadcast <- outbound{members: map[string]bool{uid: true}, data: out}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

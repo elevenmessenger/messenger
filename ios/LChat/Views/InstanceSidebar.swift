@@ -7,8 +7,19 @@ import SwiftUI
 struct ServerDrawer: View {
     @EnvironmentObject var app: AppState
     let activeID: String?
+    /// Shared with the first-run screen (owned by RootView): the drawer offers
+    /// "Sign in with Eleven" until a home session exists, so a device that
+    /// joined by invite link can start syncing its server list any time.
+    @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
+    // "More" starts expanded if the active space is one of the collapsed ones,
+    // so you never lose sight of where you are.
+    @State private var showMore = false
+    @State private var confirmReset = false
+
+    private var starred: [SavedInstance] { app.instances.filter(\.isStarred) }
+    private var others: [SavedInstance] { app.instances.filter { !$0.isStarred } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,19 +30,36 @@ struct ServerDrawer: View {
                 .padding(.top, 18)
                 .padding(.bottom, 10)
 
-            // A List (not a ScrollView) so rows can be reordered: .onMove gives the
-            // standard long-press-and-drag, and the new order persists via AppState.
+            // Once anything is starred, the rail shows only the stars and folds
+            // the rest under "More" (matching the home page); with nothing starred
+            // it's the flat, drag-reorderable list.
             List {
-                ForEach(app.instances) { inst in
-                    row(inst)
+                if starred.isEmpty {
+                    ForEach(app.instances) { inst in serverRow(inst) }
+                        .onMove { app.move(from: $0, to: $1) }
+                } else {
+                    // Each group drags independently (home's independent lists);
+                    // without these, starring ANYTHING killed reorder entirely.
+                    ForEach(starred) { inst in serverRow(inst) }
+                        .onMove { app.moveInGroup(starred: true, from: $0, to: $1) }
+                    if !others.isEmpty {
+                        DisclosureGroup(isExpanded: $showMore) {
+                            ForEach(others) { inst in serverRow(inst) }
+                                .onMove { app.moveInGroup(starred: false, from: $0, to: $1) }
+                        } label: {
+                            Text("More")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
+                        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                    }
                 }
-                .onMove { app.move(from: $0, to: $1) }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .onAppear { showMore = others.contains { $0.id == activeID } }
 
             Divider()
 
@@ -45,12 +73,120 @@ struct ServerDrawer: View {
             }
             .buttonStyle(.plain)
 
+            if #unavailable(iOS 18.0) {
+                // The passkey ceremony (PRF) is iOS 18-only — no sign-in
+                // affordances below that; the drawer is just the server list.
+                EmptyView()
+            } else if signIn.sessionExists {
+                Button {
+                    signIn.signOut()
+                } label: {
+                    Label("Sign out", systemImage: "person.badge.key")
+                        .font(.body.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    Task { await signIn.signIn(into: app) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if signIn.phase.busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "person.badge.key")
+                        }
+                        Text(signIn.phase.busy ? "Signing in…" : "Sign in")
+                            .font(.body.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(signIn.phase.busy)
+                // Minting is deliberately NOT part of Sign in (registering
+                // always creates a new anonymous account — the web dropped the
+                // create-on-sign-in fallback in #323). This is the explicit act
+                // for a device with servers and no Eleven passkey yet.
+                if !app.instances.isEmpty {
+                    Button {
+                        Task { await signIn.backUp(into: app) }
+                    } label: {
+                        Text("New to Eleven? Back up this device")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(signIn.phase.busy)
+                }
+                // EVERY terminal state renders inline — a silent reset cost us a
+                // debugging round on the first device run.
+                if let status = statusLine {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 12)
+                }
+            }
+            #if DEBUG
+            // Dev builds only: a true first-run needs the Keychain wiped —
+            // identities survive an app uninstall, so reinstalling isn't a reset.
+            Button {
+                confirmReset = true
+            } label: {
+                Text("Reset app (dev)")
+                    .font(.footnote)
+                    .foregroundStyle(.red.opacity(0.8))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .confirmationDialog("Erase every server, key, and message from this device?",
+                                isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Erase Everything", role: .destructive) {
+                    DevReset.wipeAll()
+                    exit(0)
+                }
+            }
+            #endif
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
         // The panel paints to the screen edge, but the content (the Add row) stays
         // inside the safe area so it clears the home indicator.
         .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    // The sign-in row's inline status — every terminal phase says something.
+    private var statusLine: String? {
+        switch signIn.phase {
+        case .failed(let msg): return msg
+        case .emptyBackup: return "Signed in — no spaces backed up yet."
+        case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
+        case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
+        case .syncing: return "Syncing your spaces…"
+        case .idle, .working: return nil
+        }
+    }
+
+    // A server row plus the common list-row chrome (used in every section).
+    private func serverRow(_ inst: SavedInstance) -> some View {
+        row(inst)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
     }
 
     private func row(_ inst: SavedInstance) -> some View {
@@ -66,6 +202,12 @@ struct ServerDrawer: View {
                     }
                 }
                 Spacer()
+                if inst.isStarred {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                        .accessibilityLabel("Starred")
+                }
                 if inst.id == activeID {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))
@@ -80,6 +222,10 @@ struct ServerDrawer: View {
         .background(inst.id == activeID ? Color(.secondarySystemFill) : .clear,
                     in: RoundedRectangle(cornerRadius: 10))
         .contextMenu {
+            Button { app.toggleStar(inst) } label: {
+                Label(inst.isStarred ? "Unstar" : "Star",
+                      systemImage: inst.isStarred ? "star.slash" : "star")
+            }
             Button(role: .destructive) { app.remove(inst) } label: {
                 Label("Remove", systemImage: "trash")
             }

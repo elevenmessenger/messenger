@@ -108,6 +108,9 @@
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->
       <div class="backup-banner hidden" id="backup-banner"></div>
+      <!-- A subtle, dismissible "a new app is available — Reload / Later" offer
+           (shell.js offerAppReload). Inline, never a forced reload. -->
+      <div class="update-banner hidden" id="app-update-banner"></div>
       <div class="thread-list" id="thread-list"></div>
     </aside>
     <section class="thread-pane">
@@ -129,6 +132,7 @@
               <button class="menu-item" id="thread-add" role="menuitem">Add people</button>
               <button class="menu-item" id="thread-edit" role="menuitem">Edit group</button>
               <button class="menu-item" id="thread-members" role="menuitem">View members</button>
+              <button class="menu-item" id="thread-apps" role="menuitem">Add apps</button>
               <button class="menu-item" id="thread-pin" role="menuitem">Pin chat</button>
               <button class="menu-item" id="thread-close" role="menuitem">Close chat</button>
               <button class="menu-item danger" id="thread-leave" role="menuitem">Leave group</button>

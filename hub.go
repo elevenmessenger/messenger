@@ -191,6 +191,15 @@ type wsTypingOut struct {
 	Blob     string `json:"blob"`
 }
 
+// wsReadOut tells a user's other devices their read watermark for a thread
+// advanced, so their unread dots clear live. Routed only to that user's own
+// connections — never to other members; reading habits aren't shared.
+type wsReadOut struct {
+	Type       string `json:"type"`
+	ThreadID   string `json:"thread_id"`
+	LastReadAt int64  `json:"last_read_at"`
+}
+
 // allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
 // the (plaintext) emoji column to known values — no arbitrary strings.
 var allowedReactions = map[string]bool{
@@ -303,7 +312,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 			s.broadcastToThread(in.ThreadID, out)
 			// Notify the thread's other members (not the sender), best-effort, async.
-			go s.pushNewMessage(m.Blob, in.ThreadID, token)
+			go s.pushNewMessage(m.Blob, in.ThreadID, token, m.ID, m.CreatedAt)
 
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||

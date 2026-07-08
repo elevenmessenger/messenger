@@ -29,9 +29,35 @@ final class AppDefaultCommandTests: XCTestCase {
         XCTAssertNotNil(AppDefaultCommand.spec(appID: "todo", hasBot: false))
         XCTAssertNil(AppDefaultCommand.spec(appID: "todo", hasBot: true),
                      "an LLM member makes plain text a real message again")
-        XCTAssertNil(AppDefaultCommand.spec(appID: "remind", hasBot: false),
-                     "no default declared on the web yet")
+        XCTAssertNotNil(AppDefaultCommand.spec(appID: "remind", hasBot: false))
+        XCTAssertNil(AppDefaultCommand.spec(appID: "remind", hasBot: true))
         XCTAssertNil(AppDefaultCommand.spec(appID: nil, hasBot: false))
+    }
+
+    // Reminders' verb is its GLOBAL /remind (the web made it the default — no
+    // local twin), so it both routes and leads the thread's typeahead.
+    func testRemindSpecRoutesItsGlobalVerb() throws {
+        let dc = try XCTUnwrap(AppDefaultCommand.spec(appID: "remind", hasBot: false))
+        XCTAssertEqual(AppDefaultCommand.routing("call mum in 2h", spec: dc), .event("call mum in 2h"))
+        XCTAssertEqual(AppDefaultCommand.routing("/remind call mum in 2h", spec: dc), .event("call mum in 2h"))
+        XCTAssertEqual(AppDefaultCommand.routing("/remind", spec: dc), .swallow)
+        XCTAssertEqual(AppDefaultCommand.routing("/theme lagoon", spec: dc), .passthrough)
+        XCTAssertEqual(AppDefaultCommand.localCommands(appID: "remind").map(\.name), ["/remind"])
+    }
+
+    func testRemindSpecMatchesRemindJS() throws {
+        let js = try String(contentsOf: repoRoot.appending(path: "web/static/apps/remind.js"),
+                            encoding: .utf8)
+        let dc = try XCTUnwrap(AppDefaultCommand.specs["remind"])
+        XCTAssertEqual(jsString(js, key: "defaultCommand"), dc.verbs.first,
+                       "Swift default command has drifted from remind.js")
+        XCTAssertEqual(jsString(js, key: "composerPlaceholder"), dc.placeholder,
+                       "Swift placeholder has drifted from remind.js")
+        XCTAssertEqual(jsString(js, key: "chatIntro"), AppChatProjection.intros["remind"],
+                       "native Reminders intro has drifted from remind.js chatIntro")
+        // The "when?" push-back mirrors the web's usage reply wording.
+        XCTAssertTrue(js.contains(AppDefaultCommand.remindWhenPrompt),
+                      "remindWhenPrompt has drifted from remind.js's usage reply")
     }
 
     // ---- routing (chat.js composer) ----------------------------------------

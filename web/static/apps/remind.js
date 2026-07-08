@@ -177,6 +177,11 @@ export const app = defineApp({
   blurb: "Set a reminder", // sidebar subtitle before first use (sync w/ native)
   glyph: "⏰",
   scope: "personal",
+  // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
+  // group — the server delivers remind.fire into the GROUP thread, so every
+  // member folds it, sees the bubble, and gets the push. Same events, same
+  // reducer, a different thread; /remind there scopes to the group instance.
+  groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
     "remind.add": (s, e) => {
@@ -194,7 +199,11 @@ export const app = defineApp({
       args: "<what> <when>",
       run: (args, ctx) => {
         const p = parseReminder(args);
-        if (!p) return ctx.reply({ text: "Try: /remind me in 10 minutes to call mum (or /remind call mum at 18:30)" });
+        // No parseable time → ask for one. Worded for BOTH entry paths — typed
+        // as /remind anywhere, or plain text in the Reminders thread (this is
+        // the app's defaultCommand) — and carrying no `short`, so it renders
+        // even in-thread (an error is the command's only feedback there).
+        if (!p) return ctx.reply({ text: "When should I remind you? Try “call mum in 10 minutes”, “standup at 9:00”, or “renew passport | 2026-08-01”." });
         addReminder(ctx, p.text, p.when);
         // `short` is what the reply collapses to once it calms down (~30s): a terse
         // "Reminders added “…”" one-liner, vs. the loud "I'll remind you: …" card.
@@ -202,6 +211,11 @@ export const app = defineApp({
       },
     },
   },
+  // Plain text typed into the Reminders chat IS a /remind — "what + when" is
+  // this app's whole grammar, so the global verb doubles as the default (no
+  // separate local /add needed). Missing time → the usage reply above asks.
+  defaultCommand: "/remind",
+  composerPlaceholder: "Remind me… e.g. call mum in 2h",
 
   // The bot's chat-view line for one event: an app-thread opens as a conversation
   // with its bot (Change 3), so its events read as messages. null = no line.
@@ -209,11 +223,16 @@ export const app = defineApp({
   // a message in the Reminders thread (with a sidebar unread + push when you're
   // elsewhere), which is the whole point of the DM model.
   chatIntro:
-    "This is the start of your chat history with Reminders. Type /remind me in 10 minutes to Something — e.g. /remind me in 10 minutes to call mum. You can see and manage your reminders in the Interface view.",
+    "This is the start of your chat history with Reminders. Just type what and when — e.g. call mum in 10 minutes, or standup at 9:00. You can see and manage your reminders in the Interface view.",
 
-  chatMessage(e) {
-    // Firing is the bot messaging YOU (a bubble); setting one is an action you took.
-    if (e.type === "remind.fire") return `You asked me to remind you: “${(e.notice && e.notice.body) || ""}”`;
+  chatMessage(e, opts) {
+    // Firing is the bot messaging YOU (a bubble); setting one is an action you
+    // took. In a GROUP the bubble speaks to everyone — the reminder may have
+    // been set by another member, so "you asked me" would be wrong there.
+    if (e.type === "remind.fire") {
+      const body = (e.notice && e.notice.body) || "";
+      return opts && opts.group ? `Reminder: “${body}”` : `You asked me to remind you: “${body}”`;
+    }
     if (e.type === "remind.add") {
       const at = absTime(e.when);
       return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };
