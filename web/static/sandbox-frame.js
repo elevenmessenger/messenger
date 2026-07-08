@@ -292,6 +292,27 @@ export function evalMemberApp(source, expectedName) {
   return captured;
 }
 
+// manifestOf derives the deploy manifest from an evaluated app spec — the
+// authoritative extractor App Studio uses (it runs the real defineApp in the
+// cage, so name/title/glyph/types/commands/chat are exactly what the app
+// declares). Mirrors the shape validateManifest (sandbox.js) checks.
+export function manifestOf(spec) {
+  return {
+    v: 1,
+    name: spec.name,
+    title: spec.title,
+    glyph: spec.glyph,
+    scope: "personal",
+    types: spec.types || [],
+    commands: Object.entries(spec.commands || {}).map(([name, c]) => ({
+      name,
+      desc: (c && c.desc) || "",
+      args: (c && c.args) || "",
+    })),
+    chat: typeof spec.chatMessage === "function",
+  };
+}
+
 // normalizeCommands mirrors apps.js: a bare handler function and the richer
 // { run, desc, args } form both become { run, desc, args }.
 export function normalizeCommands(cmds) {
@@ -552,6 +573,19 @@ function bootFrame() {
     window.removeEventListener("message", onInit);
     port = ev.ports[0];
     port.onmessage = onPortMessage;
+
+    // Extract mode: eval the source only to report its manifest (App Studio's
+    // "Check" — deriving name/title/glyph/types/commands/chat from the real
+    // defineApp call, in the cage). No render, no seed, no fold.
+    if (m.extract) {
+      try {
+        const s = evalMemberApp(m.source);
+        port.postMessage({ type: "extracted", manifest: manifestOf(s) });
+      } catch (e) {
+        port.postMessage({ type: "extracted", error: (e && e.message) || String(e) });
+      }
+      return;
+    }
 
     ctx.threadId = m.threadId || null;
     ctx.me = (m.me && m.me.uid) || null;

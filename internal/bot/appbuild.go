@@ -564,10 +564,16 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		return
 	}
 	r.logf("app build %q: deployed as %s (%d types, %d bytes)", req.Name, id, len(types), len(source))
+	// New apps register live, so it's usable straight away; an update replaces
+	// code the app already loaded, so it needs a reload. Either way we point at
+	// the gentle Reload offer rather than implying a forced refresh.
+	pickup := "Find it in the ＋ New chat menu, under Apps."
+	if verb == "updated" {
+		pickup = "Tap Reload in the sidebar (or whenever you're ready) to pick up the changes — no rush."
+	}
 	r.postReply(tc.ID, tc.key, Reply{Text: fmt.Sprintf(
-		"✨ %s %s — %s it from the ＋ New chat menu, under Apps. If it isn't there yet, a quick reload brings it in.\n"+
-			"Want changes? Just describe them here. (app id: %s)",
-		req.Title+" "+req.Glyph, verb, map[bool]string{true: "reopen", false: "open"}[verb == "updated"], id)})
+		"✨ %s %s. %s\nWant changes? Just describe them here. (app id: %s)",
+		req.Title+" "+req.Glyph, verb, pickup, id)})
 }
 
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure

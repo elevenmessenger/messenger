@@ -92,8 +92,9 @@ import { startTour } from "/static/apps/tutorial.js"; // also registers the /tut
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
+import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
-import { loadMemberApps, setMemberSeeder, setSurfaceRefresh } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
+import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -723,6 +724,19 @@ setMemberSeeder(seedAppState);
 setSurfaceRefresh((tid) => {
   if (tid === activeId) renderActiveSurfaces();
 });
+// App Studio's privileged context: the token + instance key it needs to
+// encrypt/deploy member apps, plus an opener to launch one. An accessor, so it
+// always reads the live instance key (which arrives after boot).
+setMemberAdmin(() => ({
+  token: session.token,
+  instanceKey,
+  uid: myUserId,
+  name: session.name,
+  openApp: async (name) => {
+    const id = await resolveAppThread(name);
+    if (id) openThread(id);
+  },
+}));
 
 async function loadMemberAppsNow() {
   try {
@@ -2202,6 +2216,33 @@ function toast(msg) {
   t.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+// A NEW/updated app is available (a bot build, App Studio, or a custom-app
+// install). Rather than reload the page out from under someone, surface a
+// subtle, dismissible offer in the sidebar — inline, never a floating toast.
+// "Later" hides it; the next apps_changed re-offers. Reloading is the reliable
+// pickup for every tier (member apps also register live, so they already work).
+function offerAppReload() {
+  const b = document.getElementById("app-update-banner");
+  if (!b) return;
+  b.textContent = "";
+  b.classList.remove("hidden");
+  const msg = document.createElement("div");
+  msg.className = "update-banner-msg";
+  msg.textContent = "A new app is available.";
+  const row = document.createElement("div");
+  row.className = "update-banner-row";
+  const reload = document.createElement("button");
+  reload.className = "update-banner-btn primary";
+  reload.textContent = "Reload";
+  reload.onclick = () => location.reload();
+  const later = document.createElement("button");
+  later.className = "update-banner-btn";
+  later.textContent = "Later";
+  later.onclick = () => b.classList.add("hidden");
+  row.append(reload, later);
+  b.append(msg, row);
 }
 
 // ---- mini-apps ----------------------------------------------------------
@@ -4572,10 +4613,20 @@ function connectWS() {
       return;
     }
     if (msg.type === "apps_changed") {
-      // The admin installed, updated, or removed a custom app. Modules are
-      // dynamic-imported once at boot (ES modules can't be hot-swapped), so a
-      // reload is the pickup — skipped if it would clobber an unsent draft.
-      if (!hasUnsentDraft()) location.reload();
+      // Something in the app set changed: a member app (bot build / App Studio),
+      // or an admin-installed custom app (an ES module, which needs a reload).
+      if (recentLocalDeploy()) {
+        // We deployed it ourselves — App Studio already registered it live and
+        // suppressed its own reload; just refresh the surfaces.
+        loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+        return;
+      }
+      // Register any new MEMBER apps live so they're usable immediately (no
+      // reload needed for those), then — rather than yank the page out from
+      // under someone — SUBTLY offer a reload for anything that needs a fresh
+      // module load (custom apps, or a code update to an app already loaded).
+      loadMemberAppsNow().then(() => activeId && renderActiveSurfaces());
+      if (!hasUnsentDraft()) offerAppReload();
       return;
     }
     if (msg.type === "reaction") {

@@ -31,6 +31,7 @@ import {
   transformModuleSource,
   evalMemberApp,
   normalizeCommands,
+  manifestOf,
 } from "../web/static/sandbox-frame.js";
 import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
@@ -189,6 +190,35 @@ test("evalMemberApp normalizes commands and the handler runs against a ctx", () 
   spec.commands["/cmd"].run("", ctx);
   assert.equal(emits.length, 0);
   assert.deepEqual(replied, { text: "usage" });
+});
+
+test("manifestOf derives a valid manifest from an evaluated spec", () => {
+  const spec = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({
+       name: "mx", title: "MX", glyph: "🧩",
+       initialState: () => ({}),
+       events: { "mx.a": (s) => s, "mx.b": (s) => s },
+       commands: { "/mx": { run: () => {}, desc: "do", args: "<x>" } },
+       chatMessage: () => null,
+       render() {},
+     });`,
+    "mx",
+  );
+  const m = manifestOf(spec);
+  assert.equal(validateManifest(m), null); // the derived manifest is valid
+  assert.equal(m.scope, "personal");
+  assert.deepEqual(m.types.sort(), ["mx.a", "mx.b"]);
+  assert.deepEqual(m.commands, [{ name: "/mx", desc: "do", args: "<x>" }]);
+  assert.equal(m.chat, true);
+  // No chatMessage → chat false.
+  const plain = evalMemberApp(
+    `import { defineApp } from "../apps.js";
+     const app = defineApp({ name: "px", title: "PX", glyph: "P", initialState: () => ({}), events: { "px.a": (s) => s }, render() {} });`,
+    "px",
+  );
+  assert.equal(manifestOf(plain).chat, false);
+  assert.deepEqual(manifestOf(plain).commands, []);
 });
 
 test("normalizeCommands accepts a bare function or a {run} object", () => {

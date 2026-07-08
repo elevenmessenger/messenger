@@ -45,7 +45,7 @@ function freshDom() {
 let bust = 0;
 // connect boots a fresh frame against a fresh window, delivers an init with our
 // MessageChannel, and returns a driver ({ post, next, close }).
-async function connect({ source, manifest, seed }) {
+async function connect({ source, manifest, seed, extract }) {
   freshDom();
   const listeners = {};
   globalThis.window = {
@@ -67,7 +67,10 @@ async function connect({ source, manifest, seed }) {
   // Simulate window.postMessage(init) from the parent — call the frame's
   // registered "message" listener directly with a MessageEvent-shaped object.
   for (const fn of listeners.message || []) {
-    fn({ source: PARENT, origin: "http://instance.test", data: { type: "lchat-sandbox-init", source, manifest, seed, me: { uid: "u1", name: "Ana" }, theme: {} }, ports: [chan.port2] });
+    const data = extract
+      ? { type: "lchat-sandbox-init", extract: true, source }
+      : { type: "lchat-sandbox-init", source, manifest, seed, me: { uid: "u1", name: "Ana" }, theme: {} };
+    fn({ source: PARENT, origin: "http://instance.test", data, ports: [chan.port2] });
   }
   const next = (pred) =>
     new Promise((resolve) => {
@@ -189,5 +192,27 @@ test("seeded companion chat is carried forward (survives compaction)", async () 
   // Past line from the snapshot + the freshly-projected one.
   assert.deepEqual(st.chat.map((c) => c.text), ["added past", "added new"]);
   assert.equal(st.state.items.length, 2);
+  d.close();
+});
+
+test("extract mode reports a manifest derived from the real defineApp", async () => {
+  const d = await connect({ source: COMPANION_APP, extract: true });
+  const m = await d.next((x) => x.type === "extracted");
+  assert.ok(!m.error, m.error);
+  assert.equal(m.manifest.name, "todo");
+  assert.equal(m.manifest.title, "To-do");
+  assert.equal(m.manifest.glyph, "T");
+  assert.equal(m.manifest.scope, "personal");
+  assert.deepEqual(m.manifest.types.sort(), ["todo.add", "todo.done"]);
+  assert.equal(m.manifest.chat, true);
+  assert.deepEqual(m.manifest.commands, [{ name: "/todo", desc: "", args: "" }]);
+  d.close();
+});
+
+test("extract mode reports the error for broken source", async () => {
+  const d = await connect({ source: `import { nope } from "../evil.js"; nope();`, extract: true });
+  const m = await d.next((x) => x.type === "extracted");
+  assert.ok(m.error, "expected an extraction error");
+  assert.match(m.error, /apps\.js|format\.js/);
   d.close();
 });

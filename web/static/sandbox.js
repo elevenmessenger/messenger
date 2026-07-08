@@ -26,7 +26,7 @@
 // Nothing else crosses: no keys, no tokens, no other threads' data, no DOM.
 
 import { defineApp, appByName, isAppType, installMemberAppState, memberCtx, foldHostEvent } from "./apps.js";
-import { decrypt } from "./crypto.js";
+import { decrypt, encrypt } from "./crypto.js";
 
 // Injected by shell.js: seed a member app's snapshot state before an off-thread
 // command runs its (transient) logic frame, and re-render the active surfaces
@@ -38,6 +38,15 @@ export function setMemberSeeder(fn) {
 let surfaceRefresh = null;
 export function setSurfaceRefresh(fn) {
   surfaceRefresh = fn;
+}
+
+// Injected by shell.js: the privileged context App Studio needs to list /
+// deploy / retire member apps — an accessor returning
+// { token, instanceKey, uid, name, openApp(name) }. An accessor (not a value)
+// because the instance key arrives after boot. No-op until set.
+let memberAdmin = null;
+export function setMemberAdmin(fn) {
+  memberAdmin = fn;
 }
 
 // How many queued-but-unfolded events a proxy retains while no frame is alive
@@ -691,4 +700,163 @@ export async function loadMemberApps({ token, instanceKey, authorName }) {
     }
   })();
   return loadInflight;
+}
+
+// ---- App Studio: member-facing list / deploy / retire -----------------------
+// These power web/static/apps/appstudio.js — a member pasting their own app
+// code and deploying it directly, no bot. Privileged (they touch the token +
+// instance key), so App Studio is a TRUSTED compiled-in app that imports these;
+// sandboxed member apps never can.
+
+// recentLocalDeploy lets shell.js skip a full page reload on the apps_changed
+// broadcast this client just caused — it registers the new app live instead.
+let lastLocalDeployAt = 0;
+export function recentLocalDeploy() {
+  return Date.now() - lastLocalDeployAt < 5000;
+}
+
+function mintAppId() {
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return "app-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+// extractManifest runs pasted source in a throwaway sandbox frame purely to
+// read back its manifest (the real defineApp, evaluated in the cage) — never in
+// the page. Returns { manifest } or { error }.
+export function extractManifest(source) {
+  if (typeof source !== "string" || !source.trim()) return Promise.resolve({ error: "paste some app code first" });
+  if (source.length > 512 * 1024) return Promise.resolve({ error: "that code is too large" });
+  return new Promise((resolve) => {
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.setAttribute("allow", "");
+    iframe.referrerPolicy = "no-referrer";
+    iframe.src = "/app-sandbox";
+    iframe.style.cssText = "position:absolute;width:0;height:0;border:0;left:-9999px;top:0";
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      iframe.remove();
+      resolve(v);
+    };
+    iframe.addEventListener("load", () => {
+      const chan = new MessageChannel();
+      chan.port1.onmessage = (ev) => {
+        const m = ev.data;
+        if (m && m.type === "extracted") finish(m.error ? { error: m.error } : { manifest: m.manifest });
+      };
+      iframe.contentWindow.postMessage({ type: "lchat-sandbox-init", extract: true, source }, "*", [chan.port2]);
+    });
+    hiddenContainer().appendChild(iframe);
+    setTimeout(() => finish({ error: "the app didn't load in time" }), 6000);
+  });
+}
+
+// listDeployedApps returns every deployed member app (decrypted), each flagged
+// `mine` when the current member deployed it. For App Studio's list.
+export async function listDeployedApps() {
+  const admin = memberAdmin && memberAdmin();
+  if (!admin || !admin.instanceKey) return { error: "your space key hasn't loaded yet — try again in a moment" };
+  let apps;
+  try {
+    const r = await fetch(`/api/member-apps?token=${encodeURIComponent(admin.token)}`);
+    if (!r.ok) return { error: `couldn't list apps (${r.status})` };
+    ({ apps } = await r.json());
+  } catch (e) {
+    return { error: "couldn't reach the server" };
+  }
+  const out = [];
+  for (const entry of apps || []) {
+    if (!entry || typeof entry.id !== "string") continue;
+    let doc = null;
+    try {
+      doc = await decrypt(admin.instanceKey, entry.blob);
+    } catch {
+      // A blob we can't open (shouldn't happen — one instance key) still lists
+      // by id so an admin could retire it.
+    }
+    out.push({
+      id: entry.id,
+      manifest: (doc && doc.manifest) || null,
+      source: (doc && doc.source) || "",
+      mine: entry.author_id === admin.uid,
+      version: entry.version,
+      updatedAt: entry.updated_at,
+    });
+  }
+  return { apps: out };
+}
+
+// deployMemberApp validates + deploys pasted source directly (App Studio's
+// Deploy). Pass { id } to UPDATE an app you already own (same thread + state);
+// omit it to create a new one. Returns { ok, id, updated } or { error }.
+export async function deployMemberApp(source, opts = {}) {
+  const admin = memberAdmin && memberAdmin();
+  if (!admin || !admin.instanceKey) return { error: "your space key hasn't loaded yet — try again in a moment" };
+  const ext = await extractManifest(source);
+  if (ext.error) return { error: ext.error };
+  const manifest = ext.manifest;
+  const verr = validateManifest(manifest);
+  if (verr) return { error: verr };
+
+  const updating = !!opts.id;
+  if (!updating) {
+    // A NEW app can't collide with an already-registered name/event type.
+    if (appByName(manifest.name)) return { error: `an app named “${manifest.name}” already exists — rename yours` };
+    for (const t of manifest.types) {
+      if (isAppType(t)) return { error: `event type “${t}” is already used by another app` };
+    }
+  }
+  const id = opts.id || mintAppId();
+  const doc = { source, manifest: { ...manifest, owner: admin.uid, by: admin.name || "" } };
+  let blob;
+  try {
+    blob = await encrypt(admin.instanceKey, doc);
+  } catch {
+    return { error: "couldn't encrypt the app" };
+  }
+  let res;
+  try {
+    res = await fetch(`/api/member-apps/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: admin.token, blob }),
+    });
+  } catch {
+    return { error: "couldn't reach the server" };
+  }
+  if (!res.ok) {
+    if (res.status === 403) return { error: updating ? "only the app's author can update it" : "you've reached your app limit" };
+    return { error: `deploy was rejected (${res.status})` };
+  }
+  // A brand-new app registers live so it's usable without a reload (and we
+  // suppress this client's own apps_changed reload). An UPDATE changes code the
+  // running proxy already loaded, so it needs a fresh load — let the
+  // apps_changed broadcast reload every client, this one included.
+  lastLocalDeployAt = updating ? 0 : Date.now();
+  if (!updating && !registeredIds.has(id)) {
+    registerMemberApp({ id, manifest: doc.manifest, source, author: admin.name || "" });
+  }
+  return { ok: true, id, updated: updating };
+}
+
+// openMemberApp launches a member app's thread (App Studio's "Open"), via the
+// host opener shell.js injects.
+export function openMemberApp(name) {
+  const admin = memberAdmin && memberAdmin();
+  if (admin && admin.openApp) return admin.openApp(name);
+}
+
+// retireMemberApp deletes a member app (author-only, enforced server-side).
+export async function retireMemberApp(id) {
+  const admin = memberAdmin && memberAdmin();
+  if (!admin) return { error: "not ready" };
+  try {
+    const r = await fetch(`/api/member-apps/${encodeURIComponent(id)}?token=${encodeURIComponent(admin.token)}`, { method: "DELETE" });
+    if (!r.ok) return { error: r.status === 403 ? "only the author can remove this app" : `couldn't remove it (${r.status})` };
+  } catch {
+    return { error: "couldn't reach the server" };
+  }
+  return { ok: true };
 }

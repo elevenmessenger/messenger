@@ -1,9 +1,10 @@
-# 🤖 Member apps: LLM-built, member-deployed, sandboxed
+# 🤖 Member apps: LLM-built or member-written, member-deployed, sandboxed
 
-Members can ask a bot for an app in plain chat — "build me a habit tracker" —
-and a minute later launch it from the Apps menu. This document is the design:
-what runs where, what the server can see, and why untrusted code can't touch
-anything that matters. The authoring rules live in
+Members get an app two ways: ask a bot in plain chat ("build me a habit
+tracker"), or write the code themselves and deploy it from **App Studio**.
+Either way it lands in the Apps menu a moment later. This document is the
+design: what runs where, what the server can see, and why untrusted code can't
+touch anything that matters. The authoring rules live in
 `docs/building-member-apps.md` (served at `/api/member-app-guide`); the
 mini-app platform itself in `web/static/apps/README.md`.
 
@@ -153,6 +154,42 @@ Caps: a global bound (200 apps) and a per-author bound (40) are enforced in
 one transaction so concurrent deploys can't race past them; the per-author
 bound stops one member starving the shared global cap.
 
+## App Studio — self-serve deploy (`web/static/apps/appstudio.js`)
+
+App Studio is the member-facing manager: a compiled-in **trusted** app (it
+holds the token + instance key to encrypt/deploy, so it can't be a sandboxed
+member app) that lists deployed apps and deploys pasted source directly — no
+bot. It's the same doorway the bot uses (`PUT /api/member-apps`), driven by a
+member instead. The privileged work lives in `web/static/sandbox.js`
+(`listDeployedApps`, `deployMemberApp`, `retireMemberApp`, `extractManifest`,
+`openMemberApp`); shell.js injects the token/instance-key/opener via
+`setMemberAdmin`.
+
+The load-bearing piece is **manifest extraction**: rather than re-parse source
+with regexes, App Studio runs the pasted code in a throwaway sandbox frame
+(`extract` mode in `sandbox-frame.js` → `evalMemberApp` → `manifestOf`) and
+reads back the *real* `defineApp` spec's name/title/glyph/types/commands/chat.
+Untrusted code is evaluated only in the cage, and the extractor is the
+authoritative source of truth (no drift with the runtime). `deployMemberApp`
+then validates that manifest, encrypts `{ source, manifest }` under the
+instance key, and PUTs it — minting a fresh id for a new app, or reusing the id
+to update one you own.
+
+A **new** app registers live on deploy (usable immediately, no reload) and
+suppresses this client's own `apps_changed` reload (`recentLocalDeploy`); an
+**update** changes already-loaded code, so it rides the normal reload.
+
+## Picking up a new app: offer, don't force
+
+When `apps_changed` arrives (a bot build, an App Studio deploy on another
+device, or an admin custom-app install), the client does NOT reload out from
+under you. It registers any new *member* apps live (so they work at once), then
+surfaces a subtle, dismissible **"A new app is available — Reload / Later"**
+nudge in the sidebar (`offerAppReload`, styled like the backup banner — inline,
+never a floating toast). Reload is the reliable pickup for every tier (custom
+apps are ES modules that need a fresh load); "Later" just hides it. The bot's
+deploy confirmation reinforces the same low-pressure framing.
+
 ## Native
 
 Member apps ride the web shell, so the embedded webview (iOS/Mac render one
@@ -198,5 +235,7 @@ never enter the frame.
 - `messageAction` / `notify` / `preview` / `unread` for sandboxed apps.
 - Shared-scope (group) member apps — the cage generalises; the surface
   (panel-above-feed) and abuse story need thought first.
-- An admin-console list of member apps (delete works via API today).
-- A member-facing "remove this app" affordance beyond asking the bot.
+- An admin-console list of member apps (App Studio lists a member's own; an
+  admin can delete any via the API today).
+- In-place update of a running app without a reload (updates currently reload
+  to swap code).

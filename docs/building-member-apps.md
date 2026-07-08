@@ -359,8 +359,18 @@ export const app = defineApp({
 
 ## Delivering the app
 
-Produce **one file** passing every hard constraint. When you are the
-instance's assistant bot, deploy it with your `create_app` tool. When you are
-an outside LLM helping a member, hand them the file and suggest they ask the
-instance's assistant to deploy it — or the instance admin can install it as a
-trusted app via the admin console (`/api/app-guide` documents that tier).
+Produce **one file** passing every hard constraint. There are two ways it
+reaches the instance:
+
+- **The assistant bot** deploys it with its `create_app` tool (when a member
+  asks a bot to build one).
+- **App Studio** — a member deploys it themselves: open **＋ New chat → Apps →
+  App Studio**, paste the module, hit **Check** (it's evaluated in the sandbox
+  to read back its manifest), then **Deploy**. Same encryption + sandbox as the
+  bot path; no admin needed. App Studio also lists your apps and lets you edit
+  or remove them.
+
+When you are an outside LLM helping a member, hand them the file and point them
+at App Studio (or suggest they ask the instance's assistant to deploy it). The
+instance admin can still install a *trusted* app via the admin console — a
+different tier (`/api/app-guide` documents it).
