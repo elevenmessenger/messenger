@@ -536,9 +536,11 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	defer stopBeat()
 
 	// succeed morphs the status line into the result in place (a happy ending
-	// reads well as the same line settling). fail RETRACTS the line and posts a
-	// proper chat message instead: a failure is actionable ("try again") and
-	// deserves a real, notifying bubble, not a muted /me line one might miss.
+	// reads well as the same line settling). fail settles the status line into a
+	// short breadcrumb ("❌ Couldn't build …") marking where the attempt was, and
+	// posts the actionable detail as a proper chat message — a failure is
+	// actionable ("try again") and deserves a real, notifying bubble one won't
+	// miss, not a muted /me line.
 	succeed := func(text string) {
 		stopBeat()
 		status.set(text)
@@ -547,7 +549,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		msg := fmt.Sprintf(format, args...)
 		r.logf("app build %q: %s", req.Name, msg)
 		stopBeat()
-		status.remove()
+		status.set(fmt.Sprintf("❌ Couldn't build %s %s.", req.Title, req.Glyph))
 		r.postReply(tc.ID, tc.key, Reply{Text: "I couldn't finish building that app — " + msg + " Feel free to ask me to try again."})
 	}
 
