@@ -129,3 +129,14 @@ export function moveInGroup(servers, url, dir) {
   [arr[i], arr[j]] = [arr[j], arr[i]];
   return arr;
 }
+
+// soleAdminHold decides whether "Delete your access" must be held, given a
+// space's /api/me answer. The hold protects against orphaning: if this key is
+// the space's ONLY admin key, dropping its last saved copy leaves the space
+// running with no admin, forever. Fail-OPEN by design — only an explicit,
+// well-formed "yes, admin, and the only one" engages the hold, so an
+// unreachable space, an older build without the field, or a malformed answer
+// never makes an entry undeletable.
+export function soleAdminHold(me) {
+  return !!me && me.role === "admin" && me.sole_admin === true;
+}

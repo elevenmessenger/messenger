@@ -388,8 +388,9 @@
 
   <!-- The archive: spaces you've set aside, hidden from the main list. Bring one
        back (unarchive), or delete it forever behind a stern typed-confirmation —
-       "delete your access" always, and for spaces this account created, the
-       deeper "destroy for everyone" (fresh-passkey ceremony). -->
+       "delete your access" (held while the space reports this is its ONLY admin
+       key), and for spaces this account created, the deeper "destroy for
+       everyone" (fresh-passkey ceremony). -->
   <div id="archive" class="hidden screen">
     <button id="archive-back" class="icon-back" type="button" aria-label="Back to your spaces"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div id="archive-main">
@@ -403,6 +404,9 @@
          saved way back into <b id="stern-host"></b>. If you're not signed in to it on
          another device, you'll lose access <b>forever</b> — there will be no way back
          in. <b>This cannot be undone.</b></p>
+      <!-- The last-admin hold: revealed when the space itself reports this is its
+           ONLY admin key — deleting the last saved copy would orphan the space. -->
+      <p class="create-sub stern-copy danger-ink hidden" id="sole-admin-note"></p>
       <input id="delete-arm" type="text" autocomplete="off" autocapitalize="off"
              spellcheck="false" aria-label="Type the space address to confirm">
       <button id="delete-access" type="button" class="btn-danger" disabled>Delete forever</button>

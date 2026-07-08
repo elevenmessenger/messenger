@@ -220,10 +220,15 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No inline scripts on this page, so no nonce needed — everything the CSP
-	// allows is our own embedded modules and styles.
+	// allows is our own embedded modules and styles. connect-src admits https:
+	// beyond 'self' for exactly one client-side move: the last-admin check asks a
+	// saved space's own /api/me before allowing "Delete your access" (home.js
+	// checkSoleAdmin). Space hosts are dynamic, so they can't be allowlisted by
+	// name — and the fetch happening in the browser is the point: this server
+	// stays blind to which spaces a user holds.
 	w.Header().Set("Content-Security-Policy",
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
-			"img-src 'self' data:; connect-src 'self'; "+
+			"img-src 'self' data:; connect-src 'self' https:; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
