@@ -446,10 +446,8 @@ function showAdminConfirmation(label) {
   confirmBtn.textContent = "Create invite";
   confirmBtn.onclick = async () => {
     backdrop.remove();
-    confirmBtn.disabled = true;
-    flash(document.getElementById("delegateStatus"), "Creating invite…");
+    toast("Creating invite…");
     const minted = await mintInvite(label, null, false, null, true);
-    confirmBtn.disabled = false;
     if (!minted) return;
     document.getElementById("adminLabel").value = "";
     showInviteModal(minted.link, label ? `Admin invite for ${label}` : "Admin invite", true);
