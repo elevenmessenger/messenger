@@ -136,7 +136,8 @@ export const app = defineApp({ /* fields below */ });
 
 | field          | required | what it is |
 | -------------- | -------- | ---------- |
-| `name`         | ✓ | Unique lowercase id. Also the prefix for your event types. |
+| `name`         | ✓ | Unique lowercase id. Also the prefix for your event types + CSS classes. |
+| `namespace`    |   | The event-type / CSS-class prefix. Defaults to `name`; drives `namespace()`, `ctx.ev`, `ctx.cls` — see Namespacing. Leave off unless it must differ from `name`. |
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `places`       | ✓ | WHERE copies can live — any non-empty subset of `["you", "chat", "space"]`; see the interview above. (Legacy `scope: "personal"` still normalizes in for old sources.) |
@@ -170,9 +171,43 @@ Each handler is `(state, event, meta) => newState`. Rules:
 - **No `default` case.** The framework returns state unchanged for any type
   your app doesn't handle. Your map lists only what you own.
 - **Event types are globally unique.** Prefix every type with your app `name`
-  (`note.add`, `poll.vote`).
+  (`note.add`, `poll.vote`) — or let `namespace()` do it (below).
 - `meta` carries `{ id, ts }` where `id` is the server message id (used for
   dedupe) and `ts` the sender's send time. You rarely need it.
+
+### Namespacing — declare the prefix once
+
+Your app prepends the same string onto its **event types** (`note.add`, joined
+with `.`) and its **CSS classes** (`note-item`, joined with `-`). Write that
+prefix by hand everywhere and it drifts. `namespace(name)` derives both from one
+declaration:
+
+```js
+import { defineApp, namespace, addItem } from "../apps.js";
+
+const N = namespace("note");           // one declaration
+
+export const app = defineApp({
+  name: "note",
+  events: {
+    [N.ev("add")]: (s, e) => …,        // key is "note.add"
+    [N.ev("remove")]: (s, e) => …,     // key is "note.remove"
+  },
+  render(state, el, ctx) {
+    const row = document.createElement("div");
+    row.className = ctx.cls("item");   // "note-item"  (ctx.cls === N.cls)
+    ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text }); // "note.add"
+  },
+});
+```
+
+- **`N.ev(short)`** → `"note.short"` for the `events` keys (`[N.ev("add")]`),
+  `ctx.emit` types, and `e.type === …` comparisons.
+- **`N.cls(short)`** → `"note-short"` for `className` / selectors. The `styles`
+  string stays a plain literal — the helper keeps the JS references in step.
+- Inside `render`/`commands` it's on `ctx` as **`ctx.ev`** / **`ctx.cls`**.
+- It's **optional** (`namespace` defaults to `name`), and a name already
+  containing a `.` passes through untouched, so adopting it is a safe rename.
 
 ### Collection helpers
 
@@ -553,6 +588,7 @@ From `"../apps.js"`:
 | export | what it is |
 | ------ | ---------- |
 | `defineApp(spec)` | registers the app — call exactly once |
+| `namespace(name)` | one-declaration prefix helper: `N.ev("add")` → `"name.add"` (event type), `N.cls("row")` → `"name-row"` (CSS class) — see Namespacing |
 | `addItem(list, item)` | immutable append, deduped by `id` |
 | `updateItem(list, id, patch)` | immutable in-place patch |
 | `removeItem(list, id)` | immutable removal |
