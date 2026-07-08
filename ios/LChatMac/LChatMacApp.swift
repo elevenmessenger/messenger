@@ -34,6 +34,9 @@ struct LChatMacApp: App {
         // SF glyphs render visibly heavier in native text than in the
         // webview. This is the app-wide equivalent of that CSS.
         UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
+        // Sockets heartbeat "active" while the app is frontmost (presence +
+        // push suppression) — wired per platform because LChatCore can't see AppKit.
+        ChatSocket.appIsActive = { NSApp.isActive }
     }
 
     var body: some Scene {

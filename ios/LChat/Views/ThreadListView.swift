@@ -20,13 +20,29 @@ struct ThreadListView: View {
     // Files waiting in the share-extension inbox (app-group container).
     @State private var shareFiles: [URL] = []
 
+    // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
+    @State private var filterOnline = false
+    @State private var filterPeople = true
+    @State private var filterBots = true
+    @State private var filterApps = true
+    private var filtering: Bool { filterOnline || !filterPeople || !filterBots || !filterApps }
+
     // Mirrors renderThreadList in web/static/chat.js: a search reveals everything
     // that matches (so a closed chat can be found and reopened), while the default
     // list hides closed (hidden) chats. Case-insensitive match on the chat name.
+    // The funnel filters then narrow whatever the search/default produced.
     private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return store.threads.filter { !$0.hidden } }
-        return store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        var base = q.isEmpty
+            ? store.threads.filter { !$0.hidden }
+            : store.threads.filter { $0.title.localizedCaseInsensitiveContains(q) }
+        if filtering {
+            base = base.filter {
+                store.passesFilter($0, onlineOnly: filterOnline,
+                                   people: filterPeople, bots: filterBots, apps: filterApps)
+            }
+        }
+        return base
     }
 
     // The active server's name (falls back to the host until the group name loads).
@@ -83,6 +99,22 @@ struct ThreadListView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button { showNew = true } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("New chat")
+            }
+            // List filters (web's funnel beside search): online-only + the
+            // People/Bots/Apps categories. Filled glyph while narrowing.
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Toggle("Online only", isOn: $filterOnline)
+                    Divider()
+                    Toggle("People", isOn: $filterPeople)
+                    Toggle("Bots", isOn: $filterBots)
+                    Toggle("Apps", isOn: $filterApps)
+                } label: {
+                    Image(systemName: filtering
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle")
+                }
+                .accessibilityLabel("Filter chats")
             }
             // Per-server settings (profile name, theme) — the cog beside search.
             ToolbarItem(placement: .topBarTrailing) {
@@ -236,6 +268,12 @@ struct ThreadListView: View {
         guard liveSocket == nil, let base = store.instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: store.instance.deviceToken)
         socket?.onFrame = { frame in
+            // Presence needs no refetch — fold the transition straight into the
+            // store (rows re-render off the published change).
+            if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
+                store.applyPresence(userID: uid, state: state)
+                return
+            }
             guard frame.ephemeral != true,
                   ["msg", "edit", "delete"].contains(frame.type) else { return }
             guard !refreshPending else { return }

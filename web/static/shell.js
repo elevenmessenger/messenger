@@ -39,6 +39,9 @@ import {
   ownMessage,
   sanitizeActions,
   memberCountLabel,
+  onlineFilterKeeps,
+  chatCategory,
+  presenceLabel,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -537,6 +540,9 @@ const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
+// The funnel menu beside search: online-only plus category checkboxes. All
+// categories on + online off = the unfiltered default (funnel unhighlighted).
+const chatFilters = { online: false, people: true, bots: true, apps: true };
 let activeId = null;
 let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let ws = null;
@@ -1114,6 +1120,30 @@ function rosterLabel(userId) {
   return e && e.label ? e.label : "Someone";
 }
 
+// Presence ("online" | "away" | "offline" | "") rides on roster entries: seeded
+// by /api/roster, kept live by "presence" WS frames. "" = unknown (no dot).
+function rosterPresence(userId) {
+  const e = roster.find((x) => x.user_id === userId);
+  return (e && e.presence) || "";
+}
+
+// Fill `el` with a status line — a coloured dot (green/yellow/red) + the
+// Online/Away/Offline text, on an inline-flex wrapper so the dot centres
+// against the text. Empties the element when the state is unknown.
+function setPresenceLine(el, presence) {
+  el.textContent = "";
+  const label = presenceLabel(presence);
+  if (!label) return;
+  const line = document.createElement("span");
+  line.className = "presence-line";
+  const dot = document.createElement("span");
+  dot.className = "p-dot " + presence;
+  dot.setAttribute("aria-hidden", "true");
+  line.appendChild(dot);
+  line.appendChild(document.createTextNode(label));
+  el.appendChild(line);
+}
+
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
 // Accent by default (a discovery cue in pickers/lists); pass muted=true inline
@@ -1658,6 +1688,39 @@ function renderApp() {
       renderThreadList();
     };
 
+  // The funnel beside search: a small menu of list filters ("Show online
+  // only" + People/Bots/Apps). Checkboxes apply live and the panel stays open
+  // while ticking; it closes on outside click like the kebab. The funnel
+  // highlights whenever any filter deviates from the show-everything default.
+  const filterBtn = document.getElementById("filter-btn");
+  const filterMenu = document.getElementById("filter-menu");
+  if (filterBtn && filterMenu) {
+    filterBtn.onclick = (e) => {
+      e.stopPropagation();
+      const open = filterMenu.classList.toggle("hidden");
+      filterBtn.setAttribute("aria-expanded", String(!open));
+    };
+    document.addEventListener("click", (e) => {
+      if (e.target !== filterBtn && !filterBtn.contains(e.target) && !filterMenu.contains(e.target)) {
+        filterMenu.classList.add("hidden");
+        filterBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+    for (const key of ["online", "people", "bots", "apps"]) {
+      const cb = document.getElementById(`flt-${key}`);
+      if (!cb) continue;
+      cb.checked = chatFilters[key];
+      cb.oninput = () => {
+        chatFilters[key] = cb.checked;
+        filterBtn.classList.toggle(
+          "active",
+          chatFilters.online || !chatFilters.people || !chatFilters.bots || !chatFilters.apps,
+        );
+        renderThreadList();
+      };
+    }
+  }
+
   // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
   const menuBtn = document.getElementById("menu-btn");
@@ -1811,14 +1874,32 @@ function renderThreadList() {
   // (mirrors the server's ORDER BY). This is what floats a chat to the top the
   // moment it has new activity — the active chat and your own sends included.
   const recencyOf = (t) => t.last_at || t.created_at || 0;
-  const base = chatFilter
+  let base = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
     : threads.filter((t) => !hidden[t.id]);
+  // The funnel menu: category checkboxes (People/Bots/Apps), then online-only.
+  const filtering = chatFilters.online || !chatFilters.people || !chatFilters.bots || !chatFilters.apps;
+  if (filtering) {
+    const others = (t) =>
+      (t.members || [])
+        .filter((id) => id !== myUserId)
+        .map((id) => roster.find((x) => x.user_id === id))
+        .map((e) => ({ agent: !!(e && e.is_agent), presence: (e && e.presence) || "" }));
+    base = base.filter((t) => {
+      const o = others(t);
+      if (!chatFilters[chatCategory(!!threadApp[t.id], o)]) return false;
+      return !chatFilters.online || onlineFilterKeeps(o);
+    });
+  }
   const shown = pinnedFirst(base, (t) => pinned[t.id], recencyOf);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
-    empty.textContent = "No chats match your search.";
+    empty.textContent = chatFilters.online
+      ? "No one's online right now."
+      : filtering
+        ? "No chats match your filters."
+        : "No chats match your search.";
     list.appendChild(empty);
     return;
   }
@@ -2187,7 +2268,26 @@ function paintThreadHeader(id) {
     if (e.kind === "ai") agents++;
     else bots++;
   }
-  sub.textContent = isGroup ? memberCountLabel(members.length - bots - agents, bots, agents) : "";
+  if (isGroup) {
+    // "· N online" counts people only — bots hold sockets around the clock, so
+    // counting them would pin every room at its bot count and say nothing.
+    let online = 0;
+    for (const id of members) {
+      if (id === myUserId) continue;
+      const e = roster.find((x) => x.user_id === id);
+      if (e && !e.is_agent && e.presence === "online") online++;
+    }
+    sub.textContent =
+      memberCountLabel(members.length - bots - agents, bots, agents) + (online ? ` · ${online} online` : "");
+  } else if (t && t.kind === "dm") {
+    // The status line under the person's name: dot + Online/Away/Offline.
+    // Bots read Online while their sidecar is connected — an honest health
+    // light. Blank only when the state is unknown (keyless invitee).
+    const other = members.find((id) => id !== myUserId);
+    setPresenceLine(sub, rosterPresence(other));
+  } else {
+    sub.textContent = "";
+  }
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
@@ -4776,8 +4876,12 @@ function connectWS() {
     }, 25000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
-    // fresh load, so there's nothing to catch up on then.
-    if (everConnected) resyncActive();
+    // fresh load, so there's nothing to catch up on then. Presence transitions
+    // don't resync (they're ephemeral), so re-pull the roster snapshot too.
+    if (everConnected) {
+      resyncActive();
+      loadRoster().then(renderThreadList).catch(() => {});
+    }
     everConnected = true;
     // If we just came back from an OAuth consent redirect, finish it now that the
     // socket's open and roster/threads are loaded.
@@ -4850,6 +4954,18 @@ function connectWS() {
           } catch {}
         }
         await refreshNamesUI(); // a name changed — re-derive any thread titled by it
+      }
+      return;
+    }
+    if (msg.type === "presence") {
+      // Someone came online / went away / left. Roster is the store; repaint
+      // the surfaces that read it — the (possibly filtered) chat list and the
+      // open thread's header status line / online count.
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e && e.presence !== msg.presence) {
+        e.presence = msg.presence;
+        renderThreadList();
+        if (activeId && document.getElementById("thread-title")) paintThreadHeader(activeId);
       }
       return;
     }
@@ -5397,6 +5513,14 @@ function showMembers() {
     // Transparency: a bot in the room stays visibly a bot, not just in the picker.
     const entry = roster.find((x) => x.user_id === uid);
     if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
+    // Presence beside the name — this sheet is where a mixed room's status
+    // lives (the header shows only the people-online count).
+    if (entry && presenceLabel(entry.presence)) {
+      const st = document.createElement("span");
+      st.className = "member-presence";
+      setPresenceLine(st, entry.presence);
+      lbl.appendChild(st);
+    }
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {
@@ -6457,6 +6581,53 @@ function editProfile() {
   });
   card.appendChild(label);
   card.appendChild(input);
+
+  // Away: pins your presence dot to away, so activity doesn't flip it back to
+  // online. Applies immediately (server-stored, follows you across devices) —
+  // Save is only for the name.
+  const awayRow = document.createElement("label");
+  awayRow.className = "toggle-row away-row";
+  const awayCb = document.createElement("input");
+  awayCb.type = "checkbox";
+  awayCb.className = "switch";
+  awayCb.setAttribute("role", "switch");
+  awayCb.disabled = true; // until /api/me reports the current value
+  const awayText = document.createElement("span");
+  awayText.textContent = "Set yourself as away";
+  awayRow.appendChild(awayText); // text left, switch right (settings idiom)
+  awayRow.appendChild(awayCb);
+  const awayNote = document.createElement("p");
+  awayNote.className = "away-note";
+  fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+    .then((r) => r.json())
+    .then((me) => {
+      awayCb.checked = !!me.away;
+      awayCb.disabled = false;
+    })
+    .catch(() => {
+      awayNote.textContent = "Couldn't load your status.";
+    });
+  awayCb.onchange = async () => {
+    const away = awayCb.checked;
+    awayCb.disabled = true;
+    awayNote.textContent = "";
+    try {
+      const r = await fetch("/api/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, away }),
+      });
+      if (!r.ok) throw new Error();
+      // Our own dot updates via the presence frame the server echoes back.
+    } catch {
+      awayCb.checked = !away; // didn't stick — say so inline, no toast
+      awayNote.textContent = "Couldn't update — try again.";
+    } finally {
+      awayCb.disabled = false;
+    }
+  };
+  card.appendChild(awayRow);
+  card.appendChild(awayNote);
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";

@@ -201,12 +201,20 @@ function signOut() {
 
 // ---- spaces list --------------------------------------------------------------
 
+// Creating a space is gated to existing members: only offered once you already
+// have at least one saved space. Mirrors (and stays ahead of) the home server's
+// blob-existence gate on POST /api/spaces, so creation stays invite-gated — not
+// open to the world — rather than surfacing a button that 403s.
+function canCreateSpace() {
+  return spacesEnabled && !!(vault && (vault.obj.servers || []).length);
+}
+
 function showVault() {
   $("signed-out").classList.add("hidden");
   $("reassure").classList.add("hidden");
   $("create").classList.add("hidden");
   $("vault").classList.remove("hidden");
-  $("open-create").classList.toggle("hidden", !spacesEnabled); // the + to create
+  $("open-create").classList.toggle("hidden", !canCreateSpace()); // the + to create
 
   const box = $("spaces");
   box.textContent = "";
@@ -749,7 +757,7 @@ $("space-search").addEventListener("input", () => { if (vault) showVault(); });
 apiJSON("/api/features")
   .then((f) => {
     spacesEnabled = !!f.spaces;
-    if (vault) $("open-create").classList.toggle("hidden", !spacesEnabled);
+    if (vault) $("open-create").classList.toggle("hidden", !canCreateSpace());
   })
   .catch(() => { /* older home server without the endpoint: leave the + hidden */ });
 

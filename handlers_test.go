@@ -1715,16 +1715,20 @@ func TestCustomAppsBroadcastsAppsChanged(t *testing.T) {
 		t.Fatalf("warmup read: %v", err)
 	}
 
+	// Skip unrelated traffic (our own presence broadcast and the warmup echo,
+	// whose order isn't fixed) — the assertion is that apps_changed arrives.
 	expectAppsChanged := func(stage string) {
-		var msg struct {
-			Type string `json:"type"`
-		}
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			t.Fatalf("%s read: %v", stage, err)
-		}
-		if json.Unmarshal(data, &msg) != nil || msg.Type != "apps_changed" {
-			t.Fatalf("%s: want apps_changed, got %s", stage, data)
+		for {
+			var msg struct {
+				Type string `json:"type"`
+			}
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s read: %v (no apps_changed)", stage, err)
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "apps_changed" {
+				return
+			}
 		}
 	}
 

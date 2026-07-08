@@ -226,6 +226,20 @@ public struct LChatAPI {
         await postJSON("api/label", ["token": token, "label_blob": labelBlob])
     }
 
+    /// The caller's pinned Away flag (GET /api/me) — what the settings toggle
+    /// shows. nil when the fetch failed.
+    public func away() async -> Bool? {
+        struct Resp: Codable { let away: Bool? }
+        return (try? await getJSON("/api/me", Resp.self))?.away
+    }
+
+    /// Pin (true) or unpin (false) your presence to Away — stored per user, so
+    /// it follows you across devices; everyone's dots update via the broadcast.
+    @discardableResult
+    public func setAway(_ away: Bool) async -> Bool {
+        await postJSON("api/presence", ["token": token, "away": away])
+    }
+
     /// Add a member to a thread: their copy of the thread key, wrapped to
     /// their public key (the server stores a blob it can't open).
     @discardableResult

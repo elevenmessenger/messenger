@@ -19,6 +19,8 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
         public let message_id: Int64?  // "reaction" frames
         public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
+        public let user_id: String?    // "presence" / "label" frames: whose state changed
+        public let presence: String?   // "presence" frames: "online" | "away" | "offline"
         public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
     }
 
@@ -26,6 +28,14 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     public var onFrame: ((Frame) -> Void)?
     /// Connection state changes ("connected" / "reconnecting…"), main thread.
     public var onStatus: ((String) -> Void)?
+
+    /// Whether the app is frontmost — set once per platform at startup (iOS:
+    /// applicationState, Mac: NSApp.isActive). While true, every open socket
+    /// heartbeats an "active" frame (the same beat the web sends every 30s
+    /// while visible): the server uses it to suppress push to a person who's
+    /// reading, and to resolve online-vs-idle presence (presence.go). Read on
+    /// the main thread (the ping timer's), like everything else here.
+    public static var appIsActive: () -> Bool = { true }
 
     private let url: URL
     private let origin: String
@@ -113,9 +123,14 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
         // Protocol-level pings keep NATs/proxies from reaping an idle socket
         // (the server's websocket library answers them without surfacing a frame).
+        // While the app is frontmost, ride the same beat with an "active" frame —
+        // presence + push suppression (see appIsActive above).
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
             self?.task?.sendPing { _ in }
+            // No beat needed on connect itself — the server counts connecting
+            // as activity (hub.go handleWS).
+            if Self.appIsActive() { self?.send(#"{"type":"active"}"#) }
         }
     }
 

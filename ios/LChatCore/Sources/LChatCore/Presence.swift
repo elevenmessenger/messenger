@@ -1,0 +1,82 @@
+import SwiftUI
+
+// Presence, shared by iOS + Mac. The pure rules mirror web/static/ui.js
+// (presenceLabel / onlineFilterKeeps / chatCategory) so a member's status
+// reads identically on every surface — status is a dot + WORD under a name,
+// never a pip on an avatar.
+
+/// ui.js presenceLabel: "Online" / "Away" / "Offline"; nil when the state is
+/// unknown (a keyless invitee, a server without presence yet) — show nothing.
+public func presenceText(_ presence: String?) -> String? {
+    switch presence {
+    case "online": return "Online"
+    case "away": return "Away"
+    case "offline": return "Offline"
+    default: return nil
+    }
+}
+
+/// Roster facts about one member of a chat (the viewer excluded) — the input
+/// to the filter rules below. Built by ThreadStore.memberPresence(of:).
+public struct MemberPresence {
+    public let agent: Bool
+    public let presence: String?
+    public init(agent: Bool, presence: String?) {
+        self.agent = agent
+        self.presence = presence
+    }
+}
+
+/// ui.js onlineFilterKeeps: whether "Online only" keeps a chat. People decide
+/// in any room with people (an always-on bot must not make every mixed room
+/// read active, and Away doesn't count — the filter answers "who can I reach
+/// right now"); a chat with only bots falls back to the bots' own status,
+/// i.e. is the sidecar up. No other members (Notes, apps) → dropped.
+public func onlineFilterKeeps(_ others: [MemberPresence]) -> Bool {
+    let people = others.filter { !$0.agent }
+    if !people.isEmpty { return people.contains { $0.presence == "online" } }
+    return others.contains { $0.agent && $0.presence == "online" }
+}
+
+/// ui.js chatCategory: which filter-menu checkbox governs a chat — apps
+/// (mini-app threads), bots (every other member is an agent), else people
+/// (anything with another person in it, plus your own Notes).
+public enum ChatFilterCategory {
+    case people, bots, apps
+}
+
+public func chatCategory(isApp: Bool, others: [MemberPresence]) -> ChatFilterCategory {
+    if isApp { return .apps }
+    if !others.isEmpty, others.allSatisfy({ $0.agent }) { return .bots }
+    return .people
+}
+
+/// The status line under a name: a coloured dot + the word, the native mirror
+/// of the web's .presence-line (green online / yellow away / red offline).
+/// Renders nothing when the state is unknown. Text font/colour follow the
+/// caller's modifiers; only the dot's colour is fixed.
+public struct PresenceStatusLine: View {
+    let state: String?
+
+    public init(_ state: String?) {
+        self.state = state
+    }
+
+    public var body: some View {
+        if let label = presenceText(state) {
+            HStack(spacing: 5) {
+                Circle().fill(dotColor).frame(width: 7, height: 7)
+                Text(label)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var dotColor: Color {
+        switch state {
+        case "online": Color(red: 0x34 / 255, green: 0xC7 / 255, blue: 0x59 / 255)
+        case "away": Color(red: 0xF5 / 255, green: 0xB4 / 255, blue: 0x00 / 255)
+        default: Color(red: 0xFF / 255, green: 0x3B / 255, blue: 0x30 / 255)
+        }
+    }
+}
