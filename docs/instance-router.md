@@ -318,10 +318,12 @@ toolchain and no language runtime** for the messenger, the router, or the
 home/push services — provisioning is just "copy binaries + unit files + make
 directories":
 
-1. `scp` the `lchat` binary (plus `home`/`push` and `litestream`) to the box.
+1. `scp` the `lchat` binary (plus `home`/`push` and `litestream`) to the box —
+   or run `deploy/install.sh`, which downloads + verifies the latest stable
+   release and does step 2 for you.
 2. `lchat bootstrap` — writes the systemd units (router + `@` templates), creates
-   `/data`, `/run/lchat`, and the autocert cache dir, sets `LimitNOFILE`, then
-   enables and starts the router.
+   `/data`, `/run/lchat`, and the autocert cache dir, then enables and starts
+   the router and the auto-update timer.
 3. Open inbound `:80` / `:443`.
 
 That's the whole dependency story for the Go side — nothing to `apt install`, no
