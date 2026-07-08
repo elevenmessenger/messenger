@@ -816,6 +816,37 @@ export async function listDeployedApps() {
   return { apps: out };
 }
 
+// listAppVersions returns an app's version history (decrypted), newest first,
+// for App Studio's History view. Each entry carries the source so "Restore" can
+// re-deploy it (see deployMemberApp) — which records it as a new version.
+export async function listAppVersions(id) {
+  const admin = memberAdmin && memberAdmin();
+  if (!admin || !admin.instanceKey) return { error: "your space key hasn't loaded yet — try again in a moment" };
+  let data;
+  try {
+    const r = await fetch(`/api/member-apps/${encodeURIComponent(id)}/versions?token=${encodeURIComponent(admin.token)}`);
+    if (!r.ok) return { error: `couldn't load history (${r.status})` };
+    data = await r.json();
+  } catch {
+    return { error: "couldn't reach the server" };
+  }
+  const out = [];
+  for (const v of data.versions || []) {
+    let doc = null;
+    try {
+      doc = await decrypt(admin.instanceKey, v.blob);
+    } catch {}
+    out.push({
+      version: v.version,
+      current: v.version === data.current,
+      source: (doc && doc.source) || "",
+      byMe: v.author_id === admin.uid,
+      at: v.created_at,
+    });
+  }
+  return { current: data.current, versions: out };
+}
+
 // deployMemberApp validates + deploys pasted source directly (App Studio's
 // Deploy). Pass { id } to UPDATE an app you already own (same thread + state);
 // omit it to create a new one. Returns { ok, id, updated } or { error }.

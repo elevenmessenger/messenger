@@ -13,11 +13,29 @@
 import { defineApp } from "../apps.js";
 import {
   listDeployedApps,
+  listAppVersions,
   deployMemberApp,
   retireMemberApp,
   extractManifest,
   openMemberApp,
 } from "../sandbox.js";
+
+// Static in-code SVG (safe for innerHTML — no user content).
+const ICON_DOWNLOAD =
+  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+
+// Download an app's source as a .js file (App Studio runs in the trusted page).
+function downloadSource(source, name) {
+  const safe = (name || "app").replace(/[^a-z0-9._-]/gi, "") || "app";
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safe + ".js";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 const STARTER = `import { defineApp } from "../apps.js";
 
@@ -53,6 +71,11 @@ let draft = "";
 let editing = "";
 let editingName = "";
 let busy = false;
+// Version-history view: the app whose history is open (""), its title, and the
+// fetched history (null until loaded).
+let historyFor = "";
+let historyTitle = "";
+let historyData = null;
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -83,6 +106,8 @@ export const app = defineApp({
 .studio .row .meta .by { color: var(--muted); font-size: 12px; }
 .studio .row button { cursor: var(--ui-cursor, pointer); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 5px 10px; color: var(--ink); font-size: 13px; }
 .studio .row button.danger { color: var(--danger); border-color: var(--danger); }
+.studio .row button.icon-btn { display: inline-flex; align-items: center; padding: 5px 9px; }
+.studio .link-btn { align-self: flex-start; background: none; border: none; color: var(--link); cursor: var(--ui-cursor, pointer); font-size: 13px; padding: 0; }
 .studio .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
 /* Shared input surface (background/border/radius/colour) comes from .eleven-input
    in style.css; this adds the code-editor specifics + vertical breathing room. */
@@ -106,6 +131,60 @@ export const app = defineApp({
     wrap.appendChild(
       el("p", "sub", "Make your own apps: paste a single-file app module below, Check it, and Deploy. It runs sandboxed like any app — it can't reach your messages, keys, or the network. Prefer to just describe one? Ask a bot to build it for you."),
     );
+
+    // ---- Version history (replaces the list/editor while open) --------------
+    if (historyFor) {
+      const back = el("button", "link-btn", "← Back to apps");
+      back.onclick = () => { historyFor = ""; historyData = null; rerender(); };
+      wrap.appendChild(back);
+      const panel = el("div");
+      panel.appendChild(el("h3", null, `History — ${historyTitle}`));
+      panel.appendChild(el("p", "sub", "Every deploy is kept. Restore an earlier version and it deploys as a new one, so nothing is lost."));
+      wrap.appendChild(panel);
+      if (!historyData) {
+        panel.appendChild(el("div", "empty", "Loading…"));
+        listAppVersions(historyFor).then((res) => { historyData = res; rerender(); });
+      } else if (historyData.error) {
+        panel.appendChild(el("div", "note err", historyData.error));
+      } else if (!historyData.versions.length) {
+        panel.appendChild(el("div", "empty", "No history yet."));
+      } else {
+        for (const v of historyData.versions) {
+          const row = el("div", "row");
+          const meta = el("div", "meta");
+          meta.appendChild(el("div", "t", `Version ${v.version}${v.current ? " · current" : ""}`));
+          meta.appendChild(el("div", "by", new Date(v.at * 1000).toLocaleString() + (v.byMe ? " · by you" : "")));
+          row.appendChild(meta);
+          if (v.source) {
+            const dl = el("button", "icon-btn");
+            dl.innerHTML = ICON_DOWNLOAD;
+            dl.title = "Download this version";
+            dl.onclick = () => downloadSource(v.source, `${historyTitle}-v${v.version}`);
+            row.appendChild(dl);
+          }
+          if (!v.current && v.source) {
+            const restore = el("button", "primary", "Restore");
+            restore.onclick = async () => {
+              if (!confirm(`Restore version ${v.version}? It deploys as a new version — nothing is lost.`)) return;
+              restore.disabled = true;
+              const r = await deployMemberApp(v.source, { id: historyFor });
+              if (r.error) {
+                restore.disabled = false;
+                row.after(el("div", "note err", r.error));
+                return;
+              }
+              // apps_changed reloads to apply; drop back to the list meanwhile.
+              historyFor = "";
+              historyData = null;
+              rerender();
+            };
+            row.appendChild(restore);
+          }
+          panel.appendChild(row);
+        }
+      }
+      return;
+    }
 
     // ---- Your apps ----------------------------------------------------------
     const listSection = el("div");
@@ -148,6 +227,19 @@ export const app = defineApp({
             rerender();
           };
           row.appendChild(edit);
+          const hist = el("button", null, "History");
+          hist.onclick = () => {
+            historyFor = a.id;
+            historyTitle = m.title || m.name || a.id;
+            historyData = null;
+            rerender();
+          };
+          row.appendChild(hist);
+          const dl = el("button", "icon-btn");
+          dl.innerHTML = ICON_DOWNLOAD;
+          dl.title = "Download source";
+          dl.onclick = () => downloadSource(a.source, m.name || a.id);
+          row.appendChild(dl);
           const del = el("button", "danger", "Remove");
           del.onclick = async () => {
             if (!confirm(`Remove “${m.title || m.name}”? This deletes the app for everyone.`)) return;
