@@ -42,8 +42,9 @@ You also get, for free:
 
 ## What a member app can and can't use
 
-The sandbox now supports **slash commands**, a **companion Chat view**, and the
-pure **`../format.js`** text helpers, in addition to the surface + events core.
+The sandbox now supports **slash commands** (with a **`defaultCommand`** so plain
+text captures), a **companion Chat view**, and the pure **`../format.js`** text
+helpers, in addition to the surface + events core.
 These fields still do **nothing** in a member app — do not emit them:
 
 - `messageAction`, `renderEvent`, `preview`, `unread`, `notify`, `hostEvents`,
