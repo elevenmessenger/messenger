@@ -50,6 +50,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadHasBot,
+  setThreadIsGroup,
   setThreadOwner,
   setThreadOpener,
   setHostBridge,
@@ -72,9 +73,13 @@ import {
   renderSurfaces,
   renderApp as renderMiniApp,
   appByName,
+  appForType,
   appWantsChatView,
   appChatOnly,
   personalApps,
+  groupCapableApps,
+  groupAppsFor,
+  emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
 } from "/static/apps.js";
@@ -461,6 +466,9 @@ const threadApp = {}; // thread id -> mini-app name, for a kind=="self" app-thre
 // views (custom, per-thread) are planned — a view dropdown, not just this toggle.
 // Sticks per thread for the session. Only meaningful when threadApp[id] is set.
 const appThreadView = {}; // thread id -> "chat" | "interface"
+// For a GROUP chat with apps added (see groupAppsFor): which added app its
+// Interface pane shows. Sticks per thread for the session, like appThreadView.
+const groupAppView = {}; // thread id -> app name
 const threadPreview = {}; // thread id -> last-message snippet
 // Pending-invite links, keyed by the (pending DM) thread id. Only known in the
 // session that minted them — the secret never reaches the server, so it can't be
@@ -1611,6 +1619,10 @@ function renderApp() {
     closeTMenu();
     showMembers();
   };
+  document.getElementById("thread-apps").onclick = () => {
+    closeTMenu();
+    manageGroupApps();
+  };
   document.getElementById("thread-pin").onclick = () => {
     closeTMenu();
     togglePin();
@@ -2068,9 +2080,9 @@ function paintThreadHeader(id) {
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
-  // items (add / edit / members / leave) show only for groups.
+  // items (add / edit / members / apps / leave) show only for groups.
   document.getElementById("thread-menu-wrap").style.display = "";
-  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-leave"]) {
+  for (const gid of ["thread-add", "thread-edit", "thread-members", "thread-apps", "thread-leave"]) {
     const el = document.getElementById(gid);
     if (el) el.style.display = isGroup ? "" : "none";
   }
@@ -2079,10 +2091,13 @@ function paintThreadHeader(id) {
   paintHeaderAvatar(id);
 }
 
-// The [Chat | Split | Interface] view toggle sits beside the kebab, but ONLY for
-// app-threads. Chat = the conversation; Split = both side by side (desktop only —
-// there's no room to split on mobile); Interface = the app's interactive UI (its
-// glyph, ⏰ for Reminders). Seed of a fuller view picker (a dropdown) later.
+// The [Chat | Split | Interface] view toggle sits beside the kebab, for two
+// kinds of thread. A COMPANION app-thread gets Chat = the conversation; Split =
+// both side by side (desktop only — there's no room to split on mobile);
+// Interface = the app's interactive UI (its glyph, ⏰ for Reminders). A GROUP
+// chat with apps added (⋮ → Add apps) gets the same bar with one button per
+// added app — the shared widget bar every member sees. Seed of a fuller view
+// picker (a dropdown) later.
 function paintViewToggle(id) {
   const head = document.querySelector(".thread-head");
   const menuWrap = document.getElementById("thread-menu-wrap");
@@ -2091,7 +2106,9 @@ function paintViewToggle(id) {
   // Only a companion app-thread has more than one view to switch between; a
   // takeover app (no chatMessage) owns the whole surface, and a chat-only app
   // (the setup conversation) has just its chat — neither gets a toggle.
-  if (!owner || !head || !appWantsChatView(owner) || appChatOnly(owner)) {
+  const companion = !!owner && appWantsChatView(owner) && !appChatOnly(owner);
+  const groupApps = !owner && chatAppFor(id) ? groupAppsFor(id) : [];
+  if (!head || (!companion && !groupApps.length)) {
     if (toggle) toggle.remove();
     return;
   }
@@ -2103,35 +2120,105 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] || "split";
-  const glyph = (appByName(owner) || {}).glyph || "▦";
+  const view = appThreadView[id] || (companion ? "split" : "chat");
   // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
   // active and the (desktop-only) Split button is hidden.
   const narrow = matchMedia("(max-width: 720px)").matches;
   const active = narrow && view === "split" ? "chat" : view;
   toggle.textContent = "";
-  const mk = (v, label, sym, splitOnly) => {
+  const mk = (label, sym, isActive, splitOnly, onTap) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "view-toggle-btn" + (v === active ? " active" : "") + (splitOnly ? " split-only" : "");
+    b.className = "view-toggle-btn" + (isActive ? " active" : "") + (splitOnly ? " split-only" : "");
     b.title = label;
     b.setAttribute("aria-label", label);
-    b.setAttribute("aria-pressed", String(v === active));
+    b.setAttribute("aria-pressed", String(isActive));
     b.textContent = sym;
-    b.onclick = () => setAppThreadView(id, v);
+    b.onclick = onTap;
     return b;
   };
-  toggle.append(mk("chat", "Chat", "💬", false), mk("split", "Split", "◫", true), mk("interface", "Interface", glyph, false));
+  toggle.append(
+    mk("Chat", "💬", active === "chat", false, () => setAppThreadView(id, "chat")),
+    mk("Split", "◫", active === "split", true, () => setAppThreadView(id, "split")),
+  );
+  if (companion) {
+    const glyph = (appByName(owner) || {}).glyph || "▦";
+    toggle.append(mk("Interface", glyph, active === "interface", false, () => setAppThreadView(id, "interface")));
+    return;
+  }
+  // Group chat: one button per added app. Tapping one shows THAT app — beside
+  // the chat first (desktop), and a SECOND tap gives it the full pane; mobile
+  // has no split, so it goes straight to full-pane. Tapping a DIFFERENT app's
+  // button keeps the current view and just swaps which app the pane shows.
+  const sel = groupAppSelection(id);
+  for (const a of groupApps) {
+    toggle.append(
+      mk(a.title || a.name, a.glyph || "▦", active === "interface" && sel === a.name, false, () => {
+        const cur = appThreadView[id] || "chat";
+        const wasSel = groupAppSelection(id);
+        groupAppView[id] = a.name;
+        if (cur === "chat") setAppThreadView(id, narrow ? "interface" : "split");
+        else if (cur === "split" && (narrow || wasSel === a.name)) setAppThreadView(id, "interface");
+        else if (cur === "interface" && wasSel === a.name) return; // already the active segment
+        else {
+          // Same view, different app — swap the pane in place.
+          renderGroupAppPane(id);
+          paintViewToggle(id);
+        }
+      }),
+    );
+  }
 }
 
-// Switch an app-thread's view (chat | split | interface). Both panes are already
-// mounted, so this only flips the layout — instant, no re-render or re-fetch.
+// Switch an app-thread's (or group-with-apps chat's) view (chat | split |
+// interface). Both panes are already mounted, so this only flips the layout —
+// instant, no re-render or re-fetch (a group's app pane re-renders from
+// already-folded state).
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] || "split";
-  if (cur === view || !threadApp[id]) return;
+  const cur = appThreadView[id] || (threadApp[id] ? "split" : "chat");
+  if (cur === view) return;
+  if (!threadApp[id] && !groupAppsFor(id).length) return;
   appThreadView[id] = view;
   applyAppThreadView(id);
+  renderGroupAppPane(id);
   paintViewToggle(id);
+}
+
+// The added app a group chat's Interface pane shows: the sticky per-session
+// choice while that app is still added, else the first added app (or null).
+function groupAppSelection(id) {
+  const added = groupAppsFor(id);
+  if (!added.length) return null;
+  const pick = groupAppView[id];
+  return added.some((a) => a.name === pick) ? pick : added[0].name;
+}
+
+// Render a group chat's selected added app into the Interface pane — the same
+// pane a companion app-thread uses, so the split CSS applies unchanged. ctx is
+// bound to the GROUP thread: the app's emits land in the group's encrypted log,
+// folded by every member. Cleared in the chat view so #interface-pane:empty
+// collapses it and the conversation takes the full width.
+function renderGroupAppPane(id) {
+  if (threadApp[id]) return; // a companion app-thread's pane isn't ours to touch
+  const iface = document.getElementById("interface-pane");
+  if (!iface || id !== activeId) return;
+  const sel = groupAppSelection(id);
+  if (!sel || (appThreadView[id] || "chat") === "chat") {
+    iface.textContent = "";
+    return;
+  }
+  renderMiniApp(id, sel, iface);
+}
+
+// After a group thread's fold reveals or changes its added apps (open, live
+// event, reconnect catch-up), refresh the three places that reflect them: the
+// header widget bar, the split layout, and the Interface pane itself.
+function refreshGroupAppsUI(id) {
+  if (id !== activeId || threadApp[id] || !chatAppFor(id)) return;
+  if (!groupAppsFor(id).length) delete appThreadView[id]; // last app removed → back to plain chat
+  applyAppThreadView(id);
+  paintViewToggle(id);
+  renderGroupAppPane(id);
 }
 
 async function openThread(id) {
@@ -2939,6 +3026,12 @@ setDefaultBot(() => {
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
 setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
+// Which threads can host shared app instances — gates "@here" and the typeahead's
+// shared/personal hints to group chats.
+setThreadIsGroup((id) => {
+  const t = threads.find((x) => x.id === id);
+  return !!t && t.kind === "group";
+});
 // Space info for Eleven's guided tour: the group name plus the optional
 // administrator identity. The admin fields are member-gated, so read /api/group
 // with our token; the tour degrades to just the name if it's unset or fails.
@@ -3481,6 +3574,15 @@ async function chatAppFoldMessage(threadId, m) {
     const data = await decrypt(threadKeys[threadId], m.blob);
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
+      // The event also projects into the conversation — the same one-log-two-
+      // views idea as a companion app-thread: an app-thread's own event in the
+      // app's voice, a group/DM chat's in the group form (attributed action
+      // line / app bubble). Not gated on foldEvent's return: the event may
+      // already be inside the app's snapshot or a catch-up fold, but the chat
+      // app (snapshot: false) still needs the line, and its own per-message
+      // dedupe makes repeats no-ops.
+      if (threadApp[threadId]) foldAppEventBubble(threadId, threadApp[threadId], data, { id: m.id, ts: data.ts });
+      else foldGroupAppEventBubble(threadId, appForType(data.type), data, { id: m.id, ts: data.ts });
       return;
     }
     if (data.type || (!data.text && !data.attachments)) return;
@@ -3545,6 +3647,35 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
       ts: event.ts || (meta && meta.ts) || Date.now(),
       action: typeof line === "object" && !!line.action,
     },
+    meta,
+  );
+}
+
+// The group-chat sibling of foldAppEventBubble: in a chat with apps added, an
+// app's events project into the conversation too — but ATTRIBUTED. An action
+// projection leads with the actor ("Ciara added “buy milk”" — a group has many
+// hands, unlike a personal app-thread where every act is yours); a message
+// projection (a reminder firing) stays a bubble in the app's own voice. Apps
+// with no chatMessage stay silent in the feed, as everywhere.
+function foldGroupAppEventBubble(threadId, app, event, meta) {
+  if (!app || typeof app.chatMessage !== "function") return;
+  let line = null;
+  try {
+    // The { group: true } hint lets an app word a projection for many readers
+    // (Reminders' fire bubble drops "you asked me" in a group). Apps that
+    // don't care simply ignore the second argument.
+    line = app.chatMessage(event, { group: true });
+  } catch {}
+  const text = typeof line === "string" ? line : line && line.text;
+  if (!text) return;
+  const ts = event.ts || (meta && meta.ts) || Date.now();
+  const action = typeof line === "object" && !!line.action;
+  foldHostEvent(
+    threadId,
+    "chat",
+    action
+      ? { type: "chat.msg", name: event.name || "", text: `${event.name || "Someone"} ${text}`, uid: event.uid || "", ts, action: true }
+      : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts },
     meta,
   );
 }
@@ -3645,7 +3776,12 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     const feed = pane.querySelector(".chatapp-feed");
     if (feed && cached.scrollTop != null) feed.scrollTop = cached.scrollTop;
     renderMiniApp(id, appName, pane);
-    if (chatAppFor(id)) catchUpActiveMessages();
+    if (chatAppFor(id)) {
+      catchUpActiveMessages();
+      // Added-apps state may have changed while parked (live folds keep it
+      // current), and stashAppPane cleared the Interface pane — refresh both.
+      refreshGroupAppsUI(id);
+    }
     return;
   }
   pane.textContent = "";
@@ -3672,6 +3808,9 @@ async function openAppThreadView(id, gen, appName = threadApp[id], ownerApp = nu
     if (gen !== openSeq) return;
     renderMiniApp(id, appName, pane);
     appPaneCache[id] = { root: null, scrollTop: null, loaded: true };
+    // The fold may have revealed apps added to this group (snapshot + history)
+    // — the widget bar and Interface pane paint only now that state exists.
+    if (chatAppFor(id)) refreshGroupAppsUI(id);
   } catch (e) {
     console.error("open app-thread", e);
   }
@@ -3684,10 +3823,13 @@ function applyAppThreadView(id) {
   const tv = document.getElementById("thread-view");
   if (!tv) return;
   // A data-attribute drives the split CSS across the three views (chat | split |
-  // interface). A COMPANION app-thread defaults to split; a normal chat OR a
-  // takeover app-thread has NO view attribute (→ the single pane fills, the empty
-  // interface pane hides), so neither can inherit a stale one.
+  // interface). A COMPANION app-thread defaults to split; a GROUP chat with
+  // apps added defaults to chat (a group is first a conversation — the widget
+  // bar is the way in); a normal chat OR a takeover app-thread has NO view
+  // attribute (→ the single pane fills, the empty interface pane hides), so
+  // neither can inherit a stale one.
   if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
 
@@ -3712,8 +3854,12 @@ function renderActiveSurfaces() {
     return;
   }
   const appName = renderAppFor(activeId);
-  if (appName) renderMiniApp(activeId, appName, document.getElementById("app-pane"));
-  else renderSurfaces(activeId, document.getElementById("app-surface"));
+  if (appName) {
+    renderMiniApp(activeId, appName, document.getElementById("app-pane"));
+    // A group chat with an added app in view: its Interface pane folds off the
+    // same log, so redraw it alongside the conversation.
+    renderGroupAppPane(activeId);
+  } else renderSurfaces(activeId, document.getElementById("app-surface"));
 }
 
 // The id of your most recent message that's still editable (yours, has text, and
@@ -4465,6 +4611,7 @@ async function catchUpActiveMessages() {
       if (id !== activeId) return;
       for (const m of r.messages || []) await chatAppFoldMessage(id, m);
       renderActiveSurfaces();
+      refreshGroupAppsUI(id); // an app add/remove may have landed while offline
     } catch (e) {
       console.error("catch up (lab)", e);
     }
@@ -4734,7 +4881,15 @@ function connectWS() {
         if (tid === activeId) renderActiveSurfaces();
       } else {
         foldEvent(tid, payload, { id: msg.id, ts: payload.ts });
-        if (tid === activeId) renderActiveSurfaces();
+        // A group/DM chat: the event also projects into the conversation (an
+        // attributed action line / app bubble), like a companion thread's chat view.
+        if (chatAppFor(tid)) foldGroupAppEventBubble(tid, appForType(payload.type), payload, { id: msg.id, ts: payload.ts });
+        if (tid === activeId) {
+          renderActiveSurfaces();
+          // An app was added or removed: the header widget bar (and possibly
+          // the visible pane) changes for everyone, live.
+          if ((appForType(payload.type) || {}).name === "groupapps") refreshGroupAppsUI(tid);
+        }
       }
       notifyLive(tid, payload);
       const pv = appPreview(payload);
@@ -5307,6 +5462,77 @@ function addPeople() {
   foot.appendChild(cancel);
   foot.appendChild(add);
   card.appendChild(foot);
+}
+
+// manageGroupApps adds or removes a trusted first-party app in the open group
+// (⋮ → Add apps): a sheet of the group-capable apps, each with an Add / Remove
+// action. The choice is an EVENT in the group's encrypted log (groupapps.add /
+// .remove) — every member folds it, so the header widget bar appears for the
+// whole group and the act shows as an action line in the conversation. The
+// server never learns which app was added, or that one was. Any member can add
+// or remove, like adding people.
+function manageGroupApps() {
+  const t = threads.find((x) => x.id === activeId);
+  if (!t || t.kind !== "group") return;
+  const tid = activeId;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = "Apps";
+  card.appendChild(h);
+  const sub = document.createElement("p");
+  sub.className = "sub";
+  sub.textContent = "An app added here is shared — everyone in the group sees it beside the chat.";
+  card.appendChild(sub);
+  const candidates = groupCapableApps();
+  if (!candidates.length) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.textContent = "No apps can be added to groups yet.";
+    card.appendChild(p);
+    return;
+  }
+  const added = new Set(groupAppsFor(tid).map((a) => a.name));
+  const list = document.createElement("div");
+  list.className = "pick-list";
+  card.appendChild(list);
+  for (const app of candidates) {
+    const row = document.createElement("div");
+    row.className = "list-row static";
+    const av = document.createElement("span");
+    av.className = "avatar app-avatar";
+    av.textContent = app.glyph || "▦";
+    const body = document.createElement("span");
+    body.style.cssText = "flex:1;min-width:0;";
+    const nm = document.createElement("span");
+    nm.textContent = app.title || app.name;
+    body.appendChild(nm);
+    if (app.blurb) {
+      const bl = document.createElement("span");
+      bl.className = "helper-desc";
+      bl.textContent = app.blurb;
+      body.appendChild(bl);
+    }
+    const btn = document.createElement("button");
+    const isAdded = added.has(app.name);
+    btn.textContent = isAdded ? "Remove" : "Add";
+    if (isAdded) btn.className = "secondary";
+    btn.onclick = async () => {
+      btn.disabled = true;
+      const ok = await emitAppEvent(tid, { type: isAdded ? "groupapps.remove" : "groupapps.add", app: app.name });
+      if (!ok) {
+        // Socket down — nothing sent; let them retry rather than lie.
+        btn.disabled = false;
+        btn.textContent = "Couldn't send — try again";
+        return;
+      }
+      // The echo folds the change for everyone (us included) and refreshes the
+      // widget bar live — the sheet's job is done.
+      backdrop.remove();
+    };
+    row.append(av, body, btn);
+    list.appendChild(row);
+  }
 }
 
 // Set a group photo: downscaled, encrypted with the THREAD key (so only members
@@ -6433,10 +6659,17 @@ function typeaheadItems(tok) {
     return emojiMatches(tok.query, 8).map((m) => ({ glyph: m.emoji, code: m.code, insert: m.emoji }));
   }
   const q = tok.query.toLowerCase();
-  return roster
-    .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
-    .slice(0, 8)
-    .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " }));
+  // Apps added to THIS chat are mentionable too — "@To-do buy milk" runs the
+  // app's default command in place (see runAppMention). They rank after people.
+  const appMatches = (activeId && !threadApp[activeId] ? groupAppsFor(activeId) : [])
+    .filter((a) => a.defaultCommand && (a.title || a.name).toLowerCase().includes(q))
+    .map((a) => ({ name: a.title || a.name, glyph: a.glyph || "▦", insert: "@" + (a.title || a.name) + " " }));
+  return [
+    ...roster
+      .filter((e) => e.user_id !== myUserId && e.label && e.label.toLowerCase().includes(q))
+      .map((e) => ({ name: e.label, userId: e.user_id, insert: "@" + e.label + " " })),
+    ...appMatches,
+  ].slice(0, 8);
 }
 
 function renderTypeahead() {

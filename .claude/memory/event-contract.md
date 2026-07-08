@@ -15,6 +15,7 @@ metadata:
 - `test/event-vectors/chat.json` — message/reaction/edit/delete vectors (web: source of truth)
 - `test/event-vectors/todo.json` — to-do fold logic vectors (web: source of truth)
 - `test/event-vectors/remind.json` — remind fold logic vectors (web: source of truth)
+- `test/event-vectors/groupapps.json` — group-apps registry vectors: which trusted apps a group chat has added (web source of truth: the `groupapps` app in `web/static/apps.js`)
 - `test/event-vectors/index.js` — loader for tests
 
 **Maintenance:**

@@ -1822,6 +1822,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .list-row:hover:not(.static) { background: var(--bubble-them); }
 .list-row.static { cursor: default; }
 .list-row input { width: auto; }
+/* The border is a BETWEEN-rows divider — the last row's would just float under
+   the list (same rule the thread list applies to its rows). */
+.pick-list .list-row:last-child { border-bottom: none; }
 /* Helpers catalog: bots sit under their own picker heading, with a one-line blurb */
 .pick-section {
   padding: 16px 28px 6px; font-size: 12px; font-weight: 700; color: var(--muted);

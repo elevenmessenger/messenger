@@ -116,6 +116,16 @@ function testRemindDoneFold(state, event) {
   return { items: removeItem(state.items, event.id) };
 }
 
+// Group-apps registry fold handlers (web/static/apps.js — the groupapps app)
+function testGroupAppsAddFold(state, event) {
+  if (typeof event.app !== "string" || !event.app) return state;
+  return { apps: addItem(state.apps, { id: event.app, by: event.name || "", ts: event.ts || 0 }) };
+}
+
+function testGroupAppsRemoveFold(state, event) {
+  return { apps: removeItem(state.apps, event.app) };
+}
+
 // Test each vector
 let passes = 0;
 let fails = 0;
@@ -339,6 +349,15 @@ allVectors.remind.forEach((vector) => {
       assert.strictEqual(state.items[1].when, 1700010000000, "second should be latest");
     });
   }
+});
+
+// Test group-apps registry vectors (which apps a group chat has added)
+allVectors.groupapps.forEach((vector) => {
+  test(`groupapps: ${vector.name} — folds to the expected registry state`, () => {
+    const state = { apps: (vector.initial_state && vector.initial_state.apps) || [] };
+    const result = vector.event.type === "groupapps.remove" ? testGroupAppsRemoveFold(state, vector.event) : testGroupAppsAddFold(state, vector.event);
+    assert.deepStrictEqual(result.apps, vector.expected_state_update.apps, "registry state should match the vector exactly");
+  });
 });
 
 if (fails) process.exit(1);
