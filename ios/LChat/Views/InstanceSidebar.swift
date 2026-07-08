@@ -16,6 +16,7 @@ struct ServerDrawer: View {
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
+    @State private var confirmReset = false
 
     private var starred: [SavedInstance] { app.instances.filter(\.isStarred) }
     private var others: [SavedInstance] { app.instances.filter { !$0.isStarred } }
@@ -137,6 +138,29 @@ struct ServerDrawer: View {
                         .padding(.bottom, 12)
                 }
             }
+            #if DEBUG
+            // Dev builds only: a true first-run needs the Keychain wiped —
+            // identities survive an app uninstall, so reinstalling isn't a reset.
+            Button {
+                confirmReset = true
+            } label: {
+                Text("Reset app (dev)")
+                    .font(.footnote)
+                    .foregroundStyle(.red.opacity(0.8))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .confirmationDialog("Erase every server, key, and message from this device?",
+                                isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Erase Everything", role: .destructive) {
+                    DevReset.wipeAll()
+                    exit(0)
+                }
+            }
+            #endif
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
