@@ -36,6 +36,8 @@ import {
   ownMessage,
   sanitizeActions,
   memberCountLabel,
+  onlineFilterKeeps,
+  presenceLabel,
 } from "/static/ui.js";
 import { richTokens, blockTokens, firstLink, typingSummary, replySnippet, formatBytes, autoGroupTitle, nameList, membershipLine, emojiOnlyCount, youtubeId } from "/static/format.js";
 import { emojify, emojiMatches } from "/static/emoji.js";
@@ -478,6 +480,7 @@ const unread = {}; // thread id -> bool
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
+let chatOnlineOnly = false; // the Online pill beside search: only chats with a person online now
 let activeId = null;
 let pendingJoinThread = null; // the DM a fresh invite created — the welcome conversation offers it at the end
 let ws = null;
@@ -1554,6 +1557,17 @@ function renderApp() {
       renderThreadList();
     };
 
+  // The Online pill beside search: narrow the list to chats where a person is
+  // online right now. Composes with the text filter (both apply).
+  const onlineBtn = document.getElementById("online-toggle");
+  if (onlineBtn)
+    onlineBtn.onclick = () => {
+      chatOnlineOnly = !chatOnlineOnly;
+      onlineBtn.classList.toggle("active", chatOnlineOnly);
+      onlineBtn.setAttribute("aria-pressed", String(chatOnlineOnly));
+      renderThreadList();
+    };
+
   // Kebab menu (beside ＋): add device / rename / leave.
   const menu = document.getElementById("menu");
   const menuBtn = document.getElementById("menu-btn");
@@ -1707,14 +1721,23 @@ function renderThreadList() {
   // (mirrors the server's ORDER BY). This is what floats a chat to the top the
   // moment it has new activity — the active chat and your own sends included.
   const recencyOf = (t) => t.last_at || t.created_at || 0;
-  const base = chatFilter
+  let base = chatFilter
     ? threads.filter((t) => (threadName[t.id] || "").toLowerCase().includes(chatFilter))
     : threads.filter((t) => !hidden[t.id]);
+  // The Online pill: keep only chats where a person (not a bot) is online now.
+  if (chatOnlineOnly) {
+    const others = (t) =>
+      (t.members || [])
+        .filter((id) => id !== myUserId)
+        .map((id) => roster.find((x) => x.user_id === id))
+        .map((e) => ({ agent: !!(e && e.is_agent), presence: (e && e.presence) || "" }));
+    base = base.filter((t) => !threadApp[t.id] && onlineFilterKeeps(others(t)));
+  }
   const shown = pinnedFirst(base, (t) => pinned[t.id], recencyOf);
   if (!shown.length) {
     const empty = document.createElement("p");
     empty.className = "thread-empty-note";
-    empty.textContent = "No chats match your search.";
+    empty.textContent = chatOnlineOnly ? "No one else is online right now." : "No chats match your search.";
     list.appendChild(empty);
     return;
   }
@@ -1743,30 +1766,12 @@ function renderThreadList() {
       row.appendChild(av);
     } else {
       let loader = null;
-      let presenceUid = "";
       if (t.kind === "group") loader = () => threadAvatarFor(t.id);
       else {
         const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
         loader = () => avatarFor(u);
-        presenceUid = u || "";
       }
-      const av = avatarEl(threadName[t.id] || "?", loader);
-      // Presence dot on DM/self rows. It lives on a wrapper, not the avatar
-      // span — paintAvatar rewrites the avatar's content when the photo lands.
-      const p = presenceUid ? rosterPresence(presenceUid) : "";
-      if (p === "online" || p === "away") {
-        const wrap = document.createElement("span");
-        wrap.className = "avatar-wrap";
-        wrap.appendChild(av);
-        const dot = document.createElement("span");
-        dot.className = "presence-dot " + p;
-        dot.setAttribute("role", "img");
-        dot.setAttribute("aria-label", p === "online" ? "Online" : "Away");
-        wrap.appendChild(dot);
-        row.appendChild(wrap);
-      } else {
-        row.appendChild(av);
-      }
+      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
     }
 
     const body = document.createElement("span");
@@ -2101,7 +2106,26 @@ function paintThreadHeader(id) {
     if (e.kind === "ai") agents++;
     else bots++;
   }
-  sub.textContent = isGroup ? memberCountLabel(members.length - bots - agents, bots, agents) : "";
+  if (isGroup) {
+    // "· N online" counts people only — bots hold sockets around the clock, so
+    // counting them would pin every room at its bot count and say nothing.
+    let online = 0;
+    for (const id of members) {
+      if (id === myUserId) continue;
+      const e = roster.find((x) => x.user_id === id);
+      if (e && !e.is_agent && e.presence === "online") online++;
+    }
+    sub.textContent =
+      memberCountLabel(members.length - bots - agents, bots, agents) + (online ? ` · ${online} online` : "");
+  } else if (t && t.kind === "dm") {
+    // The WhatsApp-style status line under the person's name. Offline shows
+    // nothing (we don't track last-seen). Bots read Online while their sidecar
+    // is connected — an honest health light.
+    const other = members.find((id) => id !== myUserId);
+    sub.textContent = presenceLabel(rosterPresence(other));
+  } else {
+    sub.textContent = "";
+  }
   sub.onclick = isGroup ? () => showMembers() : null; // tap "N members" → member list
   sub.style.cursor = isGroup ? "pointer" : "";
   // The kebab is always available (every chat can be closed); the group-only
@@ -4768,12 +4792,14 @@ function connectWS() {
       return;
     }
     if (msg.type === "presence") {
-      // Someone came online / went away / left. Roster is the store; the chat
-      // list is the only surface that paints it, so one re-render suffices.
+      // Someone came online / went away / left. Roster is the store; repaint
+      // the surfaces that read it — the (possibly filtered) chat list and the
+      // open thread's header status line / online count.
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e && e.presence !== msg.presence) {
         e.presence = msg.presence;
         renderThreadList();
+        if (activeId && document.getElementById("thread-title")) paintThreadHeader(activeId);
       }
       return;
     }
@@ -5302,6 +5328,15 @@ function showMembers() {
     // Transparency: a bot in the room stays visibly a bot, not just in the picker.
     const entry = roster.find((x) => x.user_id === uid);
     if (entry && entry.is_agent) lbl.appendChild(agentTag(false, entry.kind));
+    // Presence beside the name — this sheet is where a mixed room's status
+    // lives (the header shows only the people-online count). Offline = blank.
+    const status = presenceLabel(entry ? entry.presence : "");
+    if (status) {
+      const st = document.createElement("span");
+      st.className = "member-presence";
+      st.textContent = status;
+      lbl.appendChild(st);
+    }
     main.appendChild(lbl);
     if (!me)
       main.onclick = async () => {
@@ -6370,11 +6405,13 @@ function editProfile() {
   awayRow.className = "toggle-row away-row";
   const awayCb = document.createElement("input");
   awayCb.type = "checkbox";
+  awayCb.className = "switch";
+  awayCb.setAttribute("role", "switch");
   awayCb.disabled = true; // until /api/me reports the current value
   const awayText = document.createElement("span");
   awayText.textContent = "Set yourself as away";
+  awayRow.appendChild(awayText); // text left, switch right (settings idiom)
   awayRow.appendChild(awayCb);
-  awayRow.appendChild(awayText);
   const awayNote = document.createElement("p");
   awayNote.className = "away-note";
   fetch(`/api/me?token=${encodeURIComponent(session.token)}`)

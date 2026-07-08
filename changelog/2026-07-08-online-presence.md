@@ -1,4 +1,6 @@
-🤖 See who's around: chats now show a green dot on someone's picture when
-they're online, and a yellow one when they're away. You go away automatically
-after ten quiet minutes — or set it yourself from your profile ("Set yourself
-as away"), and the dot stays yellow until you switch it back.
+🤖 See who's around: open a chat with someone and their status — Online or
+Away — now shows right under their name. Group chats add "· 2 online" to the
+member count, and the member list shows who's about. An **Online** button
+beside search narrows your chats to people who are online right now. You go
+away automatically after ten quiet minutes, or flip "Set yourself as away" in
+your profile to stay that way until you switch back.

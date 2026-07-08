@@ -100,6 +100,24 @@ export function memberCountLabel(people, bots, agents = 0) {
   return parts.join(", ");
 }
 
+// ---- presence --------------------------------------------------------------
+// Which chats the sidebar's Online filter keeps: at least one OTHER member is
+// a person who's online right now. Bots/agents don't count — their sidecars
+// hold sockets around the clock, so every bot chat would match forever and
+// drown the actual folks. `others` is roster info for every member except the
+// viewer: [{ agent, presence }] (a Notes/app thread has none → filtered out).
+// Away doesn't count either: the filter answers "who can I reach right now".
+export function onlineFilterKeeps(others) {
+  return others.some((o) => o && !o.agent && o.presence === "online");
+}
+
+// The status line under a DM partner's name (and beside members in the member
+// sheet): "Online" / "Away". Offline shows nothing — we don't track last-seen,
+// and an absent line reads neutral where "Offline" would read like a verdict.
+export function presenceLabel(presence) {
+  return presence === "online" ? "Online" : presence === "away" ? "Away" : "";
+}
+
 // ---- chat list ordering --------------------------------------------------
 // Pinned-first ordering of the thread list: pinned chats float to the top, and
 // WITHIN each band chats are ordered most-recent-first by `lastOf(t)` (a

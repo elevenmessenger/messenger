@@ -13,6 +13,8 @@ import {
   pinnedFirst,
   ownMessage,
   memberCountLabel,
+  onlineFilterKeeps,
+  presenceLabel,
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
@@ -243,6 +245,35 @@ await test("memberCountLabel: all helpers → no '0 members'", () => {
   assert.equal(memberCountLabel(0, 2, 0), "2 bots");
   assert.equal(memberCountLabel(0, 0, 3), "3 AI agents");
   assert.equal(memberCountLabel(0, 1, 1), "1 bot, 1 AI agent");
+});
+
+await test("onlineFilterKeeps: only chats with a PERSON online now", () => {
+  // A DM with an online person stays; away or offline drops.
+  assert.equal(onlineFilterKeeps([{ agent: false, presence: "online" }]), true);
+  assert.equal(onlineFilterKeeps([{ agent: false, presence: "away" }]), false);
+  assert.equal(onlineFilterKeeps([{ agent: false, presence: "offline" }]), false);
+  // Bots don't count — always-connected sidecars would match every bot chat forever.
+  assert.equal(onlineFilterKeeps([{ agent: true, presence: "online" }]), false);
+  // A mixed group stays if any other person is online, whatever the bots do.
+  assert.equal(
+    onlineFilterKeeps([
+      { agent: true, presence: "online" },
+      { agent: false, presence: "offline" },
+      { agent: false, presence: "online" },
+    ]),
+    true,
+  );
+  // Notes/app threads (no other members) never match; missing entries are safe.
+  assert.equal(onlineFilterKeeps([]), false);
+  assert.equal(onlineFilterKeeps([null, { agent: false, presence: "" }]), false);
+});
+
+await test("presenceLabel: Online/Away text, offline reads blank", () => {
+  assert.equal(presenceLabel("online"), "Online");
+  assert.equal(presenceLabel("away"), "Away");
+  assert.equal(presenceLabel("offline"), "");
+  assert.equal(presenceLabel(""), "");
+  assert.equal(presenceLabel(undefined), "");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

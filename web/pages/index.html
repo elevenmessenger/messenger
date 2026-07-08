@@ -104,6 +104,10 @@
       </header>
       <div class="chat-search hidden" id="chat-search">
         <input type="search" id="chat-filter" placeholder="Search chats" aria-label="Search chats" autocomplete="off" />
+        <!-- Show only chats with a person online right now (shell.js). -->
+        <button type="button" id="online-toggle" class="online-toggle" aria-pressed="false" title="Show only chats with someone online">
+          <span class="dot" aria-hidden="true"></span>Online
+        </button>
       </div>
       <!-- Inline passkey-backup nudge (backup.js fills it in). It occupies layout
            space in the sidebar — never a floating toast. -->
