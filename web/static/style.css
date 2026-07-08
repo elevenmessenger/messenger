@@ -1186,7 +1186,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .chatapp-thread-dim {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.38); /* the msg-sheet dim — the same "lifted over the chat" language */
+  /* lighter than the msg-sheet dim: the frosted panel reads the transcript
+     through itself, so the backdrop only needs to recede, not vanish */
+  background: rgba(0, 0, 0, 0.25);
   animation: fade-in 0.15s ease;
 }
 .chatapp-thread-panel {
@@ -1205,6 +1207,17 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   animation: thread-rise 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes thread-rise { from { opacity: 0; transform: translateY(12px); } }
+/* Frosted glass: the conversation stays visible under the lifted thread — a
+   translucent panel over a backdrop blur, both themes via --panel. The solid
+   var(--panel) above is the fallback where backdrop-filter/color-mix aren't
+   supported (a see-through panel with NO blur would be unreadable). */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, red 50%, transparent)) {
+  .chatapp-thread-panel {
+    background: color-mix(in srgb, var(--panel) 72%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.15);
+    backdrop-filter: blur(18px) saturate(1.15);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .chatapp-thread-dim,
   .chatapp-thread-panel { animation: none; }
