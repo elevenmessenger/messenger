@@ -7,22 +7,18 @@
 //   ANTHROPIC_API_KEY=sk-ant-... \
 //     tools/lchat-dev-bot.mjs --base http://127.0.0.1:PORT --admin ADMINTOKEN
 //
-//   --base URL       the running server (defaults to .lchat-dev.json, then $LCHAT_BASE)
-//   --admin TOKEN    the server's admin token (defaults to .lchat-dev.json, then env)
+//   --base URL       the running server (required; from lchat-dev-up's output)
+//   --admin TOKEN    the server's admin token (required; from lchat-dev-up)
 //   --name NAME      bot name shown in the roster (default: Claude)
-//   --session PATH   session file to keep the bot's identity in (default:
-//                    .lchat-dev-bot.json). If it exists, the bot is REUSED (no new
-//                    invite/provision); otherwise it's minted + provisioned.
-//   --clean          drop the stored session and provision a fresh bot
+//   --session PATH   session file to keep the bot's identity in. If it exists,
+//                    the bot is REUSED (no new invite); if omitted, a throwaway
+//                    session is minted and deleted on exit.
 //   --available/--no-available  show the bot in members' "Helpers" list (default: on)
 //
 // Uses web/static/crypto.js (the exact browser crypto) to mint the agent
 // invite, builds the binary from this checkout, provisions, then runs.
 // ANTHROPIC_API_KEY is required for the bot to actually build member apps.
-// The session persists by default so the bot keeps its identity (and roster
-// slot) across restarts, like lchat-dev-up keeps the server. A fresh lchat-dev-up
-// instance clears it automatically; --clean resets it by hand. Ctrl-C stops the
-// bot but keeps the session.
+// Ctrl-C stops the bot (and deletes the throwaway session).
 
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
@@ -30,7 +26,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomSecret, deriveInvite } from "../web/static/crypto.js";
-import { readConfig, BOT_SESSION_PATH } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -49,34 +44,20 @@ function die(msg) {
 if (process.argv.includes("-h") || process.argv.includes("--help")) {
   process.stdout.write(
     "lchat-dev-bot — mint an agent invite, provision + run the Claude bot\n" +
-      "  ANTHROPIC_API_KEY=… tools/lchat-dev-bot.mjs [--base http://127.0.0.1:PORT] [--admin TOKEN]\n" +
-      "  --base/--admin default to .lchat-dev.json (written by lchat-dev-up), then $LCHAT_BASE/$LCHAT_ADMIN_TOKEN\n" +
-      "  --name NAME  --session PATH  --clean  --no-available\n" +
-      "  The session persists by default (.lchat-dev-bot.json); --clean re-provisions a fresh bot.\n",
+      "  ANTHROPIC_API_KEY=… tools/lchat-dev-bot.mjs --base http://127.0.0.1:PORT --admin TOKEN\n" +
+      "  --name NAME  --session PATH  --no-available\n",
   );
   process.exit(0);
 }
 
-// Fall back to whatever lchat-dev-up wrote so a bare `tools/lchat-dev-bot.mjs`
-// just works against the running local server. Order: explicit flag > env >
-// dev config file.
-const cfg = readConfig() || {};
-const base = (arg("base", process.env.LCHAT_BASE || cfg.base) || "").replace(/\/$/, "");
-const admin = arg("admin", process.env.LCHAT_ADMIN_TOKEN || cfg.adminToken);
+const base = (arg("base", process.env.LCHAT_BASE) || "").replace(/\/$/, "");
+const admin = arg("admin", process.env.LCHAT_ADMIN_TOKEN);
 const name = arg("name", "Claude");
 const available = !process.argv.includes("--no-available");
 const apiKey = process.env.ANTHROPIC_API_KEY || "";
 
-// Session persists by default so the bot keeps its identity + roster slot across
-// restarts (mirroring lchat-dev-up's server). --clean drops it to re-provision.
-const session = arg("session", BOT_SESSION_PATH);
-if (process.argv.includes("--clean")) {
-  rmSync(session, { force: true });
-  log(`--clean: dropped ${path.basename(session)} — provisioning a fresh bot`);
-}
-
-if (!base) die("set --base (or LCHAT_BASE, or run lchat-dev-up first) to the server URL, e.g. http://127.0.0.1:8080");
-if (!admin) die("set --admin (or LCHAT_ADMIN_TOKEN, or run lchat-dev-up first) to the server's admin token");
+if (!base) die("set --base (or LCHAT_BASE) to the server URL, e.g. http://127.0.0.1:8080");
+if (!admin) die("set --admin (or LCHAT_ADMIN_TOKEN) to the server's admin token");
 
 async function reachable() {
   try {
@@ -110,12 +91,16 @@ async function main() {
   if (!(await reachable())) die(`can't reach ${base}/api/version — is the server running?`);
   if (!apiKey) log("⚠️  ANTHROPIC_API_KEY is not set — the bot will connect but can't build apps.");
 
-  // Build the binary from this checkout (throwaway build dir; the session is
-  // persistent and lives outside it).
+  // Build the binary from this checkout.
   const workDir = mkdtempSync(path.join(tmpdir(), "lchat-dev-bot-"));
   const binPath = path.join(workDir, "lchat");
   log("building lchat from this checkout...");
   execFileSync("go", ["build", "-o", binPath, "."], { cwd: REPO_ROOT, stdio: "inherit" });
+
+  // Session: reuse an existing one, else mint+provision into a (throwaway) file.
+  let session = arg("session");
+  const throwaway = !session;
+  if (throwaway) session = path.join(workDir, `${name}.session.json`);
 
   let cleaned = false;
   let bot;
@@ -123,15 +108,14 @@ async function main() {
     if (cleaned) return;
     cleaned = true;
     bot?.kill();
-    rmSync(workDir, { recursive: true, force: true }); // build dir only — keep the session
+    rmSync(workDir, { recursive: true, force: true });
+    if (!throwaway) log(`(kept session ${session})`);
   };
   process.on("SIGINT", () => { cleanup(); process.exit(0); });
   process.on("SIGTERM", () => { cleanup(); process.exit(0); });
   process.on("exit", cleanup);
 
-  // Reuse an existing session, else mint an invite + provision into it.
-  const reused = existsSync(session);
-  if (reused) {
+  if (existsSync(session)) {
     log(`reusing existing session ${session} (skipping invite + provision)`);
   } else {
     log("minting an agent invite...");
@@ -146,7 +130,7 @@ async function main() {
   console.log("");
   console.log(`Bot:      ${name}`);
   console.log(`Server:   ${base}`);
-  console.log(`Session:  ${session}  ${reused ? "(reused)" : "(new — provisioned)"}`);
+  console.log(`Session:  ${session}${throwaway ? " (throwaway — deleted on Ctrl-C)" : ""}`);
   console.log(`AI build: ${apiKey ? "enabled" : "DISABLED (set ANTHROPIC_API_KEY)"}`);
   console.log("");
   console.log("👉 Open (or reload) your browser now so your client grants the instance");

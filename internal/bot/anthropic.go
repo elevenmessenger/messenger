@@ -3,6 +3,7 @@ package bot
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,11 +76,49 @@ type anthResponse struct {
 	StopReason string      `json:"stop_reason"`
 }
 
+// anthHTTPError is a non-200 response — carried as an error so create's retry
+// loop can tell a deterministic client error (4xx: bad request/auth) from a
+// transient one (5xx/429) worth retrying.
+type anthHTTPError struct {
+	status int
+	body   string
+}
+
+func (e *anthHTTPError) Error() string { return fmt.Sprintf("anthropic: %d: %s", e.status, e.body) }
+
+// createAttempts is how many times create tries a request. The long build call
+// (large max_tokens + thinking) is a non-streamed request that intermediaries
+// sometimes cut mid-response ("unexpected EOF") — almost always transient, so a
+// couple of retries makes the builder resilient without masking real failures.
+const createAttempts = 3
+
 func (c *anthropicClient) create(req anthRequest) (*anthResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
+	var lastErr error
+	for attempt := 1; attempt <= createAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(time.Duration(attempt-1) * time.Second) // 1s, 2s
+		}
+		resp, err := c.doRequest(body)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		// Deterministic client errors (4xx other than 429) won't change on a
+		// retry — fail fast. Everything else (transport drops like unexpected
+		// EOF, 5xx, 429) is retried.
+		var he *anthHTTPError
+		if errors.As(err, &he) && he.status < 500 && he.status != http.StatusTooManyRequests {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func (c *anthropicClient) doRequest(body []byte) (*anthResponse, error) {
 	hr, err := http.NewRequest("POST", c.base+"/v1/messages", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -89,16 +128,16 @@ func (c *anthropicClient) create(req anthRequest) (*anthResponse, error) {
 	hr.Header.Set("anthropic-version", anthropicVersion)
 	resp, err := c.http.Do(hr)
 	if err != nil {
-		return nil, err
+		return nil, err // transport error (DNS, TLS, connection reset/EOF before headers)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, fmt.Errorf("anthropic: %d: %s", resp.StatusCode, msg)
+		return nil, &anthHTTPError{status: resp.StatusCode, body: string(msg)}
 	}
 	var out anthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return nil, err // e.g. unexpected EOF: connection cut mid-response
 	}
 	return &out, nil
 }
