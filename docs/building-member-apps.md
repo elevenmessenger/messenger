@@ -109,6 +109,7 @@ export const app = defineApp({ /* fields below */ });
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `render`       | ✓ | `(state, el, ctx) => void`. Draws the whole surface. |
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. Slash commands (see Commands). |
+| `defaultCommand` |   | The name of one of your `commands` (e.g. `"/add"`). In the companion Chat view, plain (non-slash) text runs it — so typing "buy milk" adds an item, just like To-do. Requires that command; omit if not wanted. |
 | `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
 | `incremental`  |   | `true` to keep the surface between renders and reconcile with `keyedList`. |
@@ -221,6 +222,12 @@ gets the same `ctx` (emit/schedule/id/getState/me), plus `ctx.reply`. The reply
 automatically gets an **Open <app>** button so the member can jump in — you
 don't add it. `ctx.reply` accepts only `{ text, short }` (no custom buttons).
 The command's UI effect is always its emitted events folding into your state.
+
+**Default command — type to capture.** Set `defaultCommand: "/add"` (naming one
+of your `commands`) and plain, non-slash text typed into the app's companion Chat
+view runs that command — so "buy milk" adds an item, exactly like typing into
+To-do. It only applies in the app's own thread; when a real bot is in the thread,
+plain text stays an ordinary message.
 
 ## Companion chat — the thread reads as a conversation
 

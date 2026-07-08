@@ -297,7 +297,7 @@ export function evalMemberApp(source, expectedName) {
 // cage, so name/title/glyph/types/commands/chat are exactly what the app
 // declares). Mirrors the shape validateManifest (sandbox.js) checks.
 export function manifestOf(spec) {
-  return {
+  const m = {
     v: 1,
     name: spec.name,
     title: spec.title,
@@ -311,6 +311,13 @@ export function manifestOf(spec) {
     })),
     chat: typeof spec.chatMessage === "function",
   };
+  // defaultCommand: the command plain (non-slash) text runs in the app's Chat
+  // view (like To-do's /add). Host-side routing hint — validateManifest checks it
+  // names a real command.
+  if (typeof spec.defaultCommand === "string" && spec.defaultCommand) {
+    m.defaultCommand = spec.defaultCommand;
+  }
+  return m;
 }
 
 // normalizeCommands mirrors apps.js: a bare handler function and the richer

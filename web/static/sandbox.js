@@ -109,6 +109,14 @@ export function validateManifest(m) {
   }
   // Optional companion opt-in: the app projects each event into a Chat view.
   if (m.chat !== undefined && typeof m.chat !== "boolean") return "bad chat flag";
+  // Optional defaultCommand: plain text in the Chat view runs it. Must name a
+  // command the app declares (so the host has a handler to route text to).
+  if (m.defaultCommand !== undefined) {
+    if (typeof m.defaultCommand !== "string" || !CMD_RE.test(m.defaultCommand)) return "bad defaultCommand";
+    if (!(m.commands || []).some((c) => c.name === m.defaultCommand)) {
+      return `defaultCommand "${m.defaultCommand}" isn't one of the app's commands`;
+    }
+  }
   return null;
 }
 
@@ -609,6 +617,10 @@ export function registerMemberApp({ id, manifest, source, author }) {
     // It returns null — the real projection runs in the frame and folds into
     // the Chat view via foldCompanionChat, so foldAppEventBubble adds nothing.
     ...(manifest.chat ? { chatMessage: () => null } : {}),
+    // defaultCommand: plain text in the Chat view runs this command (validated
+    // above to be one of `commands`). defaultCommandFor(threadId) reads it, so a
+    // member app gets the same "type to add" behaviour trusted apps have.
+    ...(manifest.defaultCommand && commands[manifest.defaultCommand] ? { defaultCommand: manifest.defaultCommand } : {}),
     // memberApp marks the proxy (apps.js gates installMemberAppState on it)
     // and carries what the frame needs at init.
     memberApp: { id, source, manifest, author: author || "" },

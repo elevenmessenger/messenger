@@ -211,6 +211,25 @@ test("manifestOf derives a valid manifest from an evaluated spec", () => {
   assert.deepEqual(m.types.sort(), ["mx.a", "mx.b"]);
   assert.deepEqual(m.commands, [{ name: "/mx", desc: "do", args: "<x>" }]);
   assert.equal(m.chat, true);
+  assert.equal(m.defaultCommand, undefined); // none declared
+
+  // defaultCommand is derived and must name a declared command.
+  const dc = manifestOf(
+    evalMemberApp(
+      `import { defineApp } from "../apps.js";
+       const app = defineApp({
+         name: "dc", title: "DC", glyph: "D", initialState: () => ({}),
+         events: { "dc.add": (s) => s },
+         commands: { "/add": (a, ctx) => {} }, defaultCommand: "/add",
+         render() {},
+       });`,
+      "dc",
+    ),
+  );
+  assert.equal(dc.defaultCommand, "/add");
+  assert.equal(validateManifest(dc), null);
+  // A defaultCommand that isn't a declared command is rejected.
+  assert.match(validateManifest({ ...dc, defaultCommand: "/nope" }), /defaultCommand/);
   // No chatMessage → chat false.
   const plain = evalMemberApp(
     `import { defineApp } from "../apps.js";

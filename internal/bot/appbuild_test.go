@@ -295,6 +295,15 @@ func TestActionLinePayload(t *testing.T) {
 	}
 }
 
+func TestSourceDefaultCommand(t *testing.T) {
+	if got := sourceDefaultCommand(`defineApp({ name: "x", defaultCommand: "/add", commands: {} })`); got != "/add" {
+		t.Fatalf("want /add, got %q", got)
+	}
+	if got := sourceDefaultCommand(`defineApp({ name: "x", commands: {} })`); got != "" {
+		t.Fatalf("no default: want empty, got %q", got)
+	}
+}
+
 func TestUniqueAppName(t *testing.T) {
 	// Free name is returned unchanged.
 	if got := uniqueAppName("habits", map[string]bool{"todo": true}); got != "habits" {

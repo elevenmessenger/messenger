@@ -133,6 +133,9 @@ type memberAppManifest struct {
 	// Chat marks a companion app (its source implements chatMessage): the thread
 	// gets a Chat view alongside the Interface. Derived from the source.
 	Chat bool `json:"chat,omitempty"`
+	// DefaultCommand is the command plain (non-slash) text in the Chat view runs
+	// (like To-do's /add). Derived from the source; must name one of Commands.
+	DefaultCommand string `json:"defaultCommand,omitempty"`
 	// Owner is the requesting member's user id — the update gate this file
 	// enforces. By is their display name, for the client's "Built by …" byline.
 	Owner string `json:"owner,omitempty"`
@@ -441,6 +444,17 @@ func commandDefinedInSource(src, name string) bool {
 	return regexp.MustCompile(`["']` + regexp.QuoteMeta(name) + `["']\s*:`).MatchString(src)
 }
 
+// sourceDefaultCommand extracts the `defaultCommand: "/name"` value from the
+// source ("" if none). Read on raw source since the value is a string literal.
+var defaultCmdRe = regexp.MustCompile(`\bdefaultCommand\s*:\s*["'](/[a-z][a-z0-9-]{0,30})["']`)
+
+func sourceDefaultCommand(src string) string {
+	if m := defaultCmdRe.FindStringSubmatch(src); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // extractCodeBlock pulls the module out of the model's reply: the largest
 // fenced code block (the reply should be nothing else, but be forgiving).
 func extractCodeBlock(text string) string {
@@ -625,7 +639,8 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	manifest := memberAppManifest{
 		V: 1, Name: req.Name, Title: req.Title, Glyph: req.Glyph,
 		Scope: "personal", Types: types, Commands: req.Commands, Chat: sourceHasChatMessage(source),
-		Owner: requesterUID, By: requester,
+		DefaultCommand: sourceDefaultCommand(source),
+		Owner:          requesterUID, By: requester,
 	}
 	blob, err := e2ee.EncryptJSON(instKey, memberAppDoc{Source: source, Manifest: manifest})
 	if err != nil {
@@ -709,6 +724,20 @@ func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []str
 			for _, c := range req.Commands {
 				if !commandDefinedInSource(source, c.Name) {
 					problems = append(problems, fmt.Sprintf("declared command %q has no handler — add %q to the app's `commands`", c.Name, c.Name))
+				}
+			}
+			// A defaultCommand (plain text → this command) must be one the app
+			// declares, or the client rejects the manifest.
+			if dc := sourceDefaultCommand(source); dc != "" {
+				declared := false
+				for _, c := range req.Commands {
+					if c.Name == dc {
+						declared = true
+						break
+					}
+				}
+				if !declared {
+					problems = append(problems, fmt.Sprintf("defaultCommand %q must be one of the declared commands", dc))
 				}
 			}
 		}
