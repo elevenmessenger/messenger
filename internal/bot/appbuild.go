@@ -479,27 +479,34 @@ func (r *Runtime) endBuild(threadID, uid string) {
 }
 
 // runAppBuild is the whole pipeline, run on its own goroutine so a ~minute of
-// generation never blocks the bot's other threads. It posts its own result
-// (or failure) to the thread when done. The caller must have reserved the build
-// slot via beginBuild; this releases it on return.
+// generation never blocks the bot's other threads. It reports progress and its
+// result by updating a single status line in place. The caller must have reserved
+// the build slot via beginBuild; this releases it on return.
 func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, requesterUID string) {
 	defer r.endBuild(tc.ID, requesterUID)
 
-	// Keep the "…is typing" beat alive for the whole build, and — because a
-	// build runs about a minute and the bare typing dots read as "hung" to a
-	// waiting member — post an occasional proof-of-life line. The typing beat is
-	// the fine-grained (10s) heartbeat; these are coarse (~25s) checkpoints, kept
-	// few and capped so they reassure without spamming the thread.
+	// One /me-style status line for the whole build: its start, progress, and
+	// result are all the SAME line, updated in place, so the wait never stacks
+	// bot bubbles in the thread. (actionLine is a general primitive — runtime.go.)
+	status := tc.actionLine(fmt.Sprintf("🔨 Building %s %s… (about a minute)", req.Title, req.Glyph))
+
+	// Keep the typing beat alive and advance the status line on a gentle cadence:
+	// a build runs about a minute and the bare typing dots read as "hung", so the
+	// line has to visibly move. The heartbeat runs on its own goroutine; a done
+	// channel lets finish() halt it before writing the terminal text, so a late
+	// tick can't clobber the result.
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		tc.Typing(15)
 		beat := time.NewTicker(10 * time.Second)
 		defer beat.Stop()
-		nudge := time.NewTicker(25 * time.Second)
+		nudge := time.NewTicker(20 * time.Second)
 		defer nudge.Stop()
-		nudges := []string{
-			"⏳ Still on it — writing and checking the code.",
-			"⏳ Almost there — validating the app before I deploy it.",
+		steps := []string{
+			"🔨 Building %s %s — writing and checking the code…",
+			"🔨 Building %s %s — almost there, validating before deploy…",
 		}
 		i := 0
 		for {
@@ -507,8 +514,8 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 			case <-beat.C:
 				tc.Typing(15)
 			case <-nudge.C:
-				if i < len(nudges) {
-					r.postReply(tc.ID, tc.key, Reply{Text: nudges[i]})
+				if i < len(steps) {
+					status.set(fmt.Sprintf(steps[i], req.Title, req.Glyph))
 					i++
 				}
 			case <-stop:
@@ -517,12 +524,28 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 			}
 		}
 	}()
-	defer close(stop)
+	stopped := false
+	stopBeat := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		close(stop)
+		<-done
+	}
+	defer stopBeat()
+
+	// finish writes the terminal status (result or failure) after halting the
+	// heartbeat, so a stray tick can't overwrite it.
+	finish := func(text string) {
+		stopBeat()
+		status.set(text)
+	}
 
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		r.logf("app build %q: %s", req.Name, msg)
-		r.postReply(tc.ID, tc.key, Reply{Text: "I couldn't finish building that app — " + msg + " Feel free to ask me to try again."})
+		finish("I couldn't finish building that app — " + msg + " Feel free to ask me to try again.")
 	}
 
 	// The instance key first: without it there is nothing to deploy under, so
@@ -615,9 +638,8 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	if verb == "updated" {
 		pickup = "Tap Reload in the sidebar (or whenever you're ready) to pick up the changes — no rush."
 	}
-	r.postReply(tc.ID, tc.key, Reply{Text: fmt.Sprintf(
-		"✨ %s %s. %s\nWant changes? Just describe them here. (app id: %s)",
-		req.Title+" "+req.Glyph, verb, pickup, id)})
+	finish(fmt.Sprintf("✨ %s %s. %s Want changes? Just describe them here. (app id: %s)",
+		req.Title+" "+req.Glyph, verb, pickup, id))
 }
 
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure

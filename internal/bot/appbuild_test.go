@@ -281,6 +281,20 @@ func TestBuildInFlightGuard(t *testing.T) {
 	}
 }
 
+// The progress/result line is a /me-style action line, not a bot bubble: the
+// payload must carry action:true (plus a stable name/ts) so the web renders it
+// as a centered line and edits keep it that way.
+func TestActionLinePayload(t *testing.T) {
+	a := &actionLine{r: &Runtime{Session: &Session{Name: "Claude"}}, ts: 123}
+	p := a.payload("building…")
+	if p["action"] != true {
+		t.Fatalf("action flag missing: %+v", p)
+	}
+	if p["name"] != "Claude" || p["text"] != "building…" || p["ts"] != int64(123) {
+		t.Fatalf("bad payload: %+v", p)
+	}
+}
+
 func TestStripJS(t *testing.T) {
 	src := `const a = "fetch("; // fetch( in comment
 /* fetch( in block */ const b = ` + "`fetch(${x}`" + `; real(a);`

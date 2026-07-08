@@ -144,6 +144,13 @@ func (tc *ThreadCtx) Typing(expiry int) {
 // or the reply is empty — the caller stays silent or falls through.
 func (tc *ThreadCtx) ModelReply() (Reply, bool) { return tc.rt.modelReply(tc) }
 
+// actionLine starts a /me-style status line in this thread that the caller
+// updates in place — a handy way for any handler to report ongoing work without
+// stacking messages (see the actionLine type in runtime.go).
+func (tc *ThreadCtx) actionLine(text string) *actionLine {
+	return tc.rt.newActionLine(tc.ID, tc.key, text)
+}
+
 // Incoming is one decrypted chat message. The Runtime hands the Handler every
 // person-authored message it can read (that's what lets watcher recipes exist);
 // Triggered says whether the bot was actually addressed — a DM, or a group
@@ -406,6 +413,92 @@ func (r *Runtime) sendPayload(threadID string, key []byte, payload map[string]an
 	return r.send(map[string]any{"type": "msg", "thread_id": threadID, "blob": blob})
 }
 
+// postText posts a chat message as this bot and returns the stored message id,
+// so the caller can edit it in place afterwards — postReply is fire-and-forget
+// over the socket and yields no id. It goes through the REST endpoint, which
+// returns the stored message. The payload is a normal chat payload; set
+// "action": true for a subtle /me-style line rather than a bubble.
+func (r *Runtime) postText(threadID string, key []byte, payload map[string]any) (int64, error) {
+	blob, err := e2ee.EncryptJSON(key, payload)
+	if err != nil {
+		return 0, err
+	}
+	body, err := json.Marshal(map[string]string{"thread_id": threadID, "blob": blob})
+	if err != nil {
+		return 0, err
+	}
+	var m struct {
+		ID int64 `json:"id"`
+	}
+	if err := r.postJSON("/api/messages?token="+url.QueryEscape(r.Session.Token), body, &m); err != nil {
+		return 0, err
+	}
+	return m.ID, nil
+}
+
+// editText edits a message this bot posted, in place — the server verifies the
+// author and the editWindow. The whole new payload rides as the blob (a reload
+// folds the stored blob normally), so it must be complete.
+func (r *Runtime) editText(threadID string, key []byte, id int64, payload map[string]any) error {
+	blob, err := e2ee.EncryptJSON(key, payload)
+	if err != nil {
+		return err
+	}
+	return r.send(map[string]any{"type": "edit", "thread_id": threadID, "message_id": id, "blob": blob})
+}
+
+// actionLine is a bot's handle to a single chat message it updates in place:
+// posted once, then edited as work progresses — so any long or multi-step task
+// (a build, a slow fetch, a background job) reports live status as ONE moving
+// line instead of a stack of messages. It renders as a subtle /me-style action
+// line (action:true), which the web keeps across edits (web/static/apps/chat.js),
+// and reuses one timestamp so the line never jumps. Every method is best-effort:
+// a dropped post or edit costs the user a little visibility, never correctness.
+//
+// Start one with (*Runtime).newActionLine or (*ThreadCtx).actionLine, then call
+// set() to advance the text. Reusable by any bot flow — nothing here is
+// build-specific.
+type actionLine struct {
+	r      *Runtime
+	thread string
+	key    []byte
+	ts     int64
+	id     int64
+	posted bool
+}
+
+// newActionLine posts the initial status line and returns a handle to update it.
+func (r *Runtime) newActionLine(threadID string, key []byte, text string) *actionLine {
+	a := &actionLine{r: r, thread: threadID, key: key, ts: time.Now().UnixMilli()}
+	a.set(text)
+	return a
+}
+
+func (a *actionLine) payload(text string) map[string]any {
+	// action:true → a centered /me-style line, not a chat bubble; the flag
+	// persists across edits, so the line stays subtle as its text changes.
+	return map[string]any{"name": a.r.Session.Name, "text": text, "ts": a.ts, "action": true}
+}
+
+// set shows text: it posts the line the first time and edits it in place after.
+// A failed first post is retried on the next call; a failed edit is dropped (the
+// line simply doesn't advance). Not safe for concurrent use — drive one line
+// from a single goroutine.
+func (a *actionLine) set(text string) {
+	if !a.posted {
+		id, err := a.r.postText(a.thread, a.key, a.payload(text))
+		if err != nil {
+			a.r.logf("action line post: %v", err)
+			return
+		}
+		a.id, a.posted = id, true
+		return
+	}
+	if err := a.r.editText(a.thread, a.key, a.id, a.payload(text)); err != nil {
+		a.r.logf("action line edit: %v", err)
+	}
+}
+
 func (r *Runtime) send(v any) error {
 	r.wmu.Lock()
 	defer r.wmu.Unlock()
@@ -544,6 +637,23 @@ func (r *Runtime) get(path string, out any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// postJSON POSTs a JSON body to an instance endpoint and decodes the response
+// into out (nil to ignore it). The path must carry its own auth (?token=…).
+func (r *Runtime) postJSON(path string, body []byte, out any) error {
+	resp, err := r.client.Post(r.Base+path, "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }

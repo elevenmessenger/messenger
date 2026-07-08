@@ -261,12 +261,13 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		// last one is still running (the ~minute reads as a hang), don't kick off
 		// a second — that's how a single request becomes two deployed apps.
 		if !r.beginBuild(tc.ID, tc.SenderUID) {
-			return Reply{Text: "I'm still building your last app — hang tight, I'll post it here the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
+			return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
 		}
+		// runAppBuild posts a live status line and updates it in place (appbuild.go)
+		// — its start, progress, and result — so we don't add a separate "on it"
+		// bubble here (that would double up with it). Keep only the model's own
+		// conversational text, if it wrote any.
 		go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
-		if text == "" {
-			text = fmt.Sprintf("🔨 On it — building %s %s now. I'll post here when it's ready (about a minute).", req.Title, req.Glyph)
-		}
 		return Reply{Text: text}, true
 	}
 	actions := actionsFromToolUse(resp.Content)
