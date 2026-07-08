@@ -255,7 +255,7 @@ export function startBootScene() {
     raf: 0,
     glowCv: null,
     grain: null,
-    // quotes: nothing on stage before QUOTE_DELAY, then ~12s cards forever
+    // quotes: the first deals as the scene opens, then ~12s cards forever
     qStart: null,
     quote: null,
     els: {
