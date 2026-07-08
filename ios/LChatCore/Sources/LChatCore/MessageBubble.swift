@@ -19,7 +19,7 @@ private extension View {
 }
 
 // The feed's reading size, in points — web parity: --msg-font-size in
-// style.css (13px desktop default, 17px touch). The Mac injects its Text Size
+// style.css (14px desktop default, 17px touch). The Mac injects its Text Size
 // pref (View menu ⌘+/⌘−, Settings slider); iOS injects the Dynamic Type body
 // size so the system Text Size setting scales the feed. The default is the old
 // fixed 16, so a surface that doesn't inject renders exactly as before.

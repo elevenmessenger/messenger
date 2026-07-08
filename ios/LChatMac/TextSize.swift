@@ -1,13 +1,14 @@
 import Foundation
 
 // 🤖 The Mac's chat Text Size preference, in points — the same seven-stop
-// ladder as the web slider (TEXT_SIZES in ui.js), defaulting to Mac iMessage's
-// 13. One UserDefaults key that @AppStorage views observe; the View-menu
-// commands, the ⌘= key monitor and the Settings slider all step through here
-// so every entry point moves the same ladder.
+// ladder as the web slider (TEXT_SIZES in ui.js). The default is the ladder's
+// MIDDLE stop, 14 — Messages.app's default size on the Mac. One UserDefaults
+// key that @AppStorage views observe; the View-menu commands, the ⌘= key
+// monitor and the Settings slider all step through here so every entry point
+// moves the same ladder.
 enum ChatTextSize {
     static let stops: [Double] = [11, 12, 13, 14, 16, 18, 20]
-    static let defaultSize: Double = 13
+    static let defaultSize: Double = 14
     static let key = "chatTextSize"
 
     static var current: Double {
