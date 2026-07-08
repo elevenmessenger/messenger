@@ -48,6 +48,13 @@ targets:
         CODE_SIGN_ENTITLEMENTS: LChat/LChat.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        # Debug builds use ?mode=developer on the webcredentials association so
+        # dev installs bind to home immediately (no Apple-CDN wait; needs the
+        # device's Developer Mode, which dev installs require anyway). Release
+        # keeps the clean association — the Debug file must never ship.
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: LChat/LChat-Debug.entitlements
     info:
       path: LChat/Info.plist
       properties:
@@ -104,6 +111,13 @@ targets:
         # ios/release-mac.sh). Sparkle's bundled XPC helpers need no entitlement
         # exceptions on top of this for a non-sandboxed app.
         ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        # Debug carries the webcredentials association for Mac "Sign in with
+        # Eleven" (?mode=developer — never ships; Release keeps the plain
+        # entitlements). Needs a real Development profile: this Mac is
+        # registered in the team (device 8VWU966HQ3, 2026-07-08).
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac-Dev.entitlements
     info:
       path: LChatMac/Info.plist
       properties:

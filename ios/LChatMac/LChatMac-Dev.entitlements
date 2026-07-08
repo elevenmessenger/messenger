@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- STAGED, NOT ACTIVE: flip the LChatMac Debug CODE_SIGN_ENTITLEMENTS in
+	     project.yml to this file once this Mac is registered in team J5NDF5PCD8
+	     (scratchpad/register-mac.sh) — the webcredentials association needs a
+	     real Development profile; under ad-hoc signing the build breaks.
+	     ?mode=developer mirrors the iOS Debug entitlement (no Apple-CDN wait);
+	     it must never ship in a release build. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>webcredentials:home.elevenmessenger.com?mode=developer</string>
+	</array>
+</dict>
+</plist>

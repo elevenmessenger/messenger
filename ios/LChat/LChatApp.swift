@@ -61,11 +61,15 @@ final class AppState: ObservableObject {
             instances.append(inst)
         }
         InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
     }
 
     func remove(_ inst: SavedInstance) {
         instances.removeAll { $0.id == inst.id }
         InstancesStore.save(instances)
+        // Sync never deletes from the vault — the removed space just stops being
+        // device-ordered and tails as a vault-only entry (see HomeSync).
+        HomeSync.pushSoon(instances: instances)
     }
 
     /// Reorder the server list (drag in the drawer). The array order IS the
@@ -73,6 +77,54 @@ final class AppState: ObservableObject {
     func move(from source: IndexSet, to destination: Int) {
         instances.move(fromOffsets: source, toOffset: destination)
         InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
+    }
+
+    /// Sign-in merge — the vault wins: apply its stars + names to servers this
+    /// device already has, and its array order (device-only servers tail, in
+    /// their existing relative order). One save, no push — the caller pushes
+    /// once after the whole merge, so the write-back reflects the merged state.
+    func applyVault(_ entries: [(url: String, starred: Bool, name: String?)]) {
+        for e in entries {
+            guard let i = instances.firstIndex(where: { $0.origin == e.url }) else { continue }
+            instances[i].starred = e.starred ? true : nil
+            if let n = e.name, !n.isEmpty { instances[i].groupName = n }
+        }
+        var rest = instances
+        var out: [SavedInstance] = []
+        for url in entries.map(\.url) {
+            if let i = rest.firstIndex(where: { $0.origin == url }) { out.append(rest.remove(at: i)) }
+        }
+        instances = out + rest
+        InstancesStore.save(instances)
+    }
+
+    /// Reorder within ONE star group (the drawer's starred and "More" sections
+    /// each drag independently — mirroring home's independent lists). Offsets
+    /// are relative to that group's own array; the other group is untouched.
+    func moveInGroup(starred: Bool, from source: IndexSet, to destination: Int) {
+        var group = instances.filter { $0.isStarred == starred }
+        let other = instances.filter { $0.isStarred != starred }
+        group.move(fromOffsets: source, toOffset: destination)
+        // Normalised starred-first, matching toggleStar's boundary invariant.
+        instances = starred ? group + other : other + group
+        InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
+    }
+
+    /// Star or unstar a space. Starring sends it to the END of the starred group;
+    /// unstarring sends it to the TOP of the rest — matching the home vault's
+    /// toggleStar so the array order stays in lockstep (the vault write-back,
+    /// when signed in, is layered on top of this).
+    func toggleStar(_ inst: SavedInstance) {
+        guard let target = instances.first(where: { $0.id == inst.id }) else { return }
+        var updated = target
+        updated.starred = target.isStarred ? nil : true
+        let starred = instances.filter { $0.id != inst.id && $0.isStarred }
+        let others = instances.filter { $0.id != inst.id && !$0.isStarred }
+        instances = starred + [updated] + others
+        InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
     }
 
     /// Persist resolved fields discovered after first load (our user id, group name).
@@ -85,7 +137,10 @@ final class AppState: ObservableObject {
         if let name = groupName, !name.isEmpty, instances[i].groupName != name {
             instances[i].groupName = name; changed = true
         }
-        if changed { InstancesStore.save(instances) }
+        if changed {
+            InstancesStore.save(instances)
+            HomeSync.pushSoon(instances: instances)  // names feed the vault entries
+        }
     }
 }
 
@@ -101,6 +156,11 @@ final class NavModel: ObservableObject {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
         store = inst.map { ThreadStore(instance: $0) }
+        // Remembered across launches: reopening the app (or restoring a
+        // backup) lands in the space you were last in.
+        if let id = inst?.id {
+            UserDefaults.standard.set(id, forKey: "lastInstanceID")
+        }
     }
 }
 
@@ -113,6 +173,8 @@ struct RootView: View {
     @EnvironmentObject private var push: PushManager
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var nav = NavModel()
+    // Drives the first-run "Sign in with Eleven" ceremony + restore state.
+    @StateObject private var signIn = HomeSignInModel()
     @State private var path: [String] = [] // pushed thread ids
     // Logical open state: drives hit-testing, accessibility, and external opens
     // (the server button, a chat select, an invite link). Kept in step with
@@ -206,13 +268,21 @@ struct RootView: View {
             showAdd = true
         }
         .onAppear {
-            if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
+            if nav.instanceID == nil { nav.selectInstance(rememberedInstance) }
             // Someone with chats wants to hear about them (no-op without the
             // push entitlement; asks permission the first time).
             if !app.instances.isEmpty { push.enablePush() }
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+        }
+        // Sign-in restore populates instances while the first-run screen is
+        // up — carry the user straight into their spaces rather than leaving
+        // them parked on the welcome screen.
+        .onChange(of: app.instances.map(\.id)) { _, _ in
+            guard nav.instanceID == nil, let inst = rememberedInstance else { return }
+            nav.selectInstance(inst)
+            push.enablePush()
         }
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
@@ -224,6 +294,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in refreshInbox(when: phase == .active) }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
+    }
+
+    // The space to open when none is selected: the one last open on this
+    // device, else the first in the list (vault order — starred first).
+    private var rememberedInstance: SavedInstance? {
+        let last = UserDefaults.standard.string(forKey: "lastInstanceID")
+        return app.instances.first { $0.id == last } ?? app.instances.first
     }
 
     // Re-fetch the active server's thread list, unless one is already in flight (the
@@ -277,6 +354,7 @@ struct RootView: View {
                 .allowsHitTesting(showServers)
             ServerDrawer(
                 activeID: nav.instanceID,
+                signIn: signIn,
                 onSelect: select,
                 onAdd: {
                     showServers = false
@@ -334,16 +412,24 @@ struct RootView: View {
         return showServers || v.startLocation.x < 44
     }
 
-    private var noServers: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("No chats yet").font(.headline)
-            Text("Add one with an invite link you were sent.")
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+    // First run leads with "Sign in with Eleven" (restore your spaces from a
+    // passkey backup); joining a specific chat by invite link is the secondary
+    // path (opens the existing paste/QR sheet). The passkey ceremony is
+    // iOS 18-only (PRF), so iOS 17 keeps the pre-sign-in card.
+    @ViewBuilder private var noServers: some View {
+        if #available(iOS 18.0, *) {
+            SignInFirstRun(model: signIn, onAddLink: { showAdd = true })
+        } else {
+            VStack(spacing: 14) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: 44)).foregroundStyle(.secondary)
+                Text("No chats yet").font(.headline)
+                Text("Add one with an invite link you were sent.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            .padding()
         }
-        .padding()
     }
 }

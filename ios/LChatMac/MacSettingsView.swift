@@ -18,8 +18,11 @@ struct MacSettingsView: View {
         app.instances.first { $0.id == selectedInstanceID } ?? app.instances.first
     }
 
+    @StateObject private var homeSignIn = MacHomeSignIn()
+
     var body: some View {
         Form {
+            HomeSignInSection(model: homeSignIn)
             Section("Theme") {
                 Picker("Chat theme", selection: $themeName) {
                     ForEach(ChatTheme.presets, id: \.id) { preset in
