@@ -5,7 +5,8 @@
 // through the green — zen, no hurry — and the moment boot finishes it slams
 // to eleven (Back-to-the-Future fast), red igniting behind the avatar, holds
 // a beat, and bows out. A slow deck of quotes cycles in the lower third; the
-// slam politely waits until a quote that just appeared has been readable.
+// slam politely waits until the quote on stage has been readable — even a
+// fast boot gives the first quote its moment.
 //
 // The instrument is never shown. The light is the whole story.
 //
@@ -149,7 +150,6 @@ const BOW = 750; //         everything fades before the chat is revealed
 const MIN_READ = 4500; //   a quote on stage gets at least this before the punch
 const Q_FADE = 2200,
   Q_HOLD = 7600; //         one quote every ~12s — genuinely slow
-const QUOTE_DELAY = 1800; // no quote before this, so fast boots never wait
 
 // LED colours per room: neon carries in the dark; deeper inks on paper.
 const LEDS_DARK = [[70, 224, 138], [255, 194, 77], [255, 82, 82], [255, 46, 77]];
@@ -414,10 +414,10 @@ function dealQuote(S, now) {
 }
 
 function stepQuotes(S, now) {
-  // No quote until the boot has genuinely kept the member waiting — a fast
-  // load must never owe reading time it didn't need to borrow.
+  // The first quote opens with the scene — even a fast boot holds the punch
+  // until it's been readable (finishWait), so every load gets its line.
   if (S.qStart == null) {
-    if (now - S.t0 >= QUOTE_DELAY && (S.phase === "climb" || S.phase === "armed")) dealQuote(S, now);
+    if (S.phase === "climb" || S.phase === "armed") dealQuote(S, now);
     return;
   }
   if (now - S.qStart >= Q_FADE * 2 + Q_HOLD && (S.phase === "climb" || S.phase === "armed")) dealQuote(S, now);
