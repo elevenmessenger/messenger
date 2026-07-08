@@ -37,7 +37,11 @@ struct LChatMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // Window, NOT WindowGroup: the root surface is one window, full stop —
+        // WindowGroup let `open`/URL callbacks and reopen events spawn extra
+        // copies of the whole app UI. Windows for breaking specific features
+        // out (a lightbox, an app) can be their own scenes later.
+        Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
