@@ -788,7 +788,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
-	go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
 	writeJSON(w, http.StatusOK, m)
 }
 

@@ -159,7 +159,7 @@ func (db *DB) ensureVAPID() (pub, priv string, err error) {
 // any of your own devices for a message you just sent. The sender's device token
 // (from their WebSocket) identifies both that device and, via its owning user,
 // all their other devices, which selectRecipients excludes.
-func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
+func (s *Server) pushNewMessage(blob, threadID, senderToken string, id, at int64) {
 	members, err := s.db.memberUserIDs(threadID)
 	if err != nil {
 		log.Println("push: thread members:", err)
@@ -175,7 +175,7 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 	s.sendToRecipients(payload, "msg", senderToken, true, set)
 	// Same message, same rules, over APNs to the native iOS apps (no-op unless
 	// LCHAT_APNS_* is configured).
-	s.apnsFanOut(threadID, blob, senderToken, true, set)
+	s.apnsFanOut(threadID, blob, id, at, senderToken, true, set)
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
@@ -189,7 +189,7 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 func (s *Server) sendTestPush() int {
 	payload, _ := json.Marshal(map[string]bool{"test": true})
 	sent := s.sendToRecipients(payload, "test", "", false, nil)
-	sent += s.apnsFanOut("test", "test", "", false, nil) // no-op unless APNs/relay configured
+	sent += s.apnsFanOut("test", "test", 0, 0, "", false, nil) // no-op unless APNs/relay configured
 	return sent
 }
 
