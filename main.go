@@ -325,6 +325,7 @@ func (s *Server) handler() http.Handler {
 	// Member-built apps (memberapps.go): instance-key-encrypted blobs the client
 	// runs only inside the sandbox frame below. Deploying is member-gated.
 	mux.HandleFunc("GET /api/member-apps", s.listMemberAppsHandler)
+	mux.HandleFunc("GET /api/member-apps/{id}/versions", s.memberAppVersionsHandler)
 	mux.HandleFunc("PUT /api/member-apps/{id}", s.putMemberAppHandler)
 	mux.HandleFunc("DELETE /api/member-apps/{id}", s.deleteMemberAppHandler)
 	// The sandbox frame document: an opaque-origin cage for member-app code.

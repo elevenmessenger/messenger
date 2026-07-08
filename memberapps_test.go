@@ -131,6 +131,50 @@ func TestMemberAppsNonAgentCantSetOwner(t *testing.T) {
 	}
 }
 
+// Every deploy records a version; the history is listable (author-or-owner),
+// grows on update, and is gone when the app is deleted.
+func TestMemberAppsVersionHistory(t *testing.T) {
+	ts, s := newTestServer(t)
+	tok, uid, _ := joinedMember(t, s, "Ana")
+	strangerTok, _, _ := joinedMember(t, s, "Bo")
+
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-hist", fmt.Sprintf(`{"token":"%s","blob":"v1"}`, tok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy v1: %d", r.StatusCode)
+	}
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-hist", fmt.Sprintf(`{"token":"%s","blob":"v2"}`, tok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy v2: %d", r.StatusCode)
+	}
+
+	// A stranger can't read the history.
+	if r, _ := http.Get(ts.URL + "/api/member-apps/app-hist/versions?token=" + strangerTok); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("stranger history: want 403, got %d", r.StatusCode)
+	}
+	// The author sees both versions, newest first, with the current pointer.
+	r, _ := http.Get(ts.URL + "/api/member-apps/app-hist/versions?token=" + tok)
+	var hist struct {
+		Current  int
+		Versions []MemberAppVersion
+	}
+	decodeJSON(t, r, &hist)
+	if hist.Current != 2 || len(hist.Versions) != 2 {
+		t.Fatalf("bad history: current=%d versions=%d", hist.Current, len(hist.Versions))
+	}
+	if hist.Versions[0].Version != 2 || hist.Versions[0].Blob != "v2" || hist.Versions[0].AuthorID != uid {
+		t.Fatalf("newest version wrong: %+v", hist.Versions[0])
+	}
+	if hist.Versions[1].Version != 1 || hist.Versions[1].Blob != "v1" {
+		t.Fatalf("oldest version wrong: %+v", hist.Versions[1])
+	}
+
+	// Deleting the app reclaims its history.
+	if r := doReq(t, "DELETE", ts.URL+"/api/member-apps/app-hist?token="+tok, ""); r.StatusCode != http.StatusOK {
+		t.Fatalf("delete: %d", r.StatusCode)
+	}
+	if v, err := s.db.listMemberAppVersions("app-hist"); err != nil || len(v) != 0 {
+		t.Fatalf("history should be gone: %v err=%v", v, err)
+	}
+}
+
 func TestMemberAppsAdminDelete(t *testing.T) {
 	ts, s := newTestServer(t)
 	tok1, _, _ := joinedMember(t, s, "Ana")

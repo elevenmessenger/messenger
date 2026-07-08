@@ -174,6 +174,35 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// memberAppVersionsHandler lists an app's version history (blobs included — only
+// clients can open them). Gated to the app's author or owner: it's a management
+// view (App Studio's "History"). Restoring is not a separate route — the client
+// re-deploys the chosen version's source through the normal PUT, which records it
+// as a new version, so a restore is non-destructive.
+func (s *Server) memberAppVersionsHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	app, exists, err := s.db.getMemberApp(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	if !exists {
+		httpError(w, http.StatusNotFound, "no such app")
+		return
+	}
+	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
+	if !member || (app.AuthorID != uid && app.OwnerID != uid) {
+		httpError(w, http.StatusForbidden, "author or owner required")
+		return
+	}
+	versions, err := s.db.listMemberAppVersions(id)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"current": app.Version, "versions": versions})
+}
+
 // serveAppSandbox serves the sandbox frame document — the cage member-app
 // code runs in. The chat page embeds it as
 // <iframe src="/app-sandbox" sandbox="allow-scripts">, which gives the
