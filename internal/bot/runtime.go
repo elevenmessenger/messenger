@@ -447,6 +447,12 @@ func (r *Runtime) editText(threadID string, key []byte, id int64, payload map[st
 	return r.send(map[string]any{"type": "edit", "thread_id": threadID, "message_id": id, "blob": blob})
 }
 
+// deleteText deletes a message this bot posted (server-verified author). Used to
+// retract a transient status line when the outcome deserves a fresh message.
+func (r *Runtime) deleteText(threadID string, id int64) error {
+	return r.send(map[string]any{"type": "delete", "thread_id": threadID, "message_id": id})
+}
+
 // actionLine is a bot's handle to a single chat message it updates in place:
 // posted once, then edited as work progresses — so any long or multi-step task
 // (a build, a slow fetch, a background job) reports live status as ONE moving
@@ -497,6 +503,19 @@ func (a *actionLine) set(text string) {
 	if err := a.r.editText(a.thread, a.key, a.id, a.payload(text)); err != nil {
 		a.r.logf("action line edit: %v", err)
 	}
+}
+
+// remove retracts the line — for when a task ends in a way that deserves a fresh
+// proper message rather than an in-place update (e.g. a failure). A no-op if
+// nothing was posted; after it, set() would post a new line.
+func (a *actionLine) remove() {
+	if !a.posted {
+		return
+	}
+	if err := a.r.deleteText(a.thread, a.id); err != nil {
+		a.r.logf("action line remove: %v", err)
+	}
+	a.posted = false
 }
 
 func (r *Runtime) send(v any) error {

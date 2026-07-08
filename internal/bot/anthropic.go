@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -69,6 +71,7 @@ type anthRequest struct {
 	Tools      []anthTool     `json:"tools,omitempty"`
 	ToolChoice map[string]any `json:"tool_choice,omitempty"`
 	Messages   []anthMessage  `json:"messages"`
+	Stream     bool           `json:"stream,omitempty"`
 }
 
 type anthResponse struct {
@@ -93,6 +96,20 @@ func (e *anthHTTPError) Error() string { return fmt.Sprintf("anthropic: %d: %s",
 const createAttempts = 3
 
 func (c *anthropicClient) create(req anthRequest) (*anthResponse, error) {
+	return c.do(req, false)
+}
+
+// createStream makes the request as a server-sent-event stream and assembles the
+// same anthResponse from the deltas. Streaming keeps the connection continuously
+// active with incremental events, so a long generation isn't cut by an
+// idle-connection timeout the way a non-streamed request is — the fix for the
+// app builder's recurring "unexpected EOF". Use it for the long build call.
+func (c *anthropicClient) createStream(req anthRequest) (*anthResponse, error) {
+	return c.do(req, true)
+}
+
+func (c *anthropicClient) do(req anthRequest, stream bool) (*anthResponse, error) {
+	req.Stream = stream
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -102,14 +119,19 @@ func (c *anthropicClient) create(req anthRequest) (*anthResponse, error) {
 		if attempt > 1 {
 			time.Sleep(time.Duration(attempt-1) * time.Second) // 1s, 2s
 		}
-		resp, err := c.doRequest(body)
+		var resp *anthResponse
+		if stream {
+			resp, err = c.doStream(body)
+		} else {
+			resp, err = c.doRequest(body)
+		}
 		if err == nil {
 			return resp, nil
 		}
 		lastErr = err
 		// Deterministic client errors (4xx other than 429) won't change on a
 		// retry — fail fast. Everything else (transport drops like unexpected
-		// EOF, 5xx, 429) is retried.
+		// EOF, 5xx, 429, a cut stream) is retried.
 		var he *anthHTTPError
 		if errors.As(err, &he) && he.status < 500 && he.status != http.StatusTooManyRequests {
 			return nil, err
@@ -140,6 +162,129 @@ func (c *anthropicClient) doRequest(body []byte) (*anthResponse, error) {
 		return nil, err // e.g. unexpected EOF: connection cut mid-response
 	}
 	return &out, nil
+}
+
+// doStream issues the request with stream:true and reassembles the response from
+// the SSE deltas. It accumulates text and tool_use blocks (the only kinds the
+// bot reads back — thinking is streamed too but ignored). A stream cut before
+// message_stop returns an error, which the retry loop treats as transient.
+func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
+	hr, err := http.NewRequest("POST", c.base+"/v1/messages", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	hr.Header.Set("Content-Type", "application/json")
+	hr.Header.Set("x-api-key", c.key)
+	hr.Header.Set("anthropic-version", anthropicVersion)
+	hr.Header.Set("Accept", "text/event-stream")
+	resp, err := c.http.Do(hr)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, &anthHTTPError{status: resp.StatusCode, body: string(msg)}
+	}
+
+	// One accumulator per content block, indexed as the API indexes them.
+	type block struct {
+		typ  string
+		name string
+		text strings.Builder
+		js   strings.Builder // partial tool_use input JSON
+	}
+	var blocks []*block
+	out := &anthResponse{}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // deltas are small; be generous anyway
+	done := false
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue // skip "event:" lines and blank separators — the data JSON self-describes
+		}
+		data := strings.TrimSpace(line[len("data:"):])
+		if data == "" {
+			continue
+		}
+		var ev struct {
+			Type         string `json:"type"`
+			Index        int    `json:"index"`
+			ContentBlock *struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"content_block"`
+			Delta *struct {
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
+			} `json:"delta"`
+			Error *struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "content_block_start":
+			for len(blocks) <= ev.Index {
+				blocks = append(blocks, nil)
+			}
+			b := &block{}
+			if ev.ContentBlock != nil {
+				b.typ = ev.ContentBlock.Type
+				b.name = ev.ContentBlock.Name
+			}
+			blocks[ev.Index] = b
+		case "content_block_delta":
+			if ev.Index >= 0 && ev.Index < len(blocks) && blocks[ev.Index] != nil && ev.Delta != nil {
+				switch ev.Delta.Type {
+				case "text_delta":
+					blocks[ev.Index].text.WriteString(ev.Delta.Text)
+				case "input_json_delta":
+					blocks[ev.Index].js.WriteString(ev.Delta.PartialJSON)
+				}
+			}
+		case "message_delta":
+			if ev.Delta != nil && ev.Delta.StopReason != "" {
+				out.StopReason = ev.Delta.StopReason
+			}
+		case "error":
+			if ev.Error != nil {
+				return nil, fmt.Errorf("anthropic: stream error: %s: %s", ev.Error.Type, ev.Error.Message)
+			}
+			return nil, fmt.Errorf("anthropic: stream error")
+		case "message_stop":
+			done = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err // stream cut mid-response — retryable
+	}
+	if !done {
+		return nil, fmt.Errorf("anthropic: stream ended without message_stop") // retryable
+	}
+	for _, b := range blocks {
+		if b == nil {
+			continue
+		}
+		switch b.typ {
+		case "text":
+			out.Content = append(out.Content, anthBlock{Type: "text", Text: b.text.String()})
+		case "tool_use":
+			blk := anthBlock{Type: "tool_use", Name: b.name}
+			if b.js.Len() > 0 {
+				_ = json.Unmarshal([]byte(b.js.String()), &blk.Input)
+			}
+			out.Content = append(out.Content, blk)
+		}
+	}
+	return out, nil
 }
 
 // text joins the response's text blocks.

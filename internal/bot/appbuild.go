@@ -486,38 +486,38 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	defer r.endBuild(tc.ID, requesterUID)
 
 	// One /me-style status line for the whole build: its start, progress, and
-	// result are all the SAME line, updated in place, so the wait never stacks
-	// bot bubbles in the thread. (actionLine is a general primitive — runtime.go.)
+	// (on success) result are all the SAME line, updated in place, so the wait
+	// never stacks bot bubbles. (actionLine is a general primitive — runtime.go.)
+	start := time.Now()
 	status := tc.actionLine(fmt.Sprintf("🔨 Building %s %s… (about a minute)", req.Title, req.Glyph))
 
-	// Keep the typing beat alive and advance the status line on a gentle cadence:
-	// a build runs about a minute and the bare typing dots read as "hung", so the
-	// line has to visibly move. The heartbeat runs on its own goroutine; a done
-	// channel lets finish() halt it before writing the terminal text, so a late
-	// tick can't clobber the result.
+	// Refresh the line every 5s so it visibly moves — the bare typing dots read
+	// as "hung", and a slow beat leaves members wondering. Each tick advances the
+	// phase (holding the last) and shows elapsed seconds, so there's always fresh
+	// proof of life. The same tick re-beats "typing" (its 15s expiry outlives 5s).
+	// The heartbeat runs on its own goroutine; a done channel lets the terminal
+	// paths halt it first, so a late tick can't clobber the final state.
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		tc.Typing(15)
-		beat := time.NewTicker(10 * time.Second)
-		defer beat.Stop()
-		nudge := time.NewTicker(20 * time.Second)
-		defer nudge.Stop()
-		steps := []string{
-			"🔨 Building %s %s — writing and checking the code…",
-			"🔨 Building %s %s — almost there, validating before deploy…",
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		phases := []string{
+			"writing the code",
+			"wiring up the interface",
+			"checking and validating",
 		}
-		i := 0
+		n := 0
 		for {
 			select {
-			case <-beat.C:
+			case <-tick.C:
 				tc.Typing(15)
-			case <-nudge.C:
-				if i < len(steps) {
-					status.set(fmt.Sprintf(steps[i], req.Title, req.Glyph))
-					i++
-				}
+				phase := phases[min(n, len(phases)-1)]
+				n++
+				status.set(fmt.Sprintf("🔨 Building %s %s — %s… (%ds)",
+					req.Title, req.Glyph, phase, int(time.Since(start).Seconds())))
 			case <-stop:
 				tc.Typing(0)
 				return
@@ -535,17 +535,20 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	}
 	defer stopBeat()
 
-	// finish writes the terminal status (result or failure) after halting the
-	// heartbeat, so a stray tick can't overwrite it.
-	finish := func(text string) {
+	// succeed morphs the status line into the result in place (a happy ending
+	// reads well as the same line settling). fail RETRACTS the line and posts a
+	// proper chat message instead: a failure is actionable ("try again") and
+	// deserves a real, notifying bubble, not a muted /me line one might miss.
+	succeed := func(text string) {
 		stopBeat()
 		status.set(text)
 	}
-
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		r.logf("app build %q: %s", req.Name, msg)
-		finish("I couldn't finish building that app — " + msg + " Feel free to ask me to try again.")
+		stopBeat()
+		status.remove()
+		r.postReply(tc.ID, tc.key, Reply{Text: "I couldn't finish building that app — " + msg + " Feel free to ask me to try again."})
 	}
 
 	// The instance key first: without it there is nothing to deploy under, so
@@ -638,7 +641,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	if verb == "updated" {
 		pickup = "Tap Reload in the sidebar (or whenever you're ready) to pick up the changes — no rush."
 	}
-	finish(fmt.Sprintf("✨ %s %s. %s Want changes? Just describe them here. (app id: %s)",
+	succeed(fmt.Sprintf("✨ %s %s. %s Want changes? Just describe them here. (app id: %s)",
 		req.Title+" "+req.Glyph, verb, pickup, id))
 }
 
@@ -665,7 +668,10 @@ func (r *Runtime) generateApp(req appBuildReq, prevSource string) (string, []str
 	msgs := []anthMessage{{Role: "user", Content: ask}}
 
 	for try := 1; ; try++ {
-		resp, err := r.ai.create(anthRequest{
+		// Stream this one: it's the long call (large max_tokens + thinking) that a
+		// non-streamed request lets sit idle until an intermediary cuts it
+		// ("unexpected EOF"). Streaming keeps bytes flowing so it completes.
+		resp, err := r.ai.createStream(anthRequest{
 			Model:     r.model,
 			MaxTokens: appBuildMaxTokens,
 			System:    system,

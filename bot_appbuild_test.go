@@ -29,6 +29,10 @@ func scriptedAnthropic(t *testing.T, responses ...[]map[string]any) *httptest.Se
 	var mu sync.Mutex
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Stream bool `json:"stream"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		i := calls
 		calls++
@@ -36,10 +40,43 @@ func scriptedAnthropic(t *testing.T, responses ...[]map[string]any) *httptest.Se
 		if i >= len(responses) {
 			i = len(responses) - 1
 		}
+		// Honour stream:true the way the real API does — the build generation call
+		// streams (internal/bot: createStream), the conversational turn doesn't.
+		if body.Stream {
+			writeAnthropicSSE(w, responses[i])
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"content": responses[i], "stop_reason": "end_turn"})
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// writeAnthropicSSE serialises a canned content list as the Messages API's SSE
+// event stream, so a client using createStream reassembles the same response.
+func writeAnthropicSSE(w http.ResponseWriter, blocks []map[string]any) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	ev := func(typ string, data map[string]any) {
+		data["type"] = typ
+		b, _ := json.Marshal(data)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", typ, b)
+	}
+	ev("message_start", map[string]any{"message": map[string]any{}})
+	for i, blk := range blocks {
+		typ, _ := blk["type"].(string)
+		if typ == "tool_use" {
+			ev("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "tool_use", "id": "t", "name": blk["name"], "input": map[string]any{}}})
+			pj, _ := json.Marshal(blk["input"])
+			ev("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(pj)}})
+		} else {
+			text, _ := blk["text"].(string)
+			ev("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "text", "text": ""}})
+			ev("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "text_delta", "text": text}})
+		}
+		ev("content_block_stop", map[string]any{"index": i})
+	}
+	ev("message_delta", map[string]any{"delta": map[string]any{"stop_reason": "end_turn"}})
+	ev("message_stop", map[string]any{})
 }
 
 const builtNotesApp = "```js\n" + `import { defineApp, addItem, removeItem } from "../apps.js";
@@ -175,14 +212,33 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 		t.Fatalf("manifest owner should be the requester: %+v", m)
 	}
 
-	// The thread got the ack, then the deploy confirmation with the app id.
-	waitFor(t, "confirmation reply", func() bool { return len(botReplies(t, s, dmID, dmKey, "Claude")) >= 2 })
+	// The thread gets the model's ack and the deploy confirmation — the latter is
+	// the status line, edited in place to carry the app id. They race to post
+	// (the status line goes up as the build starts, alongside the ack), so don't
+	// assume an order: wait for the id to land, then check both are present.
+	waitFor(t, "confirmation carries the app id", func() bool {
+		for _, rp := range botReplies(t, s, dmID, dmKey, "Claude") {
+			if strings.Contains(rp.Text, apps[0].ID) {
+				return true
+			}
+		}
+		return false
+	})
 	replies := botReplies(t, s, dmID, dmKey, "Claude")
-	if !strings.Contains(replies[0].Text, "On it") {
-		t.Fatalf("first reply should be the ack: %+v", replies[0])
+	var haveAck, haveID bool
+	for _, rp := range replies {
+		if strings.Contains(rp.Text, "On it") {
+			haveAck = true
+		}
+		if strings.Contains(rp.Text, apps[0].ID) {
+			haveID = true
+		}
 	}
-	if !strings.Contains(replies[1].Text, apps[0].ID) {
-		t.Fatalf("confirmation should carry the app id for later updates: %+v", replies[1])
+	if !haveAck {
+		t.Fatalf("expected the model's ack among the replies: %+v", replies)
+	}
+	if !haveID {
+		t.Fatalf("expected the deploy confirmation to carry the app id: %+v", replies)
 	}
 }
 
