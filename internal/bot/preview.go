@@ -39,9 +39,12 @@ func (r *Runtime) previewDrafts(threadID string, key []byte, rep *Reply) {
 		sampleText, sampleCard, runErr := r.dryRunSpec(spec)
 		switch {
 		case runErr != nil:
+			// The panel gets the real error; the chat line stays human — a raw
+			// API dump in Eleven's voice is exactly the config-file feel the
+			// description work removed.
 			draft["sample_error"] = runErr.Error()
-			rep.Text += "\n\nI gave it a test run and hit a problem — " + runErr.Error() +
-				". You can still create it, or we can adjust the design first."
+			rep.Text += "\n\nI gave the design a test run and hit a snag (details in the panel beside this chat). " +
+				"You can still create it, or we can adjust the design first."
 		case sampleText != "":
 			sample := map[string]any{"text": sampleText}
 			if sampleCard != nil {

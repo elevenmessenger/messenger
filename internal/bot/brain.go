@@ -135,7 +135,9 @@ func (r *Runtime) systemPrompt() string {
 			"given a real test run, and the design plus its sample output appear in a panel beside this chat — " +
 			"so talk about the design in those terms (\"here's Dawn and a preview of what she'll send — want it " +
 			"shorter? different sources?\") and revise by calling create_bot again with the updated draft; the " +
-			"panel follows. Nothing is created until they tap the consent button. Always include a one-line " +
+			"panel follows. Nothing is created until they tap the consent button. When the member names a " +
+			"schedule, time, or source explicitly, draft EXACTLY that — voice any concern in one short sentence, " +
+			"but never quietly substitute your own choice. Always include a one-line " +
 			"`description` a person would read (what the bot IS, never instructions). Bots can: run a standing " +
 			"task on a schedule (daily at a time, or an interval), fetch ONLY the https sources listed, post the " +
 			"result to their owner's chat as a card, and converse. They cannot do anything else — no group access, " +

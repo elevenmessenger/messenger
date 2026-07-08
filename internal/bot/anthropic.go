@@ -47,6 +47,14 @@ type anthBlock struct {
 	// tool_result request fields (the task loop's round-trip, task.go)
 	ToolUseID string `json:"tool_use_id,omitempty"`
 	Content   any    `json:"content,omitempty"`
+	// Extended-thinking blocks. A tool loop echoes the model's content back
+	// verbatim as the assistant turn, and the API REQUIRES thinking blocks to
+	// come back intact (signature and all) — dropping these fields turned
+	// every live thinking+tools run into a 400 ("thinking.thinking: Field
+	// required"), which the scripted test fakes could never surface.
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Data      string `json:"data,omitempty"` // redacted_thinking payload
 }
 
 type anthCache struct {

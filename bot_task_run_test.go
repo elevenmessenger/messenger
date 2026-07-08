@@ -54,10 +54,13 @@ func TestBotEngineScheduledTask(t *testing.T) {
 	defer feed.Close()
 	feedURL := feed.URL + "/feed.xml"
 
-	// Call 1: fetch the feed. Call 2: attach a BAD card (must bounce with a
-	// validation error the model can read) and a good one. Call 3: final text.
+	// Call 1: fetch the feed (with a THINKING block, as live models send under
+	// adaptive thinking — the loop must echo it back intact or the API 400s).
+	// Call 2: attach a BAD card (must bounce with a validation error the model
+	// can read) and a good one. Call 3: final text.
 	claude := newScriptedAnthropic(t,
 		map[string]any{"content": []map[string]any{
+			{"type": "thinking", "thinking": "the member wants a digest; fetch first", "signature": "sig_abc123"},
 			{"type": "tool_use", "id": "tu_1", "name": "fetch", "input": map[string]any{"url": feedURL}},
 		}, "stop_reason": "tool_use"},
 		map[string]any{"content": []map[string]any{
@@ -132,6 +135,13 @@ func TestBotEngineScheduledTask(t *testing.T) {
 	second, _ := json.Marshal(claude.requests[1]["messages"])
 	if !strings.Contains(string(second), "tool_result") || !strings.Contains(string(second), "Budget talks resume") {
 		t.Fatalf("second call missing the fetched tool_result: %s", second)
+	}
+	// The echoed assistant turn must carry the thinking block VERBATIM —
+	// payload and signature — or live thinking+tools runs 400 (the bug a
+	// member's real dry run surfaced; fakes without thinking blocks hid it).
+	if !strings.Contains(string(second), `"thinking":"the member wants a digest; fetch first"`) ||
+		!strings.Contains(string(second), `"signature":"sig_abc123"`) {
+		t.Fatalf("second call dropped the thinking block payload: %s", second)
 	}
 	third, _ := json.Marshal(claude.requests[2]["messages"])
 	if !strings.Contains(string(third), "card invalid") || !strings.Contains(string(third), "card attached") {
