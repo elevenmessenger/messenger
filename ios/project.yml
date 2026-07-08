@@ -87,6 +87,12 @@ targets:
         # test against a `go run .` instance during development.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Background App Refresh: periodic wakes sync + decrypt new messages
+        # into the local store (BackgroundRefresh.swift / BackgroundSync).
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
 
   # A genuinely native macOS app (NOT Catalyst). Shares the platform-neutral core
   # (LChatCore) with the iOS target; its own identity model + all crypto live
