@@ -280,6 +280,23 @@ export function runFlow(flow, env, io) {
       io.say(env, "", buildChips(stepCtx, stepCtx.go), {});
     }
     armInput(stepCtx);
+    // A step may WAIT for a condition to become true on its own — the passkey
+    // ceremony returns asynchronously (a redirect back, or the user tabbing back
+    // from a system browser), so `bridge.enrolled` can flip true seconds after
+    // we've shown the pitch. Poll it while the step is on screen and, the moment
+    // it holds, re-enter the step so its entries fire (record the backup, advance)
+    // — no manual "Continue" tap. The shared onceStep guard means a chip tap still
+    // wins and stops the poll.
+    if (step.settle && !evalCond(env, step.settle.when)) {
+      const go = stepCtx.go;
+      const period = step.settle.everyMs || 700;
+      const tick = () => {
+        if (go.taken) return; // a chip/advance already took the step
+        if (evalCond(env, step.settle.when)) return go(() => enter(step.settle.goto || step.id));
+        io.delay(period, tick);
+      };
+      io.delay(period, tick);
+    }
     // A bubble-only step may auto-advance (welcome's greeting → the passkey
     // step); input/chip steps advance through answers instead. ("auto", not
     // "then" — text conditionals already use then/else.)

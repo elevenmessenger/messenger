@@ -80,7 +80,10 @@ function verb(name, args, env) {
     case "openAdmin":
       return openAppThread("admin");
     case "startTour":
-      return startTour(env.respond, env.typing);
+      // Reached by tapping "Take the tour" at the end of setup — the user has
+      // just spent minutes with Eleven, so skip the tour's own "Hi, fancy a
+      // tour?" intro and drop straight into it.
+      return startTour(env.respond, env.typing, { skipIntro: true });
     default:
       throw new Error(`setup: unknown verb ${name}`);
   }
@@ -94,7 +97,15 @@ export function startSetup(env) {
   if (!bridge || running.has(env.threadId)) return;
   running.add(env.threadId);
   env.sender = { name: "Eleven", kind: "bot" };
-  env.bridge = { myName: () => setupBridge().myName(), enrolled: () => setupBridge().enrolled() };
+  env.bridge = {
+    myName: () => setupBridge().myName(),
+    enrolled: () => setupBridge().enrolled(),
+    // Did this admin arrive from their Eleven sign-in page (home)? If so the key
+    // step offers to ADD this space to their existing passkey (keys-home) rather
+    // than pitching passkeys from scratch. Must be forwarded here — the flow's
+    // bridge.* only sees what env.bridge exposes.
+    fromHome: () => setupBridge().fromHome(),
+  };
   env.onEnd = () => running.delete(env.threadId);
   const io = {
     say,
