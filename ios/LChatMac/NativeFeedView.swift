@@ -60,10 +60,14 @@ struct NativeFeedView: View {
         // The app-thread's default command (To-do: plain text adds a to-do) —
         // the web's defaultCommandFor, so every composer routes identically.
         self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
+        // The thread's app-local verbs for the "/" typeahead (/add in To-do) —
+        // shown bot or no bot, like the web's commandCatalog(threadId).
+        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId)
         self.threadID = thread.id
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
+    private let appCommands: [(name: String, desc: String)]
 
     private let threadID: String
 
@@ -607,7 +611,8 @@ struct NativeFeedView: View {
             // ComposerField pattern) — container work.
             taToken = composerToken(text)
             taItems = taToken.map {
-                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot)
+                typeaheadItems($0, roster: roster, myUserId: myUserId, hasBot: hasBot,
+                               appCommands: appCommands)
             } ?? []
             taIndex = 0
             // The typing beats: alive while there's a draft, an immediate
