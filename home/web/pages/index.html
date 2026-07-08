@@ -196,6 +196,7 @@
   .btn-danger:disabled { opacity: .4; cursor: default; }
   .btn-danger:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
   #archive-stern .wide-quiet { margin-top: 10px; }
+  #archive-checking { padding: 34px 0 12px; }
   /* The per-row archive: a box glyph that reveals on hover, like the drag grip.
      Reversible, so it stays neutral (not danger-red). */
   .row-archive {
@@ -455,6 +456,13 @@
       <h2 class="create-title">Archived spaces</h2>
       <p class="create-sub">Hidden from your list. Bring one back anytime, or remove it for good.</p>
       <div id="archive-list"></div>
+    </div>
+    <!-- Shown while the delete step's checks run (ownership + last-admin), so
+         the stern panel appears fully assembled instead of pieces popping in.
+         Only appears at all when the answers take more than a beat (home.js). -->
+    <div id="archive-checking" class="hidden">
+      <div class="build-spin" aria-hidden="true"></div>
+      <p class="create-sub">Checking with the space…</p>
     </div>
     <div id="archive-stern" class="hidden">
       <h2 class="create-title danger-ink">Delete your access?</h2>
