@@ -118,6 +118,9 @@ struct NativeChatScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("nativeTheme") private var themeName = "classic"
+    // Dynamic Type: read at the system body size (17 at the default setting —
+    // also the web's touch size), so Settings → Text Size scales the feed.
+    @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @State private var avatarPop = false
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
@@ -499,6 +502,7 @@ struct NativeChatScreen: View {
                                       onCopy: { UIPasteboard.general.string = m.text },
                                       onReact: { model.toggleReaction(m.id, emoji: $0) }),
                                   unfurl: { await model.unfurl($0) })
+                        .environment(\.chatFontSize, chatFontSize)
                     if !m.mine { Spacer(minLength: 40) }
                 }
                 // Web-parity breathing room: a touch more air between bubbles,

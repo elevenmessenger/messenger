@@ -24,6 +24,8 @@ extension Logger {
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = MacAppState()
+    // Observed here only so the View-menu items' enabled state tracks the pref.
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
 
     init() {
         // Match the web feed's text rendering: style.css sets
@@ -69,6 +71,22 @@ struct LChatMacApp: App {
                 Button("Find Chat…") { app.focusSearchTick += 1 }
                     .keyboardShortcut("f", modifiers: .command)
             }
+            // View → Make Text Bigger/Smaller (Messages' menu), stepping the
+            // same ladder as the Settings slider and the web's. The menu key
+            // equivalent is "+", which strictly means ⌘⇧=; AppDelegate's key
+            // monitor also maps the unshifted ⌘= press — what "cmd and plus"
+            // physically is on most keyboards — like Messages/Safari accept.
+            CommandGroup(before: .toolbar) {
+                Button("Make Text Bigger") { ChatTextSize.bump(+1) }
+                    .keyboardShortcut("+", modifiers: .command)
+                    .disabled(ChatTextSize.snap(chatTextSize) >= ChatTextSize.stops.last!)
+                Button("Make Text Smaller") { ChatTextSize.bump(-1) }
+                    .keyboardShortcut("-", modifiers: .command)
+                    .disabled(ChatTextSize.snap(chatTextSize) <= ChatTextSize.stops.first!)
+                Button("Default Text Size") { ChatTextSize.reset() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
+            }
             // ⌘1…⌘9 jump straight to a server, like browser/Slack tabs.
             CommandMenu("Servers") {
                 Button("Quick Switch…") { app.showPalette = true }
@@ -105,6 +123,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
+        // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
+        // Messages and Safari both accept it, so map it here. (⌘− needs no
+        // help; "-" is unshifted already.)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "=" else { return event }
+            ChatTextSize.bump(+1)
+            return nil
+        }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }

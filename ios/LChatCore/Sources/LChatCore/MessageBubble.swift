@@ -18,6 +18,21 @@ private extension View {
     }
 }
 
+// The feed's reading size, in points — web parity: --msg-font-size in
+// style.css (13px desktop default, 17px touch). The Mac injects its Text Size
+// pref (View menu ⌘+/⌘−, Settings slider); iOS injects the Dynamic Type body
+// size so the system Text Size setting scales the feed. The default is the old
+// fixed 16, so a surface that doesn't inject renders exactly as before.
+private struct ChatFontSizeKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 16
+}
+public extension EnvironmentValues {
+    var chatFontSize: CGFloat {
+        get { self[ChatFontSizeKey.self] }
+        set { self[ChatFontSizeKey.self] = newValue }
+    }
+}
+
 // The action catalog a bubble offers — one definition feeding both the hover
 // strip and the right-click menu (the design doc's "consistent actions").
 public struct MessageActions {
@@ -87,6 +102,7 @@ public struct MessageBubble: View {
     public let unfurl: ((URL) async -> LinkPreview?)?
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatFontSize) private var fontSize
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
@@ -262,7 +278,9 @@ public struct MessageBubble: View {
                     Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Text(reply.snippet ?? "")
-                    .font(.system(size: 13))
+                    // two notches under the reading size at every size, like
+                    // the web's .reply-quote-text (calc(var(--msg-font-size) - 2px))
+                    .font(.system(size: fontSize - 2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: 220, alignment: message.mine ? .trailing : .leading)
@@ -378,9 +396,11 @@ public struct MessageBubble: View {
         switch block {
         case .p(let text):
             Text(richText(text))
-                // The web inherits the browser's 16px default (style.css sets
-                // no body font-size), so 16pt keeps the two feeds identical.
-                .font(.system(size: 16))
+                // The reading size comes from \.chatFontSize (web parity:
+                // style.css --msg-font-size) — the Mac's pref or iOS's
+                // Dynamic Type body size; derived sizes below keep the fixed
+                // ratios they've always had against it.
+                .font(.system(size: fontSize))
                 .lineSpacing(2)
                 .tint(ink) // links inherit the bubble's ink (style.css), underlined
         case .code(let text, _):
@@ -388,7 +408,7 @@ public struct MessageBubble: View {
             // lines scrolling rather than wrapping (.msg .bubble pre).
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(text)
-                    .font(.system(size: 13.5, design: .monospaced))
+                    .font(.system(size: fontSize * (13.5 / 16), design: .monospaced))
             }
             .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -396,7 +416,7 @@ public struct MessageBubble: View {
         case .quote(let text):
             // "> " blockquote — quiet left rule, slightly dimmed text.
             Text(richText(text))
-                .font(.system(size: 16))
+                .font(.system(size: fontSize))
                 .lineSpacing(2)
                 .tint(ink)
                 .opacity(0.75)
@@ -437,10 +457,13 @@ public struct MessageBubble: View {
     }
 
     private func richText(_ text: String) -> AttributedString {
-        if let hit = Self.richMemo[text] { return hit }
+        // The built runs bake in \.chatFontSize, so it's part of the key — a
+        // ⌘+ / Text Size change must rebuild, not replay the old size.
+        let key = "\(fontSize)|\(text)"
+        if let hit = Self.richMemo[key] { return hit }
         if Self.richMemo.count > 600 { Self.richMemo.removeAll() }
         let built = buildRichText(text)
-        Self.richMemo[text] = built
+        Self.richMemo[key] = built
         return built
     }
 
@@ -452,11 +475,11 @@ public struct MessageBubble: View {
                 out += AttributedString(s)
             case .bold(let s):
                 var a = AttributedString(s)
-                a.font = .system(size: 16, weight: .bold)
+                a.font = .system(size: fontSize, weight: .bold)
                 out += a
             case .italic(let s):
                 var a = AttributedString(s)
-                a.font = .system(size: 16).italic()
+                a.font = .system(size: fontSize).italic()
                 out += a
             case .strike(let s):
                 var a = AttributedString(s)
@@ -466,7 +489,7 @@ public struct MessageBubble: View {
                 // Narrow no-break spaces give the chip its side padding — an
                 // AttributedString background can't pad a run (web: 1px 5px).
                 var a = AttributedString("\u{202F}\(s)\u{202F}")
-                a.font = .system(size: 14.7, design: .monospaced) // 0.92em of 16
+                a.font = .system(size: fontSize * 0.92, design: .monospaced) // 0.92em (style.css)
                 a.backgroundColor = ink.opacity(message.mine ? 0.22 : 0.08)
                 out += a
             case .link(let s, let url):
