@@ -2,18 +2,53 @@
 // so they're unit-testable in Node (home/test/serverlist.test.mjs) without a DOM.
 //
 // The backup blob's `servers` array is the master order; each entry is
-// { url, name?, starred? }. Rendering partitions it into a **Starred** list and
-// the rest, each keeping its own relative array order — so the two lists sort
-// independently (reordering one never disturbs the other). This is the contract
-// the native apps read too: starred spaces populate the rail, the rest live
-// behind a "more" affordance.
+// { url, name?, starred?, archived? }. Rendering first splits off the **archived**
+// entries (hidden behind an "Archived" affordance), then partitions the rest into
+// a **Starred** list and the remainder — each keeping its own relative array order,
+// so the lists sort independently (reordering one never disturbs another). The
+// master array is kept active-first-then-archived (setArchived maintains this).
+// This is the contract the native apps read too: starred spaces populate the rail,
+// the rest live behind a "more" affordance, and archived ones stay out of view.
 
-// partitionServers splits into { starred, others }, each in array order.
+// partitionServers splits into { starred, others }, each in array order. Callers
+// pass the ACTIVE subset (archived entries filtered out via partitionArchived).
 export function partitionServers(servers) {
   const starred = [];
   const others = [];
   for (const s of servers || []) (s.starred ? starred : others).push(s);
   return { starred, others };
+}
+
+// partitionArchived splits into { active, archived }, each in array order — the
+// first cut rendering makes, before active is further split into starred/others.
+export function partitionArchived(servers) {
+  const active = [];
+  const archived = [];
+  for (const s of servers || []) (s.archived ? archived : active).push(s);
+  return { active, archived };
+}
+
+// setArchived returns a NEW servers array with the entry's `archived` flag set to
+// `on` AND repositioned to keep the master order active-first-then-archived:
+//   archive   → drop `starred` (an archived space leaves your rail) and send it to
+//               the TOP of the archived group (most-recently-archived first).
+//   unarchive → drop `archived` and send it to the TOP of the active "others"
+//               group (below Starred), mirroring how unstar returns an entry.
+// Unknown urls pass through unchanged; the input array/entry is never mutated.
+export function setArchived(servers, url, on) {
+  const list = servers || [];
+  const target = list.find((s) => s.url === url);
+  if (!target) return list;
+  const rest = list.filter((s) => s.url !== url);
+  const starred = rest.filter((s) => s.starred && !s.archived);
+  const others = rest.filter((s) => !s.starred && !s.archived);
+  const archived = rest.filter((s) => s.archived);
+  if (on) {
+    const base = (({ starred, ...keep }) => keep)(target); // leaving the rail
+    return [...starred, ...others, { ...base, archived: true }, ...archived];
+  }
+  const base = (({ archived, ...keep }) => keep)(target); // back to the list
+  return [...starred, base, ...others, ...archived];
 }
 
 // toggleStar returns a NEW servers array with the entry's starred flag flipped
