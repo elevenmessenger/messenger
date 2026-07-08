@@ -76,6 +76,22 @@ async function handlePush(event) {
     // Test notification: always show, even if the app is focused.
     title = "✅ Test notification";
     body = "Push notifications are working!";
+  } else if (data.changelog) {
+    // Release notes for an admin (announce.go). Uniquely, the words arrive in
+    // clear — the changelog is branding-class plaintext baked into the binary,
+    // never user content — so there's nothing to decrypt. Shown even when the
+    // app is active: the deploy just restarted the server, and this banner is
+    // the one signal the update happened. Its own tag so it never collapses
+    // into (or gets replaced by) a message notification.
+    await self.registration.showNotification(String(data.title || "What's new"), {
+      body: String(data.body || ""),
+      icon: "/static/icon-192.png",
+      badge: "/static/icon-192.png",
+      tag: "lchat-changelog",
+      renotify: true,
+      data: {},
+    });
+    return;
   } else {
     // Real message: skip if the app is open/active (you're already seeing it).
     if (await appIsActive()) return;

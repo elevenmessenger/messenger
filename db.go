@@ -1043,6 +1043,25 @@ func (db *DB) userRole(id string) string {
 	return r
 }
 
+// adminUserIDs returns the ids of every role-admin — the recipients of
+// changelog announcements (announce.go).
+func (db *DB) adminUserIDs() ([]string, error) {
+	rows, err := db.sql.Query("SELECT id FROM users WHERE COALESCE(role, 'member') = 'admin'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // adminCount reports how many members hold the admin role. Removed users are
 // hard-deleted rows, so this is the live count — 1 means the caller (if admin)
 // holds the only admin key on the instance.
