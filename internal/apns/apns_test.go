@@ -124,3 +124,14 @@ func TestSendRejectsBadToken(t *testing.T) {
 		t.Error("bad token reached the upstream server — validation is too late")
 	}
 }
+
+func TestBuildAlertPayloadStable(t *testing.T) {
+	// The plaintext changelog banner (announce.go): no mutable-content (the NSE
+	// never runs — the words are already readable), a `changelog` marker for tap
+	// routing. Pinned like BuildPayload so the messenger and relay can't drift.
+	got := string(BuildAlertPayload("What's new in Test Space", "Updates take seconds."))
+	want := `{"aps":{"alert":{"body":"Updates take seconds.","title":"What's new in Test Space"},"sound":"default"},"changelog":true}`
+	if got != want {
+		t.Errorf("alert envelope drift:\n got: %s\nwant: %s", got, want)
+	}
+}

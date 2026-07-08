@@ -173,9 +173,40 @@ func BuildPayload(threadID, blob string, id, at int64) []byte {
 	return payload
 }
 
+// BuildAlertPayload builds the aps envelope for a PLAINTEXT banner — the
+// changelog announcement to admins (announce.go in the messenger). Unlike
+// BuildPayload there is no mutable-content and no ciphertext: the words are
+// branding-class plaintext (the changelog ships in the binary and is announced
+// publicly, never user content), so the system shows title/body as-is and the
+// NSE never runs — which is also why the banner works on app builds that
+// predate it. The `changelog` marker lets a tap route to the Admin app.
+// Exported so the messenger and the relay can't drift (same rule as
+// BuildPayload).
+func BuildAlertPayload(title, body string) []byte {
+	m := map[string]any{
+		"aps": map[string]any{
+			"alert": map[string]string{"title": title, "body": body},
+			"sound": "default",
+		},
+		"changelog": true,
+	}
+	payload, _ := json.Marshal(m)
+	return payload
+}
+
 // Send posts one alert to one device, returning ErrGone when Apple says the
 // token is dead so the caller can prune it.
 func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
+	return c.post(deviceToken, sandbox, BuildPayload(threadID, blob, id, at))
+}
+
+// SendAlert posts a plaintext banner (BuildAlertPayload) to one device. Same
+// ErrGone/prune contract as Send.
+func (c *Client) SendAlert(deviceToken string, sandbox bool, title, body string) error {
+	return c.post(deviceToken, sandbox, BuildAlertPayload(title, body))
+}
+
+func (c *Client) post(deviceToken string, sandbox bool, payload []byte) error {
 	if !ValidDeviceToken(deviceToken) {
 		return errors.New("apns: invalid device token") // never ErrGone — not a prune signal
 	}
@@ -183,7 +214,7 @@ func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string, i
 	if sandbox {
 		host = c.sandboxHost
 	}
-	req, err := http.NewRequest("POST", host+"/3/device/"+deviceToken, bytes.NewReader(BuildPayload(threadID, blob, id, at)))
+	req, err := http.NewRequest("POST", host+"/3/device/"+deviceToken, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

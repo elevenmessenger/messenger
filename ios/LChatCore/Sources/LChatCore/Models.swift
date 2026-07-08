@@ -202,6 +202,16 @@ public struct AvatarSource: Equatable {
     public var keyB64: String
     public var baseURL: URL
     public var token: String
+
+    /// The token-gated ciphertext fetch URL — /api/blob/<id>?token=… . Blob ids
+    /// are base64url (URL-safe), so the path component needs no extra escaping.
+    public var url: URL? {
+        var comps = URLComponents(
+            url: baseURL.appending(path: "api/blob").appending(path: blobID),
+            resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "token", value: token)]
+        return comps?.url
+    }
 }
 
 // One row in the native thread sidebar — fully decrypted, ready to render.

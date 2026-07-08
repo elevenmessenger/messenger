@@ -96,7 +96,7 @@ in, so deploy is one file (no cgo).
   DOM. The bot's builder is `internal/bot/appbuild.go`; authoring rules
   `docs/building-member-apps.md`; design + trust model `docs/member-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
-- The **bot sidecar** (Claude / Eleven / Announcer): a separate headless process
+- The **bot sidecar** (Claude / Eleven): a separate headless process
   that is just another E2EE member; holds bot private keys + the
   `ANTHROPIC_API_KEY`, outbound-only, runs on any machine (see `docs/bots.md`).
   The default is **Go** — `lchat bot run`, a subcommand of the single binary
@@ -258,7 +258,8 @@ open with the note itself) carry the 🤖 on their first line.
 - **User-visible changes add a changelog entry**: a short, user-facing note in
   `changelog/<date>-<slug>.md` (one file per change — parallel PRs never
   conflict). Entries are embedded in the binary and served at `/api/changelog`;
-  the deploy announcer bot posts new ones to its groups after a deploy, so write
+  the server announces new ones after a deploy — a push to the space's admins
+  plus the Admin app's update stream (announce.go) — so write
   them for members, not developers. **Native Mac/iOS changes: hold the entry
   until the release is minted.** The changelog announces on the next *server*
   deploy, but a Mac/iOS change only reaches members once a build is actually

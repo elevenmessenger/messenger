@@ -62,7 +62,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       s +=
         `\n\nOther helper bots are members of this server alongside you: ${others.join(", ")}. ` +
         `They are legitimate, separately-run assistants (Eleven guides people around the app; ` +
-        `Announcer posts release notes; Claude is a general companion). You may see their messages ` +
+        `Claude is a general companion). You may see their messages ` +
         `in shared groups; you never reply to them, and there's no need to question their presence.`;
     // Context is rebuilt from message TEXT only, so the model sees its own past
     // chip replies as bare "tap to switch" texts and starts imitating them
@@ -103,8 +103,8 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     );
 
   // Bots never talk to bots: a bot's mention trigger matches its bare name, and
-  // bot-authored text naturally names other bots (Eleven recommends Claude, the
-  // Announcer's notes mention Eleven) — without this, two bots in one group
+  // bot-authored text naturally names other bots (Eleven recommends Claude) —
+  // without this, two bots in one group
   // ping-pong forever. Name-based (payloads aren't sender-signed yet), refreshed
   // on every (re)connect so newly added bots are picked up within a cycle.
   async function loadAgents() {

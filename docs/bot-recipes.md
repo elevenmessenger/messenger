@@ -31,7 +31,7 @@ error. It never falls back to different behaviour the operator didn't write.
 ## Schema v1
 
 A JSON file next to the bot's session file — `<session>.recipe.json`, the same
-sibling convention as the announcer's `.state.json`. No recipe file means the
+sibling convention as a changelog rule's `.state.json`. No recipe file means the
 **default recipe**: answer the deterministic command floor when addressed
 (exactly the keyless Node sidecar's behaviour).
 
@@ -58,7 +58,8 @@ are skipped.
   - `keyword` — case-insensitive substring gate on the text.
   - `regex` — RE2 gate. Both set = both must match.
 - **`changelog`** — new entries in the instance's embedded changelog (the
-  Announcer's trigger). `every` sets the poll interval (Go duration, default
+  the retired default Announcer's trigger — kept for custom deploy
+  watchers). `every` sets the poll interval (Go duration, default
   `5m`). At most one changelog rule per recipe — one announce memory per bot.
 
 ### Actions (`action`)
@@ -78,7 +79,8 @@ are skipped.
   This is the one action that sends text to a provider — hence its place in a
   watcher matters (below). Message rules only.
 - **`announce`** — post fresh changelog entries to every thread the bot is in
-  (the full Announcer behaviour, including the silent first-run baseline).
+  (the retired Announcer's full behaviour, including the silent first-run
+  baseline).
   Changelog rules only.
 
 The **default recipe** (no file) is `commands` then `model`: answer a command
@@ -106,6 +108,6 @@ session's recipe (or the default), then runs one `bot.Engine` per identity:
 the live WebSocket runtime with the message rules folded into its Handler
 seam, plus one poller per changelog rule. One process, many bots, zero Node.
 
-Announcer-as-recipe replaces `lchat bot announce -poll` for long-running
+A changelog recipe replaces the retired `lchat bot announce -poll` for long-running
 setups (`announce` remains for cron-style one-shots); both share the same
 `.state.json`, so switching modes never replays entries.
