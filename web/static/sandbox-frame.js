@@ -645,6 +645,14 @@ function bootFrame() {
     draw();
   };
 
+  // Native form submission has nowhere to go in this sandbox — no network, no
+  // navigation (allow-forms isn't set, and the CSP forbids it anyway) — so the
+  // browser blocks it with a scary "Blocked form submission … 'allow-forms' is
+  // not set" and the app appears to do nothing. Swallow the default globally so a
+  // <form> is harmless: the app's own submit handler still runs and can
+  // ctx.emit(). Apps interact by emitting events, never by navigating.
+  document.addEventListener("submit", (e) => e.preventDefault(), true);
+
   // The host initialises us off our iframe's `load` event (see initMount in
   // sandbox.js) — an unforgeable signal — rather than a postMessage from here,
   // so hostile app code can't fake readiness to hijack the bridge. Module

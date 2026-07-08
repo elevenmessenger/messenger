@@ -39,6 +39,7 @@ function freshDom() {
     head: fakeNode(),
     documentElement: { style: { setProperty() {}, colorScheme: "" } },
     getElementById: () => null,
+    addEventListener() {}, // the frame installs a global submit guard on boot
   };
 }
 

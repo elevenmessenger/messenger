@@ -86,6 +86,12 @@ These fields still do **nothing** in a member app — do not emit them:
 11. **Validate events in the reducer, not at the emitter.** Malformed events
     fold to a no-op, never a crash.
 12. **You never touch the server, keys, or tokens.**
+13. **Interact only through `ctx.emit` — never the browser's own actions.** Wire
+    *every* control to an emit: a `<button>`'s `onclick`, or a `<form>`'s
+    `onsubmit` (which must call `ctx.emit(...)`). A bare `<form>` submit or an
+    `<a href>` navigation does **nothing** here — the sandbox has no network and
+    no navigation, so an unwired control is dead. A `<form>` is fine as layout,
+    but its submit is swallowed; put the work in `onsubmit`.
 
 ## The shape of an app: `defineApp(spec)`
 
@@ -137,6 +143,23 @@ removeItem(list, id)        // drop the matching item
 ```js
 ctx.emit({ type: "habit.add", id: ctx.id(), text });
 ctx.emit({ type: "habit.remove", id: item.id });
+```
+
+A form is a common input; wire its `onsubmit` (native submission does nothing
+in the sandbox — see hard constraint 13):
+
+```js
+const form = document.createElement("form");
+const input = document.createElement("input");
+form.appendChild(input);
+form.onsubmit = (e) => {
+  e.preventDefault();                 // the runtime also blocks it, but be explicit
+  const text = input.value.trim();
+  if (!text) return;
+  ctx.emit({ type: "habit.add", id: ctx.id(), text });
+  input.value = "";                   // the list itself redraws when the event folds back
+};
+el.appendChild(form);
 ```
 
 The transport injects `e.name` (sender's screen name), `e.ts` (send time,
