@@ -10,9 +10,14 @@
 // calls of its own. The one thing that DOES live in the thread's event log is
 // the update stream: release notes the app posts (admin.note), read in the
 // companion Chat view — see announceNew below.
-import { defineApp, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
+import { defineApp, namespace, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
 import { ICON_WRENCH } from "../icons.js";
 import { changelogParagraphs } from "../format.js";
+
+// One declaration of the app's prefix, reused everywhere: N.cls("root") → the
+// "admin-root" CSS class. Change "admin" here and every class string below
+// follows — the prefix can't drift.
+const N = namespace("admin");
 
 // ── Release notes → the Chat view ─────────────────────────────────────────
 // In place of the retired Announcer bot, the Admin app POSTS each new release
@@ -212,7 +217,7 @@ export const app = defineApp({
   render(state, el, ctx) {
     const bridge = setupBridge();
     const root = document.createElement("div");
-    root.className = "admin-root";
+    root.className = N.cls("root");
     el.appendChild(root);
     if (!bridge) return;
 
@@ -222,9 +227,9 @@ export const app = defineApp({
 
     const section = (title) => {
       const s = document.createElement("div");
-      s.className = "admin-group";
+      s.className = N.cls("group");
       const h = document.createElement("h2");
-      h.className = "admin-eyebrow";
+      h.className = N.cls("eyebrow");
       h.textContent = title;
       s.appendChild(h);
       root.appendChild(s);
@@ -232,7 +237,7 @@ export const app = defineApp({
     };
     const statusLine = (parent) => {
       const p = document.createElement("div");
-      p.className = "admin-status";
+      p.className = N.cls("status");
       parent.appendChild(p);
       return p;
     };
@@ -246,14 +251,14 @@ export const app = defineApp({
     // right. Returns the checkbox for wiring.
     const switchRow = (parent, text) => {
       const row = document.createElement("div");
-      row.className = "admin-row";
+      row.className = N.cls("row");
       const wrap = document.createElement("label");
-      wrap.className = "admin-switch-label";
+      wrap.className = N.cls("switch-label");
       const t = document.createElement("span");
-      t.className = "admin-switch-text";
+      t.className = N.cls("switch-text");
       t.textContent = text;
       const sw = document.createElement("span");
-      sw.className = "admin-switch";
+      sw.className = N.cls("switch");
       const check = document.createElement("input");
       check.type = "checkbox";
       const knob = document.createElement("span");
@@ -270,18 +275,18 @@ export const app = defineApp({
     // name here are exactly what an invited person sees, so edits below show
     // their effect the moment you type.
     const preview = document.createElement("div");
-    preview.className = "admin-preview";
+    preview.className = N.cls("preview");
     const previewGlyph = document.createElement("div");
-    previewGlyph.className = "admin-preview-glyph";
+    previewGlyph.className = N.cls("preview-glyph");
     previewGlyph.textContent = "💬";
     const previewPhoto = document.createElement("img");
-    previewPhoto.className = "admin-preview-photo";
+    previewPhoto.className = N.cls("preview-photo");
     previewPhoto.alt = "";
     previewPhoto.style.display = "none";
     const previewTitle = document.createElement("div");
-    previewTitle.className = "admin-preview-title";
+    previewTitle.className = N.cls("preview-title");
     const previewSub = document.createElement("div");
-    previewSub.className = "admin-preview-sub";
+    previewSub.className = N.cls("preview-sub");
     previewSub.textContent = "Private, end-to-end encrypted chat.";
     // The space description renders on the real join card (below the sub line),
     // so the miniature mirrors it — live as the admin types, hidden when empty.
@@ -291,7 +296,7 @@ export const app = defineApp({
     preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
     root.appendChild(preview);
     const previewCaption = document.createElement("div");
-    previewCaption.className = "admin-preview-caption";
+    previewCaption.className = N.cls("preview-caption");
     previewCaption.textContent = "What people see when you invite them";
     root.appendChild(previewCaption);
 
@@ -316,7 +321,7 @@ export const app = defineApp({
     // ---- This space: name + contact, saved together -------------------------
     const space = section("This space");
     const nameRow = document.createElement("div");
-    nameRow.className = "admin-row";
+    nameRow.className = N.cls("row");
     const nameLabel = document.createElement("label");
     nameLabel.textContent = "Name";
     const nameInput = document.createElement("input");
@@ -345,7 +350,7 @@ export const app = defineApp({
     descInput.addEventListener("input", paintPreviewDesc);
 
     const emailRow = document.createElement("div");
-    emailRow.className = "admin-row";
+    emailRow.className = N.cls("row");
     const emailLabel = document.createElement("label");
     emailLabel.textContent = "Contact email";
     const emailInput = document.createElement("input");
@@ -354,7 +359,7 @@ export const app = defineApp({
     space.appendChild(emailRow);
 
     const saveRow = document.createElement("div");
-    saveRow.className = "admin-row admin-row-end";
+    saveRow.className = `${N.cls("row")} ${N.cls("row-end")}`;
     const save = document.createElement("button");
     save.textContent = "Save";
     saveRow.appendChild(save);
@@ -1210,7 +1215,7 @@ export const app = defineApp({
     const autoCheck = switchRow(updSec, "Install updates automatically");
     const dlCheck = switchRow(updSec, "Download new versions automatically");
     const chanRow = document.createElement("div");
-    chanRow.className = "admin-row";
+    chanRow.className = N.cls("row");
     const chanLabel = document.createElement("label");
     chanLabel.textContent = "Channel";
     const chanSelect = document.createElement("select");
@@ -1349,9 +1354,9 @@ export const app = defineApp({
     // ---- Photo ----------------------------------------------------------------
     const photoSec = section("Photo");
     const photoRow = document.createElement("div");
-    photoRow.className = "admin-row";
+    photoRow.className = N.cls("row");
     const photoImg = document.createElement("img");
-    photoImg.className = "admin-photo";
+    photoImg.className = N.cls("photo");
     photoImg.alt = "";
     photoImg.style.display = "none";
     const photoPick = document.createElement("button");
@@ -1365,7 +1370,7 @@ export const app = defineApp({
     // Alt text lives with the photo (and would otherwise be silently reset by a
     // photo change) — editable here without re-uploading the image.
     const altRow = document.createElement("div");
-    altRow.className = "admin-row";
+    altRow.className = N.cls("row");
     altRow.style.display = "none";
     const altLabel = document.createElement("label");
     altLabel.textContent = "Alt text";
@@ -1453,7 +1458,7 @@ export const app = defineApp({
     delegateDesc.textContent = "Create a link someone can use to join as admin, or to claim admin role on their existing account.";
     delegateSec.appendChild(delegateDesc);
     const delegateRow = document.createElement("div");
-    delegateRow.className = "admin-row admin-row-end";
+    delegateRow.className = `${N.cls("row")} ${N.cls("row-end")}`;
     const delegateBtn = document.createElement("button");
     delegateBtn.textContent = "Create admin invite";
     delegateRow.appendChild(delegateBtn);

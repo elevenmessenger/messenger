@@ -237,8 +237,8 @@ whatever data your reducer reads. **Mint `ctx.id()` once for a new entity**
 and reuse that id in follow-up events (done / remove / vote):
 
 ```js
-ctx.emit({ type: "note.add", id: ctx.id(), text });  // new entity → new id
-ctx.emit({ type: "note.remove", id: item.id });      // follow-up → the existing id
+ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });  // "note.add" — new entity → new id
+ctx.emit({ type: ctx.ev("remove"), id: item.id });      // "note.remove" — follow-up → existing id
 ```
 
 Three fields are **added for you** by the transport on every emit — never set
@@ -288,7 +288,7 @@ commands: {
     run: (args, ctx) => {
       const text = args.trim();
       if (!text) return ctx.reply({ text: "Usage: /note <text> — e.g. /note call the plumber" });
-      ctx.emit({ type: "note.add", id: ctx.id(), text });
+      ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text }); // "note.add"
       ctx.reply({ text: `Filed “${text}”.`, short: `filed “${text}”`, actions: [{ label: "View notes", run: ctx.open }] });
     },
   },
@@ -313,10 +313,10 @@ never what was scheduled.
 // Schedule first — the sid is part of the reminder's record.
 const id = ctx.id();
 const sid = await ctx.schedule(
-  { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+  { type: ctx.ev("fire"), id, notice: { title: "⏰ Reminder", body: text } }, // "remind.fire"
   whenMs,
 );
-ctx.emit({ type: "remind.add", id, text, when: whenMs, sid: sid || "" });
+ctx.emit({ type: ctx.ev("add"), id, text, when: whenMs, sid: sid || "" });    // "remind.add"
 ```
 
 Rules of thumb:
@@ -477,7 +477,7 @@ messageAction(msg) {
     label: "Save link",
     glyph: "🔖",
     run(ctx) {
-      ctx.emit({ type: "bookmark.add", id: ctx.id(), url, from: msg.from || "" });
+      ctx.emit({ type: ctx.ev("add"), id: ctx.id(), url, from: msg.from || "" }); // "bookmark.add"
     },
   };
 },
@@ -626,10 +626,14 @@ pane lists them.
 
 ```js
 // note.js
-import { defineApp, addItem, removeItem } from "../apps.js";
+import { defineApp, namespace, addItem, removeItem } from "../apps.js";
+
+// One declaration of the app's prefix — N.ev("add") → "note.add" (event type),
+// N.cls("item") → "note-item" (CSS class). See Namespacing above.
+const N = namespace("note");
 
 export const app = defineApp({
-  name: "note",          // unique id, lowercase — also the event-type prefix
+  name: "note",          // unique id, lowercase — also the default namespace
   title: "Notes",        // shown in the sidebar and header
   glyph: "📝",           // avatar glyph
   places: ["you"],       // its own sidebar thread, rendered full-pane
@@ -641,8 +645,8 @@ export const app = defineApp({
   // event into new state. Handlers must be PURE: return new state, never
   // mutate the old. The collection helpers keep adds idempotent.
   events: {
-    "note.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, by: e.name || "" }) } : s),
-    "note.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    [N.ev("add")]: (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, by: e.name || "" }) } : s),
+    [N.ev("remove")]: (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
 
   // A slash command a user can type in any chat. It emits an event; because
@@ -655,14 +659,15 @@ export const app = defineApp({
       run: (args, ctx) => {
         const text = args.trim();
         if (!text) return ctx.reply({ text: "Usage: /note <text> — e.g. /note call the plumber" });
-        ctx.emit({ type: "note.add", id: ctx.id(), text });
+        ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
         ctx.reply({ text: `Filed “${text}”.`, short: `filed “${text}”` });
       },
     },
   },
 
   // The app's CSS travels with it — injected once by the framework. Read the
-  // theme's CSS variables so it follows the theme.
+  // theme's CSS variables so it follows the theme. The stylesheet stays a plain
+  // literal; ctx.cls() below keeps the JS references in step with it.
   styles: `
 .note-item { display: flex; gap: 8px; padding: 6px 2px; border-bottom: 1px solid var(--border); }
 .note-text { flex: 1 1 auto; overflow-wrap: anywhere; }
@@ -673,13 +678,13 @@ export const app = defineApp({
   render(state, el, ctx) {
     for (const item of (state && state.items) || []) {
       const row = document.createElement("div");
-      row.className = "note-item";
+      row.className = ctx.cls("item");        // "note-item"
       const text = document.createElement("span");
-      text.className = "note-text";
+      text.className = ctx.cls("text");       // "note-text"
       text.textContent = item.text; // user content → textContent, never innerHTML
       const rm = document.createElement("button");
       rm.textContent = "×";
-      rm.onclick = () => ctx.emit({ type: "note.remove", id: item.id });
+      rm.onclick = () => ctx.emit({ type: ctx.ev("remove"), id: item.id });
       row.append(text, rm);
       el.appendChild(row);
     }
