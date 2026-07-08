@@ -307,7 +307,7 @@ final class MacAppState: ObservableObject {
 
     /// Instances in RAIL order (`chats` drives the rail; identities without a
     /// rail entry tail in their stored order) — the order the vault should hold.
-    private func instancesInRailOrder() -> [SavedInstance] {
+    func instancesInRailOrder() -> [SavedInstance] {
         var rest = instances
         var out: [SavedInstance] = []
         for chat in chats {
@@ -325,6 +325,48 @@ final class MacAppState: ObservableObject {
     /// Wired now so starring works locally and syncs the moment sign-in lands;
     /// until then Mac stars live on this device only (iOS-first, deliberately).
     func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
+
+    /// Sign-in merge — the vault wins: upsert each vault server's identity +
+    /// star, ensure a rail entry (SavedChat) exists, and apply the vault's
+    /// order to the rail (Mac-only chats tail). Returns how many servers were
+    /// NEW to this Mac. The caller pushes after, so the write-back reflects
+    /// the merged state (the iOS data-loss lesson).
+    func applyVault(_ servers: [HomeVault.Server]) -> Int {
+        var added = 0
+        for s in servers {
+            guard let creds = s.credentials else { continue }   // bookmark entry
+            var inst = SavedInstance(origin: s.url, deviceToken: creds.token,
+                                     screenName: creds.name ?? s.name ?? "",
+                                     userPub: creds.userPub, userPriv: creds.userPriv,
+                                     groupName: s.name ?? "",
+                                     starred: s.isStarred ? true : nil)
+            if let i = instances.firstIndex(where: { $0.origin == s.url }) {
+                inst.myUserId = instances[i].myUserId
+                if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
+                instances[i] = inst
+            } else {
+                instances.append(inst)
+            }
+            if !chats.contains(where: { $0.origin?.absoluteString == s.url }) {
+                chats.append(SavedChat(url: s.url, name: creds.name ?? ""))
+                added += 1
+            }
+        }
+        // Vault order drives the rail; Mac-only chats keep their relative order
+        // at the end.
+        var rest = chats
+        var ordered: [SavedChat] = []
+        for s in servers {
+            if let i = rest.firstIndex(where: { $0.origin?.absoluteString == s.url }) {
+                ordered.append(rest.remove(at: i))
+            }
+        }
+        chats = ordered + rest
+        InstancesStore.save(instances)
+        MacChatsStore.save(chats)
+        if selection == nil { selection = chats.first?.id }
+        return added
+    }
 
     // ---- starring (rail = stars only; the rest fold under "More") ----------
 
