@@ -846,6 +846,7 @@ export async function listAppVersions(id) {
       source: (doc && doc.source) || "",
       byMe: v.author_id === admin.uid,
       at: v.created_at,
+      based_on: v.based_on || 0, // the version this one was reverted from (0 = none)
     });
   }
   return { current: data.current, versions: out };
