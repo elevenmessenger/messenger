@@ -4,7 +4,7 @@
 # see docs/instance-router.md and CLAUDE.local.md "Deploying"). Health-checked:
 # `lchat deploy` itself verifies /api/version's build id after restarting and
 # auto-rolls back on a mismatch, so a bad build never stays live. Also ensures
-# the instance has its default bot sidecar (Claude/Eleven/Announcer) running —
+# the instance has its default bot sidecar (Claude/Eleven) running —
 # deterministic-only (no ANTHROPIC_API_KEY) unless you pass one in — so Eleven
 # always welcomes new members and answers slash commands out of the box.
 #
@@ -60,7 +60,7 @@ ssh "$BOX" "/opt/lchat/lchat deploy '$HOST' --version '$STAGED_VER'"
 if [ -n "$SKIP_BOT" ]; then
   echo "SKIP_BOT set — leaving the bot sidecar alone."
 elif ssh "$BOX" "test -f /data/${HOST}-bot.env"; then
-  echo "Bot sidecar already provisioned for $HOST — leaving it alone (add-bot mints fresh, one-time invites, so re-running it would orphan the existing Claude/Eleven/Announcer identities)."
+  echo "Bot sidecar already provisioned for $HOST — leaving it alone (add-bot mints fresh, one-time invites, so re-running it would orphan the existing Claude/Eleven identities)."
 else
   echo "No bot sidecar yet for $HOST — adding one (deterministic-only unless \$ANTHROPIC_API_KEY is set)..."
   # Work around a known bug in the box's current control binary: add-bot's

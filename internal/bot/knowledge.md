@@ -473,7 +473,7 @@ it's open source.
 
 ---
 
-## 13. Helpers: the bots (Claude, Eleven, Announcer)
+## 13. Helpers: the bots (Claude and Eleven)
 
 Bots ("helpers", or "agents") are **ordinary members driven by code**. A bot has
 its own keypair and identity, holds the keys to the threads it's in, decrypts and
@@ -482,7 +482,7 @@ like a human member's browser does. Bots wear a **BOT** badge (or **AI** if
 they're powered by a language model). They live under the **Helpers** section of
 the ➕ picker, each with a one-line description.
 
-The three default helpers:
+The two default helpers:
 
 - **Claude** — the general assistant. In a **DM** it replies to everything; in a
   **group** it replies only when **@mentioned** (an admin can widen an individual
@@ -494,11 +494,12 @@ The three default helpers:
   a welcome** when they join. You can also *do* small things via one-tap buttons
   (switch theme, light/dark, open the theme picker or profile) — and those same
   actions are available as instant slash commands even when AI is off.
-- **Announcer** ("Deploys") — **write-only** release notes. It watches the app's
-  built-in changelog and posts what's new to the groups/DMs it's been added to,
-  so a new version announces itself. It **never reads or decrypts anyone's
-  messages** and never calls a language model — it only unwraps thread keys to
-  *encrypt its own* posts.
+(An earlier third helper, the **Announcer**, posted release notes into group
+chats. It's retired: the app now announces its own updates — **admins** get a
+notification when the space updates, and the release notes live in the **Admin
+app's chat view** (the update stream). If someone asks "what's new", admins can
+look there; older spaces may still have an Announcer member an admin hasn't
+removed yet.)
 
 Some important, honest points to convey:
 
