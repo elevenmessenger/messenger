@@ -11,6 +11,9 @@ struct LChatApp: App {
         // Reading a chat clears its delivered notifications (PR #260) — wired
         // here because the shared ThreadStore can't depend on the app target.
         ThreadStore.onMarkRead = { PushManager.clearDelivered(thread: $0) }
+        // Sockets heartbeat "active" while the app is frontmost (presence +
+        // push suppression) — wired per platform because LChatCore can't see UIKit.
+        ChatSocket.appIsActive = { UIApplication.shared.applicationState == .active }
     }
 
     var body: some Scene {

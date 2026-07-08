@@ -272,7 +272,15 @@ public final class ThreadStore: ObservableObject {
                 isApp: app != nil,
                 appId: app,
                 glyph: app.map { appGlyphs[$0] ?? "▦" },
-                badge: badge
+                badge: badge,
+                // The header's status line: yours on the Notes row, the other
+                // member's on a DM; groups/apps carry none (web parity).
+                presence: {
+                    guard app == nil else { return nil }
+                    let uid = t.kind == "self" ? myUserId : (t.kind == "dm" ? other : "")
+                    guard !uid.isEmpty else { return nil }
+                    return people.first { $0.user_id == uid }?.presence
+                }()
             ))
         }
         // Pinned chats first, then most-recent activity — mirrors the web list.
@@ -286,6 +294,70 @@ public final class ThreadStore: ObservableObject {
     // Pinned chats first, then most-recent activity — mirrors the web list.
     nonisolated public static func order(_ a: ChatThread, _ b: ChatThread) -> Bool {
         (a.pinned != b.pinned) ? a.pinned : a.lastAt > b.lastAt
+    }
+
+    // Whose presence a row's dot shows: yours on the Notes/self row, the other
+    // member's on a DM; groups (and app threads) carry none — matching the web
+    // list (shell.js renderThreadList).
+    private func presenceUserID(kind: String, members: [String]) -> String? {
+        switch kind {
+        case "self": return myUserId.isEmpty ? nil : myUserId
+        case "dm": return members.first { $0 != myUserId }
+        default: return nil
+        }
+    }
+
+    /// Roster facts for every member of a chat except the viewer — feeds the
+    /// filter rules and the "· N online" count (Presence.swift).
+    public func memberPresence(of t: ChatThread) -> [MemberPresence] {
+        t.members.filter { $0 != myUserId }.map { id in
+            let e = roster.first { $0.user_id == id }
+            return MemberPresence(agent: e?.isAgent ?? false, presence: e?.presence)
+        }
+    }
+
+    /// The filter menu's verdict for one chat: its category checkbox must be
+    /// on, then "Online only" (when set) must keep it.
+    public func passesFilter(_ t: ChatThread, onlineOnly: Bool, people: Bool, bots: Bool, apps: Bool) -> Bool {
+        let others = memberPresence(of: t)
+        let shown = switch chatCategory(isApp: t.isApp, others: others) {
+        case .people: people
+        case .bots: bots
+        case .apps: apps
+        }
+        return shown && (!onlineOnly || onlineFilterKeeps(others))
+    }
+
+    /// How many PEOPLE in a chat are online right now — the group header's
+    /// "· N online" (bots' always-on sockets would say nothing, so they don't
+    /// count; the web's paintThreadHeader applies the same rule).
+    public func onlinePeopleCount(of t: ChatThread) -> Int {
+        memberPresence(of: t).filter { !$0.agent && $0.presence == "online" }.count
+    }
+
+    /// Fold one live "presence" frame (uid → online/away/offline) into the
+    /// roster and any DM/self row showing that member — the between-refresh
+    /// counterpart of the stamp refresh() reads off /api/roster.
+    public func applyPresence(userID: String, state: String) {
+        if let i = roster.firstIndex(where: { $0.user_id == userID }) {
+            roster[i].presence = state
+        }
+        for i in threads.indices where !threads[i].isApp
+            && presenceUserID(kind: threads[i].kind, members: threads[i].members) == userID {
+            threads[i].presence = state
+        }
+    }
+
+    /// Pin/unpin yourself Away (POST /api/presence). The server broadcasts the
+    /// transition, so our own rows update via applyPresence like anyone else's.
+    @discardableResult
+    public func setAway(_ away: Bool) async -> Bool {
+        await api?.setAway(away) ?? false
+    }
+
+    /// The pinned Away flag for the settings toggle (nil = couldn't load).
+    public func loadAway() async -> Bool? {
+        await api?.away()
     }
 
     /// Pin or unpin a chat: update locally (re-sorting so it floats/settles), then
