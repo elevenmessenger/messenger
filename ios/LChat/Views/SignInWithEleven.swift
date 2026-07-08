@@ -234,7 +234,6 @@ struct SignInFirstRun: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
     /// Opens the existing invite-link / QR add sheet.
-    var onAddLink: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -293,10 +292,6 @@ struct SignInFirstRun: View {
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
 
-                    Button("Add with an invite link", action: onAddLink)
-                        .font(.callout)
-                        .padding(.top, 2)
-                        .disabled(model.phase.busy)
                 }
                 .padding(.horizontal, 32)
                 .padding(.bottom, 8)
@@ -311,7 +306,7 @@ struct SignInFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .emptyBackup:
-            Text("Signed in — no spaces saved yet. Add one with an invite link.")
+            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .backedUp(let n):
             Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
