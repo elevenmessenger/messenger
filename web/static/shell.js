@@ -1060,16 +1060,20 @@ function rosterPresence(userId) {
 }
 
 // Fill `el` with a status line — a coloured dot (green/yellow/red) + the
-// Online/Away/Offline text. Empties the element when the state is unknown.
+// Online/Away/Offline text, on an inline-flex wrapper so the dot centres
+// against the text. Empties the element when the state is unknown.
 function setPresenceLine(el, presence) {
   el.textContent = "";
   const label = presenceLabel(presence);
   if (!label) return;
+  const line = document.createElement("span");
+  line.className = "presence-line";
   const dot = document.createElement("span");
   dot.className = "p-dot " + presence;
   dot.setAttribute("aria-hidden", "true");
-  el.appendChild(dot);
-  el.appendChild(document.createTextNode(label));
+  line.appendChild(dot);
+  line.appendChild(document.createTextNode(label));
+  el.appendChild(line);
 }
 
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before

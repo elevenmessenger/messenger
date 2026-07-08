@@ -1759,10 +1759,8 @@ input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-off
 /* Presence: a coloured dot + status text (the DM header line, the member
    sheet's note) — never a pip on an avatar. Green/yellow/red per Paul's call. */
 :root { --online: #34c759; --away: #f5b400; --offline: #ff3b30; }
-.p-dot {
-  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-  margin-right: 6px; vertical-align: 6%;
-}
+.presence-line { display: inline-flex; align-items: center; gap: 6px; } /* dot truly centred on the text */
+.p-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .p-dot.online { background: var(--online); }
 .p-dot.away { background: var(--away); }
 .p-dot.offline { background: var(--offline); }
