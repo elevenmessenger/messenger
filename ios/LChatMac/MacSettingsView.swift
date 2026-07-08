@@ -83,7 +83,7 @@ struct MacSettingsView: View {
     // (snap() forgives any stored off-ladder value).
     private var textSizeIndex: Binding<Double> {
         Binding(
-            get: { Double(ChatTextSize.stops.firstIndex(of: ChatTextSize.snap(textSize)) ?? 3) },
+            get: { Double(ChatTextSize.stops.firstIndex(of: ChatTextSize.snap(textSize)) ?? 5) },
             set: { textSize = ChatTextSize.stops[Int($0.rounded())] }
         )
     }
