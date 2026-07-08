@@ -262,6 +262,40 @@
     border-radius: 999px; padding: 1px 7px;
   }
 
+  /* The per-row rename: same quiet reveal-on-hover treatment as the archive
+     icon. Swaps the row into an inline edit — no screen change. */
+  .row-rename {
+    flex: none; display: grid; place-items: center; width: 22px; height: 30px;
+    padding: 0; border: none; background: none; color: var(--muted);
+    border-radius: 7px; cursor: pointer;
+    opacity: 0; transition: opacity .12s ease, background .12s ease, color .12s ease;
+  }
+  .row-rename svg { display: block; }
+  .row-rename:hover { background: var(--quiet); color: var(--ink); }
+  .row-rename:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+  @media (hover: hover) { ul.servers li:hover .row-rename { opacity: .5; } }
+  @media (hover: none) { .row-rename { opacity: .4; } }
+  @media (prefers-reduced-motion: reduce) { .row-rename { transition: none; } }
+  /* The inline rename field replaces the name+url block for the one row being
+     edited; confirm (tick) and cancel (×) replace that row's other icons. */
+  .rename-field {
+    width: 100%; font: inherit; font-weight: 600; font-size: .95rem;
+    color: var(--ink); background: var(--quiet);
+    border: 1px solid transparent; border-radius: 8px; padding: 4px 8px;
+  }
+  .rename-field:focus-visible { outline: none; border-color: var(--accent); background: var(--panel); }
+  .row-rename-confirm, .row-rename-cancel {
+    flex: none; display: grid; place-items: center; width: 26px; height: 30px;
+    padding: 0; border: none; border-radius: 7px; cursor: pointer;
+    background: none; color: var(--muted);
+  }
+  .row-rename-confirm { color: var(--ok); }
+  .row-rename-confirm:hover { background: var(--quiet); }
+  .row-rename-cancel:hover { background: var(--quiet); color: var(--ink); }
+  .row-rename-confirm:focus-visible, .row-rename-cancel:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+  }
+
   /* The inline "Archived <name> · Undo" note — occupies layout, never a toast. */
   .undo-note {
     display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;

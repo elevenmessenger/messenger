@@ -2,7 +2,7 @@
 // so they're unit-testable in Node (home/test/serverlist.test.mjs) without a DOM.
 //
 // The backup blob's `servers` array is the master order; each entry is
-// { url, name?, starred?, archived? }. Rendering first splits off the **archived**
+// { url, name?, starred?, archived?, custom? }. Rendering first splits off the **archived**
 // entries (hidden behind an "Archived" affordance), then partitions the rest into
 // a **Starred** list and the remainder — each keeping its own relative array order,
 // so the lists sort independently (reordering one never disturbs another). The
@@ -11,8 +11,10 @@
 // the rest live behind a "more" affordance, and archived ones stay out of view.
 //
 // `name` defaults to the space's own group name, kept in sync by a best-effort
-// background fetch of its GET /api/group (see applyGroupName, used by
-// refreshServerNames in home.js).
+// background fetch of its GET /api/group (see refreshableServers/applyGroupName
+// in home.js). `custom: true` marks a name the member typed themselves (the
+// per-row inline rename) — auto-refresh must never overwrite that
+// (setCustomName below).
 
 // partitionServers splits into { starred, others }, each in array order. Callers
 // pass the ACTIVE subset (archived entries filtered out via partitionArchived).
@@ -134,17 +136,44 @@ export function moveInGroup(servers, url, dir) {
   return arr;
 }
 
+// refreshableServers returns the entries whose name auto-refresh is allowed to
+// touch — those without a `custom` override.
+export function refreshableServers(servers) {
+  return (servers || []).filter((s) => !s.custom);
+}
+
 // applyGroupName returns a NEW servers array with one entry's name set from a
 // live GET /api/group read. A no-op (same array back) if the url is unknown,
+// the entry has since been marked `custom` (a manual rename raced the fetch),
 // the fetched name is empty, or it already matches — so callers can cheaply
 // tell "did anything change" via reference equality.
 export function applyGroupName(servers, url, name) {
   const list = servers || [];
   if (!name) return list;
   const i = list.findIndex((s) => s.url === url);
-  if (i < 0 || list[i].name === name) return list;
+  if (i < 0 || list[i].custom || list[i].name === name) return list;
   const next = list.slice();
   next[i] = { ...next[i], name };
+  return next;
+}
+
+// setCustomName returns a NEW servers array with one entry renamed and marked
+// `custom`, so background auto-refresh never overwrites it again. Passing an
+// empty (or all-whitespace) name instead CLEARS the override — the entry keeps
+// its current name until the next successful auto-refresh replaces it with the
+// space's own. Unknown urls pass through unchanged.
+export function setCustomName(servers, url, name) {
+  const list = servers || [];
+  const i = list.findIndex((s) => s.url === url);
+  if (i < 0) return list;
+  const trimmed = (name || "").trim();
+  const next = list.slice();
+  if (!trimmed) {
+    const { custom, ...rest } = next[i]; // eslint-disable-line no-unused-vars
+    next[i] = rest;
+  } else {
+    next[i] = { ...next[i], name: trimmed, custom: true };
+  }
   return next;
 }
 
