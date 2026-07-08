@@ -122,6 +122,9 @@ struct NativeChatScreen: View {
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
 
+    @State private var showMembers = false
+    @State private var showRename = false
+
     private var isPinned: Bool {
         store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
     }
@@ -168,6 +171,19 @@ struct NativeChatScreen: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        // Group management (Mac parity: View Members / Rename).
+                        if isGroup {
+                            Button {
+                                showMembers = true
+                            } label: {
+                                Label("View Members", systemImage: "person.2")
+                            }
+                            Button {
+                                showRename = true
+                            } label: {
+                                Label("Rename Group", systemImage: "pencil")
+                            }
+                        }
                         Button {
                             store.setPinned(thread, !isPinned)
                         } label: {
@@ -192,6 +208,8 @@ struct NativeChatScreen: View {
                     .accessibilityLabel("Chat options")
                 }
             }
+            .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
+            .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .onAppear {
                 model.start()
                 LastOpenedChat.note(origin: instance.origin, thread: thread.id,
