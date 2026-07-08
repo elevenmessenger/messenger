@@ -186,7 +186,9 @@ model; it's the existing one pointed at a different thread:
   projection leads with the actor's name ("Ciara added “buy milk”" — a group
   has many hands); a MESSAGE projection (a reminder firing) stays a bubble in
   the app's voice. Write `chatMessage` exactly as for the companion view; the
-  host adds the prefix.
+  host adds the prefix. In a group it's called with `{ group: true }` as a
+  second argument, for wording that must differ when many people read it
+  (Reminders drops "you asked me" there) — apps that don't care ignore it.
 - **@-mention runs the default command.** "@To-do buy milk" typed in the
   conversation runs the app's `defaultCommand` with the rest of the text — the
   event is what lands, shown as an action line, and the app joins the `@`
@@ -204,6 +206,14 @@ a pure, idempotent, validating reducer (strangers' events are now first-class
 inputs), a `render` that works off `ctx.threadId` (never a stashed thread id),
 and per-user logic keyed on `e.uid`. If your app satisfies those, the flag is
 the whole opt-in. Vectors: `test/event-vectors/groupapps.json`.
+
+Currently flagged: To-do, Reminders, Bookmarks. Deliberately NOT flagged:
+apps whose state derives from one member's private service credentials
+(Integrations, DNSimple) — sharing those needs its own design (whose
+credentials fetch? who may see the result?), so the per-app gate is the point,
+not a limitation. Poll and Whiteboard predate this and stay `scope: "shared"`
+(the always-available panel above the feed); folding them into the added-apps
+widget bar is a candidate follow-up.
 
 ### Local & default commands
 

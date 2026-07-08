@@ -1328,10 +1328,28 @@ await test("groupAppsFor resolves added apps, filtering unknown and non-group-ca
   foldEvent("grp1", { type: "groupapps.add", app: "flarp", name: "Ana" }, { id: 2 }); // unknown → inert
   foldEvent("grp1", { type: "groupapps.add", app: "poll", name: "Ana" }, { id: 3 }); // not groupCapable → inert
   assert.deepEqual(groupAppsFor("grp1").map((a) => a.name), ["todo"]);
-  assert.equal(groupCapableApps().some((a) => a.name === "todo"), true);
   foldEvent("grp1", { type: "groupapps.remove", app: "todo" }, { id: 4 });
   assert.deepEqual(groupAppsFor("grp1"), []);
   resetThread("grp1");
+});
+
+await test("the group-capable roster: shared-list apps in, credential-backed apps out", () => {
+  const names = groupCapableApps().map((a) => a.name);
+  for (const n of ["todo", "remind", "bookmarks"]) assert.ok(names.includes(n), n + " is addable to groups");
+  // Their state derives from one member's private service credentials — sharing
+  // those needs its own design, so they stay personal-only on purpose.
+  for (const n of ["connect", "dnsimple"]) assert.ok(!names.includes(n), n + " stays personal-only");
+  // Poll/Whiteboard already run in every chat via the shared-panel model.
+  for (const n of ["poll", "board"]) assert.ok(!names.includes(n), n + " is scope:shared, not added");
+});
+
+await test("Reminders' fire bubble drops 'you asked me' in a group", () => {
+  const e = { type: "remind.fire", id: "r1", notice: { title: "⏰ Reminder", body: "call mum" } };
+  assert.equal(remindApp.chatMessage(e), "You asked me to remind you: “call mum”");
+  assert.equal(remindApp.chatMessage(e, { group: true }), "Reminder: “call mum”");
+  // The add action line is host-prefixed with the actor either way.
+  const add = remindApp.chatMessage({ type: "remind.add", id: "r1", text: "call mum", when: 0 }, { group: true });
+  assert.equal(add.action, true);
 });
 
 await test("parseAppMention matches an added app by title or name, leading-@ only", () => {

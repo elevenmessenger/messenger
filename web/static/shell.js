@@ -3651,7 +3651,10 @@ function foldGroupAppEventBubble(threadId, app, event, meta) {
   if (!app || typeof app.chatMessage !== "function") return;
   let line = null;
   try {
-    line = app.chatMessage(event);
+    // The { group: true } hint lets an app word a projection for many readers
+    // (Reminders' fire bubble drops "you asked me" in a group). Apps that
+    // don't care simply ignore the second argument.
+    line = app.chatMessage(event, { group: true });
   } catch {}
   const text = typeof line === "string" ? line : line && line.text;
   if (!text) return;
