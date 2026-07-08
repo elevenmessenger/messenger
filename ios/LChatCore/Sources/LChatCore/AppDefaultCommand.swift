@@ -15,12 +15,14 @@ public enum AppDefaultCommand {
         // then the app's global alias ("/todo"), which the web also runs here.
         public let verbs: [String]
         public let placeholder: String  // the composer's advertisement of the routing
+        public let desc: String         // the local verb's typeahead one-liner ("Add a to-do")
     }
 
     // One entry per app that declares a defaultCommand on the web — keep in
     // sync with web/static/apps/*.js (like AppChatProjection's tables).
     static let specs: [String: Spec] = [
-        "todo": Spec(eventType: "todo.add", verbs: ["/add", "/todo"], placeholder: "Add a to-do…"),
+        "todo": Spec(eventType: "todo.add", verbs: ["/add", "/todo"],
+                     placeholder: "Add a to-do…", desc: "Add a to-do"),
     ]
 
     /// The default-command spec for a thread, or nil when the rule is off:
@@ -28,6 +30,15 @@ public enum AppDefaultCommand {
     public static func spec(appID: String?, hasBot: Bool) -> Spec? {
         guard let appID, !hasBot else { return nil }
         return specs[appID]
+    }
+
+    /// The app-local commands the "/" typeahead lists inside `appID`'s own
+    /// thread — the native slice of the web's commandCatalog(threadId), where
+    /// local verbs lead and the app's global alias drops out as redundant.
+    /// Unlike spec(), NOT bot-gated: the verb works in the thread either way.
+    public static func localCommands(appID: String?) -> [(name: String, desc: String)] {
+        guard let appID, let spec = specs[appID], let verb = spec.verbs.first else { return [] }
+        return [(name: verb, desc: spec.desc)]
     }
 
     /// What the composer should do with a draft in a default-command thread.

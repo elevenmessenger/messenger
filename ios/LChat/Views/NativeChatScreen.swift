@@ -838,8 +838,11 @@ struct NativeChatScreen: View {
             nativeTypeahead = nil
             return
         }
+        // App-local verbs (/add in To-do) lead the strip, bot or no bot —
+        // the web's commandCatalog(threadId).
         let items = typeaheadItems(token, roster: store.roster,
-                                   myUserId: store.myUserId, hasBot: hasBot)
+                                   myUserId: store.myUserId, hasBot: hasBot,
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 
