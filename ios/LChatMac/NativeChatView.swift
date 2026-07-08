@@ -41,6 +41,63 @@ struct NativeChatView: View {
 
     private var collapsed: Bool { listWidth < 170 }
 
+    // The hidden-title-bar window is only draggable in a thin strip at the
+    // very top — extend the grab area over the whole chat header and the
+    // list's "Chats" row (down to the search box), like a real title bar.
+    // A box (not view state): the event-monitor closure must read live values.
+    private final class DragZones: ObservableObject {
+        var feed: CGRect = .zero   // the chat header row (global coords)
+        var list: CGRect = .zero   // the sidebar header row above search
+        var down: NSEvent?         // a press waiting to become a window drag
+        var isActive = true
+    }
+    @StateObject private var dragZones = DragZones()
+    @State private var windowDragMonitor: Any?
+
+    // Drag-on-move, not drag-on-press: the press passes through (buttons and
+    // menus in the header keep working); only actual movement moves the
+    // window. Double-click zooms, like a title bar.
+    private func installWindowDragMonitor() {
+        let zones = dragZones
+        windowDragMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { event in
+            guard zones.isActive, let window = event.window,
+                  let content = window.contentView else { return event }
+            switch event.type {
+            case .leftMouseDown:
+                let p = event.locationInWindow
+                let point = CGPoint(x: p.x, y: content.bounds.height - p.y)
+                guard zones.feed.contains(point) || zones.list.contains(point) else { return event }
+                if event.clickCount == 2 {
+                    window.zoom(nil)
+                    return nil
+                }
+                zones.down = event
+                return event
+            case .leftMouseDragged:
+                if let down = zones.down {
+                    zones.down = nil
+                    window.performDrag(with: down)
+                    return nil
+                }
+                return event
+            default:
+                zones.down = nil
+                return event
+            }
+        }
+    }
+
+    // Publishes a header row's window frame into the drag-zone box.
+    private func dragZoneReporter(_ assign: @escaping (CGRect) -> Void) -> some View {
+        GeometryReader { g in
+            Color.clear
+                .onAppear { assign(g.frame(in: .global)) }
+                .onChange(of: g.frame(in: .global)) { _, f in assign(f) }
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
@@ -79,15 +136,22 @@ struct NativeChatView: View {
                                              threads: store.threads.filter { !$0.hidden },
                                              myUserId: store.myUserId)
         }
-        .onDisappear { liveSocket?.stop() }
+        .onDisappear {
+            liveSocket?.stop()
+            if let windowDragMonitor { NSEvent.removeMonitor(windowDragMonitor) }
+            windowDragMonitor = nil
+        }
         // ⌘K: the active native surface is the palette's chat source (the
         // webview's lchatPaletteItems equivalent), and openThread requests
         // from the palette land here.
         .onAppear {
             publishPaletteChats()
             refreshNotificationStatus()
+            dragZones.isActive = isActive
+            installWindowDragMonitor()
         }
         .onChange(of: isActive) { _, active in
+            dragZones.isActive = active
             if active {
                 publishPaletteChats()
             } else if app.nativeChatsOwner == instance.id {
@@ -406,6 +470,8 @@ struct NativeChatView: View {
         // A hair shorter than the side-head, so its border sits 1pt above the
         // search box's top edge.
         .frame(height: Self.headerHeight - 1)
+        // The header doubles as title bar: drag here moves the window.
+        .background(dragZoneReporter { dragZones.feed = $0 })
     }
 
     @State private var membersSheetThread: ChatThread?
@@ -542,6 +608,8 @@ struct NativeChatView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: Self.headerHeight)
+            // Doubles as title bar, down to the search box's top edge.
+            .background(dragZoneReporter { dragZones.list = $0 })
             // Thread search — like the web's, closed chats surface here too,
             // so search is also how a closed chat gets found and reopened.
             // Sits right under the header's border.
