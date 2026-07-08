@@ -16,6 +16,9 @@ public enum AppDefaultCommand {
         public let verbs: [String]
         public let placeholder: String  // the composer's advertisement of the routing
         public let desc: String         // the local verb's typeahead one-liner ("Add a to-do")
+        // The bare-verb push-back, shown inline like the web's in-thread usage
+        // reply — a bare "/add" or "/remind" must get feedback, never silence.
+        public let usage: String
     }
 
     // One entry per app that declares a defaultCommand on the web — keep in
@@ -25,9 +28,11 @@ public enum AppDefaultCommand {
     // local twin to lead with.
     static let specs: [String: Spec] = [
         "todo": Spec(eventType: "todo.add", verbs: ["/add", "/todo"],
-                     placeholder: "Add a to-do…", desc: "Add a to-do"),
+                     placeholder: "Add a to-do…", desc: "Add a to-do",
+                     usage: "Usage: /add <task> — e.g. /add buy milk"),
         "remind": Spec(eventType: "remind.add", verbs: ["/remind"],
-                       placeholder: "Remind me… e.g. call mum in 2h", desc: "Set a reminder"),
+                       placeholder: "Remind me… e.g. call mum in 2h", desc: "Set a reminder",
+                       usage: remindWhenPrompt),
     ]
 
     // remind.js's "when?" push-back, shown when routed text has no parseable
@@ -98,7 +103,11 @@ extension ChatFeedModel {
     public func routeDefaultCommand(_ draft: String, spec: AppDefaultCommand.Spec) async -> DefaultCommandOutcome {
         switch AppDefaultCommand.routing(draft, spec: spec) {
         case .passthrough: return .notHandled
-        case .swallow: return .kept
+        case .swallow:
+            // A bare verb gets the usage line, like the web's in-thread reply
+            // — silence would leave the platforms answering the same keystroke
+            // differently.
+            return .rejected(spec.usage)
         case .event(let text):
             if spec.eventType == "remind.add" {
                 // Timeless text is the app pushing back, not an error path —

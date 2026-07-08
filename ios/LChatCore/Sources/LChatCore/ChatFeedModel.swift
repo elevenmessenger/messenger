@@ -391,7 +391,10 @@ public final class ChatFeedModel: ObservableObject {
     /// schedule the future remind.fire FIRST (its encrypted notice is what
     /// alerts every device), then record the reminder via remind.add carrying
     /// the schedule id — or "" when scheduling failed (offline), which the
-    /// render ticker fires best-effort, exactly like the web.
+    /// render ticker fires best-effort, exactly like the web. If the emit then
+    /// fails (socket down), the fresh schedule is CANCELLED before returning —
+    /// otherwise no remind.add would ever record its sid, and the user's retry
+    /// would stack a second, uncancellable alarm on top of the orphan.
     public func addReminder(text: String, when: Double) async -> Bool {
         guard let key else { return false }
         let id = UUID().uuidString
@@ -400,10 +403,22 @@ public final class ChatFeedModel: ObservableObject {
                                  name: instance.screenName,
                                  ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { fire.uid = myUserId }
-        if let api, let blob = try? key.encryptJSON(fire) {
-            sid = await api.schedule(thread: threadID, deliverAt: Int64(when / 1000), blob: blob)
+        // The seconds conversion must never trap: Int64(Double) crashes on
+        // out-of-range/infinite input, and the parser accepts arbitrarily big
+        // relative times exactly like the web — whose server just answers 400
+        // ("deliver_at out of range", the scheduleHorizon check) and the add
+        // falls back to sid "". So the guard here is ONLY trap-safety; the
+        // server stays the one range authority for both platforms.
+        let sec = when / 1000
+        if let api, sec.isFinite, sec > 0, sec < 9e18, // Int64-conversion safety, not policy
+           let blob = try? key.encryptJSON(fire) {
+            sid = await api.schedule(thread: threadID, deliverAt: Int64(sec), blob: blob)
         }
-        return sendAppEvent(type: "remind.add", text: text, id: id, when: when, sid: sid ?? "")
+        let sent = sendAppEvent(type: "remind.add", text: text, id: id, when: when, sid: sid ?? "")
+        if !sent, let sid, let api {
+            await api.unschedule(sid) // never orphan a fire no remind.add points at
+        }
+        return sent
     }
 
     /// Broadcast a /me-style action line ("Paul waves") — the composer builds

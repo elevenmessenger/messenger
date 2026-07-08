@@ -49,6 +49,40 @@ final class ReminderParseTests: XCTestCase {
                        .init(text: "meeting", when: 10 * 60000))
     }
 
+    // Port-hardening edges from review: each of these crashed or silently
+    // diverged from the web before being pinned here.
+    func testNonASCIIDigitsAreRejectedNotCrashed() {
+        // ICU \d matches Unicode digits ("٥") that Swift's numeric inits then
+        // reject — the patterns must be [0-9] and the outcome a calm nil.
+        XCTAssertNil(ReminderParse.parse("pray in ٥ minutes", now: 0))
+        XCTAssertNil(ReminderParse.parse("bad | ٢٠٢٦-08-01", now: 0))
+        XCTAssertNil(ReminderParse.parse("standup at ٩:00", now: 0))
+    }
+
+    func testSubCenturyYearsAreRejected() {
+        // JS's new Date(26,…) means 1926 and fails its round-trip; 0026 must
+        // not become 26 AD natively (it would file a permanently-due reminder).
+        XCTAssertNil(ReminderParse.parse("renew passport | 0026-08-01", now: 0))
+        XCTAssertNil(ReminderParse.parse("renew passport | 0099-01-01", now: 0))
+    }
+
+    func testNewlinesTrimLikeTheWeb() {
+        // JS .trim() strips newlines; multi-line drafts must split identically.
+        XCTAssertEqual(ReminderParse.parse("call mum \n| 2026-08-01", now: 0)?.text, "call mum")
+        XCTAssertEqual(ReminderParse.parse("me \n in 10 s \n to stretch", now: 0)?.text, "stretch")
+    }
+
+    func testAbsurdRelativeAmountsDoNotProduceInfinity() {
+        // A digit string big enough to overflow Double must reject (the web's
+        // equivalent add is dropped in the fold), never propagate ±inf into
+        // scheduling arithmetic.
+        let huge = String(repeating: "9", count: 400)
+        XCTAssertNil(ReminderParse.parse("call mum in \(huge) weeks", now: 0))
+        // A large-but-finite amount still parses — the SERVER is the range
+        // authority (postSchedule's horizon check), same as the web.
+        XCTAssertNotNil(ReminderParse.parse("call mum in 999999999 weeks", now: 0))
+    }
+
     func testRejections() {
         XCTAssertNil(ReminderParse.parse("just a note", now: 0))
         XCTAssertNil(ReminderParse.parse("", now: 0))

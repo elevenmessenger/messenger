@@ -102,6 +102,20 @@ public struct LChatAPI {
         return r.id
     }
 
+    /// Cancel a pending schedule by the id schedule() returned (the web's
+    /// ctx.unschedule wire: DELETE /api/schedule/{id}).
+    @discardableResult
+    public func unschedule(_ sid: String) async -> Bool {
+        var comps = URLComponents(url: baseURL.appending(path: "/api/schedule/\(sid)"),
+                                  resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Pin/unpin a chat for this user — a per-user marker the server syncs across
     /// the user's devices and floats to the top of their list.
     public func setPinned(thread: String, pinned: Bool) async {
