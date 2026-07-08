@@ -154,6 +154,9 @@ func (s *Server) markActive(token string) {
 	// Roll the signal up to the owner so suppression is per-person, not per-device.
 	if uid, ok := s.db.deviceTokenUser(token); ok && uid != "" {
 		s.activeUsers.Store(uid, now)
+		// Fresh activity may flip an idle-away member back online (presence.go);
+		// a pinned-away one stays away — presenceChanged resolves that.
+		s.presenceChanged(uid)
 	}
 }
 
@@ -225,6 +228,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	userID, _ := s.db.deviceTokenUser(token)
 	cl := &client{userID: userID, send: make(chan []byte, 32)}
 	s.hub.register <- cl
+	// Presence: connecting counts as activity (a device that never sends
+	// "active" frames — native, today — still reads online, then idles out).
+	s.presence.addConn(userID)
+	s.markActive(token)
 
 	ctx := r.Context()
 
@@ -242,9 +249,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Reader: accepts new ciphertext, stores it, and broadcasts to everyone.
+	// However the socket dies — clean close, error, or the hub dropping a
+	// backed-up client — this defer runs, so the presence count stays true.
 	defer func() {
 		s.hub.unregister <- cl
 		conn.CloseNow()
+		s.presence.dropConn(userID)
+		s.presenceChanged(userID)
 	}()
 	for {
 		_, data, err := conn.Read(ctx)

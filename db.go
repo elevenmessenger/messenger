@@ -498,6 +498,10 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
 		"ALTER TABLE member_apps ADD COLUMN owner_id TEXT",
 		// The version a reverted deploy was based on ("based on vN"), or NULL.
 		"ALTER TABLE member_app_versions ADD COLUMN based_on INTEGER",
+		// Pinned presence: '' (automatic) or 'away' (the member set themselves
+		// Away, so activity doesn't flip them back online). Connection metadata
+		// like role — the server already holds the sockets — never content.
+		"ALTER TABLE users ADD COLUMN presence TEXT NOT NULL DEFAULT ''",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -1088,6 +1092,10 @@ type RosterEntry struct {
 	// Kind is "ai" (LLM-backed) or "bot" (deterministic) for agents; "" for
 	// people. Drives the AI/BOT badge — the honest "where do my words go?" cue.
 	Kind string `json:"kind,omitempty"`
+	// Presence: "online" | "away" | "offline". Scanned as the raw pinned flag
+	// ('' or 'away'); the roster handler overwrites it with the effective state
+	// (stampPresence, presence.go) before it leaves the server.
+	Presence string `json:"presence,omitempty"`
 }
 
 func (db *DB) setUserPublicKey(userID, pub string) error {
@@ -1100,6 +1108,20 @@ func (db *DB) userPublicKey(id string) string {
 	var pk sql.NullString
 	db.sql.QueryRow("SELECT public_key FROM users WHERE id = ?", id).Scan(&pk)
 	return pk.String
+}
+
+// setUserPresence pins ('away') or unpins ('') a user's presence.
+func (db *DB) setUserPresence(userID, presence string) error {
+	_, err := db.sql.Exec("UPDATE users SET presence = ? WHERE id = ?", presence, userID)
+	return err
+}
+
+// userPresenceInfo returns the pinned presence flag plus whether the user is
+// an agent — the two per-user inputs to presenceState (presence.go).
+func (db *DB) userPresenceInfo(userID string) (pinned string, isAgent bool) {
+	var agent int
+	db.sql.QueryRow("SELECT COALESCE(presence, ''), COALESCE(is_agent, 0) FROM users WHERE id = ?", userID).Scan(&pinned, &agent)
+	return pinned, agent != 0
 }
 
 // removeUser deletes a user and all their traces (admin roster management): device
@@ -1363,7 +1385,7 @@ func (db *DB) setAvatar(userID, blobID, altBlob string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -1386,7 +1408,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1410,7 +1432,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 		var e RosterEntry
 		var isAgent int
 		var kind string
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.Role, &isAgent, &e.Description, &kind); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.Role, &isAgent, &e.Description, &kind, &e.Presence); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
