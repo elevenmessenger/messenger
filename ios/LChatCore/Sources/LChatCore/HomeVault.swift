@@ -15,6 +15,10 @@ public struct HomeVault {
         public var url: String
         public var name: String?
         public var starred: Bool?
+        // Archived: hidden from the rail + overflow, kept in the account.
+        // Native-first field — home's web UI doesn't render it yet, but its
+        // spread-merge writes preserve it (as does the native raw-JSON push).
+        public var archived: Bool?
         // Optional: home can hold a credential-less entry (a space saved by URL
         // alone — home.js pushes bare {url, name}). Restore skips those; a native
         // push must preserve them untouched.
@@ -35,12 +39,14 @@ public struct HomeVault {
         }
 
         public var isStarred: Bool { starred ?? false }
+        public var isArchived: Bool { archived ?? false }
 
         public init(url: String, name: String? = nil, starred: Bool? = nil,
-                    credentials: Credentials? = nil) {
+                    archived: Bool? = nil, credentials: Credentials? = nil) {
             self.url = url
             self.name = name
             self.starred = starred
+            self.archived = archived
             self.credentials = credentials
         }
     }

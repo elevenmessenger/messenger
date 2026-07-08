@@ -187,14 +187,15 @@ final class HomeSignInModel: ObservableObject {
                 userPub: creds.userPub,
                 userPriv: creds.userPriv,
                 groupName: server.name ?? "",
-                starred: server.isStarred ? true : nil
+                starred: server.isStarred ? true : nil,
+                archived: server.isArchived ? true : nil
             ))
             added += 1
         }
         // Vault wins for servers on BOTH sides: its stars/names/order apply to
         // the device before anything flows back.
         app.applyVault(opened.contents.servers.map {
-            (url: $0.url, starred: $0.isStarred, name: $0.name)
+            (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
         // Device-only servers (joined before signing in) flow back up, so home
         // matches the device from the very first sign-in.
@@ -209,6 +210,7 @@ final class HomeSignInModel: ObservableObject {
                 url: inst.origin,
                 name: inst.groupName.isEmpty ? nil : inst.groupName,
                 starred: inst.isStarred ? true : nil,
+                archived: inst.isArchived ? true : nil,
                 credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
                                    userPriv: inst.userPriv, name: inst.screenName))
         }

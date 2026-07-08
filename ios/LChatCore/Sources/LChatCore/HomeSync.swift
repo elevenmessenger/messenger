@@ -96,6 +96,7 @@ public enum HomeSync {
                 // must not delete one another client stored.
                 if !inst.groupName.isEmpty { e["name"] = inst.groupName }
                 if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
+                if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
                 var creds = (e["credentials"] as? [String: Any]) ?? [:]
                 creds["token"] = inst.deviceToken
                 creds["userPub"] = inst.userPub

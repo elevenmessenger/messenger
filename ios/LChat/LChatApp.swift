@@ -97,10 +97,11 @@ final class AppState: ObservableObject {
     /// device already has, and its array order (device-only servers tail, in
     /// their existing relative order). One save, no push — the caller pushes
     /// once after the whole merge, so the write-back reflects the merged state.
-    func applyVault(_ entries: [(url: String, starred: Bool, name: String?)]) {
+    func applyVault(_ entries: [(url: String, starred: Bool, archived: Bool, name: String?)]) {
         for e in entries {
             guard let i = instances.firstIndex(where: { $0.origin == e.url }) else { continue }
             instances[i].starred = e.starred ? true : nil
+            instances[i].archived = e.archived ? true : nil
             if let n = e.name, !n.isEmpty { instances[i].groupName = n }
         }
         var rest = instances
@@ -136,6 +137,15 @@ final class AppState: ObservableObject {
         let starred = instances.filter { $0.id != inst.id && $0.isStarred }
         let others = instances.filter { $0.id != inst.id && !$0.isStarred }
         instances = starred + [updated] + others
+        InstancesStore.save(instances)
+        HomeSync.pushSoon(instances: instances)
+    }
+
+    /// Archive or unarchive a space: hidden from the drawer's main lists,
+    /// grouped under Archived. No reordering — position is kept for unarchive.
+    func toggleArchive(_ inst: SavedInstance) {
+        guard let i = instances.firstIndex(where: { $0.id == inst.id }) else { return }
+        instances[i].archived = instances[i].isArchived ? nil : true
         InstancesStore.save(instances)
         HomeSync.pushSoon(instances: instances)
     }

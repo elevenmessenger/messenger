@@ -18,12 +18,17 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     // under "More". Optional so old saved lists (no key) still decode. Synced to
     // the home vault's `starred` flag when signed in.
     public var starred: Bool?
+    // Archived spaces hide from the rail AND the overflow list (reachable only
+    // via the "…" menu's Archived group). Same optional/sync shape as starred.
+    public var archived: Bool?
 
     public var isStarred: Bool { starred ?? false }
+    public var isArchived: Bool { archived ?? false }
 
     public init(origin: String, deviceToken: String, screenName: String,
                 userPub: String, userPriv: String,
-                myUserId: String = "", groupName: String = "", starred: Bool? = nil) {
+                myUserId: String = "", groupName: String = "", starred: Bool? = nil,
+                archived: Bool? = nil) {
         self.origin = origin
         self.deviceToken = deviceToken
         self.screenName = screenName
@@ -32,6 +37,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
         self.myUserId = myUserId
         self.groupName = groupName
         self.starred = starred
+        self.archived = archived
     }
 
     // One identity per instance per device (v1). The origin is the stable handle.
