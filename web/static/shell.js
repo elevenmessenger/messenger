@@ -719,7 +719,7 @@ function hideLoading() {
   const clicked = finishBootScene(); // the scene punches to eleven — let it land
   setTimeout(() => {
     el.classList.add("hidden");
-    setTimeout(() => el.remove(), 250); // after the CSS fade
+    setTimeout(() => el.remove(), 750); // after the CSS fade (0.7s with .scene-out)
   }, clicked);
 }
 

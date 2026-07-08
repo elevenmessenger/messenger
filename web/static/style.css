@@ -163,6 +163,9 @@ html, body {
   transition: opacity 0.25s ease;
 }
 .app-loading.hidden { opacity: 0; pointer-events: none; }
+/* When the boot scene ran, its exit IS the cover fade: longer, so the eleven
+   glow melts into the chat instead of blinking off (join.js keeps 0.25s). */
+.app-loading.scene-out { transition-duration: 0.7s; }
 /* The join page's "Plugging in…" flash between claiming and the app. */
 .plugging-in {
   min-height: 22px;
