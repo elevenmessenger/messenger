@@ -68,6 +68,13 @@ final class MacHomeSignIn: ObservableObject {
         phase = .idle
     }
 
+    /// Re-read the Keychain session: another surface's model (the first-run
+    /// hero, the browser handoff) may have signed in or out since this one was
+    /// created — Settings' copy went stale and hid its Sign Out button.
+    func refreshSession() {
+        sessionExists = HomeSessionStore.load() != nil
+    }
+
     // ---- browser-assisted sign-in ------------------------------------------
     // 1Password's native macOS provider returns a PRF that doesn't match its
     // own browser extension's (the context backups are wrapped in), so the
@@ -232,6 +239,9 @@ struct HomeSignInSection: View {
                 }
             }
         }
+        // Signing in happens on OTHER surfaces too — re-check whenever the
+        // pane shows, so this section never claims "Not signed in" stale.
+        .onAppear { model.refreshSession() }
     }
 }
 
