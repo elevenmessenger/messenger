@@ -78,6 +78,9 @@ public final class ThreadStore: ObservableObject {
         instanceKeyB64 = folded.instanceKeyB64
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        for (tid, mark) in folded.readMarks {
+            serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
+        }
         threads = folded.rows
     }
 
@@ -87,6 +90,9 @@ public final class ThreadStore: ObservableObject {
         var people: [RosterEntry]
         var rosterLabels: [String: String]
         var rows: [ChatThread]
+        // Raw server read watermarks by thread — merged into serverReadMarks
+        // on the main actor (the fold runs detached and can't touch it).
+        var readMarks: [String: Int64]
     }
 
     nonisolated private static func fold(instance: SavedInstance, myUserId: String,
@@ -131,6 +137,7 @@ public final class ThreadStore: ObservableObject {
         }
 
         var rows: [ChatThread] = []
+        var readMarks: [String: Int64] = [:]
         for t in serverThreads {
             // No usable key → can't decrypt anything about this thread; skip it.
             guard let wrapped = t.wrapped, !wrapped.isEmpty,
@@ -237,8 +244,10 @@ public final class ThreadStore: ObservableObject {
             // devices) into the local one — reading a chat on the phone clears
             // the dot here too. Forward-only, like the server: a stale local
             // value advances, a newer one (this device read something the
-            // server hasn't confirmed yet) stands.
-            serverReadMarks[t.id] = max(serverReadMarks[t.id] ?? 0, t.last_read_at ?? 0)
+            // server hasn't confirmed yet) stands. (ReadState is UserDefaults —
+            // thread-safe here; serverReadMarks is main-actor state, so the raw
+            // value rides back in Folded.readMarks instead.)
+            readMarks[t.id] = t.last_read_at ?? 0
             if let sm = t.last_read_at, sm > ReadState.lastSeen(instance: instance.id, thread: t.id) {
                 ReadState.setLastSeen(instance: instance.id, thread: t.id, at: sm)
             }
@@ -271,7 +280,7 @@ public final class ThreadStore: ObservableObject {
         // the default view but reveals them in search, so they can be reopened.
         rows.sort(by: order)
         return Folded(instanceKeyB64: instanceKeyB64, people: people,
-                      rosterLabels: rosterLabels, rows: rows)
+                      rosterLabels: rosterLabels, rows: rows, readMarks: readMarks)
     }
 
     // Pinned chats first, then most-recent activity — mirrors the web list.
