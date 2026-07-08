@@ -111,6 +111,11 @@ struct NativeFeedView: View {
     // Staged reply target / message being edited (the composer banners).
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
+    // The open reply-thread view's root id (nil = closed) and the header
+    // stand-in while that root isn't loaded — frozen at open, like the web's
+    // threadFallback (chat.js openThread's ref argument).
+    @State private var threadRootID: Int64?
+    @State private var threadFallback: ReplyRef?
     // Messages' "Show Times": how far the time gutter is revealed (0…44).
     // Driven continuously by two-finger horizontal swipes over the feed and
     // snapped open/closed on release, or toggled whole from the context menu.
@@ -349,6 +354,15 @@ struct NativeFeedView: View {
             }
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
+        // The thread view lifts over the FEED pane only (the web's
+        // .chatapp-feedwrap overlay) — applied before the composer inset, so
+        // the real composer below stays live, staged to the thread's root.
+        .overlay {
+            if let rootID = threadRootID {
+                threadOverlay(rootID)
+                    .transition(.opacity.combined(with: .offset(y: 12)))
+            }
+        }
         // Staged previews FLOAT over the feed, hugging the composer's top edge
         // (this overlay is applied BEFORE the inset, so its bottom IS the
         // composer's top) — in the inset they grew it and shoved the feed up.
@@ -543,6 +557,7 @@ struct NativeFeedView: View {
             MessageBubble(message: m, showSender: isGroup && startsRun,
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
+                          onOpenThread: { root in openThread(root) },
                           blobSource: { att in model.blobSource(att) },
                           onImageTap: { att, image, frame in
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
@@ -937,11 +952,10 @@ struct NativeFeedView: View {
 
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
+        // cancelEdit (not inline clears) so an edit inside an open thread view
+        // hands the composer back to the thread's staged reply.
         if let id = editingID {
-            if model.edit(id, text: draft) {
-                draft = ""
-                editingID = nil
-            }
+            if model.edit(id, text: draft) { cancelEdit() }
             return
         }
         guard hasContent else { return }
@@ -1009,7 +1023,10 @@ struct NativeFeedView: View {
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
-            replyTo = nil
+            // Sending from an open thread view keeps it open and re-stages the
+            // reply to its root — the new reply folds in live and the next
+            // send continues the same thread, like iMessage (web parity).
+            if threadRootID != nil { stageThreadReply() } else { replyTo = nil }
             sendQueued = false
         }
     }
@@ -1025,6 +1042,87 @@ struct NativeFeedView: View {
         }
     }
 
+    // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
+
+    // The lifted thread panel over the dimmed feed pane. Rows reuse the exact
+    // MessageBubble wiring the feed uses (right-click menu, lightboxes,
+    // drag-out), so everything keeps working inside the view; reply actions in
+    // here resolve to the thread's ROOT via the same startReply path. Escape
+    // closes it through the reply banner's ✕ (.cancelAction → cancelReply).
+    private func threadOverlay(_ rootID: Int64) -> some View {
+        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
+                        theme: theme, isGroup: isGroup,
+                        onClose: closeThread,
+                        onRootPaged: {
+                            // The root just paged in — refresh the banner to its
+                            // live snapshot, unless an edit borrowed the composer.
+                            if editingID == nil, replyTo?.id == rootID { stageThreadReply() }
+                        },
+                        row: { m, showSender in threadBubble(m, showSender: showSender) })
+    }
+
+    private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        MessageBubble(message: m, showSender: showSender,
+                      theme: theme,
+                      blobSource: { att in model.blobSource(att) },
+                      onImageTap: { att, image, frame in
+                          app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                                      image: image, sourceFrame: frame)
+                      },
+                      onFileTap: { att in download(att) },
+                      onVideoTap: { att, frame in playVideo(att, from: frame) },
+                      downloading: videoDownload,
+                      actions: MessageActions(
+                          canEdit: model.canEdit(m),
+                          onReply: { startReply(m) },
+                          onEdit: { startEdit(m) },
+                          onDelete: { model.deleteMessage(m.id) },
+                          onCopy: {
+                              NSPasteboard.general.clearContents()
+                              NSPasteboard.general.setString(m.text, forType: .string)
+                          },
+                          onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) }),
+                      dragItem: { att in
+                          guard att.isImage || att.isVideo else { return nil }
+                          return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
+                                                    mimeType: att.type, isImage: att.isImage,
+                                                    fetch: { await model.blobData(att) })
+                      },
+                      unfurl: { url in await model.unfurl(url) },
+                      onYouTube: { videoID, start, frame in
+                          app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
+                                                                    sourceFrame: frame)
+                      })
+    }
+
+    private func openThread(_ rootID: Int64) {
+        guard rootID > 0, threadRootID != rootID else { return }
+        // Freeze the header stand-in NOW (web threadFallback) — the deepest
+        // quoted snapshot in loaded state, in case the root never pages in.
+        threadFallback = model.threadReplyRef(root: rootID)
+        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        stageThreadReply()
+    }
+
+    // Stage the composer's reply on the thread's root — the view's composer
+    // contract ("Replying to <root author>"). A reply displaces an in-flight
+    // edit; desktop focuses the composer, like the web.
+    private func stageThreadReply() {
+        guard let rootID = threadRootID else { return }
+        editingID = nil
+        replyTo = model.threadReplyRef(root: rootID)
+        composerFocused = true
+    }
+
+    private func closeThread() {
+        guard let rootID = threadRootID else { return }
+        withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
+        threadFallback = nil
+        // Leaving the thread drops its staged reply — never an unrelated one
+        // staged since (an edit clears replyTo itself, so that survives).
+        if replyTo?.id == rootID { replyTo = nil }
+    }
+
     // ---- reply / edit staging (the composer banners) ----------------------
 
     private func startReply(_ m: ChatFeedModel.Message) {
@@ -1034,7 +1132,12 @@ struct NativeFeedView: View {
         composerFocused = true
     }
 
-    private func cancelReply() { replyTo = nil }
+    // While the thread view is open its staged reply IS the view's composer
+    // state — cancelling it (the banner's ✕, or Escape via .cancelAction)
+    // means leaving the thread, web parity.
+    private func cancelReply() {
+        if threadRootID != nil { closeThread() } else { replyTo = nil }
+    }
 
     private func startEdit(_ m: ChatFeedModel.Message) {
         replyTo = nil
@@ -1046,6 +1149,10 @@ struct NativeFeedView: View {
     private func cancelEdit() {
         editingID = nil
         draft = ""
+        // An edit inside an open thread view borrowed the composer (startEdit
+        // clears replyTo); hand it back so the next send still continues the
+        // thread (web cancelEdit).
+        if threadRootID != nil { stageThreadReply() }
     }
 
     private func composerBanner(_ title: String, detail: String?,

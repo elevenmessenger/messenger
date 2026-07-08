@@ -33,6 +33,20 @@ public extension EnvironmentValues {
     }
 }
 
+// Set by ReplyThreadView on its rows: inside the thread view every row already
+// IS the thread, so a per-row quote card or "N Replies" tally would only point
+// back at where the reader is standing — suppress both (the web's
+// `.chatapp-thread .reply-quote, .reply-count { display: none }`).
+private struct InReplyThreadKey: EnvironmentKey {
+    static let defaultValue = false
+}
+public extension EnvironmentValues {
+    var inReplyThread: Bool {
+        get { self[InReplyThreadKey.self] }
+        set { self[InReplyThreadKey.self] = newValue }
+    }
+}
+
 // The action catalog a bubble offers — one definition feeding both the hover
 // strip and the right-click menu (the design doc's "consistent actions").
 public struct MessageActions {
@@ -70,6 +84,11 @@ public struct MessageBubble: View {
     /// Jump to another message (a quote's parent, or the first reply) — the
     /// container owns scrolling, the leaf just asks.
     public let onJump: ((Int64) -> Void)?
+    /// Open the reply-thread view on a root message id. When set, a quote-card
+    /// or "N Replies" tap lifts the whole thread (resolved to its ROOT) instead
+    /// of jumping the feed; onJump stays the belt for containers without a
+    /// thread view (matching the web's scrollToMessage fallback).
+    public let onOpenThread: ((Int64) -> Void)?
     /// Resolve an attachment to its encrypted-blob location + key (the feed
     /// model owns the thread key; the leaf just renders what it's given).
     public let blobSource: ((Attachment) -> AvatarSource?)?
@@ -103,9 +122,11 @@ public struct MessageBubble: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatFontSize) private var fontSize
+    @Environment(\.inReplyThread) private var inReplyThread
 
     public init(message: ChatFeedModel.Message, showSender: Bool,
                 theme: ChatTheme = .classic, onJump: ((Int64) -> Void)? = nil,
+                onOpenThread: ((Int64) -> Void)? = nil,
                 blobSource: ((Attachment) -> AvatarSource?)? = nil,
                 onImageTap: ((Attachment, PlatformImage, CGRect) -> Void)? = nil,
                 onFileTap: ((Attachment) -> Void)? = nil,
@@ -120,6 +141,7 @@ public struct MessageBubble: View {
         self.showSender = showSender
         self.theme = theme
         self.onJump = onJump
+        self.onOpenThread = onOpenThread
         self.blobSource = blobSource
         self.onImageTap = onImageTap
         self.onFileTap = onFileTap
@@ -141,7 +163,7 @@ public struct MessageBubble: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
             }
-            if let reply = message.reply, reply.name != nil || reply.snippet != nil {
+            if !inReplyThread, let reply = message.reply, reply.name != nil || reply.snippet != nil {
                 replyQuote(reply)
             }
             ForEach(message.attachments, id: \.id) { att in
@@ -184,7 +206,7 @@ public struct MessageBubble: View {
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
             }
-            if message.replyCount > 0 {
+            if !inReplyThread, message.replyCount > 0 {
                 repliesTag
             }
         }
@@ -271,7 +293,15 @@ public struct MessageBubble: View {
     // ellipsized snippet; tapping jumps to the quoted message.
     private func replyQuote(_ reply: ReplyRef) -> some View {
         Button {
-            if let id = reply.id, id > 0 { onJump?(id) }
+            // A quote tap opens the whole thread, anchored on its resolved
+            // ROOT (the quoted ref may name a mid-chain parent on a legacy
+            // reply — threadRootID already chased the chain). Jump-to-parent
+            // stays the belt for a container without a thread view.
+            if let open = onOpenThread, let root = message.threadRootID ?? reply.id, root > 0 {
+                open(root)
+            } else if let id = reply.id, id > 0 {
+                onJump?(id)
+            }
         } label: {
             VStack(alignment: message.mine ? .trailing : .leading, spacing: 1) {
                 if let name = reply.name, !name.isEmpty {
@@ -297,7 +327,14 @@ public struct MessageBubble: View {
     // reply (style.css .reply-count, link-coloured).
     private var repliesTag: some View {
         Button {
-            if let id = message.firstReplyID { onJump?(id) }
+            // The tally only renders under a loaded root — this message IS the
+            // thread's root, so open the view on it (web buildReplyCount);
+            // jump-to-first-reply stays the no-thread-view belt.
+            if let open = onOpenThread {
+                open(message.id)
+            } else if let id = message.firstReplyID {
+                onJump?(id)
+            }
         } label: {
             Text(message.replyCount == 1 ? "1 Reply" : "\(message.replyCount) Replies")
                 .font(.system(size: 11, weight: .semibold))
