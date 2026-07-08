@@ -25,6 +25,15 @@ public actor MessageStore {
         public let edited: Bool
         public let reactions: [Reaction]
         public let payload: MessagePayload
+
+        public init(id: Int64, at: Int64, edited: Bool,
+                    reactions: [Reaction], payload: MessagePayload) {
+            self.id = id
+            self.at = at
+            self.edited = edited
+            self.reactions = reactions
+            self.payload = payload
+        }
     }
 
     private var db: OpaquePointer?

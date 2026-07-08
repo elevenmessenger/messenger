@@ -966,7 +966,7 @@ public final class ChatFeedModel: ObservableObject {
     // companion apps' Chat view projects them into chat lines on the web, and
     // this is that projection natively: decode the richer event and synthesize
     // a renderable payload (bot bubble or action line).
-    nonisolated static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
+    nonisolated public static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
         if p.isRenderableChat { return p }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
