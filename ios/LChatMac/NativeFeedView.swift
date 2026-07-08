@@ -1239,10 +1239,15 @@ struct NativeFeedView: View {
     }
 
     private func stage(_ url: URL) {
-        guard let data = try? Data(contentsOf: url) else { return }
-        let name = url.lastPathComponent
-        let type = UTType(filenameExtension: url.pathExtension)
-        stage(data: data, name: name, type: type)
+        // A dropped/picked file can be tens of MB — the read happens off main
+        // (Data(contentsOf:) is a synchronous disk read on the staging frame).
+        Task {
+            guard let data = await Task.detached(priority: .userInitiated,
+                                                 operation: { try? Data(contentsOf: url) }).value
+            else { return }
+            stage(data: data, name: url.lastPathComponent,
+                  type: UTType(filenameExtension: url.pathExtension))
+        }
     }
 
     private func stage(data: Data, name: String, type: UTType?) {
@@ -1258,11 +1263,21 @@ struct NativeFeedView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
             return
         }
-        var entry = Staged(name: name, isImage: isImage)
-        if isImage, let thumb = processImage(data, maxDim: 288) {
-            entry.preview = PlatformImage(data: thumb.bytes)
-        }
+        let entry = Staged(name: name, isImage: isImage)
         staged.append(entry)
+        if isImage {
+            // The chip's thumbnail is a full image decode + downscale — off
+            // main like the upload's own processing; the chip upgrades from
+            // ring-only the moment it lands (same shape as the video poster).
+            let entryID = entry.id
+            Task {
+                if let thumb = await Task.detached(priority: .userInitiated,
+                                                   operation: { processImage(data, maxDim: 288) }).value,
+                   let i = staged.firstIndex(where: { $0.id == entryID }) {
+                    staged[i].preview = PlatformImage(data: thumb.bytes)
+                }
+            }
+        }
         if isVideo {
             // Poster thumbnails arrive async — the chip upgrades from ring-only
             // to a real frame the moment extraction lands.

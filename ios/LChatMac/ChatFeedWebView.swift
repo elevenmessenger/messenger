@@ -218,23 +218,29 @@ struct ChatFeedWebView: NSViewRepresentable {
         }
 
         // Read dropped files (non-sandboxed, so plain reads work) and hand them to
-        // chat.js's file input. Base64 crosses the JS bridge safely.
+        // chat.js's file input. Base64 crosses the JS bridge safely. The reads +
+        // base64 encodes run off main — a dropped video is tens of MB, and doing
+        // both synchronously froze the app for the whole encode.
         func handleDroppedFiles(_ urls: [URL]) {
             // Route to the SELECTED instance's webview: whichever hidden webview's
             // NSView caught the Finder drop, the file must land in the feed you're
             // viewing — not a different chat.
             guard let web = app.activeWebView ?? webView else { return }
-            var items: [[String: String]] = []
-            for url in urls {
-                guard let data = try? Data(contentsOf: url) else { continue }
-                let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                items.append(["b64": data.base64EncodedString(), "name": url.lastPathComponent, "type": type])
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var items: [[String: String]] = []
+                for url in urls {
+                    guard let data = try? Data(contentsOf: url) else { continue }
+                    let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    items.append(["b64": data.base64EncodedString(), "name": url.lastPathComponent, "type": type])
+                }
+                guard !items.isEmpty,
+                      let json = try? JSONSerialization.data(withJSONObject: items),
+                      let arg = String(data: json, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
+                    self?.focusComposer() // after a drop, focus the message box so you can add a caption
+                }
             }
-            guard !items.isEmpty,
-                  let json = try? JSONSerialization.data(withJSONObject: items),
-                  let arg = String(data: json, encoding: .utf8) else { return }
-            web.evaluateJavaScript("window.__lchatAddFiles && window.__lchatAddFiles(\(arg))", completionHandler: nil)
-            focusComposer() // after a drop, focus the message box so you can add a caption
         }
 
         // Show/hide the page's .drop-overlay hover state during a Finder drag. The
