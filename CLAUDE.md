@@ -100,11 +100,13 @@ in, so deploy is one file (no cgo).
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
-- `controld.go` / `cloud.go` — self-serve space creation on a router box: a
-  root-only local control daemon that executes `add-instance` (with a capacity
-  cap), and the public, unprivileged provisioner in front of it (caller tokens,
-  per-user quotas, friendly slugs). The home server's `POST /api/spaces`
-  forwards a signed-in user's request to it. See `docs/cloud-provisioner.md`.
+- `controld.go` / `cloud.go` / `reaper.go` — self-serve space creation on a
+  router box: a root-only local control daemon that executes `add-instance` (with
+  a capacity cap), and the public, unprivileged provisioner in front of it (caller
+  tokens, per-user quotas, friendly slugs). The home server's `POST /api/spaces`
+  forwards a signed-in user's request to it. `reaper.go` reclaims never-claimed
+  (zero-member) spaces so abandoned creates don't eat the cap, archiving to
+  `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.

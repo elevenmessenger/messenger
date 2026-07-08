@@ -220,6 +220,35 @@ func (db *cloudDB) deleteSpaceByID(id int64) error {
 	return err
 }
 
+// reapCandidate is a finalized space old enough for the reaper to check.
+type reapCandidate struct {
+	ID        int64
+	Host      string
+	CreatedAt int64
+}
+
+// spacesOlderThan returns finalized spaces created at/before cutoff (unix secs),
+// oldest first — the reaper's candidate set. A NULL host (create in flight or
+// rolled back) is never a candidate.
+func (db *cloudDB) spacesOlderThan(cutoff int64) ([]reapCandidate, error) {
+	rows, err := db.sql.Query(
+		`SELECT id, host, created_at FROM spaces
+		 WHERE host IS NOT NULL AND created_at <= ? ORDER BY created_at`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []reapCandidate
+	for rows.Next() {
+		var c reapCandidate
+		if err := rows.Scan(&c.ID, &c.Host, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // spaceOwned reports whether this exact (caller, requester) provisioned host —
 // the ownership check in front of deletion. Nobody can delete a space through
 // the provisioner that the provisioner didn't create for them.
