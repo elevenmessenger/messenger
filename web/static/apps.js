@@ -84,10 +84,19 @@ injectStyles(
 
 // defineApp registers a mini-app. Called at module load by each app file. Fields:
 //   name, title, glyph — identity (title/glyph shown in the sidebar + header)
-//   scope: "personal" (its own single-member app-thread, rendered full-pane) |
-//          "shared" (runs in the current chat, rendered as a panel above the feed) |
-//          "system" (mounted explicitly by the host, e.g. the chat feed —
-//          never listed in the Apps menu, never given a shared panel)
+//   personal: true  — the app may have a PERSONAL instance: its own single-member
+//          app-thread, opened from the Apps menu and rendered full-pane. Drives the
+//          sidebar/Apps-menu machinery, personal-command routing, and defaultCommand.
+//   groupCapable: true — the app may ALSO be added to a group chat, where one shared
+//          instance runs for everyone (see "group-scoped apps" below). Orthogonal to
+//          `personal`: an app can be personal-only, both, or (later) group-only.
+//   listed: false — NOT user-instantiable; host-mounted only (the chat feed, the
+//          setup/welcome conversations, the groupapps registry). Defaults to true.
+//   scope — DEPRECATED, kept during the #405 migration. `defineApp` derives the
+//          flags above from it (and vice-versa) so old and new declarations agree:
+//          "personal" → { personal:true, listed:true }; "system" → { listed:false };
+//          "shared" → the legacy ambient panel above the feed (Poll) — the one thing
+//          scope still uniquely encodes, until that path is retired (#405).
 //   events        — the fold, as { "<type>": (state, event) => state }
 //   initialState  — () => the empty state (seeded on the first event)
 //   commands     — slash commands the app owns, as
@@ -114,7 +123,10 @@ injectStyles(
 // The owned event types (app.types) and the reducer (app.reduce) are derived from
 // `events` — one source of truth, so a type can never drift out of sync.
 export function defineApp(spec) {
-  const app = { scope: "personal", commands: {}, ...spec };
+  const app = { commands: {}, ...spec };
+  // Reconcile the legacy `scope` enum with the capability flags it's dissolving
+  // into (#405), so both old scope-checks and new flag-reads see a consistent app.
+  normalizeScope(app);
   // Normalise each command to { run, desc, args } so a bare handler function and
   // the richer {run,desc,args} form both work — desc/args feed the "/" typeahead.
   app.commands = normalizeCommands(app.commands);
@@ -144,6 +156,41 @@ function normalizeCommands(cmds) {
         : { run: v.run, desc: v.desc || "", args: v.args || "", local: !!v.local };
   }
   return out;
+}
+
+// normalizeScope reconciles the legacy `scope` enum with the orthogonal capability
+// flags it's being dissolved into (issue #405). `scope` always conflated three
+// questions; the flags split out the two that are really about the app:
+//   - `personal`: can it have a personal, self-thread instance? (Apps menu,
+//     personal-command routing, defaultCommand.) `groupCapable` — may it ALSO be
+//     added to a group — is already its own flag, so "shared into a group" and
+//     "has a personal thread" are independent, not two ends of one axis.
+//   - `listed`: is it user-instantiable, or host-mounted only? (`scope:"system"`
+//     really only ever meant `listed:false`.)
+// During the migration an app may declare EITHER `scope` (legacy) or the flags;
+// whichever it gives, we derive the rest so every `.scope` check and every flag
+// read agree. The one thing `scope` still uniquely encodes — "shared" = the ambient
+// panel above the feed (Poll) — stays keyed on scope until that path is retired.
+function normalizeScope(app) {
+  const declaredFlags = app.personal !== undefined || app.listed !== undefined;
+  if (app.scope === undefined && !declaredFlags) app.scope = "personal"; // the default archetype
+  if (app.scope !== undefined) {
+    // Legacy declaration → derive any flag not explicitly overridden (an explicit
+    // flag still wins, so an app can migrate one field at a time).
+    if (app.personal === undefined) app.personal = app.scope === "personal";
+    if (app.listed === undefined) app.listed = app.scope !== "system";
+  } else {
+    // Flag-first declaration → fill in the complementary flags (so both are always
+    // concrete booleans), then derive a canonical `scope` so every legacy check
+    // keeps working: personal → "personal"; not-listed → "system"; anything else
+    // (a group-only or panel app) → "shared". Note "shared" is overloaded here:
+    // it means "ambient panel" for a legacy panel app but just "not personal" for a
+    // group-only widget-bar app — renderSurfaces disambiguates on `groupCapable`, so
+    // a group-only app never draws a panel. That overload is exactly what #405 ends.
+    if (app.personal === undefined) app.personal = false;
+    if (app.listed === undefined) app.listed = true;
+    app.scope = app.personal ? "personal" : !app.listed ? "system" : "shared";
+  }
 }
 
 // makeReducer turns an events map + initialState factory into a fold function
@@ -267,7 +314,7 @@ export function appByName(name) {
   return apps.find((a) => a.name === name) || null;
 }
 export function personalApps() {
-  return apps.filter((a) => a.scope === "personal");
+  return apps.filter((a) => a.personal);
 }
 
 // appWantsChatView decides how a personal app-thread presents. An app that
@@ -1060,7 +1107,7 @@ export function runCommand(text, activeThreadId, respond) {
     // and the action line). A bare "/todo @here" is just the install. Only
     // meaningful for a group-capable personal app in a group — anywhere else
     // it answers with a private explanation rather than mis-filing the text.
-    const here = !cmd.local && app.scope === "personal" && parseHere(args);
+    const here = !cmd.local && app.personal && parseHere(args);
     if (here) {
       args = here.rest;
       if (!app.groupCapable) {
@@ -1089,7 +1136,7 @@ export function runCommand(text, activeThreadId, respond) {
       // like "@To-do". Your personal list stays reachable from its own thread
       // (and from any chat without the app).
       const addedHere = groupAppsFor(activeThreadId).some((a) => a.name === app.name);
-      if (!cmd.local && app.scope === "personal" && !addedHere) {
+      if (!cmd.local && app.personal && !addedHere) {
         target = resolveAppThread ? await resolveAppThread(app.name) : null;
       }
     }
@@ -1144,7 +1191,7 @@ export function commandCatalog(threadId) {
     // In a group, say WHERE a group-capable app's command will land: the chat's
     // shared instance if the app is added here, else your personal one — with
     // the "@here" flag as the discoverable way to share it (see runCommand).
-    if (desc && app.scope === "personal" && app.groupCapable && threadId !== undefined && threadIsGroupFn && threadIsGroupFn(threadId)) {
+    if (desc && app.personal && app.groupCapable && threadId !== undefined && threadIsGroupFn && threadIsGroupFn(threadId)) {
       desc += groupAppsFor(threadId).some((a) => a.name === app.name) ? " · shared in this chat" : " · yours — @here to share";
     }
     out.push({
@@ -1571,10 +1618,18 @@ export function renderInline(app, event, meta) {
 // renderSurfaces (re)draws every SHARED app for a thread into `mount` (the
 // #app-surface panel above a chat feed). Each app gets its own container; an app
 // that has no state renders nothing, so the container (and surface) collapse.
+// This is the LEGACY ambient-panel path — the one thing `scope: "shared"` still
+// uniquely selects — so the gate stays keyed on `scope`, not a flag, until the
+// panel is retired by migrating its tenants to the widget bar / interactive
+// messages (#405). Don't "modernise" this to a capability flag in isolation.
 export function renderSurfaces(threadId, mount) {
   if (!mount) return;
   for (const app of apps) {
-    if (app.scope !== "shared" || !app.render) continue;
+    // The ambient panel is only for legacy `shared` apps (Poll). A group-capable
+    // app renders through the widget bar, never here — so it's excluded even if it
+    // derived scope "shared" (a group-only app). Behaviour-neutral today: no real
+    // `shared` app is groupCapable.
+    if (app.scope !== "shared" || app.groupCapable || !app.render) continue;
     let el = mount.querySelector(`.app-panel[data-app="${app.name}"]`);
     if (!el) {
       el = document.createElement("section");

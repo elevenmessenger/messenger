@@ -366,6 +366,31 @@ await test("appWantsChatView: chatMessage opts into companion; its absence is ta
   assert.equal(appWantsChatView("no-such-app"), false); // unknown name → not companion
 });
 
+await test("defineApp reconciles the legacy scope enum with the personal/listed flags (#405)", () => {
+  const mk = (spec) => defineApp({ title: "x", glyph: "y", events: {}, initialState: () => ({}), render() {}, ...spec });
+  // Legacy scope declarations derive concrete flags…
+  const p = mk({ name: "flag-legacy-personal", scope: "personal" });
+  assert.deepEqual([p.personal, p.listed], [true, true]);
+  const sh = mk({ name: "flag-legacy-shared", scope: "shared" });
+  assert.deepEqual([sh.personal, sh.listed], [false, true]);
+  const sy = mk({ name: "flag-legacy-system", scope: "system" });
+  assert.deepEqual([sy.personal, sy.listed], [false, false]);
+  // …the default archetype (no scope, no flags) is a personal, listed app…
+  const def = mk({ name: "flag-default" });
+  assert.deepEqual([def.scope, def.personal, def.listed], ["personal", true, true]);
+  // …and a flag-first declaration derives a canonical scope back, with the
+  // complementary flag filled in, so every legacy `.scope` check still works.
+  const both = mk({ name: "flag-first-both", personal: true, groupCapable: true });
+  assert.deepEqual([both.scope, both.personal, both.listed], ["personal", true, true]);
+  const groupOnly = mk({ name: "flag-first-grouponly", personal: false, groupCapable: true });
+  assert.deepEqual([groupOnly.scope, groupOnly.personal, groupOnly.listed], ["shared", false, true]);
+  const hostOnly = mk({ name: "flag-first-hostonly", listed: false });
+  assert.deepEqual([hostOnly.scope, hostOnly.personal, hostOnly.listed], ["system", false, false]);
+  // The real apps keep their classification (behaviour-neutral migration).
+  assert.deepEqual([todoApp.personal, todoApp.listed, !!todoApp.groupCapable], [true, true, true]);
+  assert.deepEqual([pollApp.personal, pollApp.listed], [false, true]);
+});
+
 // ---- collection helpers (the immutable list ops reducers build on) -------
 
 await test("addItem appends, dedupes by id, and never mutates the input", () => {
