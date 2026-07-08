@@ -39,11 +39,14 @@ trap 'rm -f "$OUT"' EXIT
 echo "Building branch '$BRANCH' ($VER) for linux/amd64..."
 OUT="$OUT" ./deploy/build-linux.sh "$VER"
 
-echo "Uploading to $BOX:/opt/lchat/incoming..."
-scp -q "$OUT" "$BOX:/opt/lchat/incoming"
+# /opt/lchat/incoming is a DIRECTORY now (the auto-updater downloads into it
+# too — see updater.go); upload as a file inside it, staged then removed.
+echo "Uploading to $BOX:/opt/lchat/incoming/lchat-upload..."
+ssh "$BOX" 'mkdir -p /opt/lchat/incoming'
+scp -q "$OUT" "$BOX:/opt/lchat/incoming/lchat-upload"
 
 echo "Staging on the box..."
-STAGE_OUT="$(ssh "$BOX" '/opt/lchat/lchat stage -file /opt/lchat/incoming')"
+STAGE_OUT="$(ssh "$BOX" '/opt/lchat/lchat stage -file /opt/lchat/incoming/lchat-upload && rm -f /opt/lchat/incoming/lchat-upload')"
 echo "  $STAGE_OUT"
 STAGED_VER="$(echo "$STAGE_OUT" | awk '{print $2}')"
 if [ "$STAGED_VER" != "$VER" ]; then
