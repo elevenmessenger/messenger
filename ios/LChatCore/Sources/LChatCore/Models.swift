@@ -58,6 +58,7 @@ public struct ServerThread: Codable {
     public var avatar: String?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
+    public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
 }
 
 public struct RosterEntry: Codable, Equatable {
