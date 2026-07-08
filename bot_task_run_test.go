@@ -21,6 +21,7 @@ type scriptedAnthropic struct {
 	mu       sync.Mutex
 	requests []map[string]any
 	script   []map[string]any // one response body per call, in order
+	failAt   map[int]int      // call index → HTTP status to fail with
 }
 
 func newScriptedAnthropic(t *testing.T, script ...map[string]any) *scriptedAnthropic {
@@ -31,7 +32,13 @@ func newScriptedAnthropic(t *testing.T, script ...map[string]any) *scriptedAnthr
 		f.mu.Lock()
 		f.requests = append(f.requests, req)
 		i := len(f.requests) - 1
+		status := f.failAt[i]
 		f.mu.Unlock()
+		if status != 0 {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"scripted failure"}}`))
+			return
+		}
 		if i >= len(f.script) {
 			i = len(f.script) - 1 // repeat the final response if over-called
 		}

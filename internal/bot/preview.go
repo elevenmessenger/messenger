@@ -19,11 +19,14 @@ const dryRunMaxToolCalls = 4
 // previewDrafts intercepts a reply carrying create_bot consent chips (the
 // builder proposing a bot): dry-run each draft and post the result as a
 // silent builder.draft event BEFORE the reply, so the panel is on screen when
-// the chip lands. A failed demo doesn't block the chip — it amends the reply
-// so the member decides with the failure in view.
+// the chip lands. The dry run is a GATE: a bot whose test run failed can't be
+// offered for creation — the chip is stripped, the reply asks to fix the
+// design, and the panel carries the failure detail.
 func (r *Runtime) previewDrafts(threadID string, key []byte, rep *Reply) {
+	kept := rep.Actions[:0]
 	for _, a := range rep.Actions {
 		if a["type"] != "create_bot" {
+			kept = append(kept, a)
 			continue
 		}
 		spec, err := ParseSpec(a["spec"])
@@ -39,23 +42,27 @@ func (r *Runtime) previewDrafts(threadID string, key []byte, rep *Reply) {
 		sampleText, sampleCard, runErr := r.dryRunSpec(spec)
 		switch {
 		case runErr != nil:
-			// The panel gets the real error; the chat line stays human — a raw
-			// API dump in Eleven's voice is exactly the config-file feel the
-			// description work removed.
+			// No working demo, no Create button. The panel gets the real
+			// error; the chat line stays human — a raw API dump in Eleven's
+			// voice is exactly the config-file feel the description removed.
 			draft["sample_error"] = runErr.Error()
-			rep.Text += "\n\nI gave the design a test run and hit a snag (details in the panel beside this chat). " +
-				"You can still create it, or we can adjust the design first."
-		case sampleText != "":
-			sample := map[string]any{"text": sampleText}
-			if sampleCard != nil {
-				sample["card"] = sampleCard
+			rep.Text += "\n\nI gave the design a test run and it failed (details in the panel beside this chat), " +
+				"so I'm holding the Create button — tell me what to change, or say \"try again\"."
+		default:
+			if sampleText != "" {
+				sample := map[string]any{"text": sampleText}
+				if sampleCard != nil {
+					sample["card"] = sampleCard
+				}
+				draft["sample"] = sample
 			}
-			draft["sample"] = sample
+			kept = append(kept, a) // the demo ran — the consent chip stands
 		}
 		if err := r.sendPayloadSilent(threadID, key, draft); err != nil {
 			r.logf("builder: draft event: %v", err)
 		}
 	}
+	rep.Actions = kept
 }
 
 // dryRunSpec runs a draft's standing task once, capturing the output. Specs

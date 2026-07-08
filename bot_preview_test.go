@@ -135,3 +135,71 @@ func TestBuilderPreview(t *testing.T) {
 		return false
 	})
 }
+
+// TestBuilderPreviewFailureHoldsChip: the dry run is a GATE — a draft whose
+// test run failed gets NO Create button; the reply asks to fix the design and
+// the drafting table carries the failure detail.
+func TestBuilderPreviewFailureHoldsChip(t *testing.T) {
+	claude := newScriptedAnthropic(t,
+		map[string]any{"content": []map[string]any{
+			{"type": "text", "text": "Here's the design."},
+			{"type": "tool_use", "id": "tu_1", "name": "create_bot", "input": map[string]any{
+				"name": "Dawn", "glyph": "🌅", "description": "Your morning digest",
+				"every": "1s", "task_prompt": "Summarise the morning.",
+			}},
+		}, "stop_reason": "tool_use"},
+	)
+	claude.mu.Lock()
+	claude.failAt = map[int]int{1: 500} // the dry run's model call dies
+	claude.mu.Unlock()
+	t.Setenv("ANTHROPIC_BASE_URL", claude.srv.URL)
+
+	ts, s := newTestServer(t)
+	enableMemberBots(t, ts.URL)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	eleven := provisionNamed(t, ts.URL, "Eleven", true)
+	vetAgent(t, s, eleven.Token)
+
+	dir := t.TempDir()
+	if err := eleven.Save(filepath.Join(dir, "eleven.session.json")); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	ready := 0
+	sv := &bot.Supervisor{Base: ts.URL, Dir: dir, AIKey: "test-key", Logf: t.Logf,
+		Ready: func(string) { mu.Lock(); ready++; mu.Unlock() }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go sv.Run(ctx)
+	waitFor(t, "eleven ready", func() bool { mu.Lock(); defer mu.Unlock(); return ready > 0 })
+
+	dmID, dmKey := createThreadKind(t, ts.URL, s, "dm", owner, eleven)
+	postAs(t, ts.URL, owner, dmID, dmKey, "Make me a morning bot")
+
+	waitFor(t, "held-chip reply", func() bool {
+		for _, r := range botReplies(t, s, dmID, dmKey, "Eleven") {
+			if strings.Contains(r.Text, "holding the Create button") {
+				if len(r.Actions) != 0 {
+					t.Fatalf("failed dry run must strip the chip: %+v", r.Actions)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	// The drafting table still shows the design WITH its failure detail.
+	found := false
+	msgs, _ := s.db.messagesAfter(dmID, 0, 100)
+	for _, m := range msgs {
+		var d struct {
+			Type        string `json:"type"`
+			SampleError string `json:"sample_error"`
+		}
+		if e2ee.DecryptJSON(dmKey, m.Blob, &d) == nil && d.Type == "builder.draft" && d.SampleError != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("builder.draft must carry sample_error for the panel")
+	}
+}
