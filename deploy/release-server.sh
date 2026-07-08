@@ -90,6 +90,16 @@ publish)
   if [ -f deploy/install.sh ]; then
     gh release upload server deploy/install.sh -R "$REPO" --clobber
   fi
+  # The self-hosting guide is the public downloads repo's README (this source
+  # repo is private, so strangers can't read docs/ here) — synced on publish.
+  if [ -f docs/self-hosting.md ]; then
+    README_SHA="$(gh api "repos/$REPO/contents/README.md" --jq .sha 2>/dev/null || true)"
+    gh api -X PUT "repos/$REPO/contents/README.md" \
+      -f message="sync self-hosting guide (messenger @$VER)" \
+      -f content="$(base64 < docs/self-hosting.md | tr -d '\n')" \
+      ${README_SHA:+-f sha="$README_SHA"} >/dev/null
+    echo "synced self-hosting guide -> $REPO README"
+  fi
   echo "published server-$VER and pointed edge at it"
   ;;
 
