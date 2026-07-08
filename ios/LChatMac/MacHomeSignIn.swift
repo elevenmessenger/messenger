@@ -19,10 +19,14 @@ import SwiftUI
 @MainActor
 final class MacHomeSignIn: ObservableObject {
     enum Phase: Equatable {
-        case idle, working
+        case idle
+        case working           // the passkey sheet is up
+        case syncing           // authenticated; fetching + restoring the backup
         case restored(Int)     // servers added to this Mac
         case emptyBackup       // signed in; account holds no servers yet
         case failed(String)
+
+        var busy: Bool { self == .working || self == .syncing }
     }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var sessionExists = HomeSessionStore.load() != nil
@@ -39,6 +43,7 @@ final class MacHomeSignIn: ObservableObject {
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).signIn()
+            phase = .syncing // the sheet is down; the blob fetch + restore runs
             phase = try await restore(result, into: app)
             sessionExists = HomeSessionStore.load() != nil
         } catch let e as ASAuthorizationError {
@@ -119,7 +124,7 @@ struct HomeSignInSection: View {
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 LabeledContent("Not signed in") {
-                    if model.phase == .working {
+                    if model.phase.busy {
                         ProgressView().controlSize(.small)
                     } else {
                         Button("Sign In with Eleven…") {
@@ -127,10 +132,100 @@ struct HomeSignInSection: View {
                         }
                     }
                 }
+                if model.phase == .syncing {
+                    Text("Syncing your spaces…").font(.footnote).foregroundStyle(.secondary)
+                }
                 if case .failed(let msg) = model.phase {
                     Text(msg).font(.footnote).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+// The Mac's first-run hero — iOS's SignInFirstRun in the Mac idiom, shown by
+// RootView while the rail is empty. Sign in restores the backup and the rail
+// fills in place (applyVault selects the first space); the invite-link path
+// opens the same Add sheet as the + button. The ceremony is macOS 15-only
+// (PRF), so below that the screen offers just the invite-link path.
+struct MacFirstRun: View {
+    @EnvironmentObject var app: MacAppState
+    @ObservedObject var model: MacHomeSignIn
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Image("ElevenMark")
+                .resizable()
+                .frame(width: 76, height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .accessibilityHidden(true)
+            Text("Welcome to Eleven")
+                .font(.title2.weight(.semibold))
+            Text("Group chat made by dreams")
+                .foregroundStyle(.secondary)
+
+            // Status folds in under the pitch, occupying layout space (the
+            // inline-feedback rule — nothing floats).
+            statusLine
+                .frame(minHeight: 22)
+                .padding(.top, 10)
+
+            Spacer()
+
+            if model.phase == .syncing {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Syncing your spaces…").foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 56)
+            } else {
+                VStack(spacing: 10) {
+                    if #available(macOS 15.0, *) {
+                        Button {
+                            Task { await model.signIn(into: app) }
+                        } label: {
+                            Text(model.phase.busy ? "Signing in…" : "Sign in")
+                                .fontWeight(.semibold)
+                                .frame(width: 200)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(model.phase.busy)
+
+                        // The home page's privacy pitch, word for word.
+                        Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 300)
+                    }
+                    Button("Add with an invite link") { app.showAdd = true }
+                        .buttonStyle(.link)
+                        .padding(.top, 2)
+                        .disabled(model.phase.busy)
+                }
+                .padding(.bottom, 48)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        switch model.phase {
+        case .failed(let msg):
+            Label(msg, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(.secondary)
+        case .emptyBackup:
+            Text("Signed in — no spaces backed up yet. Add one with an invite link.")
+                .font(.callout).foregroundStyle(.secondary)
+        case .restored(let n):
+            // Visible only in the beat before the rail fills and RootView
+            // swaps this screen out.
+            Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
+        case .idle, .working, .syncing:
+            EmptyView()
         }
     }
 }

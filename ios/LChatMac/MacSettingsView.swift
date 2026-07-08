@@ -19,6 +19,7 @@ struct MacSettingsView: View {
     }
 
     @StateObject private var homeSignIn = MacHomeSignIn()
+    @State private var confirmReset = false
 
     var body: some View {
         Form {
@@ -54,6 +55,22 @@ struct MacSettingsView: View {
                     }
                 }
             }
+            #if DEBUG
+            // Dev builds only: a true first-run needs the Keychain wiped —
+            // identities survive reinstalls, so trashing the app isn't a reset.
+            Section("Development") {
+                Button("Reset app…", role: .destructive) { confirmReset = true }
+                    .confirmationDialog(
+                        "Erase every server, key, and message from this Mac?",
+                        isPresented: $confirmReset, titleVisibility: .visible
+                    ) {
+                        Button("Erase Everything", role: .destructive) {
+                            DevReset.wipeAll()
+                            NSApp.terminate(nil)
+                        }
+                    }
+            }
+            #endif
         }
         .formStyle(.grouped)
         // Fixed height (not just width): the Settings window sizes per tab, and

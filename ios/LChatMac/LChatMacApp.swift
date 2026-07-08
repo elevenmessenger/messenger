@@ -204,7 +204,11 @@ final class MacAppState: ObservableObject {
         chats = MacChatsStore.load()
         recent = MacChatsStore.loadRecent()
         instances = InstancesStore.load()
-        selection = chats.first?.id // didSet doesn't fire during init
+        // Launch into the space last open on this Mac (recent[0] — selection's
+        // didSet keeps it current), falling back to the top of the rail.
+        let chatIDs = Set(chats.map(\.id))
+        selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        // didSet doesn't fire during init
     }
 
     // Store (or refresh) the native identity for an origin, extracted from the
