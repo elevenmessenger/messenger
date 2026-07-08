@@ -396,6 +396,11 @@ function bootFrame() {
       if (/^--[\w-]+$/.test(k) && typeof v === "string") de.style.setProperty(k, v);
     }
     de.style.colorScheme = theme.dark ? "dark" : "light";
+    // Paint the frame's own background to the theme's page colour. Without this
+    // the frame falls back to the UA canvas, which under color-scheme:dark is
+    // pure black — so every app looked black instead of matching the theme. --bg
+    // is a light-dark() value; colorScheme above resolves it to the right side.
+    de.style.background = "var(--bg, transparent)";
     document.body.style.color = "var(--ink, inherit)";
     if (typeof theme.font === "string" && theme.font) document.body.style.font = theme.font;
   };

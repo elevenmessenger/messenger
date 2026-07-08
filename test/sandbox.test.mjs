@@ -33,7 +33,7 @@ import {
   normalizeCommands,
   manifestOf,
 } from "../web/static/sandbox-frame.js";
-import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp } from "../web/static/sandbox.js";
+import { validateManifest, cleanJSON, sanitizeAppEvent, sanitizeChat, registerMemberApp, resolveDark } from "../web/static/sandbox.js";
 import { tokenizeText as realTokenize, formatBytes as realBytes } from "../web/static/format.js";
 
 // ---- SDK drift pins: the sandbox copies must behave exactly like apps.js ----
@@ -251,6 +251,19 @@ test("a companion app's chatMessage projects events into chat lines", () => {
   const add = spec.chatMessage({ type: "todo.add", text: "milk" });
   assert.deepEqual(add, { text: "added “milk”", action: true });
   assert.equal(spec.chatMessage({ type: "todo.done", id: "x" }), null);
+});
+
+test("resolveDark: explicit wins, 'light dark' follows the OS", () => {
+  // Forced light/dark ignore the OS.
+  assert.equal(resolveDark("light", true), false);
+  assert.equal(resolveDark("dark", false), true);
+  // "light dark" (auto) follows the OS — the bug was reading this as always dark,
+  // which forced every sandbox app onto a black UA canvas in light mode.
+  assert.equal(resolveDark("light dark", false), false);
+  assert.equal(resolveDark("light dark", true), true);
+  // Unset/normal also follow the OS.
+  assert.equal(resolveDark("", false), false);
+  assert.equal(resolveDark("normal", true), true);
 });
 
 test("sanitizeChat clamps and drops malformed companion lines", () => {

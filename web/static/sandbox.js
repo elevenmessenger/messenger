@@ -196,6 +196,20 @@ function injectSandboxStyles() {
 // when it re-enters the DOM) to its record and (re-)initialises the bridge.
 const mounts = new Map();
 
+// resolveDark turns a computed `color-scheme` value into a concrete dark/light
+// decision for the frame. The app writes "light", "dark", or "light dark" (the
+// last means "follow the OS" — colorScheme() in ui.js), so a plain
+// .includes("dark") reads "light dark" as dark and forces every app dark even in
+// light mode. Explicit wins; the ambiguous "light dark"/unset case follows the OS.
+export function resolveDark(colorScheme, osPrefersDark) {
+  const s = (colorScheme || "").trim();
+  const hasDark = /\bdark\b/.test(s);
+  const hasLight = /\blight\b/.test(s);
+  if (hasDark && !hasLight) return true;
+  if (hasLight && !hasDark) return false;
+  return !!osPrefersDark;
+}
+
 function themeSnapshot() {
   const cs = getComputedStyle(document.documentElement);
   const vars = {};
@@ -206,7 +220,7 @@ function themeSnapshot() {
   return {
     vars,
     font: getComputedStyle(document.body).font || "",
-    dark: (cs.colorScheme || "").includes("dark"),
+    dark: resolveDark(cs.colorScheme, matchMedia("(prefers-color-scheme: dark)").matches),
   };
 }
 
