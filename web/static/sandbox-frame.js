@@ -305,9 +305,12 @@ export function normalizeCommands(cmds) {
 
 // ---- frame boot -----------------------------------------------------------
 
-// How many companion chat lines the frame keeps + reports. Bounds the snapshot
-// (like the ~100-message chat window); older projected lines drop off.
-const CHAT_CAP = 500;
+// How many companion chat lines the frame keeps + reports, and the max length
+// of each. Bounds the snapshot (like the ~100-message chat window) so a large
+// or hostile projection can't blow the server's thread_state cap; older lines
+// drop off. Kept in step with sanitizeChat's caps in sandbox.js.
+const CHAT_CAP = 200;
+const CHAT_TEXT_CAP = 400;
 
 function bootFrame() {
   let port = null;
@@ -447,7 +450,7 @@ function bootFrame() {
     chatLines.push({
       mid: id,
       ts: (e && e.ts) || (meta && meta.ts) || 0,
-      text: String(text),
+      text: String(text).slice(0, CHAT_TEXT_CAP),
       action: typeof line === "object" && !!line.action,
     });
     if (chatLines.length > CHAT_CAP) chatLines = chatLines.slice(chatLines.length - CHAT_CAP);

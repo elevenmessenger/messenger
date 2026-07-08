@@ -235,7 +235,7 @@ test("sanitizeChat clamps and drops malformed companion lines", () => {
   assert.equal(clean.length, 3); // "no mid", empty text, and "nope" dropped
   assert.deepEqual(clean[0], { mid: 5, ts: 100, text: "hi", action: true });
   assert.equal(clean[1].ts, 0);
-  assert.equal(clean[2].text.length, 2000);
+  assert.equal(clean[2].text.length, 400); // clamped
   assert.equal(clean[2].action, true);
 });
 

@@ -49,7 +49,10 @@ const MAX_PEND = 500;
 // Caps on what a frame may hand us (the server's blob cap is 64 KB and the
 // thread-state cap 256 KB — stay comfortably inside both).
 const MAX_EVENT_JSON = 32 * 1024;
-const MAX_STATE_JSON = 200 * 1024;
+// The whole proxy snapshot (state + pend + projected chat) is encrypted then
+// base64'd (~1.37×) into one thread_state blob capped at 256 KB server-side, and
+// several apps may share that slot — so keep the plaintext budget well under it.
+const MAX_STATE_JSON = 150 * 1024;
 const EMIT_BURST = 30; // emits allowed per window…
 const EMIT_WINDOW_MS = 10_000; // …per this window
 
@@ -263,15 +266,18 @@ function onFrameMessage(rec, ev) {
       if (typeof upTo !== "number" || !Number.isFinite(upTo) || upTo < 0) return;
       const state = cleanJSON(m.state);
       if (state === undefined) return;
+      const chat = app.memberApp.manifest.chat ? sanitizeChat(m.chat) : undefined;
       try {
-        if (JSON.stringify(state).length > MAX_STATE_JSON) {
+        // Guard the WHOLE persisted object (state + projected chat), not just
+        // state: the snapshot carries both, and together they must fit the
+        // server's thread_state cap.
+        if (JSON.stringify(state).length + (chat ? JSON.stringify(chat).length : 0) > MAX_STATE_JSON) {
           note(rec, "This app's state grew too large to save — recent changes may not persist.", true);
           return;
         }
       } catch {
         return;
       }
-      const chat = app.memberApp.manifest.chat ? sanitizeChat(m.chat) : undefined;
       installMemberAppState(ctx.threadId, app.name, state, upTo, chat);
       if (chat && chat.length) foldCompanionChat(ctx.threadId, app, chat);
       break;
@@ -359,13 +365,13 @@ export function sanitizeChat(lines) {
     out.push({
       mid,
       ts: Number.isFinite(l.ts) ? l.ts : 0,
-      text: text.slice(0, 2000),
+      text: text.slice(0, 400),
       action: !!l.action,
     });
   }
   return out;
 }
-const CHAT_CAP = 500;
+const CHAT_CAP = 200;
 
 // foldCompanionChat folds the frame's projected lines into the thread's Chat
 // view — the SAME path a trusted companion uses (foldAppEventBubble), a
