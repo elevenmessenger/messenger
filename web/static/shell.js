@@ -3178,8 +3178,24 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
-  // The admin panel saves name + contact together (one Save for the section).
-  saveSpace: ({ name, email }) => saveGroupSettings({ name, admin_email: email }),
+  // The admin panel saves name + contact together (one Save for the section);
+  // the description rides along to its own endpoint (also fed by the /admin
+  // console and the About-this-space sheet). Omitting it leaves it unchanged.
+  saveSpace: async ({ name, email, description }) => {
+    const r = await saveGroupSettings({ name, admin_email: email });
+    if (description === undefined) return r;
+    try {
+      const d = await fetch("/api/group-description", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ description }),
+      });
+      if (r !== "ok") return r; // the trio's failure is the headline
+      return d.ok ? "ok" : d.status === 400 ? "invalid" : "error";
+    } catch {
+      return "error";
+    }
+  },
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
@@ -3294,6 +3310,7 @@ setSetupBridge({
         name: g.name || "",
         nameSet: !!g.name_set,
         email: g.admin_email || "",
+        description: g.description || "",
         avatar: !!g.avatar,
         avatarAlt: g.avatar_alt || "",
         userInvites: !!s.user_invites,
