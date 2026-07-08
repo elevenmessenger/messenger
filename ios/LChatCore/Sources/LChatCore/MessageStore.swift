@@ -29,12 +29,37 @@ public actor MessageStore {
 
     private var db: OpaquePointer?
 
-    private func open() -> OpaquePointer? {
-        if let db { return db }
-        let dir = (FileManager.default.urls(for: .applicationSupportDirectory,
-                                            in: .userDomainMask).first
+    // The App Group container, so the notification extension can ingest a
+    // pushed message into the SAME store the app reads (still on-device,
+    // OS-protected, never backed up). Falls back to Application Support where
+    // no group container exists (ad-hoc dev signing without the entitlement).
+    private static let appGroupID = "group.com.elevenmessenger.messenger"
+
+    private func storeDir() -> URL {
+        let fm = FileManager.default
+        let fallback = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("lchat", isDirectory: true)
+        guard let group = fm.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID)
+        else { return fallback }
+        let dir = group.appendingPathComponent("lchat", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        // One-time migration from the pre-group location: move the db (and its
+        // WAL sidecars) so existing history survives the path change.
+        let old = fallback.appendingPathComponent("messages.db")
+        let new = dir.appendingPathComponent("messages.db")
+        if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) {
+            for suffix in ["", "-wal", "-shm"] {
+                try? fm.moveItem(at: URL(fileURLWithPath: old.path + suffix),
+                                 to: URL(fileURLWithPath: new.path + suffix))
+            }
+        }
+        return dir
+    }
+
+    private func open() -> OpaquePointer? {
+        if let db { return db }
+        let dir = storeDir()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var url = dir.appendingPathComponent("messages.db")
         var handle: OpaquePointer?
@@ -43,6 +68,9 @@ public actor MessageStore {
                               nil) == SQLITE_OK, let handle else { return nil }
         exec(handle, "PRAGMA journal_mode=WAL")
         exec(handle, "PRAGMA synchronous=NORMAL")
+        // Two processes share this file now (app + NSE); wait out the other's
+        // write instead of failing with SQLITE_BUSY.
+        exec(handle, "PRAGMA busy_timeout=3000")
         exec(handle, """
             CREATE TABLE IF NOT EXISTS messages(
               instance TEXT NOT NULL,
@@ -163,6 +191,22 @@ public actor MessageStore {
             if let m = readRow(stmt) { out.append(m) }
         }
         return out.reversed()
+    }
+
+    /// The newest stored message's (id, at) for a thread — the incremental-sync
+    /// watermark background refresh and the NSE-ingest catch-up key off. (0, 0)
+    /// when nothing is stored yet.
+    public func latest(instance: String, thread: String) -> (id: Int64, at: Int64) {
+        guard let handle = open() else { return (0, 0) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle,
+            "SELECT id, at FROM messages WHERE instance=? AND thread=? ORDER BY id DESC LIMIT 1",
+            -1, &stmt, nil) == SQLITE_OK else { return (0, 0) }
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, instance)
+        bind(stmt, 2, thread)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return (0, 0) }
+        return (sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1))
     }
 
     /// Full-text search across an instance (newest first).

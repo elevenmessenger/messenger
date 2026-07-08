@@ -8,9 +8,27 @@ import UserNotifications
 // missing (no key yet, undecryptable, dev build without the shared keychain
 // entitlement) the placeholder ships as-is — never an error, never plaintext
 // leaving the device.
+//
+// Since the decrypt happens here anyway, the message is also FILED into the
+// shared local store (MessageStore, App Group container) at delivery time —
+// so when the banner is tapped, the chat renders the message from disk
+// instantly instead of waiting on a network round-trip. Best-effort like the
+// banner itself: a store failure never blocks the notification.
 final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
     private var bestEffort: UNMutableNotificationContent?
+
+    // One-shot: the store-ingest Task and the expiry callback can race; the
+    // banner must ship exactly once.
+    private let shipLock = NSLock()
+    private var shipped = false
+    private func ship(_ content: UNNotificationContent) {
+        shipLock.lock()
+        let already = shipped
+        shipped = true
+        shipLock.unlock()
+        if !already { handler?(content) }
+    }
 
     override func didReceive(_ request: UNNotificationRequest,
                              withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
@@ -25,7 +43,7 @@ final class NotificationService: UNNotificationServiceExtension {
               let key = try? GroupKey(rawKey: entry.key),
               let payload = try? key.decryptJSON(MessagePayload.self, blob: blob)
         else {
-            contentHandler(content)
+            ship(content)
             return
         }
 
@@ -39,10 +57,27 @@ final class NotificationService: UNNotificationServiceExtension {
         // In a DM the title already names the sender; groups prefix them.
         content.body = entry.group ? "\(sender): \(text)" : text
         content.threadIdentifier = thread
-        contentHandler(content)
+
+        // Ingest into the shared store when the payload carries the message's
+        // server id (older servers/relays don't — the banner still works, the
+        // app just fetches on open as before). Stored via the same projection
+        // the feed folds (renderable), so app events land as their chat lines.
+        guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
+              let at = (info["at"] as? NSNumber)?.int64Value,
+              let stored = ChatFeedModel.renderable(blob, key: key)
+        else {
+            ship(content)
+            return
+        }
+        Task {
+            await MessageStore.shared.upsert(
+                instance: entry.origin, thread: thread,
+                [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
+            ship(content)
+        }
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let bestEffort { handler?(bestEffort) }
+        if let bestEffort { ship(bestEffort) }
     }
 }
