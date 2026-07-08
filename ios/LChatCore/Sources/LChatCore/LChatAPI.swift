@@ -128,6 +128,13 @@ public struct LChatAPI {
         await postJSON("/api/threads/\(thread)/hidden", ["token": token, "hidden": hidden])
     }
 
+    /// Advance this user's read watermark for a thread — per-user, synced across
+    /// their devices ("read here, read everywhere"). Forward-only server-side, so
+    /// a stale write from a lagging device never regresses it.
+    public func setRead(thread: String, lastReadAt: Int64) async {
+        await postJSON("/api/threads/\(thread)/read", ["token": token, "last_read_at": lastReadAt])
+    }
+
     /// The OpenGraph card for a posted URL — the ONE deliberate E2E exception
     /// (unfurl.go): the server fetches the page to build the card, so it sees
     /// the URL (never message text). Returns nil when the fetch failed or the

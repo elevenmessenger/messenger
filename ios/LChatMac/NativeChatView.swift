@@ -883,6 +883,12 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+            // Read on another of this user's devices: clear the dot in place —
+            // no fetch needed, the frame carries the whole change.
+            if frame.type == "read", let tid = frame.thread_id, let at = frame.last_read_at {
+                store.applyReadFrame(threadID: tid, lastReadAt: at)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh.
