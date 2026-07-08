@@ -24,6 +24,47 @@ final class PresenceTests: XCTestCase {
     XCTAssertNil(frame.presence)
   }
 
+  // The pure filter rules mirror web/static/ui.js — same cases as ui.test.mjs,
+  // so web and native can't drift on what "Online only" or a category means.
+  func testOnlineFilterKeeps() {
+    // People decide: online keeps, away/offline drop.
+    XCTAssertTrue(onlineFilterKeeps([.init(agent: false, presence: "online")]))
+    XCTAssertFalse(onlineFilterKeeps([.init(agent: false, presence: "away")]))
+    XCTAssertFalse(onlineFilterKeeps([.init(agent: false, presence: "offline")]))
+    // A chat with ONLY bots falls back to the bot's own status (sidecar health).
+    XCTAssertTrue(onlineFilterKeeps([.init(agent: true, presence: "online")]))
+    XCTAssertFalse(onlineFilterKeeps([.init(agent: true, presence: "offline")]))
+    // In a mixed room only the people count — an always-on bot must not make
+    // every room it sits in read "someone's online".
+    XCTAssertFalse(onlineFilterKeeps([
+      .init(agent: true, presence: "online"), .init(agent: false, presence: "offline"),
+    ]))
+    XCTAssertTrue(onlineFilterKeeps([
+      .init(agent: true, presence: "offline"), .init(agent: false, presence: "online"),
+    ]))
+    // Notes/app threads (no other members) never match.
+    XCTAssertFalse(onlineFilterKeeps([]))
+  }
+
+  func testChatCategory() {
+    XCTAssertEqual(chatCategory(isApp: true, others: []), .apps)
+    XCTAssertEqual(chatCategory(isApp: true, others: [.init(agent: true, presence: "online")]), .apps)
+    XCTAssertEqual(chatCategory(isApp: false, others: [.init(agent: true, presence: "offline")]), .bots)
+    // Any person in the room makes it a people chat, bots present or not.
+    XCTAssertEqual(chatCategory(isApp: false, others: [
+      .init(agent: true, presence: "online"), .init(agent: false, presence: "offline"),
+    ]), .people)
+    XCTAssertEqual(chatCategory(isApp: false, others: []), .people) // your own Notes
+  }
+
+  func testPresenceText() {
+    XCTAssertEqual(presenceText("online"), "Online")
+    XCTAssertEqual(presenceText("away"), "Away")
+    XCTAssertEqual(presenceText("offline"), "Offline")
+    XCTAssertNil(presenceText(""))
+    XCTAssertNil(presenceText(nil))
+  }
+
   func testRosterEntryCarriesPresence() throws {
     let json = #"{"user_id":"u1","label":"Alice","public_key":"pk","presence":"online"}"#
     let entry = try JSONDecoder().decode(RosterEntry.self, from: Data(json.utf8))

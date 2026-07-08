@@ -104,7 +104,9 @@ struct NativeChatScreen: View {
         AppDefaultCommand.spec(appID: thread.appId, hasBot: hasBot)
     }
 
-    // "2 members, 1 bot, 2 AI agents" — the web group header's subtitle.
+    // "2 members, 1 bot, 2 AI agents · 1 online" — the web group header's
+    // subtitle; the online count is people only (bots' always-on sockets would
+    // pin every room at its bot count).
     private var memberStats: String? {
         guard isGroup else { return nil }
         var bots = 0, agents = 0
@@ -112,7 +114,15 @@ struct NativeChatScreen: View {
             guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
             if e.isAI { agents += 1 } else { bots += 1 }
         }
-        return memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
+        let label = memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
+        let online = store.onlinePeopleCount(of: thread)
+        return online > 0 ? label + " · \(online) online" : label
+    }
+
+    // The DM partner's live status — read from the store (kept current by
+    // presence frames), falling back to the snapshot this screen was built with.
+    private var dmPresence: String? {
+        store.threads.first { $0.id == thread.id }?.presence ?? thread.presence
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -149,6 +159,11 @@ struct NativeChatScreen: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if thread.kind == "dm" {
+                    // Dot + Online/Away/Offline under the name (web parity).
+                    PresenceStatusLine(dmPresence)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)

@@ -10,11 +10,6 @@ struct ThreadRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Avatar(name: thread.title, size: 44, source: thread.avatar)
-                // DM/self rows wear the member's presence (green online, yellow
-                // away — the web list's dot); the ring matches the cell surface.
-                .overlay(alignment: .bottomTrailing) {
-                    PresenceDot(thread.presence, ring: Color(.systemBackground))
-                }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(thread.title).font(.headline).lineLimit(1)

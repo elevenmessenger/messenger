@@ -205,12 +205,6 @@ struct NativeChatView: View {
                                             theme.sidebar.resolved(scheme), lineWidth: 2))
                                 }
                             }
-                            // Presence rides the collapsed rail too — it IS the
-                            // thread list there (unread top-right, presence
-                            // bottom-right, same corners as the full rows).
-                            .overlay(alignment: .bottomTrailing) {
-                                PresenceDot(thread.presence, ring: theme.sidebar.resolved(scheme))
-                            }
                             .overlay {
                                 if thread.id == selectedID {
                                     Circle().strokeBorder(theme.accent.resolved(scheme), lineWidth: 2)
@@ -246,8 +240,9 @@ struct NativeChatView: View {
         }
     }
 
-    // "2 members, 1 bot, 2 AI agents" — the web header's subtitle, from the
-    // roster's helper kinds (shell.js's count + ui.js memberCountLabel).
+    // "2 members, 1 bot, 2 AI agents · 1 online" — the web header's subtitle,
+    // from the roster's helper kinds (shell.js's count + ui.js
+    // memberCountLabel); the online count is people only.
     private func memberStats(_ t: ChatThread) -> String? {
         guard t.kind == "group" else { return nil }
         var bots = 0, agents = 0
@@ -255,7 +250,9 @@ struct NativeChatView: View {
             guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
             if e.isAI { agents += 1 } else { bots += 1 }
         }
-        return memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+        let label = memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+        let online = store.onlinePeopleCount(of: t)
+        return online > 0 ? label + " · \(online) online" : label
     }
 
     // Chat = the native feed; View = the app's webview; Both = chat with the
@@ -374,6 +371,11 @@ struct NativeChatView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if t.kind == "dm" {
+                    // Dot + Online/Away/Offline under the name (web parity).
+                    PresenceStatusLine(t.presence)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -569,6 +571,26 @@ struct NativeChatView: View {
                         search = ""
                         return .handled
                     }
+                // List filters (web's funnel beside search): online-only +
+                // the People/Bots/Apps categories. Filled while narrowing.
+                Menu {
+                    Toggle("Online only", isOn: $filterOnline)
+                    Divider()
+                    Toggle("People", isOn: $filterPeople)
+                    Toggle("Bots", isOn: $filterBots)
+                    Toggle("Apps", isOn: $filterApps)
+                } label: {
+                    Image(systemName: filtering
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(filtering ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .help("Filter chats")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -745,10 +767,25 @@ struct NativeChatView: View {
 
     // ---- the thread list ---------------------------------------------------
 
+    // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
+    @State private var filterOnline = false
+    @State private var filterPeople = true
+    @State private var filterBots = true
+    @State private var filterApps = true
+    private var filtering: Bool { filterOnline || !filterPeople || !filterBots || !filterApps }
+
     private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.isEmpty { return store.threads.filter { !$0.hidden } }
-        return store.threads.filter { $0.title.lowercased().contains(q) }
+        var base = q.isEmpty
+            ? store.threads.filter { !$0.hidden }
+            : store.threads.filter { $0.title.lowercased().contains(q) }
+        if filtering {
+            base = base.filter {
+                store.passesFilter($0, onlineOnly: filterOnline,
+                                   people: filterPeople, bots: filterBots, apps: filterApps)
+            }
+        }
+        return base
     }
 
     private var threadList: some View {
@@ -774,11 +811,6 @@ struct NativeChatView: View {
         } label: {
             HStack(spacing: 10) {
                 ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
-                    // DM/self rows wear the member's presence (green online,
-                    // yellow away — the web list's dot).
-                    .overlay(alignment: .bottomTrailing) {
-                        PresenceDot(t.presence, ring: theme.sidebar.resolved(scheme))
-                    }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
