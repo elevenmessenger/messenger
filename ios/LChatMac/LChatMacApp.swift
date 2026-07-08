@@ -24,6 +24,8 @@ extension Logger {
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = MacAppState()
+    // Observed here only so the View-menu items' enabled state tracks the pref.
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
 
     init() {
         // Match the web feed's text rendering: style.css sets
@@ -32,10 +34,17 @@ struct LChatMacApp: App {
         // SF glyphs render visibly heavier in native text than in the
         // webview. This is the app-wide equivalent of that CSS.
         UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
+        // Sockets heartbeat "active" while the app is frontmost (presence +
+        // push suppression) — wired per platform because LChatCore can't see AppKit.
+        ChatSocket.appIsActive = { NSApp.isActive }
     }
 
     var body: some Scene {
-        WindowGroup {
+        // Window, NOT WindowGroup: the root surface is one window, full stop —
+        // WindowGroup let `open`/URL callbacks and reopen events spawn extra
+        // copies of the whole app UI. Windows for breaking specific features
+        // out (a lightbox, an app) can be their own scenes later.
+        Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
@@ -46,6 +55,12 @@ struct LChatMacApp: App {
                 // https invite arriving here still works). add(url:) de-dupes
                 // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
+                    // The browser sign-in handoff returns here
+                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    if MacHomeSignIn.handleCallback(url, into: app) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        return
+                    }
                     guard let raw = inviteLink(fromOpenedURL: url),
                           isValidInvite(raw) else { return }
                     app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -68,6 +83,22 @@ struct LChatMacApp: App {
                 // items win the same way ⌘C does.
                 Button("Find Chat…") { app.focusSearchTick += 1 }
                     .keyboardShortcut("f", modifiers: .command)
+            }
+            // View → Make Text Bigger/Smaller (Messages' menu), stepping the
+            // same ladder as the Settings slider and the web's. The menu key
+            // equivalent is "+", which strictly means ⌘⇧=; AppDelegate's key
+            // monitor also maps the unshifted ⌘= press — what "cmd and plus"
+            // physically is on most keyboards — like Messages/Safari accept.
+            CommandGroup(before: .toolbar) {
+                Button("Make Text Bigger") { ChatTextSize.bump(+1) }
+                    .keyboardShortcut("+", modifiers: .command)
+                    .disabled(ChatTextSize.snap(chatTextSize) >= ChatTextSize.stops.last!)
+                Button("Make Text Smaller") { ChatTextSize.bump(-1) }
+                    .keyboardShortcut("-", modifiers: .command)
+                    .disabled(ChatTextSize.snap(chatTextSize) <= ChatTextSize.stops.first!)
+                Button("Default Text Size") { ChatTextSize.reset() }
+                    .keyboardShortcut("0", modifiers: .command)
+                Divider()
             }
             // ⌘1…⌘9 jump straight to a server, like browser/Slack tabs.
             CommandMenu("Servers") {
@@ -92,6 +123,11 @@ struct LChatMacApp: App {
                     .tabItem { Label("Updates", systemImage: "arrow.down.circle") }
             }
             .environmentObject(app)
+            // ONE fixed frame for the whole Settings window, here on the
+            // TabView — per-pane frames made the window resize on every tab
+            // switch (and shrink-and-stick after visiting the short Updates
+            // pane). Panes size to fill; a grouped Form scrolls if it must.
+            .frame(width: 600, height: 560)
         }
     }
 }
@@ -105,6 +141,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
+        // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
+        // Messages and Safari both accept it, so map it here. (⌘− needs no
+        // help; "-" is unshifted already.)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "=" else { return event }
+            ChatTextSize.bump(+1)
+            return nil
+        }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -204,7 +250,11 @@ final class MacAppState: ObservableObject {
         chats = MacChatsStore.load()
         recent = MacChatsStore.loadRecent()
         instances = InstancesStore.load()
-        selection = chats.first?.id // didSet doesn't fire during init
+        // Launch into the space last open on this Mac (recent[0] — selection's
+        // didSet keeps it current), falling back to the top of the rail.
+        let chatIDs = Set(chats.map(\.id))
+        selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        // didSet doesn't fire during init
     }
 
     // Store (or refresh) the native identity for an origin, extracted from the

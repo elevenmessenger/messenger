@@ -156,36 +156,43 @@ not replicas of one).
 How we run it, and the default for hosting **one or many** chats: a single box
 runs lchat's own built-in TLS router, and each chat is a fully-isolated instance
 on its own subdomain, database, and admin token — automatic Let's Encrypt certs,
-no external reverse proxy, no container platform. Because the server is one
-static binary, the whole dependency story is "copy the binary."
+no external reverse proxy, no container platform. One line installs the latest
+stable release (sha256-verified; amd64 or arm64) and bootstraps the box:
 
 ```sh
-# on a fresh box (Ubuntu; inbound 80 + 443 open), as root:
-scp lchat root@box:/opt/lchat/lchat
-ssh root@box /opt/lchat/lchat bootstrap        # installs the systemd units + starts the router
+# on a fresh box (Ubuntu/Debian; inbound 80 + 443 open):
+curl -fsSL https://github.com/elevenmessenger/releases/releases/download/server/install.sh | sudo bash
 
-# add a chat — point its DNS A record at the box first; the TLS cert then
-# issues automatically on the first HTTPS request:
-ssh root@box /opt/lchat/lchat add-instance chat.example.com
-ssh root@box /opt/lchat/lchat admin-link chat.example.com   # prints its admin URL
+# add a chat — point its DNS A record at the box first; the TLS cert issues
+# automatically, and the printed setup link makes you the admin:
+lchat add-instance chat.example.com
 ```
 
-Add as many chats as you like; each is isolated. Updates are **versioned and
-zero-downtime** — build a binary, stage it, then roll it out to one instance
-(canary) or the whole fleet, with a graceful drain and an automatic rollback if
-the new build fails its health check:
+Add as many chats as you like; each is isolated. The box then **keeps itself up
+to date** from the signed stable release channel — hourly checks, per-instance
+health check, automatic rollback — and each chat's admin picks a channel
+(stable / beta / edge) in their admin panel. The full guide (backups, bots,
+honest limitations) is **[docs/self-hosting.md](docs/self-hosting.md)**,
+published as the README of the public
+[releases repo](https://github.com/elevenmessenger/releases).
+
+Deploying your **own builds** instead (development, forks): build, stage, then
+roll out — zero-downtime, health-checked, auto-rollback; pin canaries so the
+auto-updater leaves them alone:
 
 ```sh
 ./deploy/build-linux.sh                                       # builds + stamps a version id
-scp lchat-linux-amd64 root@box:/opt/lchat/incoming
-ssh root@box /opt/lchat/lchat stage  --file /opt/lchat/incoming
-ssh root@box /opt/lchat/lchat deploy chat.example.com --version <ver>   # one instance
-ssh root@box /opt/lchat/lchat deploy --all --version <ver>             # the whole fleet
-ssh root@box /opt/lchat/lchat rollback chat.example.com                # step back
+scp lchat-linux-amd64 root@box:/opt/lchat/incoming/lchat-upload
+ssh root@box /opt/lchat/lchat stage  --file /opt/lchat/incoming/lchat-upload
+ssh root@box /opt/lchat/lchat deploy chat.example.com --version <ver> --pin   # canary, held
+ssh root@box /opt/lchat/lchat deploy --all --version <ver>                    # the whole fleet
+ssh root@box /opt/lchat/lchat rollback chat.example.com                       # step back
 ```
 
-The full design — routing, supervision (systemd), backups, and hardening — is in
-**[docs/instance-router.md](docs/instance-router.md)**.
+The full design — routing, supervision (systemd), releases + auto-update,
+backups, and hardening — is in
+**[docs/instance-router.md](docs/instance-router.md)** and
+**[docs/server-releases.md](docs/server-releases.md)**.
 
 ### A single instance behind your own reverse proxy
 

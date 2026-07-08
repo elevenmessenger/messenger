@@ -100,11 +100,13 @@ in, so deploy is one file (no cgo).
   reference implementation, kept on purpose** (a runnable example + the wire-format
   illustration the Go tests pin against) — don't delete it or let it rot.
 - `unfurl.go` — OpenGraph link previews (SSRF-guarded fetch + cache).
-- `controld.go` / `cloud.go` — self-serve space creation on a router box: a
-  root-only local control daemon that executes `add-instance` (with a capacity
-  cap), and the public, unprivileged provisioner in front of it (caller tokens,
-  per-user quotas, friendly slugs). The home server's `POST /api/spaces`
-  forwards a signed-in user's request to it. See `docs/cloud-provisioner.md`.
+- `controld.go` / `cloud.go` / `reaper.go` — self-serve space creation on a
+  router box: a root-only local control daemon that executes `add-instance` (with
+  a capacity cap), and the public, unprivileged provisioner in front of it (caller
+  tokens, per-user quotas, friendly slugs). The home server's `POST /api/spaces`
+  forwards a signed-in user's request to it. `reaper.go` reclaims never-claimed
+  (zero-member) spaces so abandoned creates don't eat the cap, archiving to
+  `/data/trash` (recoverable) + a trash purge. See `docs/cloud-provisioner.md`.
 - `web/pages/*.html` — served with `__GROUP_NAME__` substituted (HTML-escaped).
 - `web/static/*` — vanilla ES modules, **no build step**, served via `go:embed`
   with `Cache-Control: no-cache`.
@@ -387,6 +389,33 @@ Principles that hold regardless of environment:
   `LCHAT_`-prefix deliberately (a bare `ADMIN_TOKEN` can be auto-provisioned/
   overridden by the platform).
 - Keep a **throwaway instance** for verifying on real devices.
+
+### 🤖 Per-session canaries (test-*.11ch.at)
+
+Instances are disposable — wildcard DNS **and** a wildcard TLS cert cover
+`*.11ch.at`, so creating one needs no DNS step, no cert wait, and burns no
+rate limit. So instead of sharing one `test` instance across parallel
+sessions (they trample each other):
+
+- **Every Claude session doing server work creates its own canary**:
+  `lchat add-instance test-<slug>.11ch.at` on the router box (box specifics
+  in `CLAUDE.local.md`), slug = your branch/feature. The `test-` prefix keeps
+  canaries visually distinct from real member spaces (short sqid subdomains).
+- **A canary never auto-updates — pin it.** Deploy branch builds with
+  `lchat deploy test-<slug>.11ch.at --version <ver> --pin`; the hourly
+  auto-updater leaves pinned instances alone, and `lchat update status` shows
+  them as `AUTO=pinned`. The session owns its canary's version for its whole
+  life (`lchat rollback` / re-deploy as you iterate).
+- **The session tears its canary down** when the work merges:
+  `lchat remove test-<slug>.11ch.at --stop`, then delete
+  `/data/test-<slug>.11ch.at.*` (removal alone never deletes data — that's
+  deliberate for real instances; a canary's data is yours to destroy). If you
+  added a bot sidecar, disable `lchat-bot@test-<slug>.11ch.at` too.
+- Canaries hold **no real member data** and their admin tokens are **not**
+  stored in 1Password — everything about them dies with the session.
+- Corollary for fleet-wide operations (channel changes, unpin sweeps,
+  `deploy --all`): check `lchat update status` first — every `AUTO=pinned`
+  row is someone's live canary; leave it alone.
 
 ## Branches, commits & PRs
 

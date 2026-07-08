@@ -110,7 +110,9 @@ struct NativeChatScreen: View {
         AppDefaultCommand.spec(appID: thread.appId, hasBot: hasBot)
     }
 
-    // "2 members, 1 bot, 2 AI agents" — the web group header's subtitle.
+    // "2 members, 1 bot, 2 AI agents · 1 online" — the web group header's
+    // subtitle; the online count is people only (bots' always-on sockets would
+    // pin every room at its bot count).
     private var memberStats: String? {
         guard isGroup else { return nil }
         var bots = 0, agents = 0
@@ -118,12 +120,23 @@ struct NativeChatScreen: View {
             guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
             if e.isAI { agents += 1 } else { bots += 1 }
         }
-        return memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
+        let label = memberCountLabel(people: thread.members.count - bots - agents, bots: bots, agents: agents)
+        let online = store.onlinePeopleCount(of: thread)
+        return online > 0 ? label + " · \(online) online" : label
+    }
+
+    // The DM partner's live status — read from the store (kept current by
+    // presence frames), falling back to the snapshot this screen was built with.
+    private var dmPresence: String? {
+        store.threads.first { $0.id == thread.id }?.presence ?? thread.presence
     }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("nativeTheme") private var themeName = "classic"
+    // Dynamic Type: read at the system body size (17 at the default setting —
+    // also the web's touch size), so Settings → Text Size scales the feed.
+    @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
     @State private var avatarPop = false
     // Whether the bottom sentinel is on screen — gates the scroll pins.
     @State private var bottomVisible = false
@@ -155,6 +168,11 @@ struct NativeChatScreen: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if thread.kind == "dm" {
+                    // Dot + Online/Away/Offline under the name (web parity).
+                    PresenceStatusLine(dmPresence)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)
@@ -454,6 +472,13 @@ struct NativeChatScreen: View {
                 // settled (parked models are ready immediately).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
             }
+            // Foregrounding with this chat on screen: merge whatever the NSE
+            // filed while we were suspended straight from disk — the pushed
+            // message shows before the socket reconnects and re-pulls.
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                Task { await model.catchUpFromStore() }
+            }
             // The feed reveals only once history has folded AND the pins have
             // run — the reader finds the chat already at the bottom, never
             // watching it snap there. Cold loads show the loader meanwhile.
@@ -505,6 +530,7 @@ struct NativeChatScreen: View {
                                       onCopy: { UIPasteboard.general.string = m.text },
                                       onReact: { model.toggleReaction(m.id, emoji: $0) }),
                                   unfurl: { await model.unfurl($0) })
+                        .environment(\.chatFontSize, chatFontSize)
                     if !m.mine { Spacer(minLength: 40) }
                 }
                 // Web-parity breathing room: a touch more air between bubbles,

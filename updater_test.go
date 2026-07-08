@@ -82,6 +82,12 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 		ver := strings.TrimPrefix(r.URL.Path, "/bin/")
 		w.Write([]byte(binaries[ver]))
 	})
+	// Each version's arm64 build is distinct bytes, so a test can prove the
+	// right arch was staged.
+	mux.HandleFunc("/arm/", func(w http.ResponseWriter, r *http.Request) {
+		ver := strings.TrimPrefix(r.URL.Path, "/arm/")
+		w.Write([]byte(binaries[ver] + "@arm64"))
+	})
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
@@ -90,14 +96,24 @@ func startFeed(t *testing.T, binaries map[string]string) (*httptest.Server, func
 	releaseManifestURL = ts.URL + "/manifest.json"
 	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
 
+	// Pin the box arch so feed tests are deterministic on any dev machine
+	// (an arm64 Mac would otherwise resolve the arm64 variant everywhere);
+	// arch-specific tests override AFTER calling startFeed.
+	prevArch := updaterArch
+	updaterArch = "amd64"
+	t.Cleanup(func() { updaterArch = prevArch })
+
 	setChannels := func(channels map[string]string) {
 		m := &releaseManifest{Channels: map[string]releaseEntry{}}
 		for ch, ver := range channels {
 			sum := sha256.Sum256([]byte(binaries[ver]))
+			armSum := sha256.Sum256([]byte(binaries[ver] + "@arm64"))
 			m.Channels[ch] = releaseEntry{
-				Version: ver,
-				URL:     ts.URL + "/bin/" + ver,
-				SHA256:  hex.EncodeToString(sum[:]),
+				Version:     ver,
+				URL:         ts.URL + "/bin/" + ver,
+				SHA256:      hex.EncodeToString(sum[:]),
+				ARM64URL:    ts.URL + "/arm/" + ver,
+				ARM64SHA256: hex.EncodeToString(armSum[:]),
 			}
 		}
 		w, err := signReleaseManifest(priv, m)
@@ -305,6 +321,77 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	}
 	if !readManifestStamp().IsZero() {
 		t.Fatal("dry-run wrote the manifest stamp")
+	}
+}
+
+func TestUpdatePassStagesTheRightArch(t *testing.T) {
+	withTempOpt(t)
+	stubSystemctl(t)
+
+	_, setChannels := startFeed(t, map[string]string{"new1234": "binary-content"})
+	setChannels(map[string]string{"stable": "new1234"})
+	// After startFeed (which pins amd64): this box is arm64.
+	updaterArch = "arm64"
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	seedInstance(t, reg, "h1.example.com", s1, "old1111")
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := os.ReadFile(versionBinPath("new1234"))
+	if err != nil || string(staged) != "binary-content@arm64" {
+		t.Fatalf("arm64 box staged %q, %v — must be the arm64 build", staged, err)
+	}
+	if v, _ := liveVersion("h1.example.com"); v != "new1234" {
+		t.Fatalf("arm64 apply didn't land: live = %q", v)
+	}
+}
+
+func TestUpdatePassSkipsArchlessRelease(t *testing.T) {
+	withTempOpt(t)
+	calls := stubSystemctl(t)
+	prevArch := updaterArch
+	updaterArch = "arm64"
+	t.Cleanup(func() { updaterArch = prevArch })
+
+	// A pre-arm64 manifest: flat amd64 fields only. An arm64 box must skip it
+	// rather than install the wrong arch.
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wrapper, _ := signReleaseManifest(priv, &releaseManifest{Channels: map[string]releaseEntry{
+			"stable": {Version: "new1234", URL: "https://example.com/lchat", SHA256: strings.Repeat("ab", 32)},
+		}})
+		w.Write(wrapper)
+	}))
+	defer feed.Close()
+	oldKey, oldURL := releasePubKeyB64, releaseManifestURL
+	releasePubKeyB64 = base64.StdEncoding.EncodeToString(pub)
+	releaseManifestURL = feed.URL
+	t.Cleanup(func() { releasePubKeyB64, releaseManifestURL = oldKey, oldURL })
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusNotFound, updatePrefs{}, "")
+	seedInstance(t, reg, "h1.example.com", s1, "old1111")
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
+		t.Fatalf("arm64 box moved to an amd64-only release: %q", v)
+	}
+	if _, err := os.Stat(versionBinPath("new1234")); !os.IsNotExist(err) {
+		t.Fatal("amd64 binary staged on an arm64 box")
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("restarts on a skipped release: %v", *calls)
 	}
 }
 

@@ -36,6 +36,7 @@ struct NativeChatView: View {
     @State private var dragStartWidth: Double?
     @Environment(\.colorScheme) private var scheme
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     private var theme: ChatTheme { .named(themeName) }
 
     private var collapsed: Bool { listWidth < 170 }
@@ -240,8 +241,9 @@ struct NativeChatView: View {
         }
     }
 
-    // "2 members, 1 bot, 2 AI agents" — the web header's subtitle, from the
-    // roster's helper kinds (shell.js's count + ui.js memberCountLabel).
+    // "2 members, 1 bot, 2 AI agents · 1 online" — the web header's subtitle,
+    // from the roster's helper kinds (shell.js's count + ui.js
+    // memberCountLabel); the online count is people only.
     private func memberStats(_ t: ChatThread) -> String? {
         guard t.kind == "group" else { return nil }
         var bots = 0, agents = 0
@@ -249,7 +251,9 @@ struct NativeChatView: View {
             guard let e = store.roster.first(where: { $0.user_id == id }), e.isAgent else { continue }
             if e.isAI { agents += 1 } else { bots += 1 }
         }
-        return memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+        let label = memberCountLabel(people: t.members.count - bots - agents, bots: bots, agents: agents)
+        let online = store.onlinePeopleCount(of: t)
+        return online > 0 ? label + " · \(online) online" : label
     }
 
     // Chat = the native feed; View = the app's webview; Both = chat with the
@@ -348,6 +352,9 @@ struct NativeChatView: View {
                               })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+            // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the
+            // feed's reading size — bubbles + composer; the list stays put.
+            .environment(\.chatFontSize, CGFloat(ChatTextSize.snap(chatTextSize)))
     }
 
     private func feedHeader(_ t: ChatThread) -> some View {
@@ -368,6 +375,11 @@ struct NativeChatView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                } else if t.kind == "dm" {
+                    // Dot + Online/Away/Offline under the name (web parity).
+                    PresenceStatusLine(t.presence)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -563,6 +575,26 @@ struct NativeChatView: View {
                         search = ""
                         return .handled
                     }
+                // List filters (web's funnel beside search): online-only +
+                // the People/Bots/Apps categories. Filled while narrowing.
+                Menu {
+                    Toggle("Online only", isOn: $filterOnline)
+                    Divider()
+                    Toggle("People", isOn: $filterPeople)
+                    Toggle("Bots", isOn: $filterBots)
+                    Toggle("Apps", isOn: $filterApps)
+                } label: {
+                    Image(systemName: filtering
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(filtering ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .help("Filter chats")
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -739,10 +771,25 @@ struct NativeChatView: View {
 
     // ---- the thread list ---------------------------------------------------
 
+    // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
+    @State private var filterOnline = false
+    @State private var filterPeople = true
+    @State private var filterBots = true
+    @State private var filterApps = true
+    private var filtering: Bool { filterOnline || !filterPeople || !filterBots || !filterApps }
+
     private var visibleThreads: [ChatThread] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.isEmpty { return store.threads.filter { !$0.hidden } }
-        return store.threads.filter { $0.title.lowercased().contains(q) }
+        var base = q.isEmpty
+            ? store.threads.filter { !$0.hidden }
+            : store.threads.filter { $0.title.lowercased().contains(q) }
+        if filtering {
+            base = base.filter {
+                store.passesFilter($0, onlineOnly: filterOnline,
+                                   people: filterPeople, bots: filterBots, apps: filterApps)
+            }
+        }
+        return base
     }
 
     private var threadList: some View {
@@ -883,6 +930,12 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+            // Presence needs no refetch — fold the transition straight into the
+            // store (rows re-render off the published change).
+            if frame.type == "presence", let uid = frame.user_id, let state = frame.presence {
+                store.applyPresence(userID: uid, state: state)
+                return
+            }
             // Read on another of this user's devices: clear the dot in place —
             // no fetch needed, the frame carries the whole change.
             if frame.type == "read", let tid = frame.thread_id, let at = frame.last_read_at {
@@ -908,18 +961,26 @@ struct NativeChatView: View {
     private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
         guard !NSApp.isActive,
               let tid = frame.thread_id, let blob = frame.blob,
-              let thread = store.threads.first(where: { $0.id == tid }),
-              let key = try? GroupKey(base64url: thread.threadKeyB64),
-              let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-              p.uid != store.myUserId
+              let thread = store.threads.first(where: { $0.id == tid })
         else { return }
-        let content = UNMutableNotificationContent()
-        content.title = thread.title
-        content.body = previewText(kind: thread.kind, payload: p)
-        content.sound = .default
-        content.userInfo = ["instance": instance.id, "thread": tid]
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let myUserId = store.myUserId
+        let instanceID = instance.id
+        // The AES open runs detached — this fires for every message on the
+        // instance socket while backgrounded; posting the banner is
+        // thread-safe.
+        Task.detached(priority: .utility) {
+            guard let key = try? GroupKey(base64url: thread.threadKeyB64),
+                  let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+                  p.uid != myUserId
+            else { return }
+            let content = UNMutableNotificationContent()
+            content.title = thread.title
+            content.body = previewText(kind: thread.kind, payload: p)
+            content.sound = .default
+            content.userInfo = ["instance": instanceID, "thread": tid]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
     }
 
     private func scheduleRefresh() {

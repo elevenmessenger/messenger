@@ -30,6 +30,26 @@ public enum DevReset {
             UserDefaults.standard.removePersistentDomain(forName: bundleID)
         }
         let fm = FileManager.default
+        #if os(macOS)
+        // NOT sandboxed on the Mac: the search paths are the user's REAL
+        // Library folders, so only paths that are provably OURS may go — the
+        // app's data dir (MessageStore/MacChatsStore both live in
+        // "Application Support/lchat"), its WebKit store (the webviews'
+        // localStorage identities), and its caches. Never the whole folder.
+        for base in fm.urls(for: .applicationSupportDirectory, in: .userDomainMask) {
+            try? fm.removeItem(at: base.appendingPathComponent("lchat"))
+        }
+        if let bundleID = Bundle.main.bundleIdentifier {
+            for base in fm.urls(for: .cachesDirectory, in: .userDomainMask) {
+                try? fm.removeItem(at: base.appendingPathComponent(bundleID))
+            }
+            for base in fm.urls(for: .libraryDirectory, in: .userDomainMask) {
+                try? fm.removeItem(at: base.appendingPathComponent("WebKit/\(bundleID)"))
+                try? fm.removeItem(at: base.appendingPathComponent("HTTPStorages/\(bundleID)"))
+            }
+        }
+        #else
+        // Sandboxed: the search paths are the app's own container — wipe wholesale.
         for dir: FileManager.SearchPathDirectory in [.applicationSupportDirectory,
                                                      .cachesDirectory, .documentDirectory] {
             for url in fm.urls(for: dir, in: .userDomainMask) {
@@ -40,5 +60,6 @@ public enum DevReset {
             }
         }
         try? fm.removeItem(at: fm.temporaryDirectory)
+        #endif
     }
 }

@@ -77,6 +77,30 @@ public final class ChatFeedModel: ObservableObject {
     private let key: GroupKey?
     private var socket: ChatSocket?
 
+    // The off-main crypto lane: every per-frame decrypt and every outgoing
+    // encrypt runs detached through this serial chain — the main actor never
+    // touches AES — while arrival/send ORDER is preserved (a message and its
+    // edit must fold in sequence; two sends must reach the socket in the order
+    // they were typed). One frame's work is tiny; the chain exists for order,
+    // not throughput.
+    private var offMainChain: Task<Void, Never>?
+
+    private func enqueueOffMain(_ job: @escaping @Sendable () async -> Void) {
+        offMainChain = Task.detached(priority: .userInitiated) { [prev = offMainChain] in
+            await prev?.value
+            await job()
+        }
+    }
+
+    // decrypt (detached) → fold (main): the shape every inbound frame uses.
+    private func decryptThenFold<T: Sendable>(_ decrypt: @escaping @Sendable () -> T?,
+                                              fold: @escaping @MainActor (ChatFeedModel, T) -> Void) {
+        enqueueOffMain { [weak self] in
+            guard let value = decrypt(), let self else { return }
+            await MainActor.run { fold(self, value) }
+        }
+    }
+
     public init(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         self.instance = instance
         self.threadID = thread.id
@@ -115,7 +139,11 @@ public final class ChatFeedModel: ObservableObject {
         } else {
             data = await plainFetch(url: url)
         }
-        guard let plain = data.flatMap({ try? key.decryptBytes($0) }) else { return nil }
+        // A video/file blob is tens of MB — its AES-GCM open must never run on
+        // the main actor (this class's home).
+        guard let plain = await Task.detached(priority: .userInitiated, operation: {
+            data.flatMap { try? key.decryptBytes($0) }
+        }).value else { return nil }
         BlobDataCache.shared.put(att.id, plain)
         return plain
     }
@@ -149,7 +177,11 @@ public final class ChatFeedModel: ObservableObject {
     /// — the server only ever sees ciphertext tagged with the thread for GC.
     public func uploadImage(_ data: Data, name: String,
                             onProgress: (@MainActor (Double) -> Void)? = nil) async -> Attachment? {
-        guard let processed = processImage(data), processed.bytes.count <= maxUploadBytes,
+        // Decode + downscale + re-encode is the heaviest client-side work a
+        // send can do — off the main actor with the crypto.
+        guard let processed = await Task.detached(priority: .userInitiated,
+                                                  operation: { processImage(data) }).value,
+              processed.bytes.count <= maxUploadBytes,
               let id = await upload(processed.bytes, onProgress: onProgress) else { return nil }
         let base = name.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
         return Attachment(id: id, name: base + ".jpg", type: "image/jpeg",
@@ -212,7 +244,11 @@ public final class ChatFeedModel: ObservableObject {
             URLQueryItem(name: "token", value: instance.deviceToken),
             URLQueryItem(name: "thread", value: threadID),
         ]
-        guard let url = comps.url, let enc = try? key.encryptBytes(plain) else { return nil }
+        // Encrypting a full-size attachment (up to 50 MB video) off main.
+        guard let url = comps.url,
+              let enc = await Task.detached(priority: .userInitiated,
+                                            operation: { try? key.encryptBytes(plain) }).value
+        else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         struct Resp: Decodable { let id: String? }
@@ -352,6 +388,22 @@ public final class ChatFeedModel: ObservableObject {
         var sid: String?   // remind.add: server schedule id ("" = offline fallback)
     }
 
+    // Encrypt an outgoing payload and send it, on the off-main lane (the lane
+    // also guarantees two sends leave in the order they were typed). Callers
+    // check socket.isLive FIRST so "keep the typed text on a down socket"
+    // still gets its synchronous answer; a socket that dies in the gap just
+    // drops the frame, exactly as today's fire-and-forget send did.
+    private func encryptAndSend<T: Encodable & Sendable>(_ payload: T, via socket: ChatSocket) {
+        guard let key else { return }
+        let tid = threadID
+        enqueueOffMain {
+            guard let blob = try? key.encryptJSON(payload),
+                  let frame = try? JSONEncoder().encode(OutFrame(thread_id: tid, blob: blob)),
+                  let json = String(data: frame, encoding: .utf8) else { return }
+            socket.send(json)
+        }
+    }
+
     /// Emit a mini-app event into this thread (the default-command path: plain
     /// text typed into To-do becomes todo.add). Encrypted + sent like any
     /// message; the echo folds back through the app projection, so the action
@@ -360,19 +412,16 @@ public final class ChatFeedModel: ObservableObject {
     @discardableResult
     public func sendAppEvent(type: String, text: String, id: String = UUID().uuidString,
                              when: Double? = nil, sid: String? = nil) -> Bool {
-        guard !text.isEmpty, let key, let socket else { return false }
+        guard !text.isEmpty, key != nil, let socket, socket.isLive else { return false }
         var payload = AppEventOut(type: type, id: id, text: text,
                                   name: instance.screenName,
                                   ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         payload.when = when
         payload.sid = sid
-        guard let blob = try? key.encryptJSON(payload),
-              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
-              let json = String(data: frame, encoding: .utf8) else { return false }
-        let sent = socket.send(json)
-        if sent { typingBeat(active: false) }
-        return sent
+        encryptAndSend(payload, via: socket)
+        typingBeat(active: false)
+        return true
     }
 
     // The scheduled remind.fire payload — encrypted NOW and held by the server
@@ -414,9 +463,13 @@ public final class ChatFeedModel: ObservableObject {
         // falls back to sid "". So the guard here is ONLY trap-safety; the
         // server stays the one range authority for both platforms.
         let sec = when / 1000
-        if let api, sec.isFinite, sec > 0, sec < 9e18, // Int64-conversion safety, not policy
-           let blob = try? key.encryptJSON(fire) {
-            sid = await api.schedule(thread: threadID, deliverAt: Int64(sec), blob: blob)
+        if let api, sec.isFinite, sec > 0, sec < 9e18 { // Int64-conversion safety, not policy
+            let sendable = fire
+            let blob = await Task.detached(priority: .userInitiated,
+                                           operation: { try? key.encryptJSON(sendable) }).value
+            if let blob {
+                sid = await api.schedule(thread: threadID, deliverAt: Int64(sec), blob: blob)
+            }
         }
         let sent = sendAppEvent(type: "remind.add", text: text, id: id, when: when, sid: sid ?? "")
         if !sent, let sid, let api {
@@ -429,17 +482,14 @@ public final class ChatFeedModel: ObservableObject {
     /// the full text; here it rides with action:true, like the web's ctx.emit.
     @discardableResult
     public func sendAction(_ text: String) -> Bool {
-        guard !text.isEmpty, let key, let socket else { return false }
+        guard !text.isEmpty, key != nil, let socket, socket.isLive else { return false }
         var payload = Outgoing(text: text, name: instance.screenName,
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         payload.action = true
-        guard let blob = try? key.encryptJSON(payload),
-              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
-              let json = String(data: frame, encoding: .utf8) else { return false }
-        let sent = socket.send(json)
-        if sent { typingBeat(active: false) }
-        return sent
+        encryptAndSend(payload, via: socket)
+        typingBeat(active: false)
+        return true
     }
 
     // One hub action frame (react/unreact/delete/edit) — nil fields are
@@ -494,13 +544,21 @@ public final class ChatFeedModel: ObservableObject {
     /// Re-encrypts {…raw, text} like the web, so attachments and the reply
     /// reference survive the rewrite. Returns false on a down socket.
     public func edit(_ id: Int64, text: String) -> Bool {
-        guard let key, let m = messages.first(where: { $0.id == id }) else { return false }
+        guard let key, let socket, socket.isLive,
+              let m = messages.first(where: { $0.id == id }) else { return false }
         var raw = m.raw
         raw.text = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !(raw.text ?? "").isEmpty,
-              let blob = try? key.encryptJSON(raw) else { return false }
-        return sendFrame(ActionFrame(type: "edit", thread_id: threadID,
-                                     message_id: id, blob: blob))
+        guard !(raw.text ?? "").isEmpty else { return false }
+        let tid = threadID
+        let edited = raw
+        enqueueOffMain {
+            guard let blob = try? key.encryptJSON(edited),
+                  let data = try? JSONEncoder().encode(ActionFrame(
+                      type: "edit", thread_id: tid, message_id: id, blob: blob)),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            socket.send(json)
+        }
+        return true
     }
 
     private struct OutFrame: Encodable {
@@ -517,20 +575,18 @@ public final class ChatFeedModel: ObservableObject {
         // Shortcodes interpolate at send time (emoji.js emojify), so the
         // ciphertext stores the real glyph and renders everywhere.
         let trimmed = emojify(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !trimmed.isEmpty || !attachments.isEmpty, let key, let socket else { return false }
+        guard !trimmed.isEmpty || !attachments.isEmpty, key != nil,
+              let socket, socket.isLive else { return false }
         var payload = Outgoing(text: trimmed, name: instance.screenName,
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         if !attachments.isEmpty { payload.attachments = attachments }
         payload.replyTo = replyTo
-        guard let blob = try? key.encryptJSON(payload),
-              let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
-              let json = String(data: frame, encoding: .utf8) else { return false }
         // The hub stores + broadcasts to everyone including us; the echo frame
         // folds the message into the list (same as the web — no optimistic row).
-        let sent = socket.send(json)
-        if sent { typingBeat(active: false) } // a send clears the indicator now
-        return sent
+        encryptAndSend(payload, via: socket)
+        typingBeat(active: false) // a send clears the indicator now
+        return true
     }
 
     /// Send over REST — the share extension has no WebSocket. Same encrypted
@@ -542,7 +598,9 @@ public final class ChatFeedModel: ObservableObject {
                                ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
         if !attachments.isEmpty { payload.attachments = attachments }
-        guard let blob = try? key.encryptJSON(payload),
+        let sendable = payload
+        guard let blob = await Task.detached(priority: .userInitiated,
+                                             operation: { try? key.encryptJSON(sendable) }).value,
               var comps = URLComponents(url: base.appending(path: "api/messages"),
                                         resolvingAgainstBaseURL: false) else { return false }
         comps.queryItems = [URLQueryItem(name: "token", value: instance.deviceToken)]
@@ -609,23 +667,7 @@ public final class ChatFeedModel: ObservableObject {
         status = "\(messages.count) messages"
     }
 
-    // Fold a whole page with ONE published update: per-message publishing made
-    // SwiftUI re-diff the entire list for every folded row (O(n²) as history
-    // grew — the freeze that looked like a crash).
-    private func foldPage(_ rows: [ServerMessage]) {
-        guard let key else { return }
-        var list = messages
-        for row in rows {
-            fold(id: row.id, at: row.created_at,
-                 payload: try? key.decryptJSON(MessagePayload.self, blob: row.blob),
-                 edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
-                 into: &list)
-        }
-        Self.refreshReplyCounts(&list)
-        messages = list
-    }
-
-    // The off-main variant: a 200-message page is 200 AES-GCM opens + JSON
+    // A 200-message page is 200 AES-GCM opens + JSON
     // decodes + Message builds — done on the main actor (this class's home)
     // it froze the UI on open, worst on long chats and the prewarm burst.
     // The whole page builds detached; main only merges (dictionary upsert,
@@ -633,16 +675,43 @@ public final class ChatFeedModel: ObservableObject {
     // the length-scaled stall).
     // Map a stored (already-decrypted) page into view messages and publish.
     private func publishStored(_ stored: [MessageStore.StoredMessage]) {
-        var list: [Message] = stored.compactMap { s in
-            guard s.payload.isRenderableChat else { return nil }
-            let p = s.payload
-            let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
-                ?? (p.name == instance.screenName)
-            return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
-                           mine: mine, at: s.at, action: p.action ?? false,
-                           edited: s.edited, attachments: p.attachments ?? [],
-                           reply: p.replyTo, reactions: s.reactions, raw: p)
+        var list: [Message] = stored.compactMap(viewMessage)
+        Self.refreshReplyCounts(&list)
+        messages = list
+    }
+
+    // One stored row → one view message (nil for non-chat payloads).
+    private func viewMessage(_ s: MessageStore.StoredMessage) -> Message? {
+        guard s.payload.isRenderableChat else { return nil }
+        let p = s.payload
+        let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+            ?? (p.name == instance.screenName)
+        return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
+                       mine: mine, at: s.at, action: p.action ?? false,
+                       edited: s.edited, attachments: p.attachments ?? [],
+                       reply: p.replyTo, reactions: s.reactions, raw: p)
+    }
+
+    /// Merge store rows this model never folded live. The NSE ingests pushed
+    /// messages (and background refresh syncs) while the app is suspended —
+    /// its sockets down, parked models frozen — so re-attaching a parked model
+    /// (NativeFeedModelCache) or foregrounding pulls those rows from disk and
+    /// the tapped chat is caught up instantly; the socket's history re-pull
+    /// then converges reactions/edits. Rows already in memory are left alone
+    /// (the live fold's state is richer than an NSE row).
+    public func catchUpFromStore() async {
+        guard ready else { return } // the initial load reads the store itself
+        let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
+        var list = messages
+        let known = Set(list.map(\.id))
+        var changed = false
+        for s in stored where !known.contains(s.id) {
+            guard let msg = viewMessage(s) else { continue }
+            list.append(msg)
+            changed = true
         }
+        guard changed else { return }
+        list.sort { $0.id < $1.id }
         Self.refreshReplyCounts(&list)
         messages = list
     }
@@ -701,14 +770,18 @@ public final class ChatFeedModel: ObservableObject {
             // Ephemeral frames are relay-only presence — fold typing beats,
             // render nothing.
             if frame.ephemeral == true {
-                if let blob = frame.blob { foldTyping(blob) }
+                if let blob = frame.blob { foldTypingBlob(blob) }
                 return
             }
-            guard let id = frame.id, let blob = frame.blob else { return }
-            fold(id: id, at: frame.created_at ?? 0, blob: blob)
+            guard let id = frame.id, let blob = frame.blob, let key else { return }
+            let at = frame.created_at ?? 0
+            decryptThenFold({ Self.renderable(blob, key: key) }) { model, payload in
+                model.foldDecrypted(id: id, at: at, payload: payload,
+                                    edited: false, reactions: [])
+            }
         case "typing":
             // The dedicated relay frame (bots use this path) — same payload.
-            if let blob = frame.blob { foldTyping(blob) }
+            if let blob = frame.blob { foldTypingBlob(blob) }
         case "reaction":
             // The hub rebroadcasts the FULL per-emoji tally after every toggle.
             // The broadcast can't carry `mine` (one frame fans out to the whole
@@ -731,17 +804,18 @@ public final class ChatFeedModel: ObservableObject {
                                                           id: id, tally)
             }
         case "edit":
-            guard let id = frame.id, let blob = frame.blob, let key,
-                  let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
-            messages[i].text = p.text ?? ""
-            messages[i].edited = true
-            // Keep the source payload current too — edit() re-encrypts from it
-            // and reply snippets quote it; a stale raw silently reverted a
-            // second edit back to the pre-first-edit text.
-            messages[i].raw = p
-            storeMirror(.init(id: id, at: messages[i].at, edited: true,
-                              reactions: messages[i].reactions, payload: p))
+            guard let id = frame.id, let blob = frame.blob, let key else { return }
+            decryptThenFold({ try? key.decryptJSON(MessagePayload.self, blob: blob) }) { model, p in
+                guard let i = model.messages.firstIndex(where: { $0.id == id }) else { return }
+                model.messages[i].text = p.text ?? ""
+                model.messages[i].edited = true
+                // Keep the source payload current too — edit() re-encrypts from
+                // it and reply snippets quote it; a stale raw silently reverted
+                // a second edit back to the pre-first-edit text.
+                model.messages[i].raw = p
+                model.storeMirror(.init(id: id, at: model.messages[i].at, edited: true,
+                                        reactions: model.messages[i].reactions, payload: p))
+            }
         case "delete":
             guard let id = frame.id else { return }
             var list = messages
@@ -763,18 +837,26 @@ public final class ChatFeedModel: ObservableObject {
 
     // ---- typing (the web's chat.typing beats) ------------------------------
 
-    private struct TypingPayload: Decodable {
+    private struct TypingPayload: Decodable, Sendable {
         let type: String?
         let name: String?
         let uid: String?
         let expiry: Double?
     }
 
+    // A beat arrives for every keystroke burst of every other member — decrypt
+    // it off main like any other frame, then fold the plaintext here.
+    private func foldTypingBlob(_ blob: String) {
+        guard let key else { return }
+        decryptThenFold({ try? key.decryptJSON(TypingPayload.self, blob: blob) }) { model, p in
+            model.foldTyping(p)
+        }
+    }
+
     // Fold one beat, mirroring chat.js: skip our own (uid, else name), clamp
     // expiry to 0…60s, 0 removes; a sweep timer retires stale names.
-    private func foldTyping(_ blob: String) {
-        guard let key, let p = try? key.decryptJSON(TypingPayload.self, blob: blob),
-              p.type == "chat.typing", let name = p.name, !name.isEmpty else { return }
+    private func foldTyping(_ p: TypingPayload) {
+        guard p.type == "chat.typing", let name = p.name, !name.isEmpty else { return }
         if let uid = p.uid, !myUserId.isEmpty {
             if uid == myUserId { return }
         } else if name == instance.screenName {
@@ -836,13 +918,19 @@ public final class ChatFeedModel: ObservableObject {
     }
 
     private func sendTypingBeat(expiry: Int) {
-        guard let key else { return }
+        guard let key, let socket else { return }
         var payload = TypingOut(name: instance.screenName,
                                 ts: Int64(Date().timeIntervalSince1970 * 1000), expiry: expiry)
         if !myUserId.isEmpty { payload.uid = myUserId }
-        guard let blob = try? key.encryptJSON(payload) else { return }
         lastBeatSent = Date()
-        sendFrame(EphemeralFrame(thread_id: threadID, blob: blob))
+        let tid = threadID
+        let sendable = payload
+        enqueueOffMain {
+            guard let blob = try? key.encryptJSON(sendable),
+                  let data = try? JSONEncoder().encode(EphemeralFrame(thread_id: tid, blob: blob)),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            socket.send(json)
+        }
     }
 
     private struct EphemeralFrame: Encodable {
@@ -852,12 +940,11 @@ public final class ChatFeedModel: ObservableObject {
         let ephemeral = true
     }
 
-    // A live frame folds one message straight into the published list (one
-    // decrypt — fine on main), mirrored into the local store.
-    private func fold(id: Int64, at: Int64, blob: String,
-                      edited: Bool = false, reactions: [Reaction] = []) {
-        guard let key else { return }
-        let payload = Self.renderable(blob, key: key)
+    // A live frame's already-decrypted payload folds into the published list
+    // (the decrypt happened on the off-main lane), mirrored into the local
+    // store.
+    private func foldDecrypted(id: Int64, at: Int64, payload: MessagePayload?,
+                               edited: Bool, reactions: [Reaction]) {
         var list = messages
         fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)
@@ -887,7 +974,7 @@ public final class ChatFeedModel: ObservableObject {
     // companion apps' Chat view projects them into chat lines on the web, and
     // this is that projection natively: decode the richer event and synthesize
     // a renderable payload (bot bubble or action line).
-    nonisolated static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
+    nonisolated public static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
         if p.isRenderableChat { return p }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),

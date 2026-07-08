@@ -69,12 +69,15 @@ ssh root@<box> /opt/lchat/lchat add-instance chat.example.com
 It mints an admin token, writes `/data/chat.example.com.env`, registers the
 route, stages the current binary and points `live/<host>` at it, starts
 `lchat@chat.example.com`, waits for the socket to answer, reloads the router,
-and prints the admin link:
+and prints a one-time setup link (open it and you're the admin) plus the
+admin-token link:
 
 ```
 added chat.example.com
-  admin: https://chat.example.com/admin#token=…
-  (recover later: lchat admin-link chat.example.com)
+  get started (one-time link, makes you the admin):
+  https://chat.example.com/join/setup#…
+  admin token link: https://chat.example.com/admin#token=…
+  (recover later: lchat admin-link chat.example.com / lchat setup-invite chat.example.com)
 ```
 
 Optional flags (all become vars in the instance's env file):

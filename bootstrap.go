@@ -168,7 +168,14 @@ func runBootstrap(args []string) {
 		fmt.Println("bootstrap: units installed (router not started; --no-start)")
 		return
 	}
-	if err := systemctl("enable", "--now", "lchat-router"); err != nil {
+	if err := systemctl("enable", "lchat-router"); err != nil {
+		die("bootstrap: enable router: %v", err)
+	}
+	// restart, not `enable --now`: on a re-run over a live box (the installer's
+	// update path) `--now` is a no-op for an already-active unit, silently
+	// leaving the OLD router process serving the new binary's units. restart
+	// also starts an inactive unit, so the fresh-box path is unchanged.
+	if err := systemctl("restart", "lchat-router"); err != nil {
 		die("bootstrap: start router: %v", err)
 	}
 	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {

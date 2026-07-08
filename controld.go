@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -84,7 +85,31 @@ func (c *controld) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /instances", c.auth(c.createHandler))
 	mux.HandleFunc("DELETE /instances/{host}", c.auth(c.deleteHandler))
+	mux.HandleFunc("GET /instances/{host}/stats", c.auth(c.statsHandler))
 	return mux
+}
+
+// statsHandler reports the reaper's guards for a space — setup_complete, member
+// count, and has_content (any message or thread). Read-only against the live
+// instance DB. validHost guards the DB path against traversal before it's joined
+// with the data dir.
+func (c *controld) statsHandler(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.PathValue("host")))
+	if !validHost(host) {
+		writeControlErr(w, http.StatusBadRequest, "invalid_host", "not a valid hostname")
+		return
+	}
+	members, setupComplete, hasContent, err := instanceStatus(host)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeControlErr(w, http.StatusNotFound, "unknown_host", "no such instance")
+			return
+		}
+		log.Printf("controld: stats %s: %v", host, err)
+		writeControlErr(w, http.StatusInternalServerError, "stats_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": host, "members": members, "setup_complete": setupComplete, "has_content": hasContent})
 }
 
 // deleteHandler deprovisions one instance (self-serve space deletion, reached
@@ -228,6 +253,7 @@ func runControld(args []string) {
 	tokenFile := fs.String("token-file", envOr("LCHAT_CONTROL_TOKEN_FILE", controlTokenPath), "file holding the control bearer token")
 	maxInstances := fs.Int("max-instances", envInt("LCHAT_MAX_INSTANCES", 40), "refuse creation beyond this many instances on the box")
 	minFreeGB := fs.Int("min-free-gb", envInt("LCHAT_MIN_FREE_GB", 5), "refuse creation when the data disk has less than this free (GB)")
+	trashKeepDays := fs.Int("trash-keep-days", envInt("LCHAT_TRASH_KEEP_DAYS", 0), "purge archived (deleted) spaces from /data/trash after this many days; 0 keeps them forever")
 	_ = fs.Parse(args)
 
 	tok, err := os.ReadFile(*tokenFile)
@@ -262,6 +288,8 @@ func runControld(args []string) {
 			_ = os.Chown(*socketPath, -1, gid) // best-effort; needs root
 		}
 	}
+
+	go runTrashPurge(time.Duration(*trashKeepDays) * 24 * time.Hour)
 
 	log.Printf("controld: serving on %s (registry %s, max %d instances, %d GB disk floor)",
 		*socketPath, *registryPath, *maxInstances, *minFreeGB)

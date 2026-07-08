@@ -1,4 +1,5 @@
 import AuthenticationServices
+import CryptoKit
 import LChatCore
 import SwiftUI
 import UIKit
@@ -44,7 +45,7 @@ final class HomeSignInModel: ObservableObject {
     /// backup holds onto this device (adding them to `app`).
     func signIn(into app: AppState) async {
         guard let anchor = Self.keyWindow() else {
-            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            phase = .failed("Couldn't find a window to sign in from.")
             return
         }
         guard #available(iOS 18.0, *) else {
@@ -64,9 +65,21 @@ final class HomeSignInModel: ObservableObject {
             // debugging round on the very first device run.
             phase = e.code == .canceled ? .idle
                 : .failed("\(e.localizedDescription) (AS \(e.code.rawValue))")
+        } catch is CryptoKitError {
+            // The ceremony ran but the PRF-derived key didn't open the vault —
+            // in practice a third-party provider (1Password) answered with a
+            // different passkey, or returned a PRF the DEK wasn't wrapped for.
+            phase = .failed("That sign-in couldn't unlock your spaces. If you're offered a choice, pick the Apple Passwords option (Face ID).")
         } catch {
             phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
         }
+    }
+
+    /// Re-read the Keychain session (the dev reset wipes it out from under the
+    /// model) and drop any terminal status back to the idle pitch.
+    func refreshSession() {
+        sessionExists = HomeSessionStore.load() != nil
+        phase = .idle
     }
 
     /// Forget the home session — the device keeps its servers, it just stops
@@ -91,7 +104,7 @@ final class HomeSignInModel: ObservableObject {
             return
         }
         guard let anchor = Self.keyWindow() else {
-            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            phase = .failed("Couldn't find a window to sign in from.")
             return
         }
         guard #available(iOS 18.0, *) else {
@@ -107,7 +120,7 @@ final class HomeSignInModel: ObservableObject {
             // If-Match "0" claims "no blob yet" — a fresh account always has none.
             guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
                                                  ifMatch: "0") != nil else {
-                phase = .failed("Couldn't store the backup — try again.")
+                phase = .failed("Couldn't save your spaces — try again.")
                 return
             }
             HomeSessionStore.save(HomeSession(token: result.token,
@@ -142,7 +155,7 @@ final class HomeSignInModel: ObservableObject {
                                                  prf: result.prf)
             guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
                                                  ifMatch: "0") != nil else {
-                return .failed("Couldn't store a backup — try again.")
+                return .failed("Couldn't save your spaces — try again.")
             }
             HomeSessionStore.save(HomeSession(token: result.token,
                                               credentialID: result.credentialID,
@@ -152,7 +165,7 @@ final class HomeSignInModel: ObservableObject {
         guard let opened = try HomeVault.open(fetch.bytes,
                                               credentialID: result.credentialID,
                                               prf: result.prf) else {
-            return .failed("This passkey isn't part of your Eleven backup.")
+            return .failed("That sign-in doesn't unlock these spaces.")
         }
         // Keep the session (link token + DEK, Keychain) so stars/reorders sync
         // to home from now on without another Face ID. The PRF output itself is
@@ -236,7 +249,7 @@ struct SignInFirstRun: View {
                     .accessibilityHidden(true)
                 Text("Welcome to Eleven")
                     .font(.title2.weight(.semibold))
-                Text("Group chat made by dreams")
+                Text("The group chat of dreams")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -277,7 +290,7 @@ struct SignInFirstRun: View {
                     .disabled(model.phase.busy)
 
                     // The home page's privacy pitch, word for word.
-                    Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
+                    Text("No signup required. We don't store any personal details. We can't spam what we don't have.")
                         .font(.footnote)
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
@@ -300,10 +313,10 @@ struct SignInFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .emptyBackup:
-            Text("Signed in — no spaces backed up yet. Add one with an invite link.")
+            Text("Signed in — no spaces saved yet. Add one with an invite link.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .backedUp(let n):
-            Label("Backed up \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
+            Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")

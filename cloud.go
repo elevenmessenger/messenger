@@ -75,9 +75,12 @@ type cloudServer struct {
 	db           *cloudDB
 	adminHash    string // sha256 of LCHAT_ADMIN_TOKEN; gates token mint/list/revoke
 	controlToken string
-	control      *http.Client // dials the control daemon's unix socket
-	baseDomain   string       // spaces land at <slug>.<baseDomain>
-	quota        int          // max spaces per (caller, requester)
+	control      *http.Client  // dials the control daemon's unix socket
+	baseDomain   string        // spaces land at <slug>.<baseDomain>
+	quota        int           // max spaces per (caller, requester)
+	reapAfter    time.Duration // reclaim never-claimed spaces older than this (0 = reaper off)
+	reapDryRun   bool          // log what the reaper would reclaim, delete nothing
+	reapMax      int           // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -362,6 +365,10 @@ func runCloud(args []string) {
 	baseDomain := fs.String("base-domain", os.Getenv("LCHAT_CLOUD_BASE_DOMAIN"), "domain spaces are created under (required; needs wildcard DNS at this box)")
 	quota := fs.Int("quota", envInt("LCHAT_CLOUD_QUOTA", 3), "max spaces per caller+requester")
 	controlSocket := fs.String("control-socket", envOr("LCHAT_CONTROL_SOCKET", "/run/lchat/control.sock"), "the control daemon's unix socket")
+	reapAfterDays := fs.Int("reap-after-days", envInt("LCHAT_CLOUD_REAP_AFTER_DAYS", 0), "reclaim never-claimed (zero-member) spaces older than this many days; 0 disables the reaper")
+	reapIntervalHours := fs.Int("reap-interval-hours", envInt("LCHAT_CLOUD_REAP_INTERVAL_HOURS", 6), "how often the reaper sweeps")
+	reapDryRun := fs.Bool("reap-dry-run", os.Getenv("LCHAT_CLOUD_REAP_DRY_RUN") != "", "log what the reaper would reclaim without deleting anything")
+	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -387,7 +394,11 @@ func runCloud(args []string) {
 		control:      controlClient(*controlSocket),
 		baseDomain:   *baseDomain,
 		quota:        *quota,
+		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
+		reapDryRun:   *reapDryRun,
+		reapMax:      *reapMax,
 	}
+	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)
 	if err != nil {
 		die("cloud: listen: %v", err)

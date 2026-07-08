@@ -1556,12 +1556,31 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* admin: a labelled checkbox row (e.g. "let members invite people") */
 .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+/* profile sheet: the Away toggle + its inline error line (never a toast) */
+.away-row { margin-top: 14px; font-size: 14px; justify-content: space-between; }
+.away-note { color: var(--muted); font-size: 13px; min-height: 1em; margin: 4px 0 0; }
+/* A slider switch (settings idiom) — a styled checkbox, so behaviour/forms
+   stay stock. input.switch outranks the generic .toggle-row input sizing. */
+input.switch {
+  -webkit-appearance: none; appearance: none; margin: 0; flex: none;
+  width: 42px; height: 26px; border-radius: 13px; position: relative;
+  background: var(--bubble-them); cursor: pointer; transition: background 0.15s;
+}
+input.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: left 0.15s;
+}
+input.switch:checked { background: var(--accent); }
+input.switch:checked::after { left: 18px; }
+input.switch:disabled { opacity: 0.5; cursor: default; }
 /* BOT badge on admin People rows (shell.js has its own inline-styled agentTag) */
 .bot-tag {
   margin-left: 6px; font-size: 0.7em; font-weight: 600; letter-spacing: 0.03em;
   padding: 1px 5px; border-radius: 6px; background: var(--accent, #888); color: #fff; vertical-align: middle;
 }
 .toggle-row input { width: 18px; height: 18px; }
+.toggle-row input.switch { width: 42px; height: 26px; } /* the switch keeps its own size */
 
 /* pending DM: waiting for an invited person to join (web/static/shell.js). While
    waiting there's no one to talk to, so the feed + composer are hidden and a single
@@ -1701,12 +1720,45 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .field-label { display: block; font-size: 13px; color: var(--muted); margin: 2px 0 4px; }
 /* Filter the chat list. Sits between the header and the list; hidden when there
    are no chats (renderThreadList toggles .hidden). */
-.chat-search { flex: none; padding: 4px 12px 6px; }
+.chat-search { flex: none; padding: 4px 12px 6px; display: flex; gap: 8px; }
 .chat-search input {
-  width: 100%; box-sizing: border-box; font: inherit; font-size: 14px;
+  flex: 1; min-width: 0; box-sizing: border-box; font: inherit; font-size: 14px;
   padding: 8px 12px; border: 1px solid transparent; border-radius: 12px;
   background: var(--bubble-them); color: var(--ink); -webkit-appearance: none; appearance: none;
 }
+/* The funnel beside search: opens the list-filter menu (online-only +
+   People/Bots/Apps). Highlights while any filter is narrowing the list.
+   Stretched to the search field's height so the pair reads as one control. */
+.chat-search .menu-wrap { display: flex; align-items: stretch; } /* so the funnel can match the field's height */
+.filter-btn { color: var(--muted); padding: 0; width: 38px; align-self: stretch; justify-content: center; }
+.filter-btn.active { color: var(--accent); }
+.filter-menu { display: flex; flex-direction: column; gap: 2px; min-width: 180px; padding: 6px; }
+/* Rows read like menu items: box, label, hover wash — mirroring .menu-item. */
+.filter-row {
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  font-size: 14px; font-weight: 500; padding: 8px 10px; border-radius: 8px;
+}
+.filter-row:hover { background: var(--bubble-them); }
+.filter-sep { height: 1px; background: var(--border); margin: 4px 8px; }
+/* The checkbox is drawn entirely here: the app-wide `input` rule (width:100%,
+   panel fill, field padding) mangles a native checkbox into a blank pill, so
+   appearance:none and take over — accent fill + a white tick when checked. */
+input.filter-check {
+  -webkit-appearance: none; appearance: none; margin: 0; padding: 0; flex: none;
+  width: 18px; height: 18px; border-radius: 6px; cursor: pointer;
+  border: 1.5px solid var(--border); background: var(--panel);
+  display: inline-grid; place-content: center;
+}
+input.filter-check::before {
+  content: ""; width: 10px; height: 10px; background: #fff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0); transition: transform 0.1s;
+}
+input.filter-check:checked { background: var(--accent); border-color: var(--accent); }
+input.filter-check:checked::before { transform: scale(1); }
+/* Keyboard focus keeps the app's accent ring; pointer clicks stay quiet. */
+input.filter-check:focus { outline: none; }
+input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chat-search input::placeholder { color: var(--muted); }
 /* Keep the app's standard focus ring (global input:focus); just lift the fill. */
 .chat-search input:focus { background: var(--panel); }
@@ -1721,6 +1773,16 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* Bigger avatar in the chat list (à la WhatsApp/iMessage); scoped to the list so
    header/profile/reaction avatars keep their sizes. */
 .thread-row .avatar { width: 52px; height: 52px; font-size: 21px; }
+/* Presence: a coloured dot + status text (the DM header line, the member
+   sheet's note) — never a pip on an avatar. Green/yellow/red per Paul's call. */
+:root { --online: #34c759; --away: #f5b400; --offline: #ff3b30; }
+.presence-line { display: inline-flex; align-items: center; gap: 6px; } /* dot truly centred on the text */
+.p-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.p-dot.online { background: var(--online); }
+.p-dot.away { background: var(--away); }
+.p-dot.offline { background: var(--offline); }
+/* Member sheet: the muted status note beside a member's name. */
+.member-presence { margin-left: 8px; font-size: 12px; color: var(--muted); flex: none; }
 .thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .thread-row-name { font-size: 16px; font-weight: 600; display: flex; align-items: center; min-width: 0; }
 .thread-row-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1944,3 +2006,16 @@ html.native .thread-head {
    the native composer (drag-drop or the native + button stage into it). The composer
    below is hidden, so clear the native bar's height (plus the old 10px breathing room). */
 .native-embed .composer-preview { padding-bottom: calc(10px + var(--native-bottom-inset, 0px)); }
+/* The Interface view (an .app-pane scroller) runs under the same floating
+   native bars as the feed: pad its top with the injected inset so the app's
+   own UI (To-do's add row, Reminders' form) starts clear of the header, and
+   end with a real in-flow spacer — not padding-bottom, which WebKit drops at
+   a scroller's end — so the last row clears the home indicator/keyboard. */
+.native-embed #interface-pane {
+  padding-top: calc(16px + var(--native-top-inset, 0px));
+}
+.native-embed #interface-pane::after {
+  content: "";
+  flex: none;
+  height: calc(16px + var(--native-bottom-inset, 0px));
+}

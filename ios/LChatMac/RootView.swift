@@ -13,6 +13,10 @@ struct RootView: View {
     // (just hidden) so switching back is instant — no reload / loader.
     @State private var activated: Set<SavedChat.ID> = []
 
+    // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
+    // its own MacHomeSignIn; both read the same Keychain session.
+    @StateObject private var firstRunSignIn = MacHomeSignIn()
+
     var body: some View {
         HStack(spacing: 0) {
             Sidebar()
@@ -84,7 +88,11 @@ struct RootView: View {
                     .allowsHitTesting(chat.id == app.selection)
                 }
             }
-            if app.selected == nil {
+            if app.chats.isEmpty {
+                // Fresh Mac: lead with Sign in (restore your spaces), the
+                // invite link as the secondary path — iOS's first-run screen.
+                MacFirstRun(model: firstRunSignIn)
+            } else if app.selected == nil {
                 ContentUnavailableView(
                     "No chat selected",
                     systemImage: "bubble.left.and.bubble.right",

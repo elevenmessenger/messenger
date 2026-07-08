@@ -11,6 +11,9 @@ struct LChatApp: App {
         // Reading a chat clears its delivered notifications (PR #260) — wired
         // here because the shared ThreadStore can't depend on the app target.
         ThreadStore.onMarkRead = { PushManager.clearDelivered(thread: $0) }
+        // Sockets heartbeat "active" while the app is frontmost (presence +
+        // push suppression) — wired per platform because LChatCore can't see UIKit.
+        ChatSocket.appIsActive = { UIApplication.shared.applicationState == .active }
     }
 
     var body: some Scene {
@@ -31,6 +34,16 @@ final class AppState: ObservableObject {
     @Published var serverAvatars: [String: UIImage] = [:]
 
     init() { instances = InstancesStore.load() }
+
+    #if DEBUG
+    /// Dev reset (the drawer's "Reset app"): DevReset has already wiped the
+    /// stores — drop the in-memory mirror so the UI folds back to first-run
+    /// without relaunching (nothing here re-persists).
+    func devReset() {
+        instances = []
+        serverAvatars = [:]
+    }
+    #endif
 
     /// Fetch each server's photo for the switcher. /api/group is public and reports
     /// whether a photo is set, so this works with no key and only fetches the bytes
@@ -291,7 +304,12 @@ struct RootView: View {
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
         // appear / server switch, so foregrounding otherwise never refreshed.
-        .onChange(of: scenePhase) { _, phase in refreshInbox(when: phase == .active) }
+        .onChange(of: scenePhase) { _, phase in
+            refreshInbox(when: phase == .active)
+            // Leaving for the background arms the next Background App Refresh
+            // wake, so chats keep syncing into the local store while we sleep.
+            if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
+        }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
     }
@@ -359,6 +377,18 @@ struct RootView: View {
                 onAdd: {
                     showServers = false
                     showAdd = true
+                },
+                onReset: {
+                    // Dev reset: wipe the stores, then fold the RUNNING app
+                    // back to first-run in place — an exit(0) here read as a
+                    // crash. Order matters: wipe first, then drop the
+                    // in-memory mirrors so nothing re-persists.
+                    DevReset.wipeAll()
+                    app.devReset()
+                    signIn.refreshSession()
+                    path = []
+                    nav.selectInstance(nil)
+                    showServers = false
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

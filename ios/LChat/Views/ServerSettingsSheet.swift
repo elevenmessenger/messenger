@@ -13,6 +13,10 @@ struct ServerSettingsSheet: View {
     @State private var name = ""
     @State private var saving = false
     @State private var note: String?
+    @State private var away = false
+    @State private var savedAway = false  // last server-confirmed value — makes onChange idempotent (initial load, failure revert)
+    @State private var awayLoaded = false // gate the toggle until /api/me answers
+    @State private var awayNote: String?
 
     var body: some View {
         NavigationStack {
@@ -21,6 +25,18 @@ struct ServerSettingsSheet: View {
                     TextField("Your name", text: $name)
                         .onSubmit { if dirty { save() } }
                     if let note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Section {
+                    Toggle("Set yourself as away", isOn: $away)
+                        .disabled(!awayLoaded)
+                        .onChange(of: away) { _, next in setAway(next) }
+                    if let awayNote {
+                        Text(awayNote).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Presence")
+                } footer: {
+                    Text("Your dot stays yellow until you switch this off — being active won't flip you back to online.")
                 }
                 Section("Theme") {
                     Picker("Theme", selection: $themeName) {
@@ -53,6 +69,28 @@ struct ServerSettingsSheet: View {
             }
         }
         .onAppear { name = store.instance.screenName }
+        .task {
+            if let current = await store.loadAway() {
+                savedAway = current
+                away = current
+                awayLoaded = true
+            } else {
+                awayNote = "Couldn't load your status."
+            }
+        }
+    }
+
+    private func setAway(_ next: Bool) {
+        guard awayLoaded, next != savedAway else { return } // skip programmatic sets (load, revert)
+        awayNote = nil
+        Task {
+            if await store.setAway(next) {
+                savedAway = next
+            } else {
+                away = savedAway // didn't stick — put the switch back, say so inline
+                awayNote = "Couldn't update — try again."
+            }
+        }
     }
 
     private var dirty: Bool {

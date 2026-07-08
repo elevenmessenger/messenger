@@ -156,6 +156,7 @@ POST /instances   bearer: control token   {host, admin_token?, …env fields}
 ```
 POST /api/spaces              bearer: device link token
   → relays the cloud response (201 / 409 / 503 shapes above)
+  403 {error: not_eligible}   caller has no saved space yet (see gate below)
   501 {error: unavailable}    this home server has no provisioner configured
 GET  /api/spaces              bearer: device link token
   → the hosts this user provisioned (drives the "Delete space" affordance)
@@ -164,8 +165,15 @@ DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
-rate-limited per IP; the real abuse bound is the provisioner's quota. **Deletion
-is ceremony-gated** — same rule as revoking devices or deleting the backup: a
+rate-limited per IP; the real abuse bound is the provisioner's quota. **Creation
+is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
+unless the caller already has a backup blob. A blob only exists once you've
+enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this
+keeps creation invite-gated (not open to the world) while it's early, without the
+server ever reading the E2E-encrypted server list. The client hides the "+" when
+the list is empty; the 403 is the boundary behind that. Lift it later by removing
+the check (the invite-only funnel becomes self-serve). **Deletion is
+ceremony-gated** — same rule as revoking devices or deleting the backup: a
 stolen link token must never be able to destroy a space. The UI adds its own
 stern step (type the space's address to arm the button) before the ceremony,
 and the cloud layer re-checks ownership against its ledger regardless: only the
@@ -186,6 +194,51 @@ server's random opaque uid (no email, no name), the blob stays content-blind,
 and a user who never provisions never appears in the ledger. Members who join
 by invite are invisible here, unchanged.
 
+## Reaping never-claimed spaces
+
+Self-serve creation hands out a capacity slot the instant a space is made. A
+space whose admin never finishes setup — the setup invite expires after 7 days —
+would otherwise sit there forever: empty, but holding a slot and a disk. The
+**reaper** (in `cloud`, `reaper.go`) reclaims them:
+
+- Every `LCHAT_CLOUD_REAP_INTERVAL_HOURS` (default 6) it sweeps the ledger for
+  finalized spaces older than `LCHAT_CLOUD_REAP_AFTER_DAYS` (**opt-in — 0/unset
+  disables it**; a value comfortably past the 7-day invite expiry, e.g. 14, is
+  the intent).
+- For each candidate it asks the control daemon `GET /instances/{host}/stats`,
+  which reads the instance DB **read-only** and returns `setup_complete`, member
+  count, and `has_content`. A candidate is reaped only when **all three guards**
+  agree it's an abandoned shell:
+  1. **`setup_complete` absent** — the admin never finished the setup conversation.
+     (The signal is `setup_complete`, **not** member count: `add-instance`
+     pre-seeds the admin user so the setup invite has an identity, and claiming
+     *becomes* that user — so a space has exactly one member whether or not it was
+     ever set up.)
+  2. **`members <= 1`** — nobody beyond the seeded admin joined.
+  3. **`has_content` false** — zero messages and zero threads. The instant anyone
+     posts anything, the space is protected regardless of the other signals; this
+     is the decisive guard against a false positive on a used-but-not-marked space.
+
+  **Anything set up, joined, with content, or whose status can't be read is left
+  untouched** — a stats error is always a skip, never a delete.
+- A reaped candidate is deprovisioned through the normal controld delete, which
+  **archives** the DB/env to `/data/trash` (never destroys), so a false positive
+  is recoverable. Its ledger row is cleared, freeing the quota slot.
+- **Per-sweep cap:** `LCHAT_CLOUD_REAP_MAX_PER_SWEEP` (default 5) bounds how many a
+  single sweep reclaims; the rest defer to the next sweep. This caps the blast
+  radius of any future mis-classification to a handful of recoverable archives
+  before an operator would notice.
+- `LCHAT_CLOUD_REAP_DRY_RUN=1` logs exactly what it *would* reclaim without
+  deleting — run it once before arming the real sweep.
+
+Because the reaper only ever considers hosts **in the cloud ledger**, operator-run
+instances (family.…, home, push, …) are never candidates.
+
+A companion **trash purge** in `controld` reclaims the archive after a longer
+window: `LCHAT_TRASH_KEEP_DAYS` (opt-in — 0/unset keeps trash forever) removes
+`/data/trash/<host>-<unix>` entries older than that, swept daily. Keep it well
+above the reap threshold so a mistaken reap stays recoverable for a while.
+
 ## Enabling it on a box
 
 ```sh
@@ -194,8 +247,10 @@ systemctl enable --now lchat-control
 cat > /data/cloud.env <<EOF                      # then: chown lchat:lchat, chmod 600
 LCHAT_ADMIN_TOKEN=<mint one>
 LCHAT_CLOUD_BASE_DOMAIN=<domain with wildcard DNS at this box>
+LCHAT_CLOUD_REAP_AFTER_DAYS=14                   # optional: reclaim never-claimed spaces (0/unset = off)
 EOF
 systemctl enable --now lchat-cloud
+# optional trash purge (controld): set LCHAT_TRASH_KEEP_DAYS in /data/control.env, restart lchat-control
 lchat add-service cloud.<domain> --socket /run/lchat/cloud.sock
 # mint the home server's caller token:
 curl -sX POST https://cloud.<domain>/api/admin/tokens \
@@ -209,7 +264,4 @@ curl -sX POST https://cloud.<domain>/api/admin/tokens \
   server list syncing/sorting through the existing encrypted blob.
 - **Bot sidecars on provisioned spaces** — once the Go bot runtime
   (`lchat bot`) lands; controld grows an attach-bot step.
-- **Reaper for never-claimed spaces** — setup invites already expire after 7
-  days; a zero-member space older than N days could be reclaimed so abandoned
-  creates don't eat the cap. (A periodic purge of `/data/trash` belongs with it.)
 - **Multi-box placement** — a cloud front choosing among several router boxes.

@@ -96,6 +96,9 @@ type Server struct {
 	// reading on any one of them — not just the exact device they're on.
 	active      sync.Map
 	activeUsers sync.Map
+	// presence tracks open sockets + last broadcast state per user, so members
+	// see who's online/away/offline (presence.go).
+	presence presenceTracker
 	// upd caches the last verified release-manifest fetch, so the admin console
 	// can say whether the tracked channel has something newer (updatecheck.go).
 	upd updateState
@@ -238,6 +241,8 @@ func main() {
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
 	go s.runScheduler()
 	go s.runUpdateChecker()
+	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
+	go s.runPresenceSweeper()
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {
@@ -351,6 +356,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
 	mux.HandleFunc("POST /api/instance-key/nudge", s.nudgeInstanceKey)
 	mux.HandleFunc("POST /api/label", s.postLabel)
+	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
@@ -788,7 +794,7 @@ func (s *Server) postMessage(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: body.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 	s.broadcastToThread(body.ThreadID, out)
 	// Notify the thread's other members (not the poster), best-effort, async.
-	go s.pushNewMessage(m.Blob, body.ThreadID, token)
+	go s.pushNewMessage(m.Blob, body.ThreadID, token, m.ID, m.CreatedAt)
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -880,6 +886,7 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
+	s.stampPresence(entries)
 	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
 }
 
@@ -897,10 +904,14 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"device_count": 0})
 		return
 	}
+	pinned, _ := s.db.userPresenceInfo(uid)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user_id":      uid,
 		"device_count": s.db.deviceCount(uid),
 		"role":         s.db.userRole(uid),
+		// The caller's pinned Away flag (not the effective state) — what the
+		// profile sheet's toggle reflects.
+		"away": pinned == presenceAway,
 		// setup_complete gates the first-run setup conversation. It's instance
 		// state (not a secret), but only an admin's client acts on it.
 		"setup_complete": s.db.setupComplete(),

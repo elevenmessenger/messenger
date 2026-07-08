@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Reclaiming never-claimed spaces.
+//
+// Self-serve creation hands out a slot against the capacity cap the moment a
+// space is made. A space whose admin never completes setup — the setup invite
+// expires after 7 days — would otherwise sit there forever, holding a slot and a
+// disk. The reaper sweeps the cloud ledger for spaces older than a threshold,
+// asks the control daemon whether each was ever set up (see instanceStatus — the
+// signal is `setup_complete`, NOT member count), and deprovisions the ones that
+// never were. Deprovisioning ARCHIVES to /data/trash (deleteInstance never
+// destroys), so a false positive is recoverable; a companion trash purge
+// reclaims that archive after a longer window.
+//
+// Both are opt-in (off unless their env is set) and only ever touch spaces IN
+// the cloud ledger — operator-run instances (family.…, home, push, …) are never
+// in it, so they can never be candidates.
+
+// ---- "never claimed" signal (controld-side, root) -----------------------------
+
+// instanceStatus reads a space's claimed-ness from its DB, READ-ONLY (safe
+// against the live instance — no migrations, no writes).
+//
+// "Never claimed" is NOT "zero members": add-instance pre-seeds the admin user
+// so the setup invite has an identity to ship, and claiming BECOMES that same
+// user — so a space has exactly one member whether or not anyone ever set it up.
+// The real signal is `setup_complete`: absent until the admin finishes the setup
+// conversation (markSetupComplete), then "1". members is returned too, as a
+// belt-and-suspenders guard (don't reap if anyone beyond the seeded admin joined).
+func instanceStatus(host string) (members int, setupComplete, hasContent bool, err error) {
+	path := filepath.Join(instanceDataDir, host+".db")
+	if _, err := os.Stat(path); err != nil {
+		return 0, false, false, err // not-exist propagates → the caller answers unknown_host
+	}
+	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
+	if err != nil {
+		return 0, false, false, err
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&members); err != nil {
+		return 0, false, false, err
+	}
+	var v string
+	switch err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key='setup_complete'").Scan(&v); err {
+	case nil, sql.ErrNoRows: // absent = never set up
+	default:
+		return 0, false, false, err
+	}
+	// hasContent guards against a false positive: any message or thread means the
+	// space was actually used, so it's never reaped no matter what setup_complete
+	// says. EXISTS short-circuits, so this stays O(1) even on a large DB.
+	var hasMsg, hasThread int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM messages), EXISTS(SELECT 1 FROM threads)").Scan(&hasMsg, &hasThread); err != nil {
+		return 0, false, false, err
+	}
+	return members, v == "1", hasMsg == 1 || hasThread == 1, nil
+}
+
+// ---- trash purge (controld-side, root) ----------------------------------------
+
+// trashDirTime returns when a /data/trash entry was archived. deleteInstance
+// names them "<host>-<unix>"; trust that suffix, falling back to the dir mtime.
+func trashDirTime(name string, info os.FileInfo) time.Time {
+	if i := strings.LastIndexByte(name, '-'); i >= 0 {
+		if sec, err := strconv.ParseInt(name[i+1:], 10, 64); err == nil && sec > 0 {
+			return time.Unix(sec, 0)
+		}
+	}
+	if info != nil {
+		return info.ModTime()
+	}
+	return time.Time{}
+}
+
+// purgeTrash removes archived spaces older than keep, returning how many it
+// removed. Pure but for the filesystem, so it's directly testable.
+func purgeTrash(trashDir string, keep time.Duration, now time.Time) (int, error) {
+	entries, err := os.ReadDir(trashDir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	cutoff := now.Add(-keep)
+	removed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		info, _ := e.Info()
+		if trashDirTime(e.Name(), info).Before(cutoff) {
+			if err := os.RemoveAll(filepath.Join(trashDir, e.Name())); err != nil {
+				log.Printf("controld: trash purge %s: %v", e.Name(), err)
+				continue
+			}
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// runTrashPurge sweeps /data/trash once at startup then daily. keep<=0 disables it.
+func runTrashPurge(keep time.Duration) {
+	if keep <= 0 {
+		return
+	}
+	trashDir := filepath.Join(instanceDataDir, "trash")
+	log.Printf("controld: trash purge on — reclaims archived spaces older than %s", keep)
+	for {
+		if n, err := purgeTrash(trashDir, keep, time.Now()); err != nil {
+			log.Printf("controld: trash purge: %v", err)
+		} else if n > 0 {
+			log.Printf("controld: trash purge removed %d archived space(s)", n)
+		}
+		time.Sleep(24 * time.Hour)
+	}
+}
+
+// ---- the reaper (cloud-side) ---------------------------------------------------
+
+// controlStatus asks the control daemon whether a space was ever set up, plus
+// the member count and whether it has any content — the reaper's guards.
+func (s *cloudServer) controlStatus(host string) (members int, setupComplete, hasContent bool, err error) {
+	req, err := http.NewRequest("GET", "http://control/instances/"+host+"/stats", nil)
+	if err != nil {
+		return 0, false, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.controlToken)
+	resp, err := s.control.Do(req)
+	if err != nil {
+		return 0, false, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false, false, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
+	}
+	var body struct {
+		Members       int  `json:"members"`
+		SetupComplete bool `json:"setup_complete"`
+		HasContent    bool `json:"has_content"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return 0, false, false, err
+	}
+	return body.Members, body.SetupComplete, body.HasContent, nil
+}
+
+// reapLoop sweeps every interval; enabled only when reapAfter>0.
+func (s *cloudServer) reapLoop(interval time.Duration) {
+	if s.reapAfter <= 0 {
+		return
+	}
+	mode := ""
+	if s.reapDryRun {
+		mode = " (dry-run — logs only, deletes nothing)"
+	}
+	log.Printf("cloud: reaper on%s — reclaims never-claimed spaces older than %s, sweeping every %s", mode, s.reapAfter, interval)
+	for {
+		s.reapOnce(time.Now())
+		time.Sleep(interval)
+	}
+}
+
+// reapOnce reclaims never-claimed spaces older than reapAfter. It deletes only a
+// space the control daemon confirms was NEVER set up (setup_complete absent), that
+// nobody beyond the pre-seeded admin joined (members <= 1), AND that has zero
+// content (no messages or threads) — three independent guards, so a space with any
+// real use survives all of them. Anything set up / in use / with content / whose
+// status can't be read is left untouched (a stats error is a skip, never a reap).
+// A per-sweep cap (reapMax) bounds the blast radius of any future mis-classification
+// to a handful of recoverable archives before an operator would notice. Returns counts.
+func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
+	cutoff := now.Add(-s.reapAfter).Unix()
+	cands, err := s.db.spacesOlderThan(cutoff)
+	if err != nil {
+		log.Printf("cloud: reaper: ledger query: %v", err)
+		return 0, 0
+	}
+	for _, c := range cands {
+		members, setupComplete, hasContent, err := s.controlStatus(c.Host)
+		if err != nil {
+			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
+			continue
+		}
+		if setupComplete || members > 1 || hasContent {
+			kept++
+			continue // set up, someone else joined, or has content — never reap
+		}
+		created := time.Unix(c.CreatedAt, 0).UTC().Format(time.RFC3339)
+		if s.reapDryRun {
+			log.Printf("cloud: reaper: WOULD reclaim %s (id %d, never set up, created %s)", c.Host, c.ID, created)
+			continue
+		}
+		if s.reapMax > 0 && reaped >= s.reapMax {
+			log.Printf("cloud: reaper: per-sweep cap (%d) reached — deferring the rest to the next sweep", s.reapMax)
+			break
+		}
+		status, body, err := s.controlDelete(c.Host)
+		if err != nil {
+			log.Printf("cloud: reaper: delete %s failed: %v", c.Host, err)
+			continue
+		}
+		// unknown_host = already gone (an operator removed it); still clear the row.
+		if status != http.StatusOK && body["error"] != "unknown_host" {
+			log.Printf("cloud: reaper: delete %s: HTTP %d", c.Host, status)
+			continue
+		}
+		if err := s.db.deleteSpaceByID(c.ID); err != nil {
+			log.Printf("cloud: reaper: ledger delete %s (id %d): %v", c.Host, c.ID, err)
+		}
+		log.Printf("cloud: reaper: reclaimed never-claimed space %s (id %d, created %s)", c.Host, c.ID, created)
+		reaped++
+	}
+	if reaped > 0 || kept > 0 {
+		log.Printf("cloud: reaper: swept %d candidate(s) — %d reclaimed, %d still in use", len(cands), reaped, kept)
+	}
+	return reaped, kept
+}

@@ -8,6 +8,7 @@ import AVFoundation
 // (via .id above) to the picked thread.
 struct NativeFeedView: View {
     @StateObject private var model: ChatFeedModel
+    @Environment(\.chatFontSize) private var chatFontSize
     private let isGroup: Bool
     private let roster: [RosterEntry]
     private let myUserId: String
@@ -309,6 +310,25 @@ struct NativeFeedView: View {
             // Search hits land on their message: page history until the
             // target is loaded, then jump-and-wave.
             .onChange(of: app.nativeJump) { _, _ in consumeJump(proxy) }
+            // A Text Size change (⌘+/⌘−, Settings slider) relayouts every row
+            // at once; a shrink can leave the scroll offset clamped past the
+            // new content end — a fully blank feed, the same wedge the
+            // message-arrival handler guards against (and which un-wedged
+            // itself only on the next arrival). Re-pin immediately when the
+            // reader was at the bottom; from deep in history, give layout a
+            // beat and rescue only if the viewport actually came up empty, so
+            // a scrolled-back reader isn't yanked to the newest message.
+            .onChange(of: chatFontSize) { _, _ in
+                let nearBottom = model.messages.last.flatMap { frames.rows[$0.id]?.minY }
+                    .map { $0 < frames.viewport.height + 150 } ?? false
+                if nearBottom {
+                    pinUntilSettled(proxy)
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    if frames.rows.isEmpty && !model.messages.isEmpty { pinUntilSettled(proxy) }
+                }
+            }
             .onAppear {
                 pinUntilSettled(proxy)
                 consumeJump(proxy)
@@ -774,7 +794,7 @@ struct NativeFeedView: View {
                     handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
-                .font(.system(size: 16)) // the feed's reading size, like the web composer
+                .font(.system(size: chatFontSize)) // the feed's reading size, like the web composer
                 .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
