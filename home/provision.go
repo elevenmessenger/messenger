@@ -67,6 +67,23 @@ func (s *Server) createSpaceHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Gated to existing members: you can only create a space once you already
+	// have one. A backup blob exists only after enrolling ≥1 space, and enrolling
+	// needs a space you were invited into — so this keeps creation invite-gated
+	// (not open to the world) without the server ever reading the E2E-encrypted
+	// list. The client hides the button too; this is the boundary behind it.
+	if _, _, hasBlob, err := s.db.getBlob(uid); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": "create_failed", "message": "could not check your account",
+		})
+		return
+	} else if !hasBlob {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":   "not_eligible",
+			"message": "You need at least one Eleven space before you can create a new one.",
+		})
+		return
+	}
 	status, body, err := s.cloud.createSpace(uid)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{

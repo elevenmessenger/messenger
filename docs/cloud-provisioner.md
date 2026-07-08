@@ -156,6 +156,7 @@ POST /instances   bearer: control token   {host, admin_token?, …env fields}
 ```
 POST /api/spaces              bearer: device link token
   → relays the cloud response (201 / 409 / 503 shapes above)
+  403 {error: not_eligible}   caller has no saved space yet (see gate below)
   501 {error: unavailable}    this home server has no provisioner configured
 GET  /api/spaces              bearer: device link token
   → the hosts this user provisioned (drives the "Delete space" affordance)
@@ -164,8 +165,15 @@ DELETE /api/spaces/{host}     X-Ceremony-Proof: fresh passkey ceremony ONLY
 ```
 
 Creation and listing are link-token-authed (additive/reads) and creation is
-rate-limited per IP; the real abuse bound is the provisioner's quota. **Deletion
-is ceremony-gated** — same rule as revoking devices or deleting the backup: a
+rate-limited per IP; the real abuse bound is the provisioner's quota. **Creation
+is also gated to existing members:** `POST /api/spaces` returns `403 not_eligible`
+unless the caller already has a backup blob. A blob only exists once you've
+enrolled ≥1 space, and enrolling needs a space you were *invited* into — so this
+keeps creation invite-gated (not open to the world) while it's early, without the
+server ever reading the E2E-encrypted server list. The client hides the "+" when
+the list is empty; the 403 is the boundary behind that. Lift it later by removing
+the check (the invite-only funnel becomes self-serve). **Deletion is
+ceremony-gated** — same rule as revoking devices or deleting the backup: a
 stolen link token must never be able to destroy a space. The UI adds its own
 stern step (type the space's address to arm the button) before the ceremony,
 and the cloud layer re-checks ownership against its ledger regardless: only the
