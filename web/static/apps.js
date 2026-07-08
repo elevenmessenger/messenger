@@ -290,10 +290,80 @@ export function appChatOnly(name) {
   return !!(app && typeof app.chatMessage === "function" && app.chatOnly);
 }
 
+// ---- group-scoped apps ----------------------------------------------------
+//
+// A `groupCapable: true` personal app (To-do) can ALSO be added to a group
+// chat, where ONE shared instance runs for everyone: its events post into the
+// GROUP thread's encrypted log, so every member folds the same state — the same
+// events, the same reducer, a different thread. Nothing else changes: the fold,
+// snapshots, scheduling, and live delivery are already per-thread.
+//
+// Which apps a group has added is itself fold state, from wire events in the
+// group's own log — so it syncs to every member, survives via snapshots, and
+// the server never learns which app was added (or that one was). Any member can
+// add or remove one, like adding people; both acts show as action lines.
+export const groupAppsApp = defineApp({
+  name: "groupapps",
+  title: "Apps",
+  glyph: "▦",
+  scope: "system", // a registry, not a surface — never listed, never given a panel
+  initialState: () => ({ apps: [] }),
+  events: {
+    // The item id IS the app name, so re-adding is idempotent (addItem dedupes)
+    // and a remove needs no lookup. Unknown app names fold fine — they just
+    // don't surface until a client that knows the app reads the state (see
+    // groupAppsFor), so old and new clients converge on the same log.
+    "groupapps.add": (s, e) =>
+      typeof e.app === "string" && e.app ? { apps: addItem(s.apps, { id: e.app, by: e.name || "", ts: e.ts || 0 }) } : s,
+    "groupapps.remove": (s, e) => ({ apps: removeItem(s.apps, e.app) }),
+  },
+  // Adding or removing an app is a visible act in the conversation, like a
+  // rename — the group fold prefixes the actor ("Ciara added To-do to this chat").
+  chatMessage(e) {
+    const title = (appByName(e.app) || {}).title || e.app || "an app";
+    if (e.type === "groupapps.add") return { text: `added ${title} to this chat`, action: true };
+    if (e.type === "groupapps.remove") return { text: `removed ${title} from this chat`, action: true };
+    return null;
+  },
+  // The sidebar line for a chat where an app was just added/removed.
+  preview(e) {
+    const title = (appByName(e.app) || {}).title || e.app || "an app";
+    if (e.type === "groupapps.add") return `${e.name || "Someone"} added ${title}`;
+    if (e.type === "groupapps.remove") return `${e.name || "Someone"} removed ${title}`;
+    return null;
+  },
+});
+
+// The apps a user could add to a group — feeds the "Add apps" picker.
+export function groupCapableApps() {
+  return apps.filter((a) => a.groupCapable && a.render);
+}
+
+// The apps ADDED to a group thread: the thread's folded groupapps state,
+// resolved against the registry and filtered to apps that are actually
+// group-capable — a hostile or stale add naming anything else stays inert.
+export function groupAppsFor(threadId) {
+  const s = appStateFor(threadId, "groupapps");
+  if (!s || !Array.isArray(s.apps)) return [];
+  const out = [];
+  for (const it of s.apps) {
+    const a = it && appByName(it.id);
+    if (a && a.groupCapable && a.render) out.push(a);
+  }
+  return out;
+}
+
 // isAppType reports whether some app owns this payload type — i.e. this message
 // is an app event to fold, not a chat bubble to render.
 export function isAppType(type) {
   return type != null && typeOwner.has(type);
+}
+
+// appForType returns the app owning a wire event type, or null — for a host
+// that already holds a decrypted event and needs its app (e.g. to project it
+// into a group conversation) without re-deriving ownership itself.
+export function appForType(type) {
+  return (type != null && typeOwner.get(type)) || null;
 }
 
 // ---- per-thread state: threadId → (appName → reducerState) --------------
@@ -838,6 +908,72 @@ export function defaultCommandFor(threadId) {
   if (!spec || !spec.run) return null;
   if (threadHasBotFn && threadHasBotFn(threadId)) return null;
   return { app, name: app.defaultCommand, spec };
+}
+
+// ---- @-mentioning a group app --------------------------------------------
+//
+// In a chat that has apps added, "@To-do buy milk" runs the app's DEFAULT
+// command with the rest of the text: the mention is the address, the text is
+// the action, and what lands in the thread is the EVENT (folded by every
+// member) — not a message. The same "the message becomes the action" idea as
+// defaultCommand in a personal app-thread, made explicit because a group's
+// plain text is real conversation that an app must never eat (see CLAUDE.md).
+
+// parseAppMention pulls the addressed app out of leading-@ text —
+// "@To-do buy milk" → { app, args: "buy milk" } — or null when the text doesn't
+// address an added app. Matches an ADDED app (this thread's groupapps state) by
+// title or name, case-insensitively, and requires the mention to break on
+// whitespace so "@To-dos…" never matches To-do. Pure, so it's testable in Node.
+export function parseAppMention(text, threadId) {
+  if (!text || text[0] !== "@") return null;
+  for (const app of groupAppsFor(threadId)) {
+    if (!app.defaultCommand) continue;
+    for (const label of [app.title, app.name]) {
+      if (!label) continue;
+      if (text.slice(1, 1 + label.length).toLowerCase() !== label.toLowerCase()) continue;
+      const rest = text.slice(1 + label.length);
+      if (rest && !/^\s/.test(rest)) break; // mid-word — not this app's mention
+      return { app, args: rest.trim() };
+    }
+  }
+  return null;
+}
+
+// runAppMention executes "@App <text>" typed in `threadId`: the app's default
+// command runs with ctx bound to THAT thread, so the event lands in the group
+// log. Returns true when the text addressed an added app — the composer then
+// clears instead of sending a message. Confirmation replies are suppressed
+// (the folded event already shows as an action line — the signal is `short`,
+// see noticeCalmsDown); content replies (a usage line for a bare "@To-do")
+// still render privately where you typed, via respond.
+export function runAppMention(text, threadId, respond) {
+  const m = parseAppMention(text, threadId);
+  if (!m) return false;
+  const spec = m.app.commands[m.app.defaultCommand];
+  if (!spec || !spec.run) return false;
+  const label = m.app.title || m.app.name;
+  const sender = { name: label, glyph: m.app.glyph, kind: "app" };
+  const reply = (r) => {
+    try {
+      respond && respond({ sender, ...r });
+    } catch (e) {
+      console.error(e);
+    }
+  };
+  // A bare mention of a command that expects arguments gets the usage line in
+  // MENTION form — the command's own usage would name a slash verb (/add) that
+  // doesn't resolve in this thread.
+  if (!m.args && spec.args) {
+    reply({ text: `Usage: @${label} ${spec.args}` });
+    return true;
+  }
+  const ctx = makeCtx(threadId, m.app);
+  ctx.reply = (r) => {
+    if (noticeCalmsDown(r)) return; // the action line in the feed is the record
+    reply(r);
+  };
+  Promise.resolve(spec.run(m.args, ctx)).catch((e) => console.error(e));
+  return true;
 }
 
 // /me is unlike every other command: it BROADCASTS a real message (an

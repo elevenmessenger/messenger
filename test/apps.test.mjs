@@ -43,6 +43,11 @@ import {
   awaitAnswer,
   cancelAnswer,
   deliverAnswer,
+  groupAppsApp,
+  groupAppsFor,
+  groupCapableApps,
+  parseAppMention,
+  runAppMention,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -984,9 +989,12 @@ await test("apps opt into sidebar presence: poll previews + marks unread on crea
   // Votes stay silent — the tally updates live anyway.
   assert.equal(appPreview({ type: "poll.vote", pollId: "p", choice: 0 }), null);
   assert.equal(appUnread({ type: "poll.vote", pollId: "p" }), false);
-  // Apps without the hooks keep the old behaviour: silent in the sidebar.
-  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk" }), null);
-  assert.equal(appUnread({ type: "todo.add", id: "a" }), false);
+  // To-do opts in for adds (how a group notices shared-list activity); its
+  // quiet events (done/reopen/remove) stay silent.
+  assert.equal(appPreview({ type: "todo.add", id: "a", text: "milk", name: "Ana" }), "✓ Ana added “milk”");
+  assert.equal(appUnread({ type: "todo.add", id: "a" }), true);
+  assert.equal(appPreview({ type: "todo.done", id: "a" }), null);
+  assert.equal(appUnread({ type: "todo.done", id: "a" }), false);
   // Unowned types are silent too.
   assert.equal(appPreview({ type: "mystery.event" }), null);
 });
@@ -1282,6 +1290,106 @@ await test("conversational answers: attachments ride the payload (the photo step
   awaitAnswer("t3", (text, payload) => got.push([text, ((payload && payload.attachments) || []).length]));
   deliverAnswer("t3", { text: "", attachments: [{ id: "b1", type: "image/jpeg" }] }, () => {});
   assert.deepEqual(got, [["", 1]], "an attachment-only send still answers the waiter");
+});
+
+// ---- group-scoped apps (groupapps registry + @-mention routing) ------------
+
+const groupAppsReduce = groupAppsApp.reduce;
+
+await test("groupapps: adds fold idempotently, removes drop, malformed no-op", () => {
+  let s = groupAppsReduce(undefined, { type: "groupapps.add", app: "todo", name: "Ana", ts: 5 });
+  assert.deepEqual(s, { apps: [{ id: "todo", by: "Ana", ts: 5 }] });
+  // Re-adding (another member, a refold) is a no-op — the item id IS the app name.
+  const s2 = groupAppsReduce(s, { type: "groupapps.add", app: "todo", name: "Bob", ts: 9 });
+  assert.deepEqual(s2.apps, s.apps);
+  // Unknown app names still fold (state converges across client versions).
+  s = groupAppsReduce(s, { type: "groupapps.add", app: "flarp", name: "Bob", ts: 9 });
+  assert.equal(s.apps.length, 2);
+  s = groupAppsReduce(s, { type: "groupapps.remove", app: "todo" });
+  assert.deepEqual(s.apps.map((a) => a.id), ["flarp"]);
+  // Hostile / malformed events are no-ops, never a crash (Invariant #8).
+  assert.equal(groupAppsReduce(s, { type: "groupapps.add" }), s);
+  assert.equal(groupAppsReduce(s, { type: "groupapps.add", app: 7 }), s);
+  assert.deepEqual(groupAppsReduce(s, { type: "groupapps.remove", app: "missing" }).apps, s.apps);
+});
+
+await test("groupapps: add/remove project as action lines; previews name the actor", () => {
+  assert.deepEqual(groupAppsApp.chatMessage({ type: "groupapps.add", app: "todo" }), { text: "added To-do to this chat", action: true });
+  assert.deepEqual(groupAppsApp.chatMessage({ type: "groupapps.remove", app: "todo" }), { text: "removed To-do from this chat", action: true });
+  // An app this client doesn't know still reads sensibly.
+  assert.equal(groupAppsApp.chatMessage({ type: "groupapps.add", app: "flarp" }).text, "added flarp to this chat");
+  assert.equal(appPreview({ type: "groupapps.add", app: "todo", name: "Ana" }), "Ana added To-do");
+  assert.equal(appPreview({ type: "groupapps.remove", app: "todo", name: "Ana" }), "Ana removed To-do");
+});
+
+await test("groupAppsFor resolves added apps, filtering unknown and non-group-capable", () => {
+  resetThread("grp1");
+  foldEvent("grp1", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  foldEvent("grp1", { type: "groupapps.add", app: "flarp", name: "Ana" }, { id: 2 }); // unknown → inert
+  foldEvent("grp1", { type: "groupapps.add", app: "poll", name: "Ana" }, { id: 3 }); // not groupCapable → inert
+  assert.deepEqual(groupAppsFor("grp1").map((a) => a.name), ["todo"]);
+  assert.equal(groupCapableApps().some((a) => a.name === "todo"), true);
+  foldEvent("grp1", { type: "groupapps.remove", app: "todo" }, { id: 4 });
+  assert.deepEqual(groupAppsFor("grp1"), []);
+  resetThread("grp1");
+});
+
+await test("parseAppMention matches an added app by title or name, leading-@ only", () => {
+  resetThread("grp2");
+  foldEvent("grp2", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  let m = parseAppMention("@To-do buy milk", "grp2");
+  assert.equal(m.app.name, "todo");
+  assert.equal(m.args, "buy milk");
+  m = parseAppMention("@to-DO buy milk", "grp2"); // case-insensitive
+  assert.equal(m.args, "buy milk");
+  m = parseAppMention("@todo buy milk", "grp2"); // the app name works too
+  assert.equal(m.args, "buy milk");
+  assert.equal(parseAppMention("@To-do", "grp2").args, "", "a bare mention parses with empty args");
+  // Must break on whitespace — "@To-dos…" is conversation, not an address.
+  assert.equal(parseAppMention("@To-dos are great", "grp2"), null);
+  assert.equal(parseAppMention("hey @To-do buy milk", "grp2"), null, "leading-@ only");
+  assert.equal(parseAppMention("@To-do buy milk", "grpEmpty"), null, "no apps added → no match");
+  resetThread("grp2");
+});
+
+await test("runAppMention emits the default command's event into the GROUP thread", async () => {
+  resetThread("grp3");
+  foldEvent("grp3", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  // Resolver poisoned: a group mention must NOT route to the personal app-thread.
+  setAppThreadResolver(async () => {
+    throw new Error("group mentions never route");
+  });
+  assert.equal(runAppMention("@To-do buy milk", "grp3", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "grp3", "the event lands in the group thread");
+  assert.equal(sent[0].event.type, "todo.add");
+  assert.equal(sent[0].event.text, "buy milk");
+  // The success confirmation is suppressed — the folded action line is the record.
+  assert.deepEqual(replies, []);
+  resetThread("grp3");
+});
+
+await test("runAppMention: a bare mention gets the usage reply; plain text never matches", async () => {
+  resetThread("grp4");
+  foldEvent("grp4", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runAppMention("@To-do", "grp4", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.length, 0, "nothing to add");
+  assert.equal(replies.length, 1, "the usage line still shows (it's content, not a confirmation)");
+  assert.equal(replies[0].sender.name, "To-do");
+  assert.equal(replies[0].text, "Usage: @To-do <task>", "usage speaks in mention form, not a slash verb");
+  // Ordinary conversation sails past — an app must never eat a group's messages.
+  assert.equal(runAppMention("who's around for lunch?", "grp4", (r) => replies.push(r)), false);
+  assert.equal(runAppMention("@Ana can you look?", "grp4", (r) => replies.push(r)), false);
+  resetThread("grp4");
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

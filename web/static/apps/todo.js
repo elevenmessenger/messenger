@@ -29,6 +29,11 @@ export const app = defineApp({
   blurb: "Create a to-do list", // sidebar subtitle before first use (sync w/ native)
   glyph: "✓",
   scope: "personal",
+  // Also addable to a group chat (⋮ → Add apps): one SHARED list for the whole
+  // group — the same events and reducer, folded from the group thread's log
+  // instead of your personal one. "@To-do buy milk" in the conversation adds
+  // one (the default command, addressed by mention — see runAppMention).
+  groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
     "todo.add": (s, e) => (e.text ? { items: addItem(s.items, { id: e.id, text: e.text, done: false, doneAt: 0, by: e.name || "" }) } : s),
@@ -59,11 +64,21 @@ export const app = defineApp({
 
   // Adding a to-do reads as an action in the chat history (a /me-style line);
   // done/reopen/remove happen in the Interface view and carry no text, so they
-  // don't clutter the chat.
+  // don't clutter the chat. In a group the host prefixes the actor's name.
   chatMessage(e) {
     if (e.type === "todo.add") return { text: `added “${e.text}”`, action: true };
     return null;
   },
+
+  // Sidebar presence: a new to-do previews in the chat list and lights the
+  // unread dot — how a group notices shared-list activity without opening the
+  // thread. Your own adds never light the dot (the host's ownMessage gate), and
+  // ticks/removals stay quiet everywhere.
+  preview(e) {
+    if (e.type === "todo.add" && e.text) return `✓ ${e.name || "Someone"} added “${e.text}”`;
+    return null;
+  },
+  unread: (e) => e.type === "todo.add",
 
   // The empty-state intro shown the first time you open this bot's chat.
   chatIntro:
