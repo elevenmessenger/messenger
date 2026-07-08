@@ -3412,6 +3412,21 @@ setSetupBridge({
       return false;
     }
   },
+  // The embedded release notes (changelog) for the Admin app's "What's New"
+  // view, oldest-first as the server stores them. Non-secret, non-user-content
+  // (ships in the binary, announced publicly — branding-class), so it reads in
+  // the clear; the app just needs the session token to fetch it (it holds none
+  // of its own). Returns [] on any failure.
+  changelog: async () => {
+    try {
+      const r = await fetch(`/api/changelog?token=${encodeURIComponent(session.token)}`);
+      if (!r.ok) return [];
+      const j = await r.json();
+      return Array.isArray(j.entries) ? j.entries : [];
+    } catch {
+      return [];
+    }
+  },
   groupInfo: async () => {
     try {
       const [g, s] = await Promise.all([
