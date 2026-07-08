@@ -178,10 +178,12 @@ model; it's the existing one pointed at a different thread:
   was). Any member can add or remove, like adding people; both acts render as
   action lines ("Ana added To-do to this chat").
 - **The widget bar.** A group with apps added gets the header view toggle:
-  Chat | Split (desktop) | one glyph button per added app. The app renders in
-  the same Interface pane a companion app-thread uses, with `ctx` bound to the
-  group thread — `ctx.emit` lands in the group log. Nothing about your `render`
-  changes.
+  Chat | Split (desktop) | one glyph button per added app. Tapping an app's
+  button shows it beside the chat; a second tap gives it the full pane (on
+  mobile, where there's no split, the first tap does); tapping a different
+  app's button swaps the pane in place. The app renders in the same Interface
+  pane a companion app-thread uses, with `ctx` bound to the group thread —
+  `ctx.emit` lands in the group log. Nothing about your `render` changes.
 - **Chat projection is attributed.** In a group, a `chatMessage` ACTION
   projection leads with the actor's name ("Ciara added “buy milk”" — a group
   has many hands); a MESSAGE projection (a reminder firing) stays a bubble in

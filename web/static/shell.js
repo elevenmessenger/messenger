@@ -2146,18 +2146,21 @@ function paintViewToggle(id) {
     return;
   }
   // Group chat: one button per added app. Tapping one shows THAT app — beside
-  // the chat on desktop, full-pane on mobile; if apps are already in view, the
-  // tap just swaps which one, no view flip.
+  // the chat first (desktop), and a SECOND tap gives it the full pane; mobile
+  // has no split, so it goes straight to full-pane. Tapping a DIFFERENT app's
+  // button keeps the current view and just swaps which app the pane shows.
   const sel = groupAppSelection(id);
   for (const a of groupApps) {
     toggle.append(
       mk(a.title || a.name, a.glyph || "▦", active === "interface" && sel === a.name, false, () => {
-        groupAppView[id] = a.name;
-        // From the chat (or a split a narrow layout can't show), bring the app
-        // into view; if apps are already visible, just swap which one shows.
         const cur = appThreadView[id] || "chat";
-        if (cur === "chat" || (narrow && cur === "split")) setAppThreadView(id, narrow ? "interface" : "split");
+        const wasSel = groupAppSelection(id);
+        groupAppView[id] = a.name;
+        if (cur === "chat") setAppThreadView(id, narrow ? "interface" : "split");
+        else if (cur === "split" && (narrow || wasSel === a.name)) setAppThreadView(id, "interface");
+        else if (cur === "interface" && wasSel === a.name) return; // already the active segment
         else {
+          // Same view, different app — swap the pane in place.
           renderGroupAppPane(id);
           paintViewToggle(id);
         }
