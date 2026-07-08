@@ -31,6 +31,9 @@ import {
   normalizeTheme,
   normalizeAppearance,
   colorScheme,
+  normalizeTextSize,
+  TEXT_SIZES,
+  DEFAULT_TEXT_SIZE,
   composerToken,
   pinnedFirst,
   ownMessage,
@@ -176,6 +179,27 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
 });
 applyTheme(currentTheme(), currentAppearance());
 
+// ---- text size ------------------------------------------------------------
+// Desktop-only, like the Mac iMessage slider: the picked size drives the
+// --msg-font-size variable (bubbles + composer). Touch devices skip all of
+// this — they follow the system text size via -apple-system-body in style.css.
+// Local preference only, same as the theme. The native Mac app sets the same
+// variable from its own View-menu / Settings pref instead of this key.
+const TEXT_SIZE_KEY = "lchat_text_size";
+const currentTextSize = () => normalizeTextSize(localStorage.getItem(TEXT_SIZE_KEY));
+function applyTextSize(px) {
+  if (isCoarse) return;
+  // At the default, clear the override so the stylesheet's value (and any
+  // future retune of it) rules; only a deliberate choice pins an inline size.
+  if (px === DEFAULT_TEXT_SIZE) document.documentElement.style.removeProperty("--msg-font-size");
+  else document.documentElement.style.setProperty("--msg-font-size", px + "px");
+}
+function setTextSize(px) {
+  localStorage.setItem(TEXT_SIZE_KEY, String(px));
+  applyTextSize(px);
+}
+applyTextSize(currentTextSize());
+
 // ---- action chips ---------------------------------------------------------
 // One-tap buttons a helper attaches to its reply ("Switch to dark" etc.).
 // Consent-based by design: nothing runs until the member taps — payloads
@@ -290,6 +314,36 @@ function showThemePicker() {
     grid.appendChild(b);
   }
   card.appendChild(grid);
+
+  // Text size (desktop only — touch follows the system setting): the iMessage
+  // slider, A…A over the sizes in ui.js. Applies live so the feed behind the
+  // sheet previews the choice.
+  if (!isCoarse) {
+    const tsLabel = document.createElement("label");
+    tsLabel.className = "field-label";
+    tsLabel.textContent = "Text size";
+    tsLabel.style.marginTop = "14px";
+    card.appendChild(tsLabel);
+
+    const row = document.createElement("div");
+    row.className = "text-size-row";
+    const small = document.createElement("span");
+    small.className = "text-size-a small";
+    small.textContent = "A";
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = String(TEXT_SIZES.length - 1);
+    slider.step = "1";
+    slider.value = String(TEXT_SIZES.indexOf(currentTextSize()));
+    slider.setAttribute("aria-label", "Text size");
+    slider.oninput = () => setTextSize(TEXT_SIZES[+slider.value]);
+    const big = document.createElement("span");
+    big.className = "text-size-a big";
+    big.textContent = "A";
+    row.append(small, slider, big);
+    card.appendChild(row);
+  }
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
