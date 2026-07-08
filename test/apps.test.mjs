@@ -60,7 +60,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1002,6 +1002,29 @@ await test("chat: viewItems derives time separators and sender runs (original fe
   assert.deepEqual(v[4].timeSep, { withDay: true }, "a calendar-day change gets a dated separator");
   // Presentation rides the rev, so a neighbour change re-renders the right bubble.
   assert.notEqual(v[1].vrev, v[2].vrev);
+});
+
+await test("chat: threadItems selects a root's whole thread — legacy chains resolve into it", () => {
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
+    { id: "m2", sid: 2, name: "Bo", text: "aside", ts: 2, reply: null, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
+    // A legacy chain: this reply quotes the REPLY (m3), not the root — it must
+    // still resolve transitively into m1's thread.
+    { id: "m4", sid: 4, name: "Al", text: "re-re", ts: 4, reply: { id: 3, name: "Cy", snippet: "re" }, rev: 0 },
+    { id: "m5", sid: 5, name: "Bo", text: "other thread", ts: 5, reply: { id: 2, name: "Bo", snippet: "aside" }, rev: 0 },
+  ];
+  assert.deepEqual(
+    threadItems(msgs, 1).map((m) => m.sid),
+    [1, 3, 4],
+    "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out",
+  );
+  assert.deepEqual(threadItems(msgs, 2).map((m) => m.sid), [2, 5], "the other thread folds on its own root");
+  // Root scrolled out of the loaded window: the thread still folds from the
+  // replies we can see (the view renders the quoted snapshot as its header —
+  // the chain resolves to the same unloaded sid either way).
+  assert.deepEqual(threadItems(msgs.slice(2), 1).map((m) => m.sid), [3, 4], "unloaded root — replies only, chain intact");
+  assert.deepEqual(threadItems(msgs, 99), [], "an unknown root has no thread");
 });
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {

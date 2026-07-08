@@ -1161,7 +1161,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   white-space: nowrap;
 }
 .msg.me .reply-quote-text { margin-left: auto; }
-/* "N Replies" tag under a message that's been replied to (jumps to the first reply) */
+/* "N Replies" tag under a message that's been replied to (opens the thread view) */
 .reply-count {
   font-size: 11px;
   font-weight: 600;
@@ -1176,6 +1176,116 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   0%, 100% { background: transparent; }
   25% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 }
+
+/* ---- reply-thread view (apps/chat.js): tap a quote or a "N Replies" tally and
+   the thread lifts over the transcript, iMessage-style — the root pinned on
+   top, its replies below, the real composer beneath staged to the root. The
+   overlay lives inside .chatapp-feedwrap, so it covers exactly the feed's box
+   and never the composer. All colors are theme vars → light/dark for free. */
+.chatapp-thread { position: absolute; inset: 0; z-index: 30; display: flex; }
+.chatapp-thread-dim {
+  position: absolute;
+  inset: 0;
+  /* lighter than the msg-sheet dim: the frosted panel reads the transcript
+     through itself, so the backdrop only needs to recede, not vanish */
+  background: rgba(0, 0, 0, 0.25);
+  animation: fade-in 0.15s ease;
+}
+.chatapp-thread-panel {
+  position: relative; /* above the dim */
+  margin: 10px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px var(--shadow);
+  overflow: hidden;
+  animation: thread-rise 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes thread-rise { from { opacity: 0; transform: translateY(12px); } }
+/* Frosted glass: the conversation stays visible under the lifted thread — a
+   translucent panel over a backdrop blur, both themes via --panel. The solid
+   var(--panel) above is the fallback where backdrop-filter/color-mix aren't
+   supported (a see-through panel with NO blur would be unreadable). */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, red 50%, transparent)) {
+  .chatapp-thread-panel {
+    background: color-mix(in srgb, var(--panel) 72%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.15);
+    backdrop-filter: blur(18px) saturate(1.15);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chatapp-thread-dim,
+  .chatapp-thread-panel { animation: none; }
+}
+/* embedded in the native shells: keep the panel clear of the notch/home bar */
+.native-embed .chatapp-thread-panel {
+  margin-top: calc(10px + var(--native-top-inset, 0px));
+  margin-bottom: calc(10px + var(--native-bottom-inset, 0px));
+}
+.chatapp-thread-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.chatapp-thread-title { font-weight: 700; font-size: 15px; color: var(--ink); }
+.chatapp-thread-count { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
+.chatapp-thread-x {
+  flex: none;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.chatapp-thread-x svg { width: 16px; height: 16px; }
+.chatapp-thread-x:hover { background: var(--bubble-them); }
+/* the pinned root message — capped so a long one can't swallow the replies */
+.chatapp-thread-rootmsg {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+/* the quoted snapshot standing in for a root that isn't loaded */
+.chatapp-thread-rootfall { border-left: 2px solid var(--accent); padding-left: 10px; }
+.chatapp-thread-fallsnippet { font-size: var(--msg-font-size); color: var(--ink); overflow-wrap: anywhere; }
+.chatapp-thread-note {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.chatapp-thread-note.hidden { display: none; }
+.chatapp-thread-msgs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden; /* clip mid swipe-to-reply, like the feed */
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* inside the view, every row is already the thread — a per-row quote card or
+   tally would only point back at where you're standing */
+.chatapp-thread .reply-quote,
+.chatapp-thread .reply-count { display: none; }
 
 /* composer "Replying to …" / "Editing message" banners, above the composer
    (and any attachment preview). They share the .reply-bar inner markup. */
@@ -1374,7 +1484,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
   .composer.editing { padding-bottom: 0; }
   /* Long-press opens the message menu, so suppress the native selection/callout that
      would otherwise fight it (Copy lives in the menu instead). */
-  .feed .bubble, .chatapp-feed .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .feed .bubble, .chatapp-feed .bubble, .chatapp-thread .bubble { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   /* A phone is held further from the eye than a laptop screen sits — bump the
      core reading + typing text up a notch so messages are comfortable. Desktop
      (fine pointer) keeps its sizes. Composer stays ≥16px so iOS doesn't
