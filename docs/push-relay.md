@@ -83,8 +83,12 @@ can't drift (a `BuildPayload` byte-stability test pins the NSE contract).
   `device_token` matches `^[0-9a-fA-F]{1,200}$` (400 — it's interpolated into the
   Apple URL path, so non-hex could inject).
 - Body: `{"device_token": "<hex>", "sandbox": bool, "thread": "<id>", "blob":
-  "<base64url ciphertext>"}`. The relay builds the aps envelope and sets
-  `apns-topic` from its **own** env.
+  "<base64url ciphertext>", "id": <message id>, "at": <created_at seconds>}`.
+  The relay builds the aps envelope and sets `apns-topic` from its **own** env.
+  `id`/`at` are optional routing metadata (older instances omit them), forwarded
+  verbatim so the device's NSE can file the decrypted message into its local
+  store at push time — still no content, and nothing Apple couldn't already
+  infer from delivery order and timing.
 - Response is a **gone-normalised passthrough**: Apple 410 / `BadDeviceToken` →
   HTTP **410** (the instance prunes the token); Apple 2xx → 200; anything else →
   502. Relay-internal errors (401/429/400/413/502) are **never** 410 and never

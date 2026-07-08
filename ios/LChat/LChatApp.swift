@@ -291,7 +291,12 @@ struct RootView: View {
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
         // appear / server switch, so foregrounding otherwise never refreshed.
-        .onChange(of: scenePhase) { _, phase in refreshInbox(when: phase == .active) }
+        .onChange(of: scenePhase) { _, phase in
+            refreshInbox(when: phase == .active)
+            // Leaving for the background arms the next Background App Refresh
+            // wake, so chats keep syncing into the local store while we sleep.
+            if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
+        }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
     }

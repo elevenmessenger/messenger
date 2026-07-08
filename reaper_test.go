@@ -1,0 +1,284 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// ---- trash purge --------------------------------------------------------------
+
+func TestTrashDirTime(t *testing.T) {
+	// The "<host>-<unix>" suffix wins when present.
+	got := trashDirTime("cnz.11ch.at-1700000000", nil)
+	if want := time.Unix(1700000000, 0); !got.Equal(want) {
+		t.Errorf("suffix parse = %v, want %v", got, want)
+	}
+	// No parseable suffix → mtime fallback (a zero time when info is nil).
+	if !trashDirTime("weird-name-no-unix-xyz", nil).IsZero() {
+		t.Error("unparseable name with nil info should be zero time")
+	}
+}
+
+func TestPurgeTrash(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1_800_000_000, 0)
+	mk := func(name string) { //nolint
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-40 * 24 * time.Hour).Unix()
+	fresh := now.Add(-2 * 24 * time.Hour).Unix()
+	mk("old.11ch.at-" + itoa(old))     // 40 days → purged
+	mk("fresh.11ch.at-" + itoa(fresh)) // 2 days → kept
+	// a stray file (not a dir) must be ignored
+	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := purgeTrash(dir, 30*24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Errorf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old.11ch.at-"+itoa(old))); !os.IsNotExist(err) {
+		t.Error("old trash should be gone")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fresh.11ch.at-"+itoa(fresh))); err != nil {
+		t.Error("fresh trash should remain")
+	}
+
+	// A missing trash dir is fine (nothing to purge).
+	if n, err := purgeTrash(filepath.Join(dir, "does-not-exist"), time.Hour, now); err != nil || n != 0 {
+		t.Errorf("missing dir: n=%d err=%v", n, err)
+	}
+}
+
+// ---- ledger query -------------------------------------------------------------
+
+func TestSpacesOlderThan(t *testing.T) {
+	db := openTestCloudDB(t)
+	insertSpaceRow(t, db, "old.11ch.at", 1000)
+	insertSpaceRow(t, db, "mid.11ch.at", 2000)
+	insertSpaceRow(t, db, "new.11ch.at", 5000)
+	// a pending create (NULL host) is never a candidate
+	if _, err := db.sql.Exec(`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(NULL,'c','r',1)`); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.spacesOlderThan(2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("candidates = %d, want 2 (old, mid)", len(got))
+	}
+	if got[0].Host != "old.11ch.at" || got[1].Host != "mid.11ch.at" {
+		t.Errorf("order = %s, %s (want old, mid, oldest first)", got[0].Host, got[1].Host)
+	}
+}
+
+// ---- the reaper ---------------------------------------------------------------
+
+func TestReapOnceReclaimsOnlyOldEmpties(t *testing.T) {
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	old := now.Add(-20 * 24 * time.Hour).Unix()
+	recent := now.Add(-1 * 24 * time.Hour).Unix()
+	emptyID := insertSpaceRow(t, db, "empty.11ch.at", old)  // old + 0 members → reaped
+	claimedID := insertSpaceRow(t, db, "used.11ch.at", old) // old + members → kept
+	insertSpaceRow(t, db, "young.11ch.at", recent)          // too new → not a candidate
+
+	deleted := map[string]bool{}
+	sock := reapControl(t, map[string]int{"empty.11ch.at": 0, "used.11ch.at": 4}, deleted, nil)
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+
+	reaped, kept := s.reapOnce(now)
+	if reaped != 1 || kept != 1 {
+		t.Fatalf("reaped=%d kept=%d, want 1/1", reaped, kept)
+	}
+	if !deleted["empty.11ch.at"] {
+		t.Error("the old empty space should have been deleted")
+	}
+	if deleted["used.11ch.at"] {
+		t.Error("a space with members must NEVER be reaped")
+	}
+	// ledger: empty gone, used + young remain
+	if _, ok, _ := db.spaceOwnedByID(t, emptyID); ok {
+		t.Error("reaped space should be cleared from the ledger")
+	}
+	if _, ok, _ := db.spaceOwnedByID(t, claimedID); !ok {
+		t.Error("kept space should remain in the ledger")
+	}
+}
+
+func TestReapOnceDryRunDeletesNothing(t *testing.T) {
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	old := now.Add(-20 * 24 * time.Hour).Unix()
+	insertSpaceRow(t, db, "empty.11ch.at", old)
+
+	deleted := map[string]bool{}
+	sock := reapControl(t, map[string]int{"empty.11ch.at": 0}, deleted, nil)
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapDryRun: true}
+
+	reaped, _ := s.reapOnce(now)
+	if reaped != 0 {
+		t.Errorf("dry-run reaped = %d, want 0", reaped)
+	}
+	if len(deleted) != 0 {
+		t.Errorf("dry-run must not delete anything, got %v", deleted)
+	}
+}
+
+func TestReapOnceSkipsWhenStatsUnavailable(t *testing.T) {
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	old := now.Add(-20 * 24 * time.Hour).Unix()
+	insertSpaceRow(t, db, "flaky.11ch.at", old)
+
+	deleted := map[string]bool{}
+	// stats endpoint errors for this host → the reaper must skip, never delete.
+	sock := reapControl(t, map[string]int{}, deleted, map[string]bool{"flaky.11ch.at": true})
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+
+	reaped, kept := s.reapOnce(now)
+	if reaped != 0 || kept != 0 {
+		t.Errorf("reaped=%d kept=%d, want 0/0 (skipped)", reaped, kept)
+	}
+	if deleted["flaky.11ch.at"] {
+		t.Error("a space whose emptiness is unknown must NOT be reaped")
+	}
+}
+
+// ---- instanceMembers + the controld stats endpoint ----------------------------
+
+func TestInstanceMembersAndStatsHandler(t *testing.T) {
+	dir := t.TempDir()
+	prev := instanceDataDir
+	instanceDataDir = dir
+	defer func() { instanceDataDir = prev }()
+
+	// A live instance DB with two members.
+	db, err := openDB(filepath.Join(dir, "used.11ch.at.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.sql.Close()
+	if _, err := db.sql.Exec(`INSERT INTO users(id, created_at) VALUES('u1',1),('u2',2)`); err != nil {
+		t.Fatal(err)
+	}
+	// And an empty (never-claimed) one.
+	empty, err := openDB(filepath.Join(dir, "empty.11ch.at.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.sql.Close()
+
+	if n, err := instanceMembers("used.11ch.at"); err != nil || n != 2 {
+		t.Errorf("instanceMembers(used) = %d, %v; want 2", n, err)
+	}
+	if n, err := instanceMembers("empty.11ch.at"); err != nil || n != 0 {
+		t.Errorf("instanceMembers(empty) = %d, %v; want 0", n, err)
+	}
+	if _, err := instanceMembers("missing.11ch.at"); !os.IsNotExist(err) {
+		t.Errorf("missing instance should be not-exist, got %v", err)
+	}
+
+	// The stats endpoint, routed + auth-gated, reports the same.
+	c := &controld{tokenHash: hashToken("secret")}
+	srv := httptest.NewServer(c.handler())
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/instances/used.11ch.at/stats", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("stats HTTP %d", resp.StatusCode)
+	}
+	var body struct {
+		Members int `json:"members"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body.Members != 2 {
+		t.Errorf("stats members = %d, want 2", body.Members)
+	}
+
+	// No token → 401.
+	req2, _ := http.NewRequest("GET", srv.URL+"/instances/used.11ch.at/stats", nil)
+	resp2, _ := srv.Client().Do(req2)
+	if resp2.StatusCode != 401 {
+		t.Errorf("unauth stats = %d, want 401", resp2.StatusCode)
+	}
+	resp2.Body.Close()
+}
+
+// ---- helpers ------------------------------------------------------------------
+
+func openTestCloudDB(t *testing.T) *cloudDB {
+	t.Helper()
+	db, err := openCloudDB(filepath.Join(t.TempDir(), "cloud.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func insertSpaceRow(t *testing.T, db *cloudDB, host string, createdAt int64) int64 {
+	t.Helper()
+	res, err := db.sql.Exec(
+		`INSERT INTO spaces(host, caller_id, requester, created_at) VALUES(?, 'c', 'r', ?)`, host, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// spaceOwnedByID reports whether a ledger row still exists (test-only lookup).
+func (db *cloudDB) spaceOwnedByID(t *testing.T, id int64) (string, bool, error) {
+	t.Helper()
+	var host string
+	err := db.sql.QueryRow(`SELECT COALESCE(host,'') FROM spaces WHERE id = ?`, id).Scan(&host)
+	if err != nil {
+		return "", false, nil
+	}
+	return host, true, nil
+}
+
+// reapControl serves a stand-in control daemon (on a socket, via the existing
+// fakeControl helper) answering the reaper's stats + delete calls: GET stats
+// returns a member count (or 500 when statsErr[host]); DELETE records the host.
+func reapControl(t *testing.T, members map[string]int, deleted, statsErr map[string]bool) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /instances/{host}/stats", func(w http.ResponseWriter, r *http.Request) {
+		h := r.PathValue("host")
+		if statsErr[h] {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"members": members[h]})
+	})
+	mux.HandleFunc("DELETE /instances/{host}", func(w http.ResponseWriter, r *http.Request) {
+		deleted[r.PathValue("host")] = true
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	return fakeControl(t, mux.ServeHTTP)
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

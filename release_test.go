@@ -110,6 +110,49 @@ func TestValidateManifestRejectsBadEntries(t *testing.T) {
 	}
 }
 
+func TestReleaseEntryForArch(t *testing.T) {
+	both := releaseEntry{
+		URL: "https://x/amd64", SHA256: strings.Repeat("aa", 32),
+		ARM64URL: "https://x/arm64", ARM64SHA256: strings.Repeat("bb", 32),
+	}
+	if u, s, ok := both.forArch("amd64"); !ok || u != "https://x/amd64" || s != strings.Repeat("aa", 32) {
+		t.Fatalf("amd64 = %q %q %v", u, s, ok)
+	}
+	if u, s, ok := both.forArch("arm64"); !ok || u != "https://x/arm64" || s != strings.Repeat("bb", 32) {
+		t.Fatalf("arm64 = %q %q %v", u, s, ok)
+	}
+	// A pre-arm64 entry: amd64 resolves, arm64 says "no build".
+	amdOnly := releaseEntry{URL: "https://x/amd64", SHA256: strings.Repeat("aa", 32)}
+	if _, _, ok := amdOnly.forArch("arm64"); ok {
+		t.Fatal("arm64 resolved on an amd64-only entry")
+	}
+	if _, _, ok := amdOnly.forArch("riscv64"); ok {
+		t.Fatal("unknown arch resolved")
+	}
+}
+
+func TestValidateManifestChecksARM64Fields(t *testing.T) {
+	m := testManifest()
+	e := m.Channels["edge"]
+	e.ARM64URL = "http://insecure.example/lchat"
+	e.ARM64SHA256 = strings.Repeat("cd", 32)
+	m.Channels["edge"] = e
+	if err := validateManifest(m); err == nil {
+		t.Fatal("http arm64 URL accepted")
+	}
+	e.ARM64URL = "https://ok.example/lchat"
+	e.ARM64SHA256 = "short"
+	m.Channels["edge"] = e
+	if err := validateManifest(m); err == nil {
+		t.Fatal("bad arm64 sha accepted")
+	}
+	e.ARM64SHA256 = strings.Repeat("cd", 32)
+	m.Channels["edge"] = e
+	if err := validateManifest(m); err != nil {
+		t.Fatalf("good arm64 entry rejected: %v", err)
+	}
+}
+
 func TestReadReleaseKeyRoundTrip(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	path := filepath.Join(t.TempDir(), "key.b64")
