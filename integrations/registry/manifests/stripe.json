@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "stripe",
+  "name": "Stripe",
+  "category": "payments",
+  "auth": {
+    "kind": "pat",
+    "base": "https://api.stripe.com",
+    "authorization": "Bearer",
+    "pat_help": "https://dashboard.stripe.com/apikeys — create a RESTRICTED key with only the permissions you want reachable"
+  },
+  "ops": [
+    {
+      "id": "balance.get",
+      "label": "Current balance",
+      "access": "read",
+      "method": "GET",
+      "path": "/v1/balance"
+    },
+    {
+      "id": "charges.list",
+      "label": "Recent charges",
+      "access": "read",
+      "method": "GET",
+      "path": "/v1/charges?limit=10"
+    },
+    {
+      "id": "refund.create",
+      "label": "Refund a charge",
+      "access": "write",
+      "method": "POST",
+      "path": "/v1/refunds",
+      "args": { "charge": { "required": true } },
+      "body_form": { "charge": "{charge}" },
+      "encoding": "form",
+      "confirm": "Refund charge {charge} in full? This moves real money."
+    }
+  ]
+}

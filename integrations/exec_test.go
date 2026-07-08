@@ -1,0 +1,201 @@
+package integrations
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// testManifest declares one service with a read op (path + query args), a
+// JSON write op with a nested body and an optional arg, and a form write op —
+// covering every encoding the executor supports.
+const testManifest = `{
+  "schema": 1,
+  "id": "testsvc",
+  "name": "TestSvc",
+  "category": "test",
+  "auth": {
+    "kind": "pat",
+    "base": "https://api.testsvc.example",
+    "authorization": "Token",
+    "headers": { "X-Api-Version": "7" }
+  },
+  "ops": [
+    { "id": "items.list", "label": "List", "access": "read", "method": "GET",
+      "path": "/v1/{account}/items?limit=10&q={q}",
+      "args": { "account": { "required": true }, "q": {} } },
+    { "id": "item.create", "label": "Create", "access": "write", "method": "POST",
+      "path": "/v1/items",
+      "args": { "title": { "required": true }, "note": {} },
+      "body_json": { "props": { "title": "{title}", "note": "{note}", "kind": "widget" } },
+      "confirm": "Create {title}?" },
+    { "id": "item.refund", "label": "Refund", "access": "write", "method": "POST",
+      "path": "/v1/refunds",
+      "args": { "charge": { "required": true } },
+      "body_form": { "charge": "{charge}", "reason": "requested" },
+      "encoding": "form",
+      "confirm": "Refund {charge}?" }
+  ]
+}`
+
+// captured is what the fake service saw for one request.
+type captured struct {
+	method, uri, auth, accept, contentType string
+	body                                   []byte
+}
+
+// fakeService stands up an httptest server, points the executor's env
+// override at it (the LCHAT_DNSIMPLE_BASE pattern), and records each request.
+func fakeService(t *testing.T, status int, respBody string) (*Manifest, *captured) {
+	t.Helper()
+	m, err := Parse([]byte(testManifest))
+	if err != nil {
+		t.Fatalf("test manifest: %v", err)
+	}
+	got := &captured{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.method = r.Method
+		got.uri = r.URL.RequestURI()
+		got.auth = r.Header.Get("Authorization")
+		got.accept = r.Header.Get("Accept")
+		got.contentType = r.Header.Get("Content-Type")
+		got.body, _ = io.ReadAll(r.Body)
+		w.WriteHeader(status)
+		io.WriteString(w, respBody)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_TESTSVC", srv.URL)
+	return m, got
+}
+
+func TestExecuteGetSubstitutesPathAndQuery(t *testing.T) {
+	m, got := fakeService(t, 200, `{"ok":true}`)
+	body, err := Execute(m, "items.list", map[string]string{"account": "acct 1", "q": "a&b"}, "tok123")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if body != `{"ok":true}` {
+		t.Errorf("body: %q", body)
+	}
+	// Path slot path-escaped, query slot query-escaped.
+	if got.uri != "/v1/acct%201/items?limit=10&q=a%26b" {
+		t.Errorf("uri: %q", got.uri)
+	}
+	if got.auth != "Token tok123" {
+		t.Errorf("authorization: %q", got.auth)
+	}
+	if got.accept != "application/json" {
+		t.Errorf("accept: %q", got.accept)
+	}
+	if got.method != "GET" {
+		t.Errorf("method: %q", got.method)
+	}
+}
+
+func TestExecutePostJSONNestedBodyDropsAbsentOptionals(t *testing.T) {
+	m, got := fakeService(t, 201, `{"id":1}`)
+	// "note" is optional and absent: its pure-placeholder leaf must be
+	// DROPPED, not sent as "".
+	if _, err := Execute(m, "item.create", map[string]string{"title": "A widget"}, "tk"); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got.contentType != "application/json" {
+		t.Errorf("content-type: %q", got.contentType)
+	}
+	var sent struct {
+		Props map[string]any `json:"props"`
+	}
+	if err := json.Unmarshal(got.body, &sent); err != nil {
+		t.Fatalf("body %q: %v", got.body, err)
+	}
+	if sent.Props["title"] != "A widget" || sent.Props["kind"] != "widget" {
+		t.Errorf("props: %v", sent.Props)
+	}
+	if _, present := sent.Props["note"]; present {
+		t.Errorf("absent optional arg was sent: %v", sent.Props)
+	}
+}
+
+func TestExecutePostForm(t *testing.T) {
+	m, got := fakeService(t, 200, `{}`)
+	if _, err := Execute(m, "item.refund", map[string]string{"charge": "ch_1&x=2"}, "tk"); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if got.contentType != "application/x-www-form-urlencoded" {
+		t.Errorf("content-type: %q", got.contentType)
+	}
+	// url.Values encoding must contain the value, delimiters escaped.
+	if !strings.Contains(string(got.body), "charge=ch_1%26x%3D2") || !strings.Contains(string(got.body), "reason=requested") {
+		t.Errorf("form body: %q", got.body)
+	}
+}
+
+func TestExecuteArgValidation(t *testing.T) {
+	m, _ := fakeService(t, 200, `{}`)
+	if _, err := Execute(m, "items.list", map[string]string{}, "tk"); err == nil || !strings.Contains(err.Error(), "account") {
+		t.Errorf("missing required arg: %v", err)
+	}
+	if _, err := Execute(m, "items.list", map[string]string{"account": "a", "bogus": "x"}, "tk"); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("undeclared arg: %v", err)
+	}
+	if _, err := Execute(m, "items.list", map[string]string{"account": "a\x00b"}, "tk"); err == nil {
+		t.Error("control chars accepted")
+	}
+	if _, err := Execute(m, "items.list", map[string]string{"account": strings.Repeat("a", 3000)}, "tk"); err == nil {
+		t.Error("oversized value accepted")
+	}
+}
+
+func TestExecuteValueCannotBreakOutOfItsSlot(t *testing.T) {
+	m, got := fakeService(t, 200, `{}`)
+	// A hostile value tries path traversal + query injection; it must arrive
+	// fully escaped inside its one path segment.
+	if _, err := Execute(m, "items.list", map[string]string{"account": "../admin?x=1&y=2#f"}, "tk"); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.HasPrefix(got.uri, "/v1/..%2Fadmin%3Fx%3D1%26y%3D2%23f/items?") {
+		t.Errorf("hostile value not contained: %q", got.uri)
+	}
+	// No un-escaped delimiter appears between the template's own slashes.
+	seg := strings.TrimPrefix(got.uri, "/v1/")
+	seg = seg[:strings.Index(seg, "/items")]
+	for _, c := range []string{"/", "?", "#", "&"} {
+		if strings.Contains(seg, c) {
+			t.Errorf("un-escaped %q in substituted segment %q", c, seg)
+		}
+	}
+}
+
+func TestExecuteNon2xxSurfacesStatusAndBody(t *testing.T) {
+	m, _ := fakeService(t, 422, `{"message":"Validation Failed"}`)
+	_, err := Execute(m, "items.list", map[string]string{"account": "a"}, "tk")
+	if err == nil || !strings.Contains(err.Error(), "testsvc.items.list: status 422") || !strings.Contains(err.Error(), "Validation Failed") {
+		t.Errorf("non-2xx error: %v", err)
+	}
+}
+
+func TestExecuteUnknownOp(t *testing.T) {
+	m, _ := fakeService(t, 200, `{}`)
+	if _, err := Execute(m, "nope.nothing", nil, "tk"); err == nil || !strings.Contains(err.Error(), "unknown op") {
+		t.Errorf("unknown op: %v", err)
+	}
+}
+
+func TestExecutePinsHostWithoutOverride(t *testing.T) {
+	// Without the env override the manifest base (https, real host) is used;
+	// no server listens there, so the request must fail — but it must fail
+	// on the network, not by the pin (which proves the pin passes for the
+	// manifest's own host). More importantly, a non-https base must be
+	// refused by the pin itself.
+	m, err := Parse([]byte(testManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Auth.Base = "http://api.testsvc.example" // simulate a bypassed loader
+	if _, err := Execute(m, "items.list", map[string]string{"account": "a"}, "tk"); err == nil || !strings.Contains(err.Error(), "pinned") {
+		t.Errorf("http base without override: %v", err)
+	}
+}
