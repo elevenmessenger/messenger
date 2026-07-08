@@ -1282,6 +1282,13 @@ function renderNoticeBody(text, el) {
       a.rel = "noopener noreferrer";
       a.textContent = tok.text;
       el.appendChild(a);
+    } else if (tok.mark === "bi") {
+      // ***bold italic*** — the one combined mark: em nested inside strong.
+      const b = document.createElement("strong");
+      const i = document.createElement("em");
+      i.textContent = tok.text;
+      b.appendChild(i);
+      el.appendChild(b);
     } else if (tok.mark) {
       const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
       w.textContent = tok.text;
