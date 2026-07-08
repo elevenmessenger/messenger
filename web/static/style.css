@@ -1710,12 +1710,38 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
   background: var(--bubble-them); color: var(--ink); -webkit-appearance: none; appearance: none;
 }
 /* The funnel beside search: opens the list-filter menu (online-only +
-   People/Bots/Apps). Highlights while any filter is narrowing the list. */
-.filter-btn { color: var(--muted); padding: 4px 8px; }
+   People/Bots/Apps). Highlights while any filter is narrowing the list.
+   Stretched to the search field's height so the pair reads as one control. */
+.chat-search .menu-wrap { display: flex; align-items: stretch; } /* so the funnel can match the field's height */
+.filter-btn { color: var(--muted); padding: 0; width: 38px; align-self: stretch; justify-content: center; }
 .filter-btn.active { color: var(--accent); }
-.filter-menu { display: flex; flex-direction: column; gap: 10px; min-width: 190px; padding: 12px 14px; }
-.filter-row { font-size: 14px; font-weight: 500; }
-.filter-sep { height: 1px; background: var(--border); }
+.filter-menu { display: flex; flex-direction: column; gap: 2px; min-width: 180px; padding: 6px; }
+/* Rows read like menu items: box, label, hover wash — mirroring .menu-item. */
+.filter-row {
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  font-size: 14px; font-weight: 500; padding: 8px 10px; border-radius: 8px;
+}
+.filter-row:hover { background: var(--bubble-them); }
+.filter-sep { height: 1px; background: var(--border); margin: 4px 8px; }
+/* The checkbox is drawn entirely here: the app-wide `input` rule (width:100%,
+   panel fill, field padding) mangles a native checkbox into a blank pill, so
+   appearance:none and take over — accent fill + a white tick when checked. */
+input.filter-check {
+  -webkit-appearance: none; appearance: none; margin: 0; padding: 0; flex: none;
+  width: 18px; height: 18px; border-radius: 6px; cursor: pointer;
+  border: 1.5px solid var(--border); background: var(--panel);
+  display: inline-grid; place-content: center;
+}
+input.filter-check::before {
+  content: ""; width: 10px; height: 10px; background: #fff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  transform: scale(0); transition: transform 0.1s;
+}
+input.filter-check:checked { background: var(--accent); border-color: var(--accent); }
+input.filter-check:checked::before { transform: scale(1); }
+/* Keyboard focus keeps the app's accent ring; pointer clicks stay quiet. */
+input.filter-check:focus { outline: none; }
+input.filter-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .chat-search input::placeholder { color: var(--muted); }
 /* Keep the app's standard focus ring (global input:focus); just lift the fill. */
 .chat-search input:focus { background: var(--panel); }
