@@ -57,10 +57,17 @@ func TestValidDeviceToken(t *testing.T) {
 // Notification Service Extension mirrors these exact keys; if this changes,
 // on-device decryption breaks — so a drift must be a deliberate, reviewed edit.
 func TestBuildPayloadStable(t *testing.T) {
-	got := string(BuildPayload("t1", "ciphertext-blob"))
+	got := string(BuildPayload("t1", "ciphertext-blob", 0, 0))
 	want := `{"aps":{"alert":{"title":"New message"},"mutable-content":1,"sound":"default","thread-id":"t1"},"blob":"ciphertext-blob","thread":"t1"}`
 	if got != want {
 		t.Errorf("envelope drift:\n got: %s\nwant: %s", got, want)
+	}
+	// With a message id/created_at the payload carries them (the NSE's local
+	// store ingest); id 0 (test pushes, old relays) must omit both.
+	got = string(BuildPayload("t1", "ciphertext-blob", 42, 1700000000))
+	want = `{"aps":{"alert":{"title":"New message"},"mutable-content":1,"sound":"default","thread-id":"t1"},"at":1700000000,"blob":"ciphertext-blob","id":42,"thread":"t1"}`
+	if got != want {
+		t.Errorf("envelope drift (id/at):\n got: %s\nwant: %s", got, want)
 	}
 }
 
@@ -88,16 +95,16 @@ func TestSendClassifiesResponses(t *testing.T) {
 	defer stub.Close()
 	c := newTestClient(t, stub.URL)
 
-	if err := c.Send(live, false, "th", "blob"); err != nil {
+	if err := c.Send(live, false, "th", "blob", 1, 1); err != nil {
 		t.Errorf("live token: want nil, got %v", err)
 	}
-	if err := c.Send(dead, false, "th", "blob"); !errors.Is(err, ErrGone) {
+	if err := c.Send(dead, false, "th", "blob", 1, 1); !errors.Is(err, ErrGone) {
 		t.Errorf("410: want ErrGone, got %v", err)
 	}
-	if err := c.Send(bad, false, "th", "blob"); !errors.Is(err, ErrGone) {
+	if err := c.Send(bad, false, "th", "blob", 1, 1); !errors.Is(err, ErrGone) {
 		t.Errorf("BadDeviceToken: want ErrGone, got %v", err)
 	}
-	if err := c.Send(err5, false, "th", "blob"); err == nil || errors.Is(err, ErrGone) {
+	if err := c.Send(err5, false, "th", "blob", 1, 1); err == nil || errors.Is(err, ErrGone) {
 		t.Errorf("500: want a non-gone error, got %v", err)
 	}
 }
@@ -109,7 +116,7 @@ func TestSendRejectsBadToken(t *testing.T) {
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
 	defer stub.Close()
 	c := newTestClient(t, stub.URL)
-	err := c.Send("aa/../bb", false, "th", "blob")
+	err := c.Send("aa/../bb", false, "th", "blob", 1, 1)
 	if err == nil || errors.Is(err, ErrGone) {
 		t.Errorf("bad token: want a non-gone error, got %v", err)
 	}

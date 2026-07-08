@@ -312,7 +312,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			out, _ := json.Marshal(wsOut{Type: "msg", ThreadID: in.ThreadID, ID: m.ID, CreatedAt: m.CreatedAt, Blob: m.Blob})
 			s.broadcastToThread(in.ThreadID, out)
 			// Notify the thread's other members (not the sender), best-effort, async.
-			go s.pushNewMessage(m.Blob, in.ThreadID, token)
+			go s.pushNewMessage(m.Blob, in.ThreadID, token, m.ID, m.CreatedAt)
 
 		case "edit":
 			if in.MessageID <= 0 || in.Blob == "" || len(in.Blob) > maxBlobBytes ||

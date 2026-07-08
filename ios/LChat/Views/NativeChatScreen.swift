@@ -457,6 +457,13 @@ struct NativeChatScreen: View {
                 // settled (parked models are ready immediately).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { landed = true }
             }
+            // Foregrounding with this chat on screen: merge whatever the NSE
+            // filed while we were suspended straight from disk — the pushed
+            // message shows before the socket reconnects and re-pulls.
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                Task { await model.catchUpFromStore() }
+            }
             // The feed reveals only once history has folded AND the pins have
             // run — the reader finds the chat already at the bottom, never
             // watching it snap there. Cold loads show the loader meanwhile.

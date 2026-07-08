@@ -164,6 +164,12 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		Sandbox     bool   `json:"sandbox"`
 		Thread      string `json:"thread"`
 		Blob        string `json:"blob"`
+		// Message id + created_at, forwarded verbatim into the aps envelope so
+		// the device's NSE can ingest the message into its local store. Still
+		// content-blind: integers the instance already exposes to Apple's
+		// delivery timing. Optional — older instances omit them.
+		ID int64 `json:"id"`
+		At int64 `json:"at"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPushBytes)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -181,7 +187,7 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	err := s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob)
+	err := s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)
 	latency := time.Since(start).Milliseconds()
 	switch {
 	case err == nil:

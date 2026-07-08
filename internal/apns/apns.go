@@ -147,8 +147,15 @@ func (c *Client) bearer() (string, error) {
 // BuildPayload builds the aps envelope. Exported so it can be pinned by a test
 // (the NSE mirrors these exact keys — mutable-content lets the app decrypt and
 // rewrite the placeholder title; thread/blob mirror the Web Push payload).
-func BuildPayload(threadID, blob string) []byte {
-	payload, _ := json.Marshal(map[string]any{
+//
+// id/at are the message's server id + created_at (seconds) — routing metadata
+// the server already stores beside the ciphertext, added so the NSE can ingest
+// the decrypted message into the device's local store at push time (the chat is
+// already caught up when the notification is tapped). Still no content: Apple
+// sees an integer sequence number and a timestamp it could infer from delivery
+// anyway. Zero values are omitted (the test push has no message).
+func BuildPayload(threadID, blob string, id, at int64) []byte {
+	m := map[string]any{
 		"aps": map[string]any{
 			"alert":           map[string]string{"title": "New message"},
 			"mutable-content": 1,
@@ -157,13 +164,18 @@ func BuildPayload(threadID, blob string) []byte {
 		},
 		"thread": threadID,
 		"blob":   blob,
-	})
+	}
+	if id > 0 {
+		m["id"] = id
+		m["at"] = at
+	}
+	payload, _ := json.Marshal(m)
 	return payload
 }
 
 // Send posts one alert to one device, returning ErrGone when Apple says the
 // token is dead so the caller can prune it.
-func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string) error {
+func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
 	if !ValidDeviceToken(deviceToken) {
 		return errors.New("apns: invalid device token") // never ErrGone — not a prune signal
 	}
@@ -171,7 +183,7 @@ func (c *Client) Send(deviceToken string, sandbox bool, threadID, blob string) e
 	if sandbox {
 		host = c.sandboxHost
 	}
-	req, err := http.NewRequest("POST", host+"/3/device/"+deviceToken, bytes.NewReader(BuildPayload(threadID, blob)))
+	req, err := http.NewRequest("POST", host+"/3/device/"+deviceToken, bytes.NewReader(BuildPayload(threadID, blob, id, at)))
 	if err != nil {
 		return err
 	}
