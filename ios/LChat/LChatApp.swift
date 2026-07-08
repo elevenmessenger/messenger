@@ -156,6 +156,11 @@ final class NavModel: ObservableObject {
         guard inst?.id != instanceID else { return }
         instanceID = inst?.id
         store = inst.map { ThreadStore(instance: $0) }
+        // Remembered across launches: reopening the app (or restoring a
+        // backup) lands in the space you were last in.
+        if let id = inst?.id {
+            UserDefaults.standard.set(id, forKey: "lastInstanceID")
+        }
     }
 }
 
@@ -263,13 +268,21 @@ struct RootView: View {
             showAdd = true
         }
         .onAppear {
-            if nav.instanceID == nil { nav.selectInstance(app.instances.first) }
+            if nav.instanceID == nil { nav.selectInstance(rememberedInstance) }
             // Someone with chats wants to hear about them (no-op without the
             // push entitlement; asks permission the first time).
             if !app.instances.isEmpty { push.enablePush() }
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+        }
+        // Sign-in restore populates instances while the first-run screen is
+        // up — carry the user straight into their spaces rather than leaving
+        // them parked on the welcome screen.
+        .onChange(of: app.instances.map(\.id)) { _, _ in
+            guard nav.instanceID == nil, let inst = rememberedInstance else { return }
+            nav.selectInstance(inst)
+            push.enablePush()
         }
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
@@ -281,6 +294,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in refreshInbox(when: phase == .active) }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
+    }
+
+    // The space to open when none is selected: the one last open on this
+    // device, else the first in the list (vault order — starred first).
+    private var rememberedInstance: SavedInstance? {
+        let last = UserDefaults.standard.string(forKey: "lastInstanceID")
+        return app.instances.first { $0.id == last } ?? app.instances.first
     }
 
     // Re-fetch the active server's thread list, unless one is already in flight (the

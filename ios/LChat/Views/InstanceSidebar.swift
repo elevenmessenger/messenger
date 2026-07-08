@@ -94,12 +94,12 @@ struct ServerDrawer: View {
                     Task { await signIn.signIn(into: app) }
                 } label: {
                     HStack(spacing: 8) {
-                        if signIn.phase == .working {
+                        if signIn.phase.busy {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "person.badge.key")
                         }
-                        Text(signIn.phase == .working ? "Signing in…" : "Sign in")
+                        Text(signIn.phase.busy ? "Signing in…" : "Sign in")
                             .font(.body.weight(.medium))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,7 +108,7 @@ struct ServerDrawer: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(signIn.phase == .working)
+                .disabled(signIn.phase.busy)
                 // Minting is deliberately NOT part of Sign in (registering
                 // always creates a new anonymous account — the web dropped the
                 // create-on-sign-in fallback in #323). This is the explicit act
@@ -126,7 +126,7 @@ struct ServerDrawer: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(signIn.phase == .working)
+                    .disabled(signIn.phase.busy)
                 }
                 // EVERY terminal state renders inline — a silent reset cost us a
                 // debugging round on the first device run.
@@ -176,6 +176,7 @@ struct ServerDrawer: View {
         case .emptyBackup: return "Signed in — no spaces backed up yet."
         case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
+        case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil
         }
     }

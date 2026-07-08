@@ -19,7 +19,8 @@ import UIKit
 final class HomeSignInModel: ObservableObject {
     enum Phase: Equatable {
         case idle
-        case working
+        case working           // the passkey sheet is up
+        case syncing           // authenticated; fetching + restoring the backup
         case restored(Int)     // servers added to this device
         case emptyBackup       // signed in; the account holds no servers yet
         case backedUp(Int)     // N servers sealed into a (new or empty) backup
@@ -27,6 +28,8 @@ final class HomeSignInModel: ObservableObject {
         // No "noPasskey" case: the API can't distinguish "no passkey existed"
         // from a cancelled sheet (both surface as .canceled), so the guidance
         // lives as static idle copy on the first-run screen instead.
+
+        var busy: Bool { self == .working || self == .syncing }
     }
     @Published private(set) var phase: Phase = .idle
     /// Whether a home session exists on this device — @Published so EVERY
@@ -51,6 +54,7 @@ final class HomeSignInModel: ObservableObject {
         phase = .working
         do {
             let result = try await HomeAuth(anchor: anchor).signIn()
+            phase = .syncing // the sheet is down; the blob fetch + restore runs
             phase = try await restore(result, into: app)
             sessionExists = HomeSessionStore.load() != nil
         } catch let e as ASAuthorizationError {
@@ -247,32 +251,45 @@ struct SignInFirstRun: View {
 
             Spacer()
 
-            VStack(spacing: 12) {
-                Button(action: { Task { await model.signIn(into: app) } }) {
-                    HStack(spacing: 8) {
-                        if model.phase == .working { ProgressView().controlSize(.small) }
-                        Text(model.phase == .working ? "Signing in…" : "Sign in")
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
+            if model.phase == .syncing {
+                // Authenticated; the backup is restoring. RootView carries the
+                // user into their first space the moment instances land, so
+                // this shows only for the fetch's beat.
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Syncing your spaces…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(model.phase == .working)
+                .padding(.bottom, 48)
+            } else {
+                VStack(spacing: 12) {
+                    Button(action: { Task { await model.signIn(into: app) } }) {
+                        HStack(spacing: 8) {
+                            if model.phase == .working { ProgressView().controlSize(.small) }
+                            Text(model.phase == .working ? "Signing in…" : "Sign in")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(model.phase.busy)
 
-                // The home page's privacy pitch, word for word.
-                Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
+                    // The home page's privacy pitch, word for word.
+                    Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
+                        .font(.footnote)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
 
-                Button("Add with an invite link", action: onAddLink)
-                    .font(.callout)
-                    .padding(.top, 2)
-                    .disabled(model.phase == .working)
+                    Button("Add with an invite link", action: onAddLink)
+                        .font(.callout)
+                        .padding(.top, 2)
+                        .disabled(model.phase.busy)
+                }
+                .padding(.horizontal, 32)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 32)
-            .padding(.bottom, 8)
         }
         .padding()
     }
@@ -291,7 +308,7 @@ struct SignInFirstRun: View {
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        case .idle, .working:
+        case .idle, .working, .syncing:
             EmptyView()
         }
     }
