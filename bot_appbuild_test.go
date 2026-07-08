@@ -176,6 +176,9 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 	if apps[0].AuthorID != claudeUID {
 		t.Fatalf("app author should be the bot: %+v", apps[0])
 	}
+	if apps[0].OwnerID != ownerUID {
+		t.Fatalf("app owner should be the requester (so it's theirs to manage): %+v", apps[0])
+	}
 	if !strings.HasPrefix(apps[0].ID, "app-") {
 		t.Fatalf("unexpected app id %q", apps[0].ID)
 	}

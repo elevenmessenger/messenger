@@ -376,12 +376,15 @@ CREATE TABLE IF NOT EXISTS custom_apps (
 -- Member-built mini-apps (memberapps.go): unlike custom_apps, this IS user
 -- content, so the blob is client-encrypted under the instance key —
 -- { source, manifest } sealed before it reaches us. The id is a random slug,
--- so the server never learns the app's name, code, or author-chosen anything;
--- author_id records which member deployed it (the update/delete gate).
+-- so the server never learns the app's name, code, or author-chosen anything.
+-- author_id records which member deployed it; owner_id records the member it
+-- belongs to (the same person for a hand-deployed app; the requester for one a
+-- bot built on their behalf). Either may update/delete it — that's the gate.
 CREATE TABLE IF NOT EXISTS member_apps (
   id         TEXT PRIMARY KEY,
   blob       TEXT NOT NULL,
   author_id  TEXT NOT NULL,
+  owner_id   TEXT,
   version    INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -466,6 +469,11 @@ CREATE TABLE IF NOT EXISTS member_apps (
 		// A setup invite (minted by add-instance for a fresh instance) makes its
 		// claimer the first admin. Ordinary invites never carry this.
 		"ALTER TABLE key_invites ADD COLUMN grants_admin INTEGER NOT NULL DEFAULT 0",
+		// Member app ownership: who the app belongs to (may differ from the
+		// deployer — a bot deploys under its own author_id but sets owner_id to the
+		// requester). Nullable: apps deployed before this stay owner-less and remain
+		// managed by their author, as before.
+		"ALTER TABLE member_apps ADD COLUMN owner_id TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -2454,19 +2462,21 @@ type MemberApp struct {
 	ID        string `json:"id"`
 	Blob      string `json:"blob,omitempty"`
 	AuthorID  string `json:"author_id"`
+	OwnerID   string `json:"owner_id"` // who it belongs to ("" for pre-ownership apps)
 	Version   int    `json:"version"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-// putMemberApp deploys or updates a member app. Update keeps the original
-// author_id (ownership never transfers) and bumps version.
+// putMemberApp deploys or updates a member app. A fresh insert is author-owned
+// (owner = author); an update keeps the original author_id AND owner_id
+// (ownership never transfers via an overwrite) and bumps version.
 func (db *DB) putMemberApp(id, blob, authorID string) error {
 	now := time.Now().Unix()
 	_, err := db.sql.Exec(
-		"INSERT INTO member_apps(id, blob, author_id, version, created_at, updated_at) VALUES(?, ?, ?, 1, ?, ?) "+
+		"INSERT INTO member_apps(id, blob, author_id, owner_id, version, created_at, updated_at) VALUES(?, ?, ?, ?, 1, ?, ?) "+
 			"ON CONFLICT(id) DO UPDATE SET blob = excluded.blob, "+
 			"version = member_apps.version + 1, updated_at = excluded.updated_at",
-		id, blob, authorID, now, now,
+		id, blob, authorID, authorID, now, now,
 	)
 	return err
 }
@@ -2475,8 +2485,8 @@ func (db *DB) putMemberApp(id, blob, authorID string) error {
 func (db *DB) getMemberApp(id string) (MemberApp, bool, error) {
 	var a MemberApp
 	err := db.sql.QueryRow(
-		"SELECT id, blob, author_id, version, updated_at FROM member_apps WHERE id = ?", id,
-	).Scan(&a.ID, &a.Blob, &a.AuthorID, &a.Version, &a.UpdatedAt)
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), version, updated_at FROM member_apps WHERE id = ?", id,
+	).Scan(&a.ID, &a.Blob, &a.AuthorID, &a.OwnerID, &a.Version, &a.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return MemberApp{}, false, nil
 	}
@@ -2490,7 +2500,7 @@ func (db *DB) getMemberApp(id string) (MemberApp, bool, error) {
 // first so client registration order is stable across devices.
 func (db *DB) listMemberApps() ([]MemberApp, error) {
 	rows, err := db.sql.Query(
-		"SELECT id, blob, author_id, version, updated_at FROM member_apps ORDER BY created_at, id")
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), version, updated_at FROM member_apps ORDER BY created_at, id")
 	if err != nil {
 		return nil, err
 	}
@@ -2498,7 +2508,7 @@ func (db *DB) listMemberApps() ([]MemberApp, error) {
 	out := []MemberApp{}
 	for rows.Next() {
 		var a MemberApp
-		if err := rows.Scan(&a.ID, &a.Blob, &a.AuthorID, &a.Version, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.Blob, &a.AuthorID, &a.OwnerID, &a.Version, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -2514,11 +2524,14 @@ var (
 )
 
 // createMemberApp inserts a NEW member app, enforcing both the global and the
-// per-author caps INSIDE one transaction so concurrent deploys can't race past
+// per-owner caps INSIDE one transaction so concurrent deploys can't race past
 // them (the count-then-insert was a TOCTOU hole otherwise). Returns
-// ErrMemberAppLimit / ErrMemberAppAuthorLimit when a cap is hit. Updates to an
-// existing app go through putMemberApp, which is uncapped by design.
-func (db *DB) createMemberApp(id, blob, authorID string, globalCap, authorCap int) error {
+// ErrMemberAppLimit / ErrMemberAppAuthorLimit when a cap is hit. The cap is
+// per-OWNER, so a member's apps count against them whether they deployed one
+// themselves or a bot built it for them (rather than piling every member's
+// bot-built apps onto the bot). Updates to an existing app go through
+// putMemberApp, which is uncapped by design.
+func (db *DB) createMemberApp(id, blob, authorID, ownerID string, globalCap, ownerCap int) error {
 	tx, err := db.sql.Begin()
 	if err != nil {
 		return err
@@ -2531,16 +2544,16 @@ func (db *DB) createMemberApp(id, blob, authorID string, globalCap, authorCap in
 	if total >= globalCap {
 		return ErrMemberAppLimit
 	}
-	if err := tx.QueryRow("SELECT COUNT(*) FROM member_apps WHERE author_id = ?", authorID).Scan(&mine); err != nil {
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_apps WHERE owner_id = ?", ownerID).Scan(&mine); err != nil {
 		return err
 	}
-	if mine >= authorCap {
+	if mine >= ownerCap {
 		return ErrMemberAppAuthorLimit
 	}
 	now := time.Now().Unix()
 	if _, err := tx.Exec(
-		"INSERT INTO member_apps(id, blob, author_id, version, created_at, updated_at) VALUES(?, ?, ?, 1, ?, ?)",
-		id, blob, authorID, now, now,
+		"INSERT INTO member_apps(id, blob, author_id, owner_id, version, created_at, updated_at) VALUES(?, ?, ?, ?, 1, ?, ?)",
+		id, blob, authorID, ownerID, now, now,
 	); err != nil {
 		return err
 	}

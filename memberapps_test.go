@@ -77,6 +77,60 @@ func TestMemberAppsCRUDAndGates(t *testing.T) {
 	}
 }
 
+// A bot deploys an app it built for a member: the bot is the author, the member
+// is the owner. The OWNER (not just the author) may update and delete it — the
+// whole point of App Studio managing your Claude-built apps — while a stranger
+// still can't. An update preserves author + owner (ownership never transfers).
+func TestMemberAppsOwnerCanManage(t *testing.T) {
+	ts, s := newTestServer(t)
+	botTok, botUID, _ := joinedMember(t, s, "Claude")
+	if err := s.db.setUserAgent(botUID); err != nil { // only an agent may set owner_id
+		t.Fatal(err)
+	}
+	ownerTok, ownerUID, _ := joinedMember(t, s, "Ana")
+	strangerTok, _, _ := joinedMember(t, s, "Bo")
+
+	deploy := fmt.Sprintf(`{"token":"%s","blob":"ciphertext","owner_id":"%s"}`, botTok, ownerUID)
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-forana", deploy); r.StatusCode != http.StatusOK {
+		t.Fatalf("bot deploy for owner: want 200, got %d", r.StatusCode)
+	}
+	if app, ok, _ := s.db.getMemberApp("app-forana"); !ok || app.AuthorID != botUID || app.OwnerID != ownerUID {
+		t.Fatalf("author/owner not recorded: %+v ok=%v", app, ok)
+	}
+	// A stranger can neither update nor delete.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-forana", fmt.Sprintf(`{"token":"%s","blob":"evil"}`, strangerTok)); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("stranger update: want 403, got %d", r.StatusCode)
+	}
+	if r := doReq(t, "DELETE", ts.URL+"/api/member-apps/app-forana?token="+strangerTok, ""); r.StatusCode != http.StatusForbidden {
+		t.Fatalf("stranger delete: want 403, got %d", r.StatusCode)
+	}
+	// The owner updates (not the author) — allowed.
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-forana", fmt.Sprintf(`{"token":"%s","blob":"ciphertext-2"}`, ownerTok)); r.StatusCode != http.StatusOK {
+		t.Fatalf("owner update: want 200, got %d", r.StatusCode)
+	}
+	if app, _, _ := s.db.getMemberApp("app-forana"); app.AuthorID != botUID || app.OwnerID != ownerUID {
+		t.Fatalf("update must not transfer author/owner: %+v", app)
+	}
+	if r := doReq(t, "DELETE", ts.URL+"/api/member-apps/app-forana?token="+ownerTok, ""); r.StatusCode != http.StatusOK {
+		t.Fatalf("owner delete: want 200, got %d", r.StatusCode)
+	}
+}
+
+// A non-agent member can't deploy an app owned by someone else — owner_id is
+// forced to the caller, so a regular member can't plant apps in others' lists.
+func TestMemberAppsNonAgentCantSetOwner(t *testing.T) {
+	ts, s := newTestServer(t)
+	anaTok, anaUID, _ := joinedMember(t, s, "Ana")
+	_, boUID, _ := joinedMember(t, s, "Bo")
+	deploy := fmt.Sprintf(`{"token":"%s","blob":"x","owner_id":"%s"}`, anaTok, boUID)
+	if r := doReq(t, "PUT", ts.URL+"/api/member-apps/app-spoof", deploy); r.StatusCode != http.StatusOK {
+		t.Fatalf("deploy: want 200, got %d", r.StatusCode)
+	}
+	if app, _, _ := s.db.getMemberApp("app-spoof"); app.OwnerID != anaUID {
+		t.Fatalf("non-agent owner_id must be forced to caller (%s), got %q", anaUID, app.OwnerID)
+	}
+}
+
 func TestMemberAppsAdminDelete(t *testing.T) {
 	ts, s := newTestServer(t)
 	tok1, _, _ := joinedMember(t, s, "Ana")

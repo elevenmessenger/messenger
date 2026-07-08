@@ -14,10 +14,11 @@ package main
 //     the page DOM, or the network.
 //
 // So the server learns nothing about a member app beyond (random id, author,
-// size, times) — the same class of metadata a message row leaks. Deploying
-// and listing are member-token-gated; overwriting is author-only; deleting is
-// author-or-admin, which is the moderation lever ("an admin can pull any
-// member app without being able to read it").
+// owner, size, times) — the same class of metadata a message row leaks; owner is
+// the member id the app belongs to, so the app is manageable by the person it was
+// built for. Deploying and listing are member-token-gated; overwriting is
+// author-or-owner; deleting is author-or-owner-or-admin, the moderation lever
+// ("an admin can pull any member app without being able to read it").
 
 import (
 	"crypto/sha256"
@@ -66,11 +67,17 @@ func (s *Server) listMemberAppsHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
-// putMemberAppHandler deploys (or updates) a member app. Any member may
-// deploy a new id; only the original author may overwrite an existing one —
-// an app another member relies on can't be swapped out from under them by a
-// third party. (Admins moderate by deletion, not by overwrite: they can't
-// author content they can't read.)
+// putMemberAppHandler deploys (or updates) a member app. Any member may deploy a
+// new id; only the app's author OR its owner may overwrite an existing one — an
+// app someone relies on can't be swapped out from under them by a third party.
+// (Admins moderate by deletion, not by overwrite: they can't author content they
+// can't read.)
+//
+// owner_id lets a deploy record who the app belongs to. A regular member can only
+// deploy apps owned by themselves (no spoofing); an AGENT may set it to the
+// member it's building for, so a bot-built app is owned+manageable by that member
+// even though the bot deployed it. Ownership is set at creation and preserved
+// across updates (it never transfers via an overwrite).
 func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !memberAppID.MatchString(id) {
@@ -78,8 +85,9 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Token string `json:"token"`
-		Blob  string `json:"blob"`
+		Token   string `json:"token"`
+		Blob    string `json:"blob"`
+		OwnerID string `json:"owner_id"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMemberAppBytes+4096)).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -94,14 +102,22 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "blob missing or too large")
 		return
 	}
+	// Resolve the owner: a member owns what they deploy; only an agent may deploy
+	// on someone else's behalf (and only for a real user).
+	owner := uid
+	if body.OwnerID != "" && body.OwnerID != uid {
+		if s.db.isAgent(uid) && s.db.userExists(body.OwnerID) {
+			owner = body.OwnerID
+		}
+	}
 	existing, exists, err := s.db.getMemberApp(id)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
 	}
 	if exists {
-		if existing.AuthorID != uid {
-			httpError(w, http.StatusForbidden, "only the author may update this app")
+		if existing.AuthorID != uid && existing.OwnerID != uid {
+			httpError(w, http.StatusForbidden, "only the app's author or owner may update it")
 			return
 		}
 		if err := s.db.putMemberApp(id, body.Blob, uid); err != nil {
@@ -111,7 +127,7 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// New app: the cap check + insert are one atomic transaction so
 		// concurrent deploys can't race past the bounds.
-		switch err := s.db.createMemberApp(id, body.Blob, uid, maxMemberApps, maxMemberAppsPerAuthor); {
+		switch err := s.db.createMemberApp(id, body.Blob, uid, owner, maxMemberApps, maxMemberAppsPerAuthor); {
 		case err == ErrMemberAppLimit:
 			httpError(w, http.StatusForbidden, "member app limit reached")
 			return
@@ -129,8 +145,8 @@ func (s *Server) putMemberAppHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
-// deleteMemberAppHandler removes a member app: the author retiring their own,
-// or an admin moderating one they can't read. Token rides in the query (like
+// deleteMemberAppHandler removes a member app: its author or owner retiring their
+// own, or an admin moderating one they can't read. Token rides in the query (like
 // the other member DELETEs); admin auth rides the Authorization header (like
 // every admin route).
 func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +157,7 @@ func (s *Server) deleteMemberAppHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	uid, member := s.db.deviceTokenUser(r.URL.Query().Get("token"))
-	authorised := member && exists && app.AuthorID == uid
+	authorised := member && exists && (app.AuthorID == uid || app.OwnerID == uid)
 	if !authorised && !s.adminBearer(r) {
 		httpError(w, http.StatusForbidden, "author or admin required")
 		return

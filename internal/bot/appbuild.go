@@ -535,22 +535,21 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	}
 	defer stopBeat()
 
-	// succeed morphs the status line into the result in place (a happy ending
-	// reads well as the same line settling). fail settles the status line into a
-	// short breadcrumb ("❌ Couldn't build …") marking where the attempt was, and
-	// posts the actionable detail as a proper chat message — a failure is
-	// actionable ("try again") and deserves a real, notifying bubble one won't
-	// miss, not a muted /me line.
-	succeed := func(text string) {
+	// settle ends the build. The status line only ever reflects work-in-progress;
+	// once we KNOW the outcome, it stops moving and becomes a short breadcrumb
+	// ("✅ …"/"❌ …") marking where the attempt was, and the real outcome — the
+	// result or the failure detail — is posted as a proper chat message (a real,
+	// notifying bubble one won't miss, not a muted /me line).
+	settle := func(breadcrumb, message string) {
 		stopBeat()
-		status.set(text)
+		status.set(breadcrumb)
+		r.postReply(tc.ID, tc.key, Reply{Text: message})
 	}
 	fail := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
 		r.logf("app build %q: %s", req.Name, msg)
-		stopBeat()
-		status.set(fmt.Sprintf("❌ Couldn't build %s %s.", req.Title, req.Glyph))
-		r.postReply(tc.ID, tc.key, Reply{Text: "I couldn't finish building that app — " + msg + " Feel free to ask me to try again."})
+		settle(fmt.Sprintf("❌ Couldn't build %s %s.", req.Title, req.Glyph),
+			"I couldn't finish building that app — "+msg+" Feel free to ask me to try again.")
 	}
 
 	// The instance key first: without it there is nothing to deploy under, so
@@ -631,7 +630,7 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		id = "app-" + hex.EncodeToString(buf[:])
 		verb = "built"
 	}
-	if err := r.putMemberApp(id, blob); err != nil {
+	if err := r.putMemberApp(id, blob, requesterUID); err != nil {
 		fail(fmt.Sprintf("the deploy was rejected (%v).", err))
 		return
 	}
@@ -643,8 +642,9 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	if verb == "updated" {
 		pickup = "Tap Reload in the sidebar (or whenever you're ready) to pick up the changes — no rush."
 	}
-	succeed(fmt.Sprintf("✨ %s %s. %s Want changes? Just describe them here. (app id: %s)",
-		req.Title+" "+req.Glyph, verb, pickup, id))
+	settle(fmt.Sprintf("✅ %s %s %s.", req.Title, req.Glyph, verb),
+		fmt.Sprintf("✨ %s %s %s. %s Want changes? Just describe them here. (app id: %s)",
+			req.Title, req.Glyph, verb, pickup, id))
 }
 
 // generateApp is the dedicated build call (+ regenerate-on-validation-failure
@@ -762,9 +762,11 @@ func (r *Runtime) fetchMemberApp(id string, instKey []byte) (*memberAppDoc, erro
 // a real load error.
 var errMemberAppNotFound = errors.New("no app with that id")
 
-// putMemberApp deploys the encrypted blob with the bot's member token.
-func (r *Runtime) putMemberApp(id, blob string) error {
-	body, err := json.Marshal(map[string]string{"token": r.Session.Token, "blob": blob})
+// putMemberApp deploys the encrypted blob with the bot's member token, recording
+// the requester as the app's owner so it's theirs to manage (App Studio
+// view/edit/remove) even though the bot deployed it.
+func (r *Runtime) putMemberApp(id, blob, ownerID string) error {
+	body, err := json.Marshal(map[string]string{"token": r.Session.Token, "blob": blob, "owner_id": ownerID})
 	if err != nil {
 		return err
 	}

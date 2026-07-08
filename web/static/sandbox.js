@@ -768,7 +768,9 @@ export function extractManifest(source) {
 }
 
 // listDeployedApps returns every deployed member app (decrypted), each flagged
-// `mine` when the current member deployed it. For App Studio's list.
+// `mine` when the current member owns it — whether they deployed it themselves or
+// a bot built it for them (owner_id), so their Claude-built apps are theirs to
+// edit/remove too. For App Studio's list.
 export async function listDeployedApps() {
   const admin = memberAdmin && memberAdmin();
   if (!admin || !admin.instanceKey) return { error: "your space key hasn't loaded yet — try again in a moment" };
@@ -794,7 +796,7 @@ export async function listDeployedApps() {
       id: entry.id,
       manifest: (doc && doc.manifest) || null,
       source: (doc && doc.source) || "",
-      mine: entry.author_id === admin.uid,
+      mine: entry.owner_id === admin.uid || entry.author_id === admin.uid,
       version: entry.version,
       updatedAt: entry.updated_at,
     });
