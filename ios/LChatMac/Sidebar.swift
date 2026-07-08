@@ -13,30 +13,31 @@ import UniformTypeIdentifiers
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
     @State private var dragging: SavedChat?
-    // The folded (unstarred) icons, revealed by the "More" toggle. Auto-opens
-    // when the selected chat lives in the fold, so you never lose your place.
-    @State private var showMore = false
 
-    private var starredChats: [SavedChat] { app.chats.filter { app.isStarred($0) } }
-    private var otherChats: [SavedChat] { app.chats.filter { !app.isStarred($0) } }
+    // The rail shows favourites ONLY when any exist; otherwise up to nine
+    // spaces. Everything else lives in the "…" menu — archived spaces at its
+    // bottom — matching the home page's starred-first model.
+    static let railCap = 9
+
+    private var activeChats: [SavedChat] { app.chats.filter { !app.isArchived($0) } }
+    private var starredChats: [SavedChat] { activeChats.filter { app.isStarred($0) } }
+    private var railChats: [SavedChat] {
+        starredChats.isEmpty ? Array(activeChats.prefix(Self.railCap)) : starredChats
+    }
+    private var overflowChats: [SavedChat] {
+        starredChats.isEmpty ? Array(activeChats.dropFirst(Self.railCap))
+                             : activeChats.filter { !app.isStarred($0) }
+    }
+    private var archivedChats: [SavedChat] { app.chats.filter { app.isArchived($0) } }
 
     var body: some View {
-        // Once anything is starred, the rail shows only the stars; the rest fold
-        // behind "More" (matching the home page + iOS drawer). Nothing starred →
-        // the flat rail, exactly as before.
-        let folded = !starredChats.isEmpty
-        return ScrollView {
+        ScrollView {
             VStack(spacing: 10) {
-                ForEach(folded ? starredChats : app.chats) { chat in
+                ForEach(railChats) { chat in
                     icon(chat)
                 }
-                if folded, !otherChats.isEmpty {
-                    moreButton
-                    if showMore {
-                        ForEach(otherChats) { chat in
-                            icon(chat)
-                        }
-                    }
+                if !overflowChats.isEmpty || !archivedChats.isEmpty {
+                    moreMenu
                 }
                 addButton
             }
@@ -54,11 +55,6 @@ struct Sidebar: View {
         // Keyed by the SET of chat ids (not the array) so reordering doesn't re-run
         // the name fetch — only adding/removing an instance does.
         .task(id: Set(app.chats.map(\.id))) { await loadNames() }
-        // Selecting something folded pops the fold open (and keeps it open).
-        .onChange(of: app.selection) { _, sel in
-            if otherChats.contains(where: { $0.id == sel }) { showMore = true }
-        }
-        .onAppear { showMore = otherChats.contains { $0.id == app.selection } }
     }
 
     private func icon(_ chat: SavedChat) -> some View {
@@ -71,10 +67,11 @@ struct Sidebar: View {
         ) { app.selection = chat.id }
         .opacity(dragging?.id == chat.id ? 0.5 : 1)
         .contextMenu {
-            // Star/Unstar rides the native identity; a never-opened chat has
-            // none yet, so the item only appears once there's something to pin.
+            // Star/Archive ride the native identity; a never-opened chat has
+            // none yet, so the items only appear once there's something to pin.
             if app.canStar(chat) {
                 Button(app.isStarred(chat) ? "Unstar" : "Star") { app.toggleStar(chat) }
+                Button(app.isArchived(chat) ? "Unarchive" : "Archive") { app.toggleArchive(chat) }
             }
             Button("Remove", role: .destructive) { app.remove(chat) }
         }
@@ -85,11 +82,29 @@ struct Sidebar: View {
         .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
     }
 
-    // The fold toggle between the starred rail and everything else — a quiet
-    // ellipsis circle, Discord's "more servers" idiom.
-    private var moreButton: some View {
-        Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showMore.toggle() } } label: {
-            Image(systemName: showMore ? "chevron.up" : "ellipsis")
+    // Everything not on the rail, behind a quiet ellipsis circle (Discord's
+    // "more servers" idiom) — as a MENU, not an inline fold: click a space to
+    // open it, or use its submenu to star/archive; archived spaces group at
+    // the bottom, and the account itself (home) is one click away.
+    private var moreMenu: some View {
+        Menu {
+            ForEach(overflowChats) { chat in
+                chatMenuItem(chat)
+            }
+            if !archivedChats.isEmpty {
+                Divider()
+                Menu("Archived") {
+                    ForEach(archivedChats) { chat in
+                        chatMenuItem(chat)
+                    }
+                }
+            }
+            Divider()
+            Button("Manage Spaces on Eleven…") {
+                NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 34, height: 34)
@@ -97,8 +112,25 @@ struct Sidebar: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Circle())
         }
+        .menuStyle(.button)
         .buttonStyle(.plain)
-        .railTooltip(showMore ? "Less" : "More")
+        .menuIndicator(.hidden)
+        .railTooltip("More")
+    }
+
+    // A space as a menu row: click opens it; the submenu holds star/archive
+    // (identity-gated, like the icon context menu).
+    @ViewBuilder private func chatMenuItem(_ chat: SavedChat) -> some View {
+        if app.canStar(chat) {
+            Menu(app.serverName(chat)) {
+                Button(app.isStarred(chat) ? "Unstar" : "Star") { app.toggleStar(chat) }
+                Button(app.isArchived(chat) ? "Unarchive" : "Archive") { app.toggleArchive(chat) }
+            } primaryAction: {
+                app.selection = chat.id
+            }
+        } else {
+            Button(app.serverName(chat)) { app.selection = chat.id }
+        }
     }
 
     private var addButton: some View {

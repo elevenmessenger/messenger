@@ -168,6 +168,7 @@ final class MacHomeSignIn: ObservableObject {
                     url: inst.origin,
                     name: inst.groupName.isEmpty ? nil : inst.groupName,
                     starred: inst.isStarred ? true : nil,
+                    archived: inst.isArchived ? true : nil,
                     credentials: .init(token: inst.deviceToken, userPub: inst.userPub,
                                        userPriv: inst.userPriv, name: inst.screenName))
             }

@@ -389,7 +389,8 @@ final class MacAppState: ObservableObject {
                                      screenName: creds.name ?? s.name ?? "",
                                      userPub: creds.userPub, userPriv: creds.userPriv,
                                      groupName: s.name ?? "",
-                                     starred: s.isStarred ? true : nil)
+                                     starred: s.isStarred ? true : nil,
+                                     archived: s.isArchived ? true : nil)
             if let i = instances.firstIndex(where: { $0.origin == s.url }) {
                 inst.myUserId = instances[i].myUserId
                 if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
@@ -455,6 +456,23 @@ final class MacAppState: ObservableObject {
             chats = starredChats + [moved] + otherChats
             MacChatsStore.save(chats)
         }
+        syncHome()
+    }
+
+    /// Archived: hidden from the rail and the overflow list, reachable via the
+    /// "…" menu's Archived group. Same identity-flag shape as starring (and
+    /// synced to the vault the same way); no reordering — position is kept for
+    /// when it's unarchived.
+    func isArchived(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.first { $0.origin == origin }?.isArchived ?? false
+    }
+
+    func toggleArchive(_ chat: SavedChat) {
+        guard let origin = chat.origin?.absoluteString,
+              let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
+        instances[i].archived = instances[i].isArchived ? nil : true
+        InstancesStore.save(instances)
         syncHome()
     }
 
