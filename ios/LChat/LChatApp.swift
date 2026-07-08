@@ -389,16 +389,20 @@ struct RootView: View {
                     showAdd = true
                 },
                 onReset: {
-                    // Dev reset: wipe the stores, then fold the RUNNING app
-                    // back to first-run in place — an exit(0) here read as a
-                    // crash. Order matters: wipe first, then drop the
-                    // in-memory mirrors so nothing re-persists.
+                    // Dev reset (Debug builds only — the drawer's button is
+                    // #if DEBUG, and so is AppState.devReset; an ungated call
+                    // here broke the Release archive). Wipe the stores, then
+                    // fold the RUNNING app back to first-run in place — an
+                    // exit(0) here read as a crash. Order matters: wipe first,
+                    // then drop the in-memory mirrors so nothing re-persists.
+                    #if DEBUG
                     DevReset.wipeAll()
                     app.devReset()
                     signIn.refreshSession()
                     path = []
                     nav.selectInstance(nil)
                     showServers = false
+                    #endif
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)
