@@ -61,6 +61,12 @@ struct NativeChatScreen: View {
     @State private var caret = 0
     @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
+    // A default command's push-back line, generation-tokened so a re-shown
+    // identical prompt is never wiped by an earlier showing's clear timer;
+    // dcRouting keeps one async routing in flight (no double-sent reminders).
+    @State private var routeNotice: String?
+    @State private var routeNoticeGen = 0
+    @State private var dcRouting = false
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
     @State private var pickerItem: PhotosPickerItem?
@@ -645,6 +651,15 @@ struct NativeChatScreen: View {
             if let ta = nativeTypeahead {
                 typeaheadStrip(ta.items)
             }
+            // A default command pushing back ("when should I remind you?") —
+            // inline above the composer, occupying layout, never floating.
+            if let routeNotice {
+                Text(routeNotice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
             if let replyTo {
                 banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) { self.replyTo = nil }
             }
@@ -738,6 +753,19 @@ struct NativeChatScreen: View {
         return !uploading && (hasText || staged.contains { $0.attachment != nil })
     }
 
+    // Show (or clear, with nil) the default-command push-back. Every showing
+    // bumps the generation, so an in-flight clear timer from an EARLIER
+    // showing — even of the identical string — can never wipe this one early.
+    private func setRouteNotice(_ text: String?) {
+        routeNoticeGen += 1
+        routeNotice = text
+        guard text != nil else { return }
+        let gen = routeNoticeGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            if routeNoticeGen == gen { routeNotice = nil }
+        }
+    }
+
     private func sendDraft() {
         if let id = editingID {
             if model.edit(id, text: draft) { cancelEdit() }
@@ -764,16 +792,36 @@ struct NativeChatScreen: View {
                 break
             }
         }
-        // Default-command thread (To-do): plain text — or one of its own verbs,
-        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
-        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // Default-command thread (To-do, Reminders): plain text — or one of the
+        // app's own verbs — becomes the app event instead of a chat message
+        // nobody reads; a bare verb is consumed, never posted. Async because
+        // Reminders schedules server-side first; the sync routing() pre-check
+        // decides whether the draft is ours at all (passthrough → normal send).
         // The routing contract is shared with the Mac via routeDefaultCommand.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
-            switch model.routeDefaultCommand(draft, spec: dc) {
-            case .sent: draft = ""; return
-            case .kept: return // bare verb or down socket — draft stays put
-            case .notHandled: break
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           AppDefaultCommand.routing(draft, spec: dc) != .passthrough {
+            // One routing in flight at a time: the draft deliberately stays
+            // visible during the schedule round-trip, so a second Enter must
+            // not double-create the reminder.
+            guard !dcRouting else { return }
+            dcRouting = true
+            let text = draft
+            Task { @MainActor in
+                defer { dcRouting = false }
+                switch await model.routeDefaultCommand(text, spec: dc) {
+                case .sent:
+                    // Clear only what we sent — typing during the schedule
+                    // round-trip must never be wiped by a stale completion.
+                    if draft == text { draft = "" }
+                    setRouteNotice(nil) // a success retires any stale push-back
+                case .rejected(let prompt):
+                    // The draft stays put to fix; this line is the instruction.
+                    setRouteNotice(prompt)
+                case .kept, .notHandled:
+                    break // draft stays put (down socket)
+                }
             }
+            return
         }
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
