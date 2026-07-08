@@ -139,6 +139,27 @@ final class AppState: ObservableObject {
         HomeSync.pushSoon(instances: instances)
     }
 
+    /// Merge a PULLED vault into this device (the foreground sync): spaces
+    /// signed into elsewhere are added (their credentials ride the vault),
+    /// then the vault's stars/archive/names/order apply — the same vault-wins
+    /// rule as sign-in. No push back: the device state now equals the vault.
+    func merge(vault servers: [HomeVault.Server]) {
+        for s in servers {
+            guard let creds = s.credentials,
+                  !instances.contains(where: { $0.origin == s.url }) else { continue }
+            instances.append(SavedInstance(
+                origin: s.url, deviceToken: creds.token,
+                screenName: creds.name ?? s.name ?? "",
+                userPub: creds.userPub, userPriv: creds.userPriv,
+                groupName: s.name ?? "",
+                starred: s.isStarred ? true : nil,
+                archived: s.isArchived ? true : nil))
+        }
+        applyVault(servers.map {
+            (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
+        })
+    }
+
     /// Archive or unarchive a space: hidden from the drawer's main lists,
     /// grouped under Archived. No reordering — position is kept for unarchive.
     func toggleArchive(_ inst: SavedInstance) {
@@ -296,6 +317,7 @@ struct RootView: View {
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+            pullHome()
         }
         // Sign-in restore populates instances while the first-run screen is
         // up — carry the user straight into their spaces rather than leaving
@@ -327,6 +349,13 @@ struct RootView: View {
     private var rememberedInstance: SavedInstance? {
         let last = UserDefaults.standard.string(forKey: "lastInstanceID")
         return app.instances.first { $0.id == last } ?? app.instances.first
+    }
+
+    // The silent vault pull (no-op when signed out or rate-limited).
+    private func pullHome() {
+        Task {
+            if let contents = await HomeSync.pull() { app.merge(vault: contents.servers) }
+        }
     }
 
     // Re-fetch the active server's thread list, unless one is already in flight (the

@@ -140,6 +140,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let updaterController = SPUStandardUpdaterController(
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
+    // Every activation pulls the vault — switching back from the browser or
+    // another Mac is exactly when a home-page change is freshest.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        appState?.pullHome()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
@@ -375,6 +381,15 @@ final class MacAppState: ObservableObject {
     /// Wired now so starring works locally and syncs the moment sign-in lands;
     /// until then Mac stars live on this device only (iOS-first, deliberately).
     func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
+
+    /// The silent vault pull (app activation): stars/archive/order made on the
+    /// home page or another device land here without a re-sign-in. applyVault
+    /// is the same vault-wins merge sign-in uses.
+    func pullHome() {
+        Task { @MainActor in
+            if let contents = await HomeSync.pull() { _ = applyVault(contents.servers) }
+        }
+    }
 
     /// Sign-in merge — the vault wins: upsert each vault server's identity +
     /// star, ensure a rail entry (SavedChat) exists, and apply the vault's
