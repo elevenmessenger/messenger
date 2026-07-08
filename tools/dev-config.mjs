@@ -17,6 +17,12 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 export const CONFIG_PATH = path.join(REPO_ROOT, ".lchat-dev.json");
 export const DEFAULT_DB_PATH = path.join(REPO_ROOT, ".lchat-dev.db");
 
+// Where tools/lchat-dev-bot.mjs keeps the dev bot's identity (its keypair +
+// device token) so it survives restarts like the server does. It's tied to the
+// db above — a fresh instance invalidates it — so lchat-dev-up clears it on any
+// fresh start, and lchat-dev-bot --clean drops it to re-provision.
+export const BOT_SESSION_PATH = path.join(REPO_ROOT, ".lchat-dev-bot.json");
+
 // The three files SQLite writes for one WAL-mode database, so callers can clean
 // them all in one sweep.
 export function dbFiles(dbPath) {
@@ -38,4 +44,8 @@ export function writeConfig(cfg) {
 
 export function clearConfig() {
   fs.rmSync(CONFIG_PATH, { force: true });
+}
+
+export function clearBotSession() {
+  fs.rmSync(BOT_SESSION_PATH, { force: true });
 }
