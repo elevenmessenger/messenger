@@ -28,6 +28,11 @@ public final class NativeFeedModelCache {
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
             entries[key] = entry
+            // A parked model missed whatever the NSE / background refresh
+            // filed while the app was suspended — merge it from disk now, so
+            // a notification tap lands on an already-caught-up chat.
+            let model = entry.model
+            Task { await model.catchUpFromStore() }
             return entry.model
         }
         entries.removeValue(forKey: key)?.model.stop()

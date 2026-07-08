@@ -629,16 +629,43 @@ public final class ChatFeedModel: ObservableObject {
     // the length-scaled stall).
     // Map a stored (already-decrypted) page into view messages and publish.
     private func publishStored(_ stored: [MessageStore.StoredMessage]) {
-        var list: [Message] = stored.compactMap { s in
-            guard s.payload.isRenderableChat else { return nil }
-            let p = s.payload
-            let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
-                ?? (p.name == instance.screenName)
-            return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
-                           mine: mine, at: s.at, action: p.action ?? false,
-                           edited: s.edited, attachments: p.attachments ?? [],
-                           reply: p.replyTo, reactions: s.reactions, raw: p)
+        var list: [Message] = stored.compactMap(viewMessage)
+        refreshReplyCounts(&list)
+        messages = list
+    }
+
+    // One stored row → one view message (nil for non-chat payloads).
+    private func viewMessage(_ s: MessageStore.StoredMessage) -> Message? {
+        guard s.payload.isRenderableChat else { return nil }
+        let p = s.payload
+        let mine = p.uid.map { !myUserId.isEmpty && $0 == myUserId }
+            ?? (p.name == instance.screenName)
+        return Message(id: s.id, name: p.name ?? "", text: p.text ?? "",
+                       mine: mine, at: s.at, action: p.action ?? false,
+                       edited: s.edited, attachments: p.attachments ?? [],
+                       reply: p.replyTo, reactions: s.reactions, raw: p)
+    }
+
+    /// Merge store rows this model never folded live. The NSE ingests pushed
+    /// messages (and background refresh syncs) while the app is suspended —
+    /// its sockets down, parked models frozen — so re-attaching a parked model
+    /// (NativeFeedModelCache) or foregrounding pulls those rows from disk and
+    /// the tapped chat is caught up instantly; the socket's history re-pull
+    /// then converges reactions/edits. Rows already in memory are left alone
+    /// (the live fold's state is richer than an NSE row).
+    public func catchUpFromStore() async {
+        guard ready else { return } // the initial load reads the store itself
+        let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
+        var list = messages
+        let known = Set(list.map(\.id))
+        var changed = false
+        for s in stored where !known.contains(s.id) {
+            guard let msg = viewMessage(s) else { continue }
+            list.append(msg)
+            changed = true
         }
+        guard changed else { return }
+        list.sort { $0.id < $1.id }
         refreshReplyCounts(&list)
         messages = list
     }
