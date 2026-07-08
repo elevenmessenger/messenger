@@ -187,3 +187,20 @@ func TestHealthz(t *testing.T) {
 		t.Errorf("healthz: want 200, got %d", resp.StatusCode)
 	}
 }
+
+// A changelog announcement: plaintext title/body instead of a ciphertext blob
+// (the one non-blind payload — branding-class release notes). Same 200/410
+// contract as message pushes.
+func TestPushChangelogAlert(t *testing.T) {
+	base := newTestRelay(t).URL
+	_, tok := mint(t, base, "inst")
+	body := `{"device_token":"` + liveDevice + `","changelog":true,"title":"What's new","body":"Notes."}`
+	if resp := do(t, "POST", base+"/api/push", tok, body); resp.StatusCode != http.StatusOK {
+		t.Fatalf("changelog push: status %d", resp.StatusCode)
+	}
+	// Dead tokens prune through the changelog path too.
+	body = `{"device_token":"` + deadDevice + `","changelog":true,"title":"What's new","body":"Notes."}`
+	if resp := do(t, "POST", base+"/api/push", tok, body); resp.StatusCode != http.StatusGone {
+		t.Fatalf("changelog push to dead device: status %d, want 410", resp.StatusCode)
+	}
+}

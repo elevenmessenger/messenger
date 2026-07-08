@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 )
 
@@ -93,4 +94,46 @@ func TestAdminUserIDs(t *testing.T) {
 		t.Fatalf("want [%s], got %v", a, admins)
 	}
 	_ = b // stays a member — must not appear
+}
+
+// stubAPNs records sendAlert calls so apnsAnnounce's admin filtering is
+// observable without any network.
+type stubAPNs struct {
+	mu     sync.Mutex
+	alerts []string // "apnsToken|title|body"
+}
+
+func (s *stubAPNs) send(string, bool, string, string, int64, int64) error { return nil }
+func (s *stubAPNs) sendAlert(deviceToken string, _ bool, title, body string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.alerts = append(s.alerts, deviceToken+"|"+title+"|"+body)
+	return nil
+}
+
+func TestAPNsAnnounceReachesOnlyAdmins(t *testing.T) {
+	_, s := newTestServer(t)
+	stub := &stubAPNs{}
+	s.apns = stub
+
+	adminTok := mintDeviceToken(t, s.db, "Ada")
+	memberTok := mintDeviceToken(t, s.db, "Bob")
+	adminUID, _ := s.db.deviceTokenUser(adminTok)
+	if err := s.db.setUserRole(adminUID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.addAPNsToken(APNsToken{APNsToken: "apns-ada", Token: adminTok}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.addAPNsToken(APNsToken{APNsToken: "apns-bob", Token: memberTok}); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := s.apnsAnnounce("What's new", "Notes.", map[string]bool{adminUID: true})
+	if sent != 1 {
+		t.Fatalf("sent=%d, want 1 (admin only)", sent)
+	}
+	if len(stub.alerts) != 1 || stub.alerts[0] != "apns-ada|What's new|Notes." {
+		t.Fatalf("unexpected alerts: %v", stub.alerts)
+	}
 }

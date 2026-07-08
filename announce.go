@@ -101,6 +101,7 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 		recipients[id] = true
 	}
 
+	title := "What's new in " + s.db.getGroupName()
 	body := strings.Join(texts, "\n\n")
 	// Web Push payloads cap around 4KB; the OS truncates banners far sooner.
 	if r := []rune(body); len(r) > 1500 {
@@ -108,13 +109,17 @@ func (s *Server) announceChangelog() (fresh, sent int) {
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"changelog": true,
-		"title":     "What's new in " + s.db.getGroupName(),
+		"title":     title,
 		"body":      body,
 	})
 	// skipActive=false: a deploy just restarted the server, so presence is empty
 	// anyway — and this banner is the one signal an admin gets while the Admin
 	// app is closed. exceptToken="": there is no sender to exclude.
 	sent = s.sendToRecipients(payload, "changelog", "", false, recipients)
+	// The same banner over APNs to the admins' iPhones (apnsAnnounce truncates
+	// tighter for the OS cap; no-op when APNs isn't configured). Plaintext by
+	// the same branding-class argument as the Web Push payload above.
+	sent += s.apnsAnnounce(title, body, recipients)
 	log.Printf("changelog: announced %d entr(y/ies) to %d admin subscription(s)", len(texts), sent)
 	return len(texts), sent
 }

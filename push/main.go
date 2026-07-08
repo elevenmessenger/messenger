@@ -170,6 +170,14 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 		// delivery timing. Optional — older instances omit them.
 		ID int64 `json:"id"`
 		At int64 `json:"at"`
+		// A changelog announcement (announce.go in the messenger): a PLAINTEXT
+		// banner instead of a ciphertext blob. The one non-blind payload the
+		// relay carries, and deliberately so — release notes are branding-class
+		// text baked into every binary, never user content. Mutually exclusive
+		// with thread/blob.
+		Changelog bool   `json:"changelog"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPushBytes)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -187,7 +195,12 @@ func (s *Server) pushHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
-	err := s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)
+	var err error
+	if body.Changelog {
+		err = s.apns.SendAlert(body.DeviceToken, body.Sandbox, body.Title, body.Body)
+	} else {
+		err = s.apns.Send(body.DeviceToken, body.Sandbox, body.Thread, body.Blob, body.ID, body.At)
+	}
 	latency := time.Since(start).Milliseconds()
 	switch {
 	case err == nil:
