@@ -834,7 +834,8 @@ struct NativeChatScreen: View {
 
     private func startReply(_ m: ChatFeedModel.Message) {
         editingID = nil
-        replyTo = ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        // Replying to a reply continues its thread: target the TOP message.
+        replyTo = model.replyTarget(for: m)
         composerFocused = true
     }
 

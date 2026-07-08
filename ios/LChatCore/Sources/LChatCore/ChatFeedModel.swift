@@ -23,10 +23,14 @@ public final class ChatFeedModel: ObservableObject {
         public var attachments: [Attachment] = []
         public var reply: ReplyRef?    // set when this message quotes another
         public var reactions: [Reaction] = []
-        // Folded from the other direction: how many messages quote THIS one,
-        // and where the thread of replies starts (the web's "N Replies" tag).
+        // Folded from the other direction: how many messages are in the reply
+        // thread THIS message tops, and where that thread starts (the web's
+        // "N Replies" tag). Tallies group on the resolved ROOT message.
         public var replyCount: Int = 0
         public var firstReplyID: Int64?
+        // For a reply: the resolved sid of its thread's TOP message (the web's
+        // `replyRoot`) — one hop for new replies, chased for legacy chains.
+        public var threadRootID: Int64?
         // The decrypted payload as sent — an edit re-encrypts {…raw, text}, so
         // attachments/reply metadata survive the rewrite (chat.js does the same).
         public var raw = MessagePayload()
@@ -617,7 +621,7 @@ public final class ChatFeedModel: ObservableObject {
                  edited: (row.edited_at ?? 0) > 0, reactions: row.reactions ?? [],
                  into: &list)
         }
-        refreshReplyCounts(&list)
+        Self.refreshReplyCounts(&list)
         messages = list
     }
 
@@ -639,7 +643,7 @@ public final class ChatFeedModel: ObservableObject {
                            edited: s.edited, attachments: p.attachments ?? [],
                            reply: p.replyTo, reactions: s.reactions, raw: p)
         }
-        refreshReplyCounts(&list)
+        Self.refreshReplyCounts(&list)
         messages = list
     }
 
@@ -686,7 +690,7 @@ public final class ChatFeedModel: ObservableObject {
             }
         }
         list.sort { $0.id < $1.id }
-        refreshReplyCounts(&list)
+        Self.refreshReplyCounts(&list)
         messages = list
     }
 
@@ -742,7 +746,7 @@ public final class ChatFeedModel: ObservableObject {
             guard let id = frame.id else { return }
             var list = messages
             list.removeAll { $0.id == id }
-            refreshReplyCounts(&list)
+            Self.refreshReplyCounts(&list)
             // The implosion: rows carry a scale+fade removal transition, and
             // deletes are the one mutation that publishes inside an animation
             // (arrivals/prepends stay unanimated by design).
@@ -857,7 +861,7 @@ public final class ChatFeedModel: ObservableObject {
         var list = messages
         fold(id: id, at: at, payload: payload,
              edited: edited, reactions: reactions, into: &list)
-        refreshReplyCounts(&list)
+        Self.refreshReplyCounts(&list)
         messages = list
         if let payload {
             storeMirror(.init(id: id, at: at, edited: edited,
@@ -923,20 +927,67 @@ public final class ChatFeedModel: ObservableObject {
         }
     }
 
-    // Re-derive each message's reply tally (chat.js's replyCounts fold): a
-    // quote names its parent, so count inbound quotes per id. Runs once per
-    // batch, before the list publishes.
-    private func refreshReplyCounts(_ list: inout [Message]) {
+    // Resolve every reply's thread ROOT (message id → root id). New replies
+    // point straight at the top message, so this is one hop; legacy chains (a
+    // reply quoting another reply) are chased through the loaded window,
+    // stopping at the deepest pointer we can see. Hop-capped so a hostile
+    // payload can't cycle forever. Mirrors chat.js's rootRef — pinned by the
+    // reply_thread_grouping vector (test/event-vectors/chat.json).
+    nonisolated static func threadRoots(_ list: [Message]) -> [Int64: Int64] {
+        var byID: [Int64: Message] = [:]
+        for m in list { byID[m.id] = m }
+        var roots: [Int64: Int64] = [:]
+        for m in list {
+            guard var ref = m.reply, let refID = ref.id, refID > 0 else { continue }
+            var hops = 0
+            while hops < 100, let id = ref.id,
+                  let parent = byID[id], let up = parent.reply, (up.id ?? 0) > 0 {
+                ref = up
+                hops += 1
+            }
+            if let rootID = ref.id { roots[m.id] = rootID }
+        }
+        return roots
+    }
+
+    /// The ReplyRef a reply to `m` should carry: replying to any message in a
+    /// thread continues that thread, so the ref always names the thread's TOP
+    /// message — never the tapped reply. When the root is loaded its
+    /// name/snippet are snapshotted fresh; an unloaded root falls back to the
+    /// deepest quoted ref we can see. Mirrors chat.js's replyTarget.
+    nonisolated static func replyTarget(in list: [Message], for m: Message) -> ReplyRef {
+        guard let reply = m.reply, (reply.id ?? 0) > 0 else {
+            return ReplyRef(id: m.id, name: m.name, snippet: replySnippet(m.raw))
+        }
+        let rootID = threadRoots(list)[m.id] ?? reply.id
+        if let id = rootID, let root = list.first(where: { $0.id == id }) {
+            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
+        }
+        return ReplyRef(id: rootID, name: reply.name, snippet: reply.snippet)
+    }
+
+    /// Composer entry point for both platforms' startReply.
+    public func replyTarget(for m: Message) -> ReplyRef {
+        Self.replyTarget(in: messages, for: m)
+    }
+
+    // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
+    // every reply counts toward its resolved ROOT, so a legacy chain tallies on
+    // the thread's top message. Runs once per batch, before the list publishes.
+    // Static so the reply_thread_grouping vector test can drive it directly.
+    nonisolated static func refreshReplyCounts(_ list: inout [Message]) {
+        let roots = Self.threadRoots(list)
         var counts: [Int64: Int] = [:]
         var first: [Int64: Int64] = [:]
         for m in list {
-            guard let parent = m.reply?.id, parent > 0 else { continue }
-            counts[parent, default: 0] += 1
-            if first[parent] == nil { first[parent] = m.id }
+            guard let root = roots[m.id], root > 0 else { continue }
+            counts[root, default: 0] += 1
+            if first[root] == nil { first[root] = m.id }
         }
         for i in list.indices {
             list[i].replyCount = counts[list[i].id] ?? 0
             list[i].firstReplyID = first[list[i].id]
+            list[i].threadRootID = roots[list[i].id]
         }
     }
 }
