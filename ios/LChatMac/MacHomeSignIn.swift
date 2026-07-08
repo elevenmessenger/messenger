@@ -62,10 +62,23 @@ final class MacHomeSignIn: ObservableObject {
         }
     }
 
-    func signOut() {
-        HomeSessionStore.clear()
+    /// Sign out = clear this Mac: there's no half-signed-out state with a
+    /// passkey — the spaces live in the member's Eleven account and the next
+    /// sign-in restores them. A last sync push first (so seconds-old changes
+    /// reach the account), then the full local wipe, then a fresh relaunch
+    /// (the running UI is saturated with the wiped state).
+    func signOut(from app: MacAppState) async {
+        if let session = HomeSessionStore.load() {
+            _ = await HomeSync.push(instances: app.instancesInRailOrder(), session: session)
+        }
+        AppReset.wipeAll()
         sessionExists = false
         phase = .idle
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: cfg) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
     }
 
     /// Re-read the Keychain session: another surface's model (the first-run
@@ -203,12 +216,21 @@ final class MacHomeSignIn: ObservableObject {
 struct HomeSignInSection: View {
     @EnvironmentObject var app: MacAppState
     @ObservedObject var model: MacHomeSignIn
+    @State private var confirmSignOut = false
 
     var body: some View {
         Section("Eleven") {
             if model.sessionExists {
                 LabeledContent("Signed in") {
-                    Button("Sign Out") { model.signOut() }
+                    Button("Sign Out…") { confirmSignOut = true }
+                }
+                .confirmationDialog(
+                    "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
+                    isPresented: $confirmSignOut, titleVisibility: .visible
+                ) {
+                    Button("Sign Out & Clear This Mac", role: .destructive) {
+                        Task { await model.signOut(from: app) }
+                    }
                 }
                 if case .restored(let n) = model.phase, n > 0 {
                     Text("\(n) space\(n == 1 ? "" : "s") restored.")
