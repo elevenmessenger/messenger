@@ -69,7 +69,8 @@ host a free variable in the threat model:
   the instance + `api.anthropic.com`. The bot machine's attack surface shrinks
   to supply chain and the message content it processes. For a no-public-egress
   deployment, Claude is also reachable via AWS Bedrock / GCP Vertex over
-  private endpoints — and the Announcer needs no model API at all.
+  private endpoints — and a write-only changelog watcher needs no model API at
+  all.
 
 The honest framing (for consent copy too): a bot is **a member whose "device"
 is a server**, and adding one to a thread extends that thread's E2E envelope to
@@ -122,12 +123,10 @@ them after any deliberate `crypto.js` change and re-run `go test
 secret comes from `LCHAT_INVITE` in the env, never argv — and writes a session
 file byte-compatible with the Node sidecar's `session.json`, so either
 implementation can take over the other's identity in place. **And the
-Announcer**: `lchat bot announce` (one tick, cron-friendly; `-poll 5m` to
-loop) is the full Go port of `announcer.mjs` — auto-provisions from
-`LCHAT_ANNOUNCER_INVITE`, baselines silently on first run, batches new
-changelog entries into one encrypted post per thread, self-declares kind
-`bot`. Env names and the `.state.json` shape match the Node announcer, so a
-unit swap inherits identity *and* memory (no replayed entries). **And the live
+changelog engine** (which powered the Announcer until its retirement — see
+below): it baselines silently on first run, batches new changelog entries into
+one encrypted post per thread, and self-declares kind `bot`; today it runs only
+under an explicit recipe's `changelog` rule (docs/bot-recipes.md). **And the live
 runtime**: `lchat bot run` (`internal/bot/runtime.go`) is the persona-agnostic
 core of `runtime.mjs` in Go — WebSocket with reconnect/backoff/keepalive,
 thread-key unwrap, cursor-gated idempotent delivery, catch-up after a blip,
@@ -158,8 +157,8 @@ time-boxed grant to the bot's key, the bot opens it with its own private key
 (a grant sealed to a different bot won't open, so it stays silent), lists
 DNSimple domains or runs the confidential OAuth exchange via the shared broker,
 and seals the result back to the member. **The Go sidecar is now a full drop-in
-for the Node one**: everything the three shipped bots do — Announcer,
-deterministic floor, conversational Eleven/Claude, and connected-services —
+for the Node one**: everything the shipped bots do — the deterministic floor,
+conversational Eleven/Claude, connected-services, and the changelog engine —
 runs from the single `lchat` binary with no Node. The one thing deliberately
 *not* in the sidecar is Eleven's onboarding welcomer, which is moving
 client-side as data (`docs/conversation-scripts.md`). `agent/` stays as the
@@ -538,3 +537,22 @@ Guardrails that keep it inside the boundary:
 - Kids-instance defaults: personal bots off entirely, or on with a curated
   recipe palette only.
 - Per-bot model policy (cost): who may pick Opus vs Sonnet vs Haiku.
+
+## The Announcer is retired
+
+The third default identity — the write-only **Announcer**, which posted release
+notes into every group it was added to — is retired. The app now announces its
+own updates with **no bot in the loop**, so it works on instances that run no
+sidecar at all: on startup the server diffs its embedded changelog against a
+watermark and notifies the space's **admins** (a Web Push / APNs banner,
+`announce.go`), and the notes live in the **Admin app's update stream** (a
+read-only chat view). Members no longer see release notes in their groups —
+updates are the admins' concern.
+
+Existing deployments: the new `lchat bot run` skips a session named
+`Announcer` (running it under the default recipe would turn the old write-only
+bot into a responder), so a pre-retirement EnvironmentFile keeps working.
+Remove the Announcer member from the roster (admin console → members) whenever
+convenient; its session/state files on the sidecar machine can be deleted. An
+operator who *wants* group-posted release notes can still run a custom bot
+with a `changelog` recipe rule (docs/bot-recipes.md).

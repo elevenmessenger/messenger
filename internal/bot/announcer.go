@@ -13,19 +13,22 @@ import (
 	"lchat/internal/e2ee"
 )
 
-// Announcer is the Go port of agent/announcer.mjs: the write-only deploy bot.
-// It polls the instance's embedded changelog (/api/changelog) and posts entries
-// it hasn't announced yet into every group/DM it's been added to — so a deploy
-// announces itself with no operator machine in the loop.
+// Announcer is the engine behind a recipe's `changelog` rule
+// (docs/bot-recipes.md): it polls the instance's embedded changelog
+// (/api/changelog) and posts entries it hasn't announced yet into every
+// group/DM the bot has been added to. It powered the retired default
+// "Announcer" identity; today the app announces its own updates server-side
+// (announce.go — a push to admins + the Admin app's update stream), and this
+// engine stays for operators whose custom bots explicitly opt into posting
+// release notes to groups.
 //
 // Deliberately write-only: it never fetches or decrypts a single message — it
 // unwraps thread keys only to *encrypt* what it posts, and it calls no model
-// API. "The Announcer is in this group" means "it can post here", not "it
-// reads this room".
+// API. "This bot is in the group" means "it can post here", not "it reads
+// this room".
 //
-// State (which entries have been announced) lives at <session>.state.json in
-// the same shape the Node announcer writes ({"announced":[ids]}), so a Go
-// announcer takes over a Node one's memory in place — no replayed entries.
+// State (which entries have been announced) lives at <session>.state.json
+// ({"announced":[ids]}), so a restart never replays entries.
 type Announcer struct {
 	Base    string
 	Session *Session

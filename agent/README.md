@@ -23,7 +23,6 @@ its wire format is guaranteed to match the app.
 |---|---|
 | **Claude** | The plain assistant: replies to every DM; in groups only when @mentioned (the default listen mode — the console can widen a bot to also answer its bare name, gated by a cheap "am I being addressed?" classifier). (`runtime.mjs`, identity via `LCHAT_SESSION`/`LCHAT_INVITE`.) |
 | **Eleven** | The app guide: same chat loop with a shipped-in persona + app reference (updated with every deploy), and it **DMs each new member a welcome** when they join. (`eleven.mjs`, `LCHAT_ELEVEN_*`.) |
-| **Announcer** | Write-only deploy notes: polls the embedded changelog (`/api/changelog`) and posts what's new to groups it's added to. Never reads messages, never calls the Claude API. (`announcer.mjs`, `LCHAT_ANNOUNCER_*`.) |
 
 Each identity is optional — it runs if its session file exists or its invite is
 set. Every identity is minted the same way: an agent invite from the admin
@@ -81,13 +80,13 @@ bot's private keys unlock every thread it's a member of:
   same as for human members. The attacker can't even route to the keys.
 - **Inside a private network with no inbound at all**, egress allowlisted to
   the instance + `api.anthropic.com` (or Claude via Bedrock/Vertex private
-  endpoints for zero public egress). The Announcer never calls the model API,
+  endpoints for zero public egress). A changelog-recipe bot never calls the model API,
   so it needs only the one route to the instance.
 
 See `docs/bots.md § The sidecar runs anywhere` for the full threat-model
 discussion.
 
-## Eleven & the Announcer
+## Eleven
 
 **Eleven** needs to see members it shares no thread with (to welcome them), so
 vetted bots — agents the admin marked *available to members* — read the full
@@ -96,17 +95,13 @@ silently (existing members are never welcomed retroactively). Its app knowledge
 ships in `eleven.mjs`, so it improves with each deploy; console config can
 still override the persona per instance.
 
-**The Announcer** closes the loop on deploys: release notes live in the repo
-(`changelog/<date>-<slug>.md`, one short user-facing file per change), ship
-**inside the server binary**, and are served at the token-gated
-`/api/changelog`. The announcer polls it and posts entries it hasn't seen to
-every group/DM it's been added to — a deploy announces itself, with no operator
-machine, GitHub, or extra service involved. Like Eleven's welcomes, it
-baselines silently on first run. It never reads or decrypts messages (it
-unwraps thread keys only to encrypt its own posts).
+(An earlier third identity, the write-only **Announcer**, posted release notes
+to groups. It's retired: the server announces its own changelog now — a push to
+the space's admins plus the Admin app's update stream. The Go sidecar's
+`changelog` recipe rule remains for custom deploy watchers.)
 
-`node eleven.mjs` and `node announcer.mjs` each run one standalone tick
-(welcome pass / changelog check) — handy for tests and cron-style setups.
+`node eleven.mjs` runs one standalone welcome tick — handy for tests and
+cron-style setups.
 
 ## Notes & limits
 

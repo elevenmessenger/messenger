@@ -114,8 +114,8 @@ failed/creating route is overwritten on retry.
 
 ## Adding bots (optional)
 
-Each instance can have a **sidecar** hosting the three default agents (Claude /
-Eleven / Announcer). The sidecar is Node (it reuses `web/static/crypto.js`, so
+Each instance can have a **sidecar** hosting the default agents (Claude /
+Eleven). The sidecar is Node (it reuses `web/static/crypto.js`, so
 its E2E crypto can't drift from the browser's), so the box needs a one-time Node
 setup — see `deploy/README.md § Bots` for the `apt`/`rsync`/`npm ci` recipe.
 Then, per instance:

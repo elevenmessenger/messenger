@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// runAddBot: `lchat add-bot <host>` — provision the Node sidecar (Claude + Eleven +
-// Announcer) for an instance. It mints an agent invite per identity via the
+// runAddBot: `lchat add-bot <host>` — provision the Node sidecar (Claude +
+// Eleven) for an instance. It mints an agent invite per identity via the
 // instance's admin API (through agent/mint-invite.mjs, which reuses
 // web/static/crypto.js so the derived id/claim match what the sidecar computes),
 // writes the sidecar's EnvironmentFile, and starts lchat-bot@<host>. The instance
@@ -59,18 +59,18 @@ func runAddBot(args []string) {
 	mintScript := filepath.Join(*agentDir, "mint-invite.mjs")
 	sessionDir := filepath.Join(instanceDataDir, host+"-bot")
 
-	// One agent invite per identity. All three are catalog-available so Eleven's
-	// roster baseline sees the joined members (docs/bots.md).
+	// One agent invite per identity. Both are catalog-available so Eleven's
+	// roster baseline sees the joined members (docs/bots.md). (The Announcer is
+	// retired: release notes are announced by the server itself — announce.go —
+	// and read in the Admin app's update stream.)
 	identities := []struct{ envVar, label, desc string }{
 		{"LCHAT_INVITE", "Claude", "General assistant — DM me or @mention me in a group."},
 		{"LCHAT_ELEVEN_INVITE", "Eleven", "Your guide to the app — I welcome new members."},
-		{"LCHAT_ANNOUNCER_INVITE", "Announcer", "Posts what's new after each update."},
 	}
 	botEnv := map[string]string{
-		"LCHAT_BASE":              base,
-		"LCHAT_SESSION":           filepath.Join(sessionDir, "session.json"),
-		"LCHAT_ELEVEN_SESSION":    filepath.Join(sessionDir, "eleven-session.json"),
-		"LCHAT_ANNOUNCER_SESSION": filepath.Join(sessionDir, "announcer-session.json"),
+		"LCHAT_BASE":           base,
+		"LCHAT_SESSION":        filepath.Join(sessionDir, "session.json"),
+		"LCHAT_ELEVEN_SESSION": filepath.Join(sessionDir, "eleven-session.json"),
 	}
 	if apiKey != "" {
 		botEnv["ANTHROPIC_API_KEY"] = apiKey
