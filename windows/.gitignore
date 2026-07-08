@@ -1,0 +1,19 @@
+# .NET / Visual Studio build output
+bin/
+obj/
+[Bb]uild/
+*.user
+*.suo
+.vs/
+
+# MSIX packaging output
+AppPackages/
+*.appx
+*.msix
+*.msixbundle
+*.appxbundle
+*.cer
+*.pfx
+
+# Generated placeholder assets (create with tools/gen-assets.ps1, or drop in real art)
+Eleven/Assets/*.png

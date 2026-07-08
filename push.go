@@ -176,6 +176,8 @@ func (s *Server) pushNewMessage(blob, threadID, senderToken string) {
 	// Same message, same rules, over APNs to the native iOS apps (no-op unless
 	// LCHAT_APNS_* is configured).
 	s.apnsFanOut(threadID, blob, senderToken, true, set)
+	// …and over WNS to the native Windows app (no-op unless LCHAT_WNS_* is set).
+	s.wnsFanOut(threadID, blob, senderToken, true, set)
 }
 
 // sendTestPush delivers a generic "it works" notification to every subscriber,
@@ -190,6 +192,7 @@ func (s *Server) sendTestPush() int {
 	payload, _ := json.Marshal(map[string]bool{"test": true})
 	sent := s.sendToRecipients(payload, "test", "", false, nil)
 	sent += s.apnsFanOut("test", "test", "", false, nil) // no-op unless APNs/relay configured
+	sent += s.wnsFanOut("test", "test", "", false, nil)  // no-op unless WNS configured
 	return sent
 }
 

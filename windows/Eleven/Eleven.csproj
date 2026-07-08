@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Native Windows 11 app: WinUI 3 (Windows App SDK) + WebView2, packaged as MSIX.
+       Targets only modern Windows 11 (min 10.0.22000). Builds in Visual Studio 2022
+       or `dotnet build` on Windows. The portable Eleven.Core (crypto/models/REST) is
+       shared with the test project and compiles on any OS. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <RootNamespace>Eleven</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <!-- Single-project MSIX: package identity comes from Package.appxmanifest. -->
+    <GenerateAppxPackageOnBuild>false</GenerateAppxPackageOnBuild>
+    <AppxBundle>Never</AppxBundle>
+    <!-- MVVMTK0045: [ObservableProperty] on a field isn't ideal for WinRT AOT. We
+         don't AOT-publish this app, and the toolkit's partial-property form isn't
+         generating an impl on this version, so keep the (working) field form. -->
+    <NoWarn>$(NoWarn);MVVMTK0045</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250108002" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Eleven.Core\Eleven.Core.csproj" />
+  </ItemGroup>
+
+  <!-- MSIX logo assets. VS ships defaults with the WinUI template; if you cloned
+       without them, run windows/tools/gen-assets.ps1 (see windows/README.md) or drop
+       your own PNGs here. Packaging validates these; a plain `dotnet build` does not. -->
+  <ItemGroup>
+    <Content Include="Assets\**\*.png" />
+  </ItemGroup>
+
+</Project>

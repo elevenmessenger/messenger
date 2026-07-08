@@ -83,6 +83,7 @@ type Server struct {
 	vapidPub   string
 	vapidPriv  string
 	apns       apnsSender // nil unless APNs (direct p8 or relay) is configured
+	wns        wnsSender  // nil unless WNS (LCHAT_WNS_SID/SECRET) is configured
 	maxUpload  int64      // per-upload attachment cap (LCHAT_MAX_UPLOAD_BYTES)
 	blobQuota  int64      // per-instance total blob-bytes ceiling (LCHAT_BLOB_QUOTA_BYTES)
 	// Directory of sideloaded mini-app modules served at /static/apps-custom/
@@ -227,6 +228,7 @@ func main() {
 		s.vapidPub, s.vapidPriv = pub, priv
 	}
 	s.apns = newAPNsClient()
+	s.wns = newWNSClient()
 
 	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
@@ -331,6 +333,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/device/signout", s.signout)
 	mux.HandleFunc("POST /api/apns/subscribe", s.apnsSubscribe)
 	mux.HandleFunc("POST /api/apns/unsubscribe", s.apnsUnsubscribe)
+	mux.HandleFunc("POST /api/wns/subscribe", s.wnsSubscribe)
+	mux.HandleFunc("POST /api/wns/unsubscribe", s.wnsUnsubscribe)
 	// Instance key + profile photos: a shared key for all-members content (avatars).
 	mux.HandleFunc("GET /api/instance-key", s.getInstanceKey)
 	mux.HandleFunc("POST /api/instance-key", s.postInstanceKey)
@@ -2604,5 +2608,52 @@ func (s *Server) apnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.db.deleteAPNsToken(body.APNsToken)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// wnsSubscribe registers a native Windows app's WNS channel URI, tied to the
+// caller's session token. Mirrors apnsSubscribe; `enabled` reports whether the
+// server has WNS credentials, so the client can tell registration won't deliver yet.
+func (s *Server) wnsSubscribe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		ChannelURI string `json:"channel_uri"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	// WNS channel URIs are always https://*.notify.windows.com/… — reject anything
+	// else so a bad value can't turn the sender into an SSRF vector.
+	if u, err := url.Parse(body.ChannelURI); err != nil || u.Scheme != "https" ||
+		!strings.HasSuffix(u.Hostname(), ".notify.windows.com") {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.addWNSToken(WNSToken{ChannelURI: body.ChannelURI, Token: body.Token}); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.wns != nil})
+}
+
+func (s *Server) wnsUnsubscribe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token      string `json:"token"`
+		ChannelURI string `json:"channel_uri"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	_ = s.db.deleteWNSToken(body.ChannelURI)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

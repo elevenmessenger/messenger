@@ -394,11 +394,15 @@ const app = document.getElementById("app");
 const embed = window.__lchatEmbed || null;
 let session = embed ? { token: embed.token, name: embed.name } : loadSession();
 
-// Post a message back to the native shell's "lchat" handler (no-op in a browser).
+// Post a message back to the native shell (no-op in a browser). iOS/macOS expose a
+// WKWebView "lchat" message handler; Windows (WebView2) exposes window.chrome.webview,
+// read natively via CoreWebView2.WebMessageReceived. Same message shapes either way.
 function nativePost(msg) {
   try {
     if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lchat) {
       window.webkit.messageHandlers.lchat.postMessage(msg);
+    } else if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(msg);
     }
   } catch {}
 }

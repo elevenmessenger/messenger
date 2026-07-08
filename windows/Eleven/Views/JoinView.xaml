@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Eleven.Views.JoinView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    mc:Ignorable="d"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+
+    <Grid Width="380" MinHeight="200">
+
+        <!-- Step 1: paste + validate the invite link. -->
+        <StackPanel x:Name="InputPanel" Spacing="12">
+            <TextBlock Text="Paste an invite link to join a workspace." TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <TextBox x:Name="LinkInput" PlaceholderText="https://…/join/…#…" TextChanged="LinkInput_TextChanged" />
+            <InfoBar x:Name="ErrorBar" Severity="Error" IsOpen="False" IsClosable="False" />
+            <StackPanel x:Name="Branding" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
+                <PersonPicture x:Name="BrandAvatar" Width="40" Height="40" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="You're joining" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Style="{ThemeResource CaptionTextBlockStyle}" />
+                    <TextBlock x:Name="BrandName" FontWeight="SemiBold" />
+                </StackPanel>
+            </StackPanel>
+            <Button x:Name="ContinueButton" Content="Continue" Style="{ThemeResource AccentButtonStyle}"
+                    HorizontalAlignment="Right" IsEnabled="False" Click="Continue_Click" />
+        </StackPanel>
+
+        <!-- Step 2: the join page (join.js) runs here — it renders its own branded
+             screen-name form and posts the resolved identity back to us. -->
+        <controls:WebView2 x:Name="JoinWeb" Height="460" Visibility="Collapsed" />
+    </Grid>
+</UserControl>

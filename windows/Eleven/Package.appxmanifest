@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 com desktop rescap">
+
+  <!-- Publisher must match the signing cert. VS auto-generates a dev cert; for
+       distribution set this to your real Partner Center publisher identity. -->
+  <Identity Name="ElevenMessenger.Eleven" Publisher="CN=ElevenMessenger" Version="1.0.0.0" />
+
+  <Properties>
+    <DisplayName>Eleven</DisplayName>
+    <PublisherDisplayName>Eleven Messenger</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="x-generate" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="$targetentrypoint$">
+      <uap:VisualElements
+        DisplayName="Eleven"
+        Description="End-to-end encrypted messaging"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!-- The web welcome page's "Open the app" button fires
+             elevenmessenger://add?url=<invite link> — same custom scheme as iOS/macOS
+             (see web/pages/join.html + InviteLink.cs). -->
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="elevenmessenger">
+            <uap:DisplayName>Eleven invite link</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+
+        <!-- WNS push: COM activator so an inbound (raw) notification can wake the app
+             even when it isn't running, letting the background handler decrypt the
+             ciphertext on-device and raise a toast (mirrors the iOS LChatNSE). The
+             CLSID is referenced by PushManager's registration. -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="Eleven.exe" DisplayName="Eleven">
+              <com:Class Id="E1E11E11-0000-4000-A000-0000000000E1" DisplayName="Eleven push activator" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop:Extension Category="windows.toastNotificationActivation">
+          <desktop:ToastNotificationActivation ToastActivatorCLSID="E1E11E11-0000-4000-A000-0000000000E1" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+  </Capabilities>
+</Package>
