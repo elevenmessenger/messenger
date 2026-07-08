@@ -29,12 +29,14 @@ export function colorScheme(appearance) {
 // ---- text size ------------------------------------------------------------
 // The desktop message text size, in px — the stops of the "Text size" slider
 // (theme sheet), same idea as Mac iMessage's seven-notch slider. The default
-// is the MIDDLE stop, and matches Messages on the Mac; touch devices aren't
+// matches Messages on the Mac and sits ONE FROM THE TOP: message text has a
+// low ceiling (16 is the only workable bigger size — beyond that bubbles read
+// as shouting), while the room to taste lies below. Touch devices aren't
 // governed by this at all (they follow the system text size via
 // -apple-system-body in style.css). A purely local preference, like the theme.
 // Applied as --msg-font-size on <html>; the native Mac app drives the same
 // CSS variable from its own pref.
-export const TEXT_SIZES = [11, 12, 13, 14, 16, 18, 20];
+export const TEXT_SIZES = [9, 10, 11, 12, 13, 14, 16];
 export const DEFAULT_TEXT_SIZE = 14;
 
 // Coerce a stored (possibly stale/garbage) value to a valid size.
