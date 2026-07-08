@@ -232,7 +232,7 @@ struct SignInFirstRun: View {
                     .accessibilityHidden(true)
                 Text("Welcome to Eleven")
                     .font(.title2.weight(.semibold))
-                Text("Sign in to bring your spaces to this device. You're the only one with the key — Eleven only ever holds a sealed copy.")
+                Text("Group chat made by dreams")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -251,7 +251,7 @@ struct SignInFirstRun: View {
                 Button(action: { Task { await model.signIn(into: app) } }) {
                     HStack(spacing: 8) {
                         if model.phase == .working { ProgressView().controlSize(.small) }
-                        Text(model.phase == .working ? "Signing in…" : "Sign in with Eleven")
+                        Text(model.phase == .working ? "Signing in…" : "Sign in")
                             .fontWeight(.semibold)
                     }
                     .frame(maxWidth: .infinity)
@@ -260,17 +260,16 @@ struct SignInFirstRun: View {
                 .controlSize(.large)
                 .disabled(model.phase == .working)
 
-                Button("Add with an invite link", action: onAddLink)
-                    .font(.callout)
-                    .disabled(model.phase == .working)
-
-                // Static guidance (a cancelled sheet is indistinguishable from
-                // "no passkey existed", so this can't be a reactive phase).
-                Text("No passkey yet? Join with an invite link — you can back this device up to Eleven after.")
+                // The home page's privacy pitch, word for word.
+                Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
+
+                Button("Add with an invite link", action: onAddLink)
+                    .font(.callout)
                     .padding(.top, 2)
+                    .disabled(model.phase == .working)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 8)
