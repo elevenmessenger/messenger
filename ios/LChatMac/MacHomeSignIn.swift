@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import CryptoKit
 import LChatCore
 import SwiftUI
 
@@ -49,6 +50,11 @@ final class MacHomeSignIn: ObservableObject {
         } catch let e as ASAuthorizationError {
             phase = e.code == .canceled ? .idle
                 : .failed("\(e.localizedDescription) (AS \(e.code.rawValue))")
+        } catch is CryptoKitError {
+            // The ceremony ran but the PRF-derived key didn't open the vault —
+            // in practice a third-party provider (1Password) answered with a
+            // different passkey, or returned a PRF the DEK wasn't wrapped for.
+            phase = .failed("That passkey couldn't unlock your backup. If you have more than one Eleven passkey, choose the one in Apple Passwords (Touch ID) from the sheet's options.")
         } catch {
             phase = .failed(error.localizedDescription)
         }
