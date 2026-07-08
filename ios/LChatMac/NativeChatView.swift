@@ -912,18 +912,26 @@ struct NativeChatView: View {
     private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
         guard !NSApp.isActive,
               let tid = frame.thread_id, let blob = frame.blob,
-              let thread = store.threads.first(where: { $0.id == tid }),
-              let key = try? GroupKey(base64url: thread.threadKeyB64),
-              let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-              p.uid != store.myUserId
+              let thread = store.threads.first(where: { $0.id == tid })
         else { return }
-        let content = UNMutableNotificationContent()
-        content.title = thread.title
-        content.body = previewText(kind: thread.kind, payload: p)
-        content.sound = .default
-        content.userInfo = ["instance": instance.id, "thread": tid]
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let myUserId = store.myUserId
+        let instanceID = instance.id
+        // The AES open runs detached — this fires for every message on the
+        // instance socket while backgrounded; posting the banner is
+        // thread-safe.
+        Task.detached(priority: .utility) {
+            guard let key = try? GroupKey(base64url: thread.threadKeyB64),
+                  let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+                  p.uid != myUserId
+            else { return }
+            let content = UNMutableNotificationContent()
+            content.title = thread.title
+            content.body = previewText(kind: thread.kind, payload: p)
+            content.sound = .default
+            content.userInfo = ["instance": instanceID, "thread": tid]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
     }
 
     private func scheduleRefresh() {

@@ -100,15 +100,15 @@ func (db *DB) deleteAPNsTokensForToken(token string) error {
 // local .p8 and calls Apple; relaySender holds no key and POSTs to the central
 // push relay. nil means APNs is disabled (Web Push only), exactly as before.
 type apnsSender interface {
-	send(deviceToken string, sandbox bool, threadID, blob string) error
+	send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error
 }
 
 // directSender is today's transport: the .p8 lives in this instance's env and
 // the shared client (internal/apns) signs + calls Apple directly.
 type directSender struct{ c *apns.Client }
 
-func (d directSender) send(deviceToken string, sandbox bool, threadID, blob string) error {
-	return d.c.Send(deviceToken, sandbox, threadID, blob)
+func (d directSender) send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
+	return d.c.Send(deviceToken, sandbox, threadID, blob, id, at)
 }
 
 // relaySender forwards to push.elevenmessenger.com. It posts the same
@@ -124,9 +124,12 @@ type relaySender struct {
 	http  *http.Client
 }
 
-func (r relaySender) send(deviceToken string, sandbox bool, threadID, blob string) error {
+func (r relaySender) send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
+	// id/at ride along for the NSE's local-store ingest (see apns.BuildPayload);
+	// an older relay just ignores the extra fields and the feature stays off.
 	body, _ := json.Marshal(map[string]any{
 		"device_token": deviceToken, "sandbox": sandbox, "thread": threadID, "blob": blob,
+		"id": id, "at": at,
 	})
 	req, err := http.NewRequest("POST", r.url, bytes.NewReader(body))
 	if err != nil {
@@ -192,7 +195,7 @@ func newAPNsClient() apnsSender {
 // apnsFanOut applies the selectRecipients rules to APNs tokens (keep the filter
 // in lockstep with push.go's selectRecipients) and sends concurrently. No-op
 // when APNs isn't configured.
-func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool, recipients map[string]bool) int {
+func (s *Server) apnsFanOut(threadID, blob string, id, at int64, exceptToken string, skipActive bool, recipients map[string]bool) int {
 	if s.apns == nil {
 		return 0
 	}
@@ -232,7 +235,7 @@ func (s *Server) apnsFanOut(threadID, blob, exceptToken string, skipActive bool,
 		go func(t APNsToken) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			err := s.apns.send(t.APNsToken, t.Sandbox, threadID, blob)
+			err := s.apns.send(t.APNsToken, t.Sandbox, threadID, blob, id, at)
 			switch {
 			case err == nil:
 				mu.Lock()
