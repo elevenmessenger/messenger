@@ -122,8 +122,8 @@ await test("normalizeTextSize: valid stops pass through (stored strings too), ju
   assert.equal(normalizeTextSize(""), DEFAULT_TEXT_SIZE);
 });
 
-await test("text size default matches Mac iMessage, one from the top of the ladder", () => {
-  assert.equal(DEFAULT_TEXT_SIZE, 14);
+await test("text size default sits one from the top of the ladder", () => {
+  assert.equal(DEFAULT_TEXT_SIZE, 15);
   // one stop above the default and no more — bigger sizes read as shouting
   assert.equal(TEXT_SIZES[TEXT_SIZES.length - 2], DEFAULT_TEXT_SIZE);
   // strictly increasing — the slider steps through them by index

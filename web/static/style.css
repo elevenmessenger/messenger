@@ -10,12 +10,13 @@
 :root,
 [data-theme="litroom"] {
   --radius: 18px;
-  /* Message + composer text size. The desktop default matches Mac iMessage
-     (14px — we used to inherit the browser's 16px); the coarse-pointer block
-     further down bumps it for touch and layers Dynamic Type on top. A member's
-     picked size (theme sheet slider, lchat_text_size) is applied by shell.js as
-     an inline override on <html> — desktop only; touch follows the system. */
-  --msg-font-size: 14px;
+  /* Message + composer text size. The desktop default is a touch over Mac
+     iMessage's (we used to inherit the browser's 16px); the coarse-pointer
+     block further down bumps it for touch and layers Dynamic Type on top. A
+     member's picked size (theme sheet slider, lchat_text_size) is applied by
+     shell.js as an inline override on <html> — desktop only; touch follows
+     the system. */
+  --msg-font-size: 15px;
   --font-display: ui-rounded, "SF Pro Rounded", "Avenir Next", -apple-system, system-ui, sans-serif;
   /* depth + status colours are theme-agnostic */
   --shadow: light-dark(rgba(20, 30, 80, 0.10), rgba(0, 0, 0, 0.55));
@@ -1101,7 +1102,7 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .msg.me .reply-quote { text-align: right; }
 .reply-quote-name { font-size: 11px; color: var(--muted); margin-bottom: 1px; }
 .reply-quote-text {
-  /* two notches under the bubble text at every size (14→12, touch 17→15) */
+  /* two notches under the bubble text at every size (15→13, touch 17→15) */
   font-size: calc(var(--msg-font-size) - 2px);
   color: var(--muted);
   max-width: 220px;
