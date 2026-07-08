@@ -8,6 +8,7 @@ import AVFoundation
 // (via .id above) to the picked thread.
 struct NativeFeedView: View {
     @StateObject private var model: ChatFeedModel
+    @Environment(\.chatFontSize) private var chatFontSize
     private let isGroup: Bool
     private let roster: [RosterEntry]
     private let myUserId: String
@@ -270,9 +271,23 @@ struct NativeFeedView: View {
             .onChange(of: model.messages.last?.id) { old, id in
                 guard id != nil else { return }
                 let mine = model.messages.last?.mine == true
-                let nearBottom = old.flatMap { frames.rows[$0]?.minY }
-                    .map { $0 < frames.viewport.height + 150 } ?? true
-                if mine || nearBottom { proxy.scrollTo(Self.bottomSentinel, anchor: .bottom) }
+                // Near-bottom only when the previous last row is MATERIALISED
+                // near the viewport. Defaulting the unknown case to true
+                // treated a reader deep in history (old row destroyed, no
+                // frame) as at-the-bottom and yanked them down on arrivals.
+                let nearBottom = old == nil || old.flatMap { frames.rows[$0]?.minY }
+                    .map { $0 < frames.viewport.height + 150 } ?? false
+                // No materialised rows at all while messages exist = the feed
+                // is showing blank space (the offset outlived a content
+                // shrink) — always re-pin our way out of that.
+                let wedged = frames.rows.isEmpty && !model.messages.isEmpty
+                // A VERIFIED pin, not a one-shot scrollTo: the send shrinks
+                // the composer inset (draft clearing) mid-jump and rows
+                // materialise with real heights, so the content can resize
+                // under a one-shot target and leave the viewport clamped past
+                // the real end — a fully blank feed. pinUntilSettled re-pins
+                // against measured geometry until the last row is truly flush.
+                if mine || nearBottom || wedged { pinUntilSettled(proxy) }
             }
             // The typing bubble appearing at the bottom should scroll into
             // view when the reader is already there.
@@ -760,7 +775,7 @@ struct NativeFeedView: View {
                     handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
-                .font(.system(size: 16)) // the feed's reading size, like the web composer
+                .font(.system(size: chatFontSize)) // the feed's reading size, like the web composer
                 .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)

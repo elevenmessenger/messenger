@@ -36,6 +36,8 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // BGTaskScheduler requires registration before launch finishes.
+        BackgroundRefresh.register()
         return true
     }
 

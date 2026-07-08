@@ -301,6 +301,15 @@ CREATE TABLE IF NOT EXISTS pinned_threads (
   thread_id TEXT NOT NULL,
   PRIMARY KEY (user_id, thread_id)
 );
+-- per-user read watermark: the time of the newest message that user has read in
+-- a thread, so "read here" clears the unread dot on their other devices too.
+-- A timestamp only — no content, and it never affects other members.
+CREATE TABLE IF NOT EXISTS read_marks (
+  user_id      TEXT NOT NULL,
+  thread_id    TEXT NOT NULL,
+  last_read_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, thread_id)
+);
 -- Console-managed config for an agent (bot), keyed by its user id: the model,
 -- system prompt (personality), and reference docs the sidecar applies. This is
 -- operator config, not message content; the sidecar pulls it with its own token.
@@ -1500,6 +1509,10 @@ type Thread struct {
 	Avatar string `json:"avatar,omitempty"`
 	// Hidden is true when the requesting user has closed (hidden) this chat.
 	Hidden bool `json:"hidden,omitempty"`
+	// LastReadAt is the requesting user's read watermark — the time of the
+	// newest message they've read here, on any of their devices (0 = never).
+	// The client compares it to LastAt to decide the unread dot.
+	LastReadAt int64 `json:"last_read_at,omitempty"`
 	// Pinned is true when the requesting user keeps this chat at the top of
 	// their list.
 	Pinned bool `json:"pinned,omitempty"`
@@ -1632,7 +1645,8 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 		  COALESCE((SELECT created_at FROM messages WHERE thread_id = t.id ORDER BY id DESC LIMIT 1), 0),
 		  COALESCE(t.avatar_blob, ''),
 		  EXISTS(SELECT 1 FROM hidden_threads h WHERE h.thread_id = t.id AND h.user_id = m.user_id),
-		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned
+		  EXISTS(SELECT 1 FROM pinned_threads p WHERE p.thread_id = t.id AND p.user_id = m.user_id) AS pinned,
+		  COALESCE((SELECT last_read_at FROM read_marks r WHERE r.thread_id = t.id AND r.user_id = m.user_id), 0)
 		FROM threads t
 		JOIN thread_members m ON m.thread_id = t.id
 		LEFT JOIN thread_keys k ON k.thread_id = t.id AND k.user_id = m.user_id
@@ -1650,7 +1664,7 @@ func (db *DB) threadsForUser(userID string) ([]Thread, error) {
 	out := []Thread{}
 	for rows.Next() {
 		var t Thread
-		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden, &t.Pinned); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &t.NameBlob, &t.CreatedAt, &t.Wrapped, &t.LastBlob, &t.LastAt, &t.Avatar, &t.Hidden, &t.Pinned, &t.LastReadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -1708,6 +1722,22 @@ func (db *DB) setThreadPinned(userID, threadID string, pinned bool) error {
 	}
 	_, err := db.sql.Exec("DELETE FROM pinned_threads WHERE user_id = ? AND thread_id = ?", userID, threadID)
 	return err
+}
+
+// setThreadRead advances one user's read watermark for a thread. Forward-only:
+// a stale write from a lagging device can never wind the mark back and re-light
+// unread dots the user's other devices already cleared. Reports whether the
+// mark actually advanced (callers skip the fan-out when it didn't).
+func (db *DB) setThreadRead(userID, threadID string, at int64) (bool, error) {
+	res, err := db.sql.Exec(`
+		INSERT INTO read_marks(user_id, thread_id, last_read_at) VALUES(?, ?, ?)
+		ON CONFLICT(user_id, thread_id) DO UPDATE SET last_read_at = excluded.last_read_at
+		WHERE excluded.last_read_at > last_read_at`, userID, threadID, at)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // clearThreadHidden reopens a thread for every user who had closed it — called on

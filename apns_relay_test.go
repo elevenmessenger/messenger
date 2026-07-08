@@ -24,19 +24,19 @@ func TestRelaySenderClassifies(t *testing.T) {
 	rs := relaySender{url: stub.URL + "/api/push", token: "tok", http: http.DefaultClient}
 
 	status = http.StatusOK
-	if err := rs.send("aabbccdd", false, "th", "blob"); err != nil {
+	if err := rs.send("aabbccdd", false, "th", "blob", 1, 1); err != nil {
 		t.Errorf("200: want nil, got %v", err)
 	}
 	status = http.StatusGone
-	if err := rs.send("aabbccdd", false, "th", "blob"); !errors.Is(err, apns.ErrGone) {
+	if err := rs.send("aabbccdd", false, "th", "blob", 1, 1); !errors.Is(err, apns.ErrGone) {
 		t.Errorf("410: want ErrGone, got %v", err)
 	}
 	status = http.StatusTooManyRequests
-	if err := rs.send("aabbccdd", false, "th", "blob"); err == nil || errors.Is(err, apns.ErrGone) {
+	if err := rs.send("aabbccdd", false, "th", "blob", 1, 1); err == nil || errors.Is(err, apns.ErrGone) {
 		t.Errorf("429: want a non-gone error, got %v", err)
 	}
 	status = http.StatusBadGateway
-	if err := rs.send("aabbccdd", false, "th", "blob"); err == nil || errors.Is(err, apns.ErrGone) {
+	if err := rs.send("aabbccdd", false, "th", "blob", 1, 1); err == nil || errors.Is(err, apns.ErrGone) {
 		t.Errorf("502: want a non-gone error, got %v", err)
 	}
 }

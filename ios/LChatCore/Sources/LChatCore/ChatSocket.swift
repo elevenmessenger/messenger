@@ -19,6 +19,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
         public let message_id: Int64?  // "reaction" frames
         public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
+        public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
     }
 
     /// Delivered on the main thread.
@@ -71,10 +72,16 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         session = nil
     }
 
+    /// Whether a live task is up — the send paths check this synchronously
+    /// (keep-the-typed-text-on-a-down-socket), then encrypt + send off main.
+    public var isLive: Bool { task?.state == .running }
+
     /// Send one already-encoded JSON frame. Returns false when the socket has
     /// no live task — the caller keeps what it was sending (the web's emit
     /// resolves false on a down socket for the same reason: never silently
-    /// drop what was typed).
+    /// drop what was typed). Thread-safe: the underlying WebSocket task
+    /// accepts sends from any thread, so the off-main crypto lane calls this
+    /// directly.
     @discardableResult
     public func send(_ jsonText: String) -> Bool {
         guard let task, task.state == .running else { return false }

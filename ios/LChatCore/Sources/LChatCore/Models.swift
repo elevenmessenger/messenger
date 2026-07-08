@@ -14,10 +14,16 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public var userPriv: String      // base64url PKCS#8 private key — Keychain only
     public var myUserId: String = "" // our roster user_id, resolved on first roster load
     public var groupName: String = ""// cached instance name, for the switcher row
+    // Whether this space is starred — it populates the rail; the rest collapse
+    // under "More". Optional so old saved lists (no key) still decode. Synced to
+    // the home vault's `starred` flag when signed in.
+    public var starred: Bool?
+
+    public var isStarred: Bool { starred ?? false }
 
     public init(origin: String, deviceToken: String, screenName: String,
                 userPub: String, userPriv: String,
-                myUserId: String = "", groupName: String = "") {
+                myUserId: String = "", groupName: String = "", starred: Bool? = nil) {
         self.origin = origin
         self.deviceToken = deviceToken
         self.screenName = screenName
@@ -25,6 +31,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
         self.userPriv = userPriv
         self.myUserId = myUserId
         self.groupName = groupName
+        self.starred = starred
     }
 
     // One identity per instance per device (v1). The origin is the stable handle.
@@ -58,6 +65,7 @@ public struct ServerThread: Codable {
     public var avatar: String?
     public var pinned: Bool?
     public var hidden: Bool?         // this user "closed" the chat (per-user, server-synced)
+    public var last_read_at: Int64?  // this user's read watermark (per-user, server-synced)
 }
 
 public struct RosterEntry: Codable, Equatable {

@@ -36,6 +36,7 @@ struct NativeChatView: View {
     @State private var dragStartWidth: Double?
     @Environment(\.colorScheme) private var scheme
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     private var theme: ChatTheme { .named(themeName) }
 
     private var collapsed: Bool { listWidth < 170 }
@@ -348,6 +349,9 @@ struct NativeChatView: View {
                               })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+            // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the
+            // feed's reading size — bubbles + composer; the list stays put.
+            .environment(\.chatFontSize, CGFloat(ChatTextSize.snap(chatTextSize)))
     }
 
     private func feedHeader(_ t: ChatThread) -> some View {
@@ -883,6 +887,12 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+            // Read on another of this user's devices: clear the dot in place —
+            // no fetch needed, the frame carries the whole change.
+            if frame.type == "read", let tid = frame.thread_id, let at = frame.last_read_at {
+                store.applyReadFrame(threadID: tid, lastReadAt: at)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh.
@@ -902,18 +912,26 @@ struct NativeChatView: View {
     private func notifyIfBackgrounded(_ frame: ChatSocket.Frame) {
         guard !NSApp.isActive,
               let tid = frame.thread_id, let blob = frame.blob,
-              let thread = store.threads.first(where: { $0.id == tid }),
-              let key = try? GroupKey(base64url: thread.threadKeyB64),
-              let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
-              p.uid != store.myUserId
+              let thread = store.threads.first(where: { $0.id == tid })
         else { return }
-        let content = UNMutableNotificationContent()
-        content.title = thread.title
-        content.body = previewText(kind: thread.kind, payload: p)
-        content.sound = .default
-        content.userInfo = ["instance": instance.id, "thread": tid]
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let myUserId = store.myUserId
+        let instanceID = instance.id
+        // The AES open runs detached — this fires for every message on the
+        // instance socket while backgrounded; posting the banner is
+        // thread-safe.
+        Task.detached(priority: .utility) {
+            guard let key = try? GroupKey(base64url: thread.threadKeyB64),
+                  let p = try? key.decryptJSON(MessagePayload.self, blob: blob),
+                  p.uid != myUserId
+            else { return }
+            let content = UNMutableNotificationContent()
+            content.title = thread.title
+            content.body = previewText(kind: thread.kind, payload: p)
+            content.sound = .default
+            content.userInfo = ["instance": instanceID, "thread": tid]
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
     }
 
     private func scheduleRefresh() {
