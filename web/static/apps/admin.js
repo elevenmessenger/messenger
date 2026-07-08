@@ -7,8 +7,70 @@
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. Its thread's event log stays empty by design.
+// calls of its own. The one thing that DOES live in the thread's event log is
+// the update stream: release notes the app posts (admin.note), read in the
+// companion Chat view — see announceNew below.
 import { defineApp, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
+import { changelogParagraphs } from "../format.js";
+
+// ── Release notes → the Chat view ─────────────────────────────────────────
+// In place of the retired Announcer bot, the Admin app POSTS each new release
+// note into this thread as an ordinary encrypted event; chatMessage projects it
+// as a bubble from "Admin", so updates read as a conversation — the same
+// one-log-two-views model as To-do, with the chat side read-only (chatReadOnly).
+// State is just the ids already posted; the first-ever run baselines silently
+// (records everything current, posts nothing) so a new admin isn't greeted by
+// the whole backlog — exactly the Announcer's first-tick behaviour.
+//
+// Runs once per thread per page load, when the app renders. The check needs
+// state AFTER the history fold, which is exactly when render() first fires.
+//
+// An emit on a closed socket returns false — and right after a reload the
+// Admin thread often renders BEFORE the WebSocket is up (it reopens as the
+// active thread during boot). An idle thread may never render again (no events
+// arrive to trigger one), so a failed send can't wait for the next render: it
+// retries here, briefly, re-reading state each attempt. `posted` guards the
+// same pass re-sending an entry whose echo hasn't folded back yet.
+const announcedFor = new Set();
+async function announceNew(ctx) {
+  if (announcedFor.has(ctx.threadId)) return;
+  announcedFor.add(ctx.threadId);
+  try {
+    const bridge = setupBridge();
+    if (!bridge || !bridge.changelog) return;
+    const entries = await bridge.changelog(); // oldest-first, [] on failure
+    if (!entries.length) return;
+    const posted = new Set();
+    for (let attempt = 0; attempt < 15; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 2000));
+      // getState() is undefined until the thread's FIRST event folds — and on a
+      // brand-new Admin thread the baseline we're about to post IS that first
+      // event, so guard the empty store.
+      const seen = new Set((ctx.getState() || {}).seen || []);
+      let unsent = false;
+      if (!seen.size && !posted.size) {
+        // First run: baseline silently — record everything current, post nothing.
+        if (await ctx.emit({ type: "admin.baseline", ids: entries.map((e) => e.id) })) return;
+        unsent = true;
+      } else {
+        for (const e of entries) {
+          if (!e.id || seen.has(e.id) || posted.has(e.id)) continue;
+          const text = changelogParagraphs(e.text).join("\n\n");
+          if (!text) continue;
+          if (await ctx.emit({ type: "admin.note", id: e.id, text })) posted.add(e.id);
+          else {
+            unsent = true;
+            break;
+          }
+        }
+      }
+      if (!unsent) return;
+    }
+    announcedFor.delete(ctx.threadId); // still unsent after ~30s — a later render retries
+  } catch {
+    announcedFor.delete(ctx.threadId);
+  }
+}
 
 // /admin works from any chat (like /tutorial): gated on the caller's role, it
 // answers in place for non-admins and opens the panel for admins.
@@ -30,8 +92,31 @@ export const app = defineApp({
   glyph: "🛠️",
   scope: "system",
   snapshot: false,
-  initialState: () => ({}),
-  events: {},
+  // A companion app that leads with its Interface: opening Admin shows the
+  // settings panel (not the split), with the read-only update stream one
+  // Chat-toggle away.
+  defaultView: "interface",
+  chatReadOnly: true,
+  initialState: () => ({ seen: [] }),
+  events: {
+    // One event per release note posted into this thread; `seen` (the posted
+    // ids) is the cross-device watermark deciding what's still new.
+    "admin.note": (s, e) =>
+      typeof e.id === "string" && e.id && !(s.seen || []).includes(e.id) ? { seen: [...(s.seen || []), e.id] } : s,
+    // First-run baseline: mark everything current as seen, posting nothing.
+    "admin.baseline": (s, e) =>
+      Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+  },
+
+  // A posted note reads as a message from Admin; the baseline is silent
+  // housekeeping. This hook is also the companion-view opt-in (see apps.js).
+  chatMessage(e) {
+    if (e.type === "admin.note" && e.text) return e.text;
+    return null;
+  },
+
+  // The empty-state intro shown at the top of the Chat view.
+  chatIntro: "Updates about this space are posted here — you'll see the release notes whenever your space updates itself.",
 
   styles: `
 .admin-root { max-width: 480px; margin: 0 auto; padding: 28px 20px 48px; }
@@ -114,6 +199,10 @@ export const app = defineApp({
     root.className = "admin-root";
     el.appendChild(root);
     if (!bridge) return;
+
+    // Post any release notes that shipped since the last visit into the Chat
+    // view (this thread's read-only stream) — see announceNew below.
+    announceNew(ctx);
 
     const section = (title) => {
       const s = document.createElement("div");
