@@ -57,8 +57,13 @@ struct NativeFeedView: View {
         let members = Set(thread.members)
         self.hasBot = roster.contains { members.contains($0.user_id) && $0.isAgent }
         self.appIntro = thread.appId.flatMap { AppChatProjection.intros[$0] }
+        // The app-thread's default command (To-do: plain text adds a to-do) —
+        // the web's defaultCommandFor, so every composer routes identically.
+        self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
         self.threadID = thread.id
     }
+
+    private let defaultCommand: AppDefaultCommand.Spec?
 
     private let threadID: String
 
@@ -338,7 +343,10 @@ struct NativeFeedView: View {
         // Drop-to-attach: files dragged from the Finder stage exactly like the
         // + button's picks (downscale/allowlist/encrypt), with the web's
         // drop-overlay highlight while hovering.
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+        // In a default-command thread (text-only surface) the type list is
+        // empty, so the feed is NOT a drop target — no "Drop to attach"
+        // highlight inviting a drop that would only be refused.
+        .onDrop(of: defaultCommand == nil ? [.fileURL] : [], isTargeted: $dropTargeted) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
@@ -708,17 +716,23 @@ struct NativeFeedView: View {
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             // The web composer's "+": stage photos and allowlisted documents.
-            Button(action: pickFiles) {
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 28)) // same weight as the send button
-                    .foregroundStyle(.tertiary)
+            // Gone in a default-command thread (To-do) — text-only surface,
+            // matching the web and iOS composers.
+            if defaultCommand == nil {
+                Button(action: pickFiles) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 28)) // same weight as the send button
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 4)
             }
-            .buttonStyle(.plain)
-            .padding(.bottom, 4)
-            TextField("Message", text: $draft, axis: .vertical)
+            TextField(defaultCommand?.placeholder ?? "Message", text: $draft, axis: .vertical)
                 // Paste an image (or a copied file) straight onto the draft -
-                // it stages as an upload, like the web composer's paste.
-                .onPasteCommand(of: [.png, .jpeg, .tiff, .image, .fileURL]) { providers in
+                // it stages as an upload, like the web composer's paste. In a
+                // default-command thread the type list is empty, so ⌘V is NOT
+                // claimed here and the field's normal text paste still works.
+                .onPasteCommand(of: defaultCommand == nil ? [.png, .jpeg, .tiff, .image, .fileURL] : []) { providers in
                     handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
@@ -866,6 +880,17 @@ struct NativeFeedView: View {
                 return
             case .help, .sendAsMessage:
                 break // fall through — a bot answers /help and bot commands
+            }
+        }
+        // Default-command thread (To-do): plain text — or one of its own verbs,
+        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
+        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // The routing contract is shared with iOS via routeDefaultCommand.
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
+            switch model.routeDefaultCommand(draft, spec: dc) {
+            case .sent: draft = ""; return
+            case .kept: return // bare verb or down socket — draft stays put
+            case .notHandled: break
             }
         }
         // Mid-upload, the send queues instead of blocking (web PR #269): the

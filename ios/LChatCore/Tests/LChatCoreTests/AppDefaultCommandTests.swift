@@ -38,25 +38,36 @@ final class AppDefaultCommandTests: XCTestCase {
 
     func testPlainTextRoutes() throws {
         let dc = try XCTUnwrap(AppDefaultCommand.spec(appID: "todo", hasBot: false))
-        XCTAssertEqual(AppDefaultCommand.route("buy milk", spec: dc), "buy milk")
-        XCTAssertEqual(AppDefaultCommand.route("  buy milk  ", spec: dc), "buy milk")
-        XCTAssertNil(AppDefaultCommand.route("   ", spec: dc))
+        XCTAssertEqual(AppDefaultCommand.routing("buy milk", spec: dc), .event("buy milk"))
+        XCTAssertEqual(AppDefaultCommand.routing("  buy milk  ", spec: dc), .event("buy milk"))
+        XCTAssertEqual(AppDefaultCommand.routing("   ", spec: dc), .passthrough,
+                       "empty drafts are the composer's no-op, not ours")
     }
 
-    func testLocalVerbRoutesWithVerbStripped() throws {
+    func testVerbsRouteWithVerbStripped() throws {
         let dc = try XCTUnwrap(AppDefaultCommand.spec(appID: "todo", hasBot: false))
-        XCTAssertEqual(AppDefaultCommand.route("/add buy milk", spec: dc), "buy milk")
-        XCTAssertEqual(AppDefaultCommand.route("/ADD buy milk", spec: dc), "buy milk")
-        XCTAssertNil(AppDefaultCommand.route("/add", spec: dc), "bare verb — nothing to add")
-        XCTAssertNil(AppDefaultCommand.route("/add   ", spec: dc))
+        XCTAssertEqual(AppDefaultCommand.routing("/add buy milk", spec: dc), .event("buy milk"))
+        XCTAssertEqual(AppDefaultCommand.routing("/ADD buy milk", spec: dc), .event("buy milk"))
+        // The global alias adds here too, exactly as the web runs /todo in-thread.
+        XCTAssertEqual(AppDefaultCommand.routing("/todo buy milk", spec: dc), .event("buy milk"))
     }
 
-    func testOtherSlashTextNeverRoutes() throws {
+    func testBareVerbIsSwallowedNeverPosted() throws {
+        // The web answers a bare verb with a private usage reply; native has no
+        // notice surface, so it consumes the draft-send instead — under no
+        // circumstances may "/add" land in the thread as a chat bubble.
         let dc = try XCTUnwrap(AppDefaultCommand.spec(appID: "todo", hasBot: false))
-        XCTAssertNil(AppDefaultCommand.route("/theme lagoon", spec: dc),
-                     "a leading / always means command, never content")
-        XCTAssertNil(AppDefaultCommand.route("/added to cart", spec: dc),
-                     "the verb must be its own token, not a prefix")
+        XCTAssertEqual(AppDefaultCommand.routing("/add", spec: dc), .swallow)
+        XCTAssertEqual(AppDefaultCommand.routing("/add   ", spec: dc), .swallow)
+        XCTAssertEqual(AppDefaultCommand.routing("/todo", spec: dc), .swallow)
+    }
+
+    func testOtherSlashTextPassesThrough() throws {
+        let dc = try XCTUnwrap(AppDefaultCommand.spec(appID: "todo", hasBot: false))
+        XCTAssertEqual(AppDefaultCommand.routing("/theme lagoon", spec: dc), .passthrough,
+                       "a leading / always means command, never content")
+        XCTAssertEqual(AppDefaultCommand.routing("/added to cart", spec: dc), .passthrough,
+                       "the verb must be its own token, not a prefix")
     }
 
     // ---- drift gates vs web/static/apps/todo.js ----------------------------
@@ -65,7 +76,7 @@ final class AppDefaultCommandTests: XCTestCase {
         let js = try String(contentsOf: repoRoot.appending(path: "web/static/apps/todo.js"),
                             encoding: .utf8)
         let dc = try XCTUnwrap(AppDefaultCommand.specs["todo"])
-        XCTAssertEqual(jsString(js, key: "defaultCommand"), dc.command,
+        XCTAssertEqual(jsString(js, key: "defaultCommand"), dc.verbs.first,
                        "Swift default command has drifted from todo.js")
         XCTAssertEqual(jsString(js, key: "composerPlaceholder"), dc.placeholder,
                        "Swift placeholder has drifted from todo.js")
