@@ -175,6 +175,34 @@ func TestMemberAppsVersionHistory(t *testing.T) {
 	}
 }
 
+// An app deployed before version tracking (a member_apps row with no history)
+// gets its current version backfilled, so History isn't empty until the next
+// update.
+func TestMemberAppVersionBackfill(t *testing.T) {
+	_, s := newTestServer(t)
+	if _, err := s.db.sql.Exec(
+		"INSERT INTO member_apps(id, blob, author_id, owner_id, version, created_at, updated_at) VALUES('app-old','oldblob','ua','ua',1,100,100)"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.db.listMemberAppVersions("app-old"); len(v) != 0 {
+		t.Fatalf("precondition: want no history, got %d", len(v))
+	}
+	if err := s.db.backfillMemberAppVersions(); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.db.listMemberAppVersions("app-old")
+	if len(v) != 1 || v[0].Version != 1 || v[0].Blob != "oldblob" {
+		t.Fatalf("backfill: %+v", v)
+	}
+	// Idempotent — a second run doesn't duplicate.
+	if err := s.db.backfillMemberAppVersions(); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.db.listMemberAppVersions("app-old"); len(v) != 1 {
+		t.Fatalf("backfill not idempotent: %d rows", len(v))
+	}
+}
+
 func TestMemberAppsAdminDelete(t *testing.T) {
 	ts, s := newTestServer(t)
 	tok1, _, _ := joinedMember(t, s, "Ana")

@@ -491,6 +491,12 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
 			return err
 		}
 	}
+	// Backfill each app's CURRENT version into its history, for apps deployed
+	// before version tracking existed, so History always shows at least the
+	// current version (never empty for an app that hasn't been updated since).
+	if err := db.backfillMemberAppVersions(); err != nil {
+		return err
+	}
 	// Established instances never ran the setup conversation — mark it complete
 	// ONCE at upgrade time, so promoting someone to admin later doesn't drop them
 	// into first-run onboarding on a live space. Guarded by its own marker: a
@@ -2635,6 +2641,17 @@ type MemberAppVersion struct {
 	Blob      string `json:"blob"`
 	AuthorID  string `json:"author_id"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+// backfillMemberAppVersions records each app's current version into the history
+// for apps deployed before version tracking existed. Idempotent (INSERT OR IGNORE
+// skips any already recorded); pre-feature intermediate versions are gone, but
+// the current one is recovered from member_apps so History is never empty.
+func (db *DB) backfillMemberAppVersions() error {
+	_, err := db.sql.Exec(
+		"INSERT OR IGNORE INTO member_app_versions(app_id, version, blob, author_id, created_at) " +
+			"SELECT id, version, blob, author_id, updated_at FROM member_apps")
+	return err
 }
 
 // listMemberAppVersions returns an app's stored versions, newest first.
