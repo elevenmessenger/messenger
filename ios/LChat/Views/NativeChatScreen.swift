@@ -786,7 +786,9 @@ struct NativeChatScreen: View {
             Task { @MainActor in
                 switch await model.routeDefaultCommand(text, spec: dc) {
                 case .sent:
-                    draft = ""
+                    // Clear only what we sent — typing during the schedule
+                    // round-trip must never be wiped by a stale completion.
+                    if draft == text { draft = "" }
                 case .rejected(let prompt):
                     // The draft stays put to fix; the prompt is the instruction,
                     // so it outlives the usual 3s blip.

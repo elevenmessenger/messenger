@@ -899,7 +899,9 @@ struct NativeFeedView: View {
             Task { @MainActor in
                 switch await model.routeDefaultCommand(text, spec: dc) {
                 case .sent:
-                    draft = ""
+                    // Clear only what we sent — typing during the schedule
+                    // round-trip must never be wiped by a stale completion.
+                    if draft == text { draft = "" }
                 case .rejected(let prompt):
                     // Reminders pushing back ("when should I remind you?") —
                     // the draft stays put to fix. Longer than the 3s upload
