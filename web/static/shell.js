@@ -718,7 +718,9 @@ function hideLoading() {
   if (!el) return;
   const clicked = finishBootScene(); // the scene punches to eleven — let it land
   setTimeout(() => {
-    el.classList.add("hidden");
+    // cover-out, NOT the global .hidden — that's display:none !important and
+    // would snap the cover off with no cross-fade.
+    el.classList.add("cover-out");
     setTimeout(() => el.remove(), 750); // after the CSS fade (0.7s with .scene-out)
   }, clicked);
 }
