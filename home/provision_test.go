@@ -39,6 +39,17 @@ func postSpaces(t *testing.T, ts *httptest.Server, token string) *http.Response 
 	return resp
 }
 
+// seedMember is a seedUser who already has a saved space (a backup blob) — the
+// state the create gate requires, and the realistic state of any signed-in user.
+func seedMember(t *testing.T, s *Server) (userID, token string) {
+	t.Helper()
+	userID, token = seedUser(t, s)
+	if _, _, err := s.db.putBlob(userID, []byte("vault"), 0); err != nil {
+		t.Fatalf("putBlob: %v", err)
+	}
+	return userID, token
+}
+
 func TestFeaturesReflectsProvisioner(t *testing.T) {
 	ts, s := newTestServer(t)
 
@@ -92,7 +103,7 @@ func TestCreateSpaceUnconfigured(t *testing.T) {
 
 func TestCreateSpaceRelaysSuccess(t *testing.T) {
 	ts, s := newTestServer(t)
-	uid, token := seedUser(t, s)
+	uid, token := seedMember(t, s)
 
 	cloud, captured, capturedBody := fakeCloud(t, http.StatusCreated, map[string]any{
 		"host": "amber-fox-42.example.com", "url": "https://amber-fox-42.example.com",
@@ -122,9 +133,42 @@ func TestCreateSpaceRelaysSuccess(t *testing.T) {
 	}
 }
 
+func TestCreateSpaceRequiresExistingSpace(t *testing.T) {
+	ts, s := newTestServer(t)
+	uid, token := seedUser(t, s) // a signed-in user with NO saved space (no blob)
+
+	cloud, captured, _ := fakeCloud(t, http.StatusCreated, map[string]any{
+		"host": "h.example.com", "url": "https://h.example.com",
+		"setup_link": "https://h.example.com/join/setup#S",
+	})
+	s.cloud = newCloudProvisioner(cloud.URL, "caller-token")
+
+	// No space yet → gated with 403 not_eligible, and the provisioner is never called.
+	resp := postSpaces(t, ts, token)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("no-space create = %d, want 403", resp.StatusCode)
+	}
+	var m map[string]any
+	json.NewDecoder(resp.Body).Decode(&m)
+	if m["error"] != "not_eligible" {
+		t.Errorf("error = %v, want not_eligible", m["error"])
+	}
+	if captured.Method != "" {
+		t.Error("provisioner must not be called when the caller is ineligible")
+	}
+
+	// Once they have a saved space (a blob), creation goes through.
+	if _, _, err := s.db.putBlob(uid, []byte("vault"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if resp2 := postSpaces(t, ts, token); resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("with-space create = %d, want 201", resp2.StatusCode)
+	}
+}
+
 func TestCreateSpaceRelaysQuotaAndCapacity(t *testing.T) {
 	ts, s := newTestServer(t)
-	_, token := seedUser(t, s)
+	_, token := seedMember(t, s)
 
 	quota, _, _ := fakeCloud(t, http.StatusConflict, map[string]any{
 		"error": "quota_exceeded", "message": "this account already has 3 spaces (the limit)",
@@ -157,7 +201,7 @@ func TestCreateSpaceRelaysQuotaAndCapacity(t *testing.T) {
 
 func TestCreateSpaceFlattensUnexpectedStatus(t *testing.T) {
 	ts, s := newTestServer(t)
-	_, token := seedUser(t, s)
+	_, token := seedMember(t, s)
 
 	weird, _, _ := fakeCloud(t, http.StatusTeapot, map[string]any{"error": "internal-detail"})
 	s.cloud = newCloudProvisioner(weird.URL, "caller-token")
