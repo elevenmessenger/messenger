@@ -809,6 +809,10 @@ export async function listDeployedApps() {
       manifest: (doc && doc.manifest) || null,
       source: (doc && doc.source) || "",
       mine: entry.owner_id === admin.uid || entry.author_id === admin.uid,
+      // AI-generated: a bot deployed it for its owner (deployer ≠ owner). A
+      // hand-deployed app has author === owner. (Only meaningful once owner_id is
+      // recorded, so legacy owner-less apps read as not-bot.)
+      byBot: !!(entry.owner_id && entry.author_id && entry.author_id !== entry.owner_id),
       version: entry.version,
       updatedAt: entry.updated_at,
     });

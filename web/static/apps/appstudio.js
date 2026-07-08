@@ -23,6 +23,8 @@ import {
 // Static in-code SVG (safe for innerHTML — no user content).
 const ICON_DOWNLOAD =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+const ICON_BOT =
+  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="9" width="16" height="10" rx="2"/><path d="M12 5v4"/><circle cx="12" cy="4" r="1"/><line x1="9" y1="14" x2="9" y2="14"/><line x1="15" y1="14" x2="15" y2="14"/></svg>';
 
 // Download an app's source as a .js file (App Studio runs in the trusted page).
 function downloadSource(source, name) {
@@ -103,7 +105,8 @@ export const app = defineApp({
 .studio .row .g { font-size: 20px; width: 28px; text-align: center; }
 .studio .row .meta { flex: 1 1 auto; min-width: 0; }
 .studio .row .meta .t { font-weight: 600; overflow-wrap: anywhere; }
-.studio .row .meta .by { color: var(--muted); font-size: 12px; }
+.studio .row .meta .by { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.studio .bot-badge { display: inline-flex; align-items: center; color: var(--muted); }
 .studio .row button { cursor: var(--ui-cursor, pointer); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 5px 10px; color: var(--ink); font-size: 13px; }
 .studio .row button.danger { color: var(--danger); border-color: var(--danger); }
 .studio .row button.icon-btn { display: inline-flex; align-items: center; padding: 5px 9px; }
@@ -211,7 +214,23 @@ export const app = defineApp({
         row.appendChild(el("span", "g", m.glyph || "▦"));
         const meta = el("div", "meta");
         meta.appendChild(el("div", "t", m.title || m.name || a.id));
-        meta.appendChild(el("div", "by", a.mine ? "by you" + (m.chat ? " · chat view" : "") + ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "") : "by " + (m.by || "another member")));
+        // Ownership ("by you") and authorship (a bot icon when AI-generated) are
+        // independent — you can own an app Claude wrote for you.
+        const by = el("div", "by");
+        if (a.mine) {
+          by.appendChild(document.createTextNode("by you"));
+          if (a.byBot) {
+            const bot = el("span", "bot-badge");
+            bot.innerHTML = ICON_BOT;
+            bot.title = "AI-generated — built for you by a bot. You own it.";
+            by.appendChild(bot);
+          }
+          const extra = (m.chat ? " · chat view" : "") + ((m.commands || []).length ? " · " + m.commands.map((c) => c.name).join(" ") : "");
+          if (extra) by.appendChild(document.createTextNode(extra));
+        } else {
+          by.textContent = "by " + (m.by || "another member");
+        }
+        meta.appendChild(by);
         row.appendChild(meta);
         if (m.name) {
           const open = el("button", null, "Open");
