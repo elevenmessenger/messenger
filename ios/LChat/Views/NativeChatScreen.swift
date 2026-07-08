@@ -372,6 +372,10 @@ struct NativeChatScreen: View {
                         HStack(spacing: 0) {
                             TypingBubble(theme: .named(themeName),
                                          label: isGroup ? typingSummary(model.typing) : nil)
+                                // The bubble sizes itself as one MESSAGE line —
+                                // without the feed's size it fell back to the
+                                // default and outgrew small text settings.
+                                .environment(\.chatFontSize, chatFontSize)
                             Spacer(minLength: 40)
                         }
                         .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
