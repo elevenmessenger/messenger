@@ -177,6 +177,11 @@ export const app = defineApp({
   blurb: "Set a reminder", // sidebar subtitle before first use (sync w/ native)
   glyph: "⏰",
   scope: "personal",
+  // Also addable to a group chat (⋮ → Add apps): shared reminders for the whole
+  // group — the server delivers remind.fire into the GROUP thread, so every
+  // member folds it, sees the bubble, and gets the push. Same events, same
+  // reducer, a different thread; /remind there scopes to the group instance.
+  groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
     "remind.add": (s, e) => {
@@ -220,9 +225,14 @@ export const app = defineApp({
   chatIntro:
     "This is the start of your chat history with Reminders. Just type what and when — e.g. call mum in 10 minutes, or standup at 9:00. You can see and manage your reminders in the Interface view.",
 
-  chatMessage(e) {
-    // Firing is the bot messaging YOU (a bubble); setting one is an action you took.
-    if (e.type === "remind.fire") return `You asked me to remind you: “${(e.notice && e.notice.body) || ""}”`;
+  chatMessage(e, opts) {
+    // Firing is the bot messaging YOU (a bubble); setting one is an action you
+    // took. In a GROUP the bubble speaks to everyone — the reminder may have
+    // been set by another member, so "you asked me" would be wrong there.
+    if (e.type === "remind.fire") {
+      const body = (e.notice && e.notice.body) || "";
+      return opts && opts.group ? `Reminder: “${body}”` : `You asked me to remind you: “${body}”`;
+    }
     if (e.type === "remind.add") {
       const at = absTime(e.when);
       return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };

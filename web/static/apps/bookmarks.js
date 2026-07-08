@@ -48,6 +48,11 @@ export const app = defineApp({
   blurb: "Save a bookmark", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔖",
   scope: "personal",
+  // Also addable to a group chat (⋮ → Add apps): a shared link list for the
+  // group, folded from the group thread's log; /save there scopes to the group
+  // instance. (The "Save link" message action still files into YOUR bookmarks —
+  // saving somebody's link privately is the point of that gesture.)
+  groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
     "bookmark.add": (s, e) => {

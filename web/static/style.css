@@ -19,6 +19,10 @@
   --pill-ink: light-dark(#ffffff, #1c2333);
   /* selected-chat row background; defaults to the hover grey, themes may override */
   --row-active: var(--bubble-them);
+  /* Lifted-panel fill shared by text inputs (chat composer, App Studio, …) — see
+     the .eleven-input class. Derived from --panel via color-mix, so it adapts to
+     every theme; light lifts a touch above the panel, dark blends into the band. */
+  --input-bg: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
 
   /* Lit Room — warm dusk, honey glow */
   --bg: light-dark(#efe3d6, #1b1418);
@@ -1343,10 +1347,21 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
      not hidden. overflow-x stays hidden since the text wraps. */
   overflow-x: hidden;
   overflow-y: auto;
-  /* Light: lift the field a touch above the panel. Dark: no fill — mixing the
-     dark panel toward white read as a bright grey slab, so blend into the band. */
-  background: light-dark(color-mix(in srgb, var(--panel) 50%, white 50%), transparent);
+  /* The shared lifted-panel input fill (see --input-bg / .eleven-input). */
+  background: var(--input-bg);
 }
+
+/* eleven-input — the reusable text-input surface: the same lifted-panel fill the
+   chat composer uses, so inputs across the app and its mini-apps read as one.
+   Layer your own shape (radius override, min-height, monospace, …) on top. */
+.eleven-input {
+  background: var(--input-bg);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: inherit;
+}
+.eleven-input:focus { outline: none; border-color: var(--accent); }
 /* circular up-arrow send button, tucked into the bottom-right of the field */
 .send-btn {
   position: absolute;
@@ -1614,6 +1629,33 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .backup-banner.hidden { display: none; }
 .backup-banner-title { font-weight: 700; font-size: 14px; color: var(--ink); }
 .backup-banner-body { font-size: 13px; line-height: 1.4; color: var(--muted); }
+
+/* The "a new app is available" offer — a slim inline sidebar nudge, not a
+   forced reload. Deliberately quieter than the backup banner. */
+.update-banner {
+  flex: none;
+  margin: 4px 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bubble-them);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-banner.hidden { display: none; }
+.update-banner-msg { font-size: 13px; color: var(--ink); }
+.update-banner-row { display: flex; gap: 8px; }
+.update-banner-btn {
+  cursor: var(--ui-cursor, pointer);
+  font-size: 13px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--ink);
+}
+.update-banner-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .backup-banner-cta { align-self: flex-start; padding: 8px 14px; font-size: 13px; }
 /* Full-width + left-aligned so the escalated "I can lose access…" label wraps
    inside the banner instead of overflowing its right edge. */
@@ -1780,6 +1822,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 .list-row:hover:not(.static) { background: var(--bubble-them); }
 .list-row.static { cursor: default; }
 .list-row input { width: auto; }
+/* The border is a BETWEEN-rows divider — the last row's would just float under
+   the list (same rule the thread list applies to its rows). */
+.pick-list .list-row:last-child { border-bottom: none; }
 /* Helpers catalog: bots sit under their own picker heading, with a one-line blurb */
 .pick-section {
   padding: 16px 28px 6px; font-size: 12px; font-weight: 700; color: var(--muted);

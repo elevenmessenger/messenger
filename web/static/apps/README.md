@@ -120,6 +120,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `scope`        | ✓ | `"personal"` or `"shared"` — see below. |
+| `groupCapable` |   | A personal app that can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. See "Group-scoped apps". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
@@ -157,6 +158,74 @@ Not every full-pane thread surface should be an app, though — a pending (not-y
 joined) DM shows a waiting card instead of the chat app's pane, but that's a
 host-level concern, not a fourth scope. See `docs/mini-apps-architecture.html`
 §5 for why, and the design question to revisit once the classic feed is retired.
+
+### Group-scoped apps: the same app, personal AND shared
+
+A personal app marked **`groupCapable: true`** (To-do) can also be **added to a
+group chat** (⋮ → Add apps), where one shared instance runs for the whole
+group — at the same time as everyone's personal copies. This is not a new
+model; it's the existing one pointed at a different thread:
+
+- **Same events, same reducer, different log.** The group's instance folds the
+  app's ordinary events (`todo.add`, …) from the *group thread's* encrypted
+  log instead of your personal app-thread's. Every member folds the same
+  events, so everyone sees the same list; snapshots, scheduling, and live
+  delivery already work per-thread and need nothing new.
+- **Which apps a group has added is itself fold state** — the framework's
+  `groupapps` registry app owns `groupapps.add` / `groupapps.remove` wire
+  events (`{ app: "todo" }`), folded per thread like any other. It syncs to
+  every member and the server never learns which app was added (or that one
+  was). Any member can add or remove, like adding people; both acts render as
+  action lines ("Ana added To-do to this chat").
+- **The widget bar.** A group with apps added gets the header view toggle:
+  Chat | Split (desktop) | one glyph button per added app. Tapping an app's
+  button shows it beside the chat; a second tap gives it the full pane (on
+  mobile, where there's no split, the first tap does); tapping a different
+  app's button swaps the pane in place. The app renders in the same Interface
+  pane a companion app-thread uses, with `ctx` bound to the group thread —
+  `ctx.emit` lands in the group log. Nothing about your `render` changes.
+- **Chat projection is attributed.** In a group, a `chatMessage` ACTION
+  projection leads with the actor's name ("Ciara added “buy milk”" — a group
+  has many hands); a MESSAGE projection (a reminder firing) stays a bubble in
+  the app's voice. Write `chatMessage` exactly as for the companion view; the
+  host adds the prefix. In a group it's called with `{ group: true }` as a
+  second argument, for wording that must differ when many people read it
+  (Reminders drops "you asked me" there) — apps that don't care ignore it.
+- **@-mention runs the default command.** "@To-do buy milk" typed in the
+  conversation runs the app's `defaultCommand` with the rest of the text — the
+  event is what lands, shown as an action line, and the app joins the `@`
+  typeahead. This is the *explicit* form of defaultCommand: a group's plain
+  text is real conversation, so a group app must never eat it implicitly
+  (`defaultCommand`'s automatic form stays personal-thread-only).
+- **Slash commands scope to the nearest instance.** In a chat that has the app
+  added, its global command acts on the GROUP instance — "/todo buy milk"
+  there files into the shared list, exactly like "@To-do" (see `runCommand`).
+  Everywhere else it keeps routing to your personal app-thread, so the same
+  verb always addresses the instance you're looking at.
+- **`@here` installs and shares in one gesture.** In a group *without* the
+  app, "/todo @here buy milk" adds the app to the group (the same
+  `groupapps.add` the sheet emits, so everyone gets the widget bar and the
+  action line) and files the item into the new shared instance; a bare
+  "/todo @here" just installs. Anywhere the flag can't apply — not a group,
+  or an app that can't be shared — it answers with a private explanation
+  instead of mis-filing the text. The "/" typeahead makes all of this
+  discoverable: a group-capable command's description says where it will
+  land — "shared in this chat" when the app is added, "yours — @here to
+  share" when it isn't.
+
+What `groupCapable` asks of your app: nothing beyond the standard invariants —
+a pure, idempotent, validating reducer (strangers' events are now first-class
+inputs), a `render` that works off `ctx.threadId` (never a stashed thread id),
+and per-user logic keyed on `e.uid`. If your app satisfies those, the flag is
+the whole opt-in. Vectors: `test/event-vectors/groupapps.json`.
+
+Currently flagged: To-do, Reminders, Bookmarks. Deliberately NOT flagged:
+apps whose state derives from one member's private service credentials
+(Integrations, DNSimple) — sharing those needs its own design (whose
+credentials fetch? who may see the result?), so the per-app gate is the point,
+not a limitation. Poll and Whiteboard predate this and stay `scope: "shared"`
+(the always-available panel above the feed); folding them into the added-apps
+widget bar is a candidate follow-up.
 
 ### Local & default commands
 

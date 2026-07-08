@@ -74,6 +74,17 @@ func (r *Runtime) loadConfig() {
 	r.model = firstOf(c.Model, os.Getenv("LCHAT_MODEL"), defaultModel)
 	r.docs = firstOf(c.Docs, builtinDocs(name))
 	r.listen = firstOf(c.Listen, os.Getenv("LCHAT_LISTEN"), "mention")
+	// The app-builder needs the model brain AND the instance's authoring
+	// guide; a fetch failure just disables the tool for this connection.
+	r.appGuide = ""
+	if r.ai != nil {
+		guide, err := r.getText("/api/member-app-guide")
+		if err != nil {
+			r.logf("member-app guide unavailable (app building off): %v", err)
+		} else {
+			r.appGuide = guide
+		}
+	}
 }
 
 func firstOf(vals ...string) string {
@@ -111,10 +122,33 @@ func (r *Runtime) systemPrompt() string {
 		"Never tell someone a button is attached without calling the tool in that same reply. " +
 		"\"[note to self: …]\" lines in the history are added automatically where you called tools " +
 		"before — never write them yourself."
+	if r.appGuide != "" {
+		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
+			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
+			"describes a problem an app would solve and seems to want one), first make sure you " +
+			"understand the core thing being tracked and its lifecycle — at most one or two short " +
+			"clarifying questions, then build; don't interrogate. Call create_app with a precise spec; " +
+			"the build runs in the background and you post the result when it's done, so your reply " +
+			"alongside the call should only say you've started. To change an app you built earlier, " +
+			"call create_app again with its app_id from your earlier reply. Apps are personal to the " +
+			"member who asked and appear in their Apps menu (＋ New chat). An app can also offer slash " +
+			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +
+			"its activity reads as a conversation — include those in the spec when they fit."
+	}
 	if r.docs != "" {
 		s += "\n\nAlways keep this reference in mind:\n" + r.docs
 	}
 	return s
+}
+
+// replyTools is what the conversational path may call: the chip whitelist,
+// plus the app-builder when the instance serves the authoring guide.
+func (r *Runtime) replyTools() []anthTool {
+	tools := chipTools()
+	if r.appGuide != "" {
+		tools = append(tools, createAppTool())
+	}
+	return tools
 }
 
 // systemBlocks marks the (stable, potentially large) system prompt cacheable —
@@ -204,7 +238,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		MaxTokens: 4096,
 		System:    r.systemBlocks(),
 		Thinking:  adaptiveThinking(r.model),
-		Tools:     chipTools(),
+		Tools:     r.replyTools(),
 		Messages:  context,
 	})
 	if err != nil {
@@ -212,6 +246,30 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		return Reply{}, false
 	}
 	text := strings.TrimSpace(resp.text())
+	// create_app is an EXECUTOR, not a chip: the sidecar itself runs the build
+	// (appbuild.go) on its own goroutine so other threads keep getting replies,
+	// and posts the outcome when done. The reply here is just the ack.
+	for _, b := range resp.Content {
+		if b.Type != "tool_use" || b.Name != "create_app" {
+			continue
+		}
+		req, err := parseAppBuildReq(b.Input)
+		if err != nil {
+			return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
+		}
+		// One build at a time per requester in a thread: if they re-ask while the
+		// last one is still running (the ~minute reads as a hang), don't kick off
+		// a second — that's how a single request becomes two deployed apps.
+		if !r.beginBuild(tc.ID, tc.SenderUID) {
+			return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
+		}
+		// runAppBuild posts a live status line and updates it in place (appbuild.go)
+		// — its start, progress, and result — so we don't add a separate "on it"
+		// bubble here (that would double up with it). Keep only the model's own
+		// conversational text, if it wrote any.
+		go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
+		return Reply{Text: text}, true
+	}
 	actions := actionsFromToolUse(resp.Content)
 	// Self-heal the promised-button case: threads full of pre-annotation chip
 	// texts bait the model into promising a button WITHOUT the tool call. The
@@ -226,6 +284,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 			// Forced tool_choice requires thinking off; omitting the field is
 			// "off" and every model accepts it (an explicit thinking type here
 			// would 400 on Haiku, which is exactly the bug this path must avoid).
+			// Chip tools only: a forced retry must never trigger a build.
 			Tools:      chipTools(),
 			ToolChoice: map[string]any{"type": "any"},
 			Messages:   context,
