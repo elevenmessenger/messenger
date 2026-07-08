@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+
+	"lchat/integrations"
 )
 
 // The model brain: the Claude-backed reply path of agent/runtime.mjs in Go.
@@ -140,7 +143,11 @@ func (r *Runtime) systemPrompt() string {
 			"task on a schedule (daily at a time, or an interval), fetch ONLY the https sources listed, post the " +
 			"result to their owner's chat as a card, and converse. They cannot do anything else — no group access, " +
 			"no other members' data, no other tools. Source URLs must be real https feed/page addresses; prefer " +
-			"RSS feeds."
+			"RSS feeds." +
+			"\n\nYou can also propose operations on services the member has connected (domains, code, payments) " +
+			"via the service_op tool — its description is the complete list of what each service can do. Writes " +
+			"always go through the member's confirmation tap; nothing runs from your proposal alone. If the member " +
+			"hasn't connected the service, the tap will tell them so — proposing is still fine."
 	}
 	return s
 }
@@ -350,14 +357,53 @@ func chipTools() []anthTool {
 	}
 }
 
+// serviceOpTool is the connected-services proposal tool. Its description IS
+// the embedded registry — the closed list of ops the manifests declare is the
+// closed list the model can propose, and actionsFromToolUse re-checks every
+// proposal against the same registry before a chip ever renders.
+func serviceOpTool() anthTool {
+	var b strings.Builder
+	b.WriteString("Propose one operation on a service the member has connected. This attaches a chip; " +
+		"READ ops run when tapped, WRITE ops render their confirmation line and NOTHING runs until " +
+		"the member taps it. Only propose ops listed here, with exactly their args:\n")
+	for _, m := range integrations.MustRegistry().List() {
+		for _, op := range m.Ops {
+			names := make([]string, 0, len(op.Args))
+			for name := range op.Args {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			b.WriteString(m.ID + " " + op.ID + " (" + op.Access)
+			if len(names) > 0 {
+				b.WriteString("; args: " + strings.Join(names, ", "))
+			}
+			b.WriteString(") — " + op.Label + "\n")
+		}
+	}
+	return anthTool{
+		Name:        "service_op",
+		Description: b.String(),
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"service": map[string]any{"type": "string"},
+				"op":      map[string]any{"type": "string"},
+				"args":    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			},
+			"required": []any{"service", "op"},
+		},
+	}
+}
+
 // replyTools is what the conversational path may propose: the chip tools
-// always, plus the builder (create_bot, vetted identities) and the
-// self-editor (update_charter, member-made bots). Everything here becomes a
-// CONSENT CHIP — the client whitelists, and nothing runs until a tap.
+// always, plus the builder (create_bot, vetted identities), connected-service
+// ops (same full-powers signal), and the self-editor (update_charter,
+// member-made bots). Everything here becomes a CONSENT CHIP — the client
+// whitelists, and nothing runs until a tap.
 func (r *Runtime) replyTools() []anthTool {
 	tools := chipTools()
 	if r.Factory != nil {
-		tools = append(tools, createBotTool())
+		tools = append(tools, createBotTool(), serviceOpTool())
 	}
 	if r.Spec != nil {
 		tools = append(tools, updateCharterTool())
@@ -451,6 +497,46 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 				continue
 			}
 			out = append(out, map[string]any{"type": "create_bot", "bot": name, "glyph": glyph, "spec": spec})
+		case "service_op":
+			// Same fail-at-proposal philosophy as create_bot: a chip that
+			// would bounce at execution is worse than no chip, so the registry
+			// is re-consulted here and anything off-manifest is dropped.
+			service, _ := b.Input["service"].(string)
+			opID, _ := b.Input["op"].(string)
+			m := integrations.MustRegistry().Get(service)
+			if m == nil {
+				continue
+			}
+			op := m.Op(opID)
+			if op == nil {
+				continue
+			}
+			args := map[string]string{}
+			if in, _ := b.Input["args"].(map[string]any); in != nil {
+				for k, v := range in {
+					if s, ok := v.(string); ok { // only strings ride the wire
+						args[k] = s
+					}
+				}
+			}
+			valid := true
+			for k, v := range args {
+				if _, declared := op.Args[k]; !declared || len(v) > 2048 {
+					valid = false
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
+			// A write chip's label is the manifest's rendered confirm line —
+			// the exact sentence the member consents to; reads use the op label.
+			label := op.Label
+			if op.Access == "write" {
+				label = op.RenderConfirm(args)
+			}
+			out = append(out, map[string]any{"type": "service_op", "service": service, "op": opID,
+				"args": args, "access": op.Access, "label": label})
 		case "update_charter":
 			spec := specFromInput(b.Input)
 			if _, err := ParseSpec(spec); err != nil {

@@ -33,6 +33,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lchat/integrations"
 )
 
 const maxBodyBytes = 8 << 10
@@ -122,6 +124,10 @@ func (s *Server) handler() http.Handler {
 	// instances need NO DNSimple config of their own; they just ask the broker.
 	mux.HandleFunc("GET /config", s.configHandler)
 
+	// The public integrations registry (docs/integrations.md): the reviewed
+	// manifests, so every instance's web catalog can grow between deploys.
+	mux.HandleFunc("GET /registry", s.registryHandler)
+
 	// Redirect relay: DNSimple's single registered redirect target for the fleet.
 	mux.HandleFunc("GET /oauth/dnsimple/callback", s.callback)
 	// Token exchange: a sidecar swaps a code for a token. Bearer instance token.
@@ -152,6 +158,14 @@ func (s *Server) configHandler(w http.ResponseWriter, r *http.Request) {
 		"authorize_url": s.authorizeURL,
 		"redirect_uri":  s.redirectURI,
 	})
+}
+
+// registryHandler serves the embedded integrations registry. It is public,
+// reviewed data (no secrets live in a manifest) and deliberately CORS-open —
+// instances' web clients may fetch the catalog cross-origin.
+func (s *Server) registryHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	writeJSON(w, http.StatusOK, map[string]any{"schema": 1, "services": integrations.MustRegistry().List()})
 }
 
 // ---- redirect relay --------------------------------------------------------
