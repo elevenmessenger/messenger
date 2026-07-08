@@ -206,10 +206,15 @@ would otherwise sit there forever: empty, but holding a slot and a disk. The
   disables it**; a value comfortably past the 7-day invite expiry, e.g. 14, is
   the intent).
 - For each candidate it asks the control daemon `GET /instances/{host}/stats`,
-  which reads the instance DB **read-only** and returns its member count. Zero
-  members = never claimed. **Anything non-empty, or whose count can't be read, is
+  which reads the instance DB **read-only** and returns `setup_complete` + member
+  count. The "never claimed" signal is **`setup_complete`, not member count**:
+  `add-instance` pre-seeds the admin user so the setup invite has an identity, and
+  claiming *becomes* that user — so a space has exactly one member whether or not
+  it was ever set up. A candidate is reaped only if it **never completed setup**
+  (`setup_complete` absent) AND no one beyond the seeded admin joined
+  (`members <= 1`). **Anything set up, in use, or whose status can't be read is
   left untouched** — a stats error is always a skip, never a delete.
-- An empty candidate is deprovisioned through the normal controld delete, which
+- A reaped candidate is deprovisioned through the normal controld delete, which
   **archives** the DB/env to `/data/trash` (never destroys), so a false positive
   is recoverable. Its ledger row is cleared, freeing the quota slot.
 - `LCHAT_CLOUD_REAP_DRY_RUN=1` logs exactly what it *would* reclaim without
