@@ -475,6 +475,10 @@ const threadPreview = {}; // thread id -> last-message snippet
 // recovered after a reload (the pending chat offers "re-send" to mint a fresh one).
 const inviteLinks = {};
 const unread = {}; // thread id -> bool
+// thread id -> read watermark (the newest message time we've read, in server
+// seconds). Synced from the server so "read on one device" clears the dot on
+// the others; advanced locally first so the UI never waits on the POST.
+const readMarks = {};
 const hidden = {}; // thread id -> bool: closed (hidden from the list), synced from the server
 const pinned = {}; // thread id -> bool: pinned to the top of the list, synced from the server
 let chatFilter = ""; // lowercased substring filtering the thread list (search box)
@@ -1252,13 +1256,41 @@ async function loadThreads() {
     threadName[t.id] = await displayName(t);
     hidden[t.id] = !!t.hidden; // closed chats (server-synced) are dropped from the list
     pinned[t.id] = !!t.pinned; // pinned chats (server-synced) float to the top
+    // The server's watermark can trail a POST we just made — never regress ours.
+    readMarks[t.id] = Math.max(readMarks[t.id] || 0, t.last_read_at || 0);
     if (t.last_blob && threadKeys[t.id]) {
       try {
-        threadPreview[t.id] = previewText(t, await decrypt(threadKeys[t.id], t.last_blob));
+        const payload = await decrypt(threadKeys[t.id], t.last_blob);
+        threadPreview[t.id] = previewText(t, payload);
+        // Seed the unread dot from the synced watermark, applying the same
+        // gates as a live frame: your own last message never lights it (you
+        // sent it, or replying elsewhere means you read it), and app events
+        // only light it if the app says so (silent state changes don't).
+        if (t.id !== activeId) {
+          const lights = isAppType(payload.type) ? appUnread(payload) : true;
+          unread[t.id] = lights && (t.last_at || 0) > readMarks[t.id] && !ownMessage(payload, myUserId, session.name);
+        }
       } catch {}
     }
   }
   syncThreadKeysToSW();
+}
+
+// Advance this user's read watermark for a thread to its newest message — the
+// server relays it to their other devices so the dot clears everywhere, and
+// remembers it so a reload doesn't resurrect it. Local-first and deduped: the
+// mark moves before the POST, and an already-current mark makes this a no-op
+// (so calling it on every live message while a thread is open stays cheap).
+function markThreadRead(id) {
+  const t = threads.find((x) => x.id === id);
+  const at = (t && t.last_at) || 0;
+  if (!at || at <= (readMarks[id] || 0)) return;
+  readMarks[id] = at;
+  fetch(`/api/threads/${encodeURIComponent(id)}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: session.token, last_read_at: at }),
+  }).catch(() => {});
 }
 
 // Hand the service worker the per-thread keys (+ name/kind) it needs to decrypt
@@ -1328,7 +1360,7 @@ function startHeartbeat() {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       checkForUpdate();
-      resyncActive();
+      resyncActive(); // its tail marks the active thread read once caught up
       focusChatComposer();
       clearNotifications();
     }
@@ -1337,7 +1369,18 @@ function startHeartbeat() {
   // another window/app, where the tab stayed "visible" so the handler above
   // doesn't fire). Both routes drop the caret into the composer so you're ready
   // to type — the Mac app does the same on didBecomeActive.
-  window.addEventListener("focus", focusChatComposer);
+  window.addEventListener("focus", () => {
+    focusChatComposer();
+    onSawActiveThread();
+  });
+}
+
+// Coming back to the app with a thread open means you've now seen whatever
+// arrived in it while you were away — advance its synced read watermark
+// (messages landing in the ACTIVE thread never set the local dot, so without
+// this the user's other devices would keep showing one).
+function onSawActiveThread() {
+  if (activeId) markThreadRead(activeId);
 }
 
 // Being in the app means you've seen what the banners were shouting about: close
@@ -2240,6 +2283,7 @@ async function openThread(id) {
   activeId = id;
   localStorage.setItem(ACTIVE_KEY, id); // remember where we are, to restore on refresh
   unread[id] = false;
+  markThreadRead(id); // …and tell the server, so your other devices clear too
   // Opening a closed chat reopens it (locally + server, synced to your devices).
   if (hidden[id]) {
     hidden[id] = false;
@@ -4633,6 +4677,9 @@ async function resyncActive() {
     await loadThreads();
     renderThreadList();
     await catchUpActiveMessages();
+    // Whatever we just caught up on in the open thread, the user is looking at
+    // — advance the synced watermark (only now that last_at is current).
+    if (document.hasFocus()) onSawActiveThread();
   } catch (e) {
     console.error("resync", e);
   } finally {
@@ -4760,6 +4807,20 @@ function connectWS() {
       if (t) t.avatar = msg.blob_id;
       delete avatarURLs["t:" + msg.thread_id];
       refreshAvatars();
+      return;
+    }
+    if (msg.type === "read") {
+      // Our own read watermark advanced on another of this user's devices (the
+      // server routes this frame only to the owner's connections) — clear the
+      // dot if that mark covers the thread's newest message. Also echoes back
+      // to the device that POSTed it; the max() makes that a no-op.
+      const tid = msg.thread_id;
+      readMarks[tid] = Math.max(readMarks[tid] || 0, msg.last_read_at || 0);
+      const t = threads.find((x) => x.id === tid);
+      if (t && unread[tid] && (t.last_at || 0) <= readMarks[tid]) {
+        unread[tid] = false;
+        renderThreadList();
+      }
       return;
     }
     if (msg.type === "apps_changed") {
@@ -4899,6 +4960,8 @@ function connectWS() {
       }
       const at = threads.find((x) => x.id === tid);
       if (at) at.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      // Watching the app live counts as reading — advance the synced watermark.
+      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
       renderThreadList();
       return;
     }
@@ -4925,6 +4988,9 @@ function connectWS() {
         maybeNativeNotify(tid, payload, preview);
       }
     }
+    // Actually reading it live (thread open, window focused) advances the
+    // synced watermark — your other devices' dots clear without a tap here.
+    if (tid === activeId && document.hasFocus()) markThreadRead(tid);
     renderThreadList();
     // If the just-joined invitee's message cleared the pending state, drop the
     // waiting card and reveal the normal feed/composer.
