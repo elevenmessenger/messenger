@@ -204,6 +204,34 @@ export const CHIP_TYPES = {
       return true;
     },
   },
+  // Connected-service op (the integrations registry): a bot proposes running
+  // one manifest operation and the tap is the member's consent — for writes,
+  // the chip's label carries the manifest's confirm line ("Register blip.com —
+  // this costs real money"). This sanitize only bounds the shape; the bot and
+  // the pinned executor re-validate everything against the manifest, and the
+  // grant minted on tap is scoped to `access`, so a tampered chip can't
+  // escalate a read into a write.
+  service_op: {
+    sanitize: (a, chip) => {
+      if (typeof a.service !== "string" || a.service.length > 64 || !/^[a-z0-9-]+$/.test(a.service)) return false;
+      if (typeof a.op !== "string" || a.op.length > 64 || !/^[a-z0-9]+(\.[a-z0-9]+)*$/.test(a.op)) return false;
+      if (a.access !== "read" && a.access !== "write") return false;
+      const args = a.args === undefined || a.args === null ? {} : a.args;
+      if (typeof args !== "object" || Array.isArray(args)) return false;
+      const keys = Object.keys(args);
+      if (keys.length > 16 || keys.some((k) => typeof args[k] !== "string")) return false;
+      try {
+        if (JSON.stringify(args).length > 4096) return false;
+      } catch {
+        return false;
+      }
+      chip.service = a.service;
+      chip.op = a.op;
+      chip.access = a.access;
+      chip.args = args;
+      return true;
+    },
+  },
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
