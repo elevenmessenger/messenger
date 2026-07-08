@@ -84,7 +84,9 @@ export const app = defineApp({
 .studio .row button { cursor: var(--ui-cursor, pointer); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 5px 10px; color: var(--ink); font-size: 13px; }
 .studio .row button.danger { color: var(--danger); border-color: var(--danger); }
 .studio .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
-.studio textarea { width: 100%; box-sizing: border-box; min-height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--ink); resize: vertical; }
+/* Shared input surface (background/border/radius/colour) comes from .eleven-input
+   in style.css; this adds the code-editor specifics + vertical breathing room. */
+.studio textarea { width: 100%; box-sizing: border-box; min-height: 220px; margin: 12px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; padding: 10px; resize: vertical; }
 .studio .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .studio .bar button { cursor: var(--ui-cursor, pointer); border-radius: var(--radius); padding: 7px 14px; font-size: 13px; border: 1px solid var(--border); background: var(--panel); color: var(--ink); }
 .studio .bar button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
@@ -178,7 +180,7 @@ export const app = defineApp({
     guide.appendChild(document.createTextNode("."));
     editor.appendChild(guide);
 
-    const ta = el("textarea");
+    const ta = el("textarea", "eleven-input");
     ta.spellcheck = false;
     ta.value = draft || (editing ? "" : STARTER);
     ta.placeholder = "Paste your app's JavaScript here…";
