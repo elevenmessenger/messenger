@@ -9,6 +9,10 @@
 // master array is kept active-first-then-archived (setArchived maintains this).
 // This is the contract the native apps read too: starred spaces populate the rail,
 // the rest live behind a "more" affordance, and archived ones stay out of view.
+//
+// `name` defaults to the space's own group name, kept in sync by a best-effort
+// background fetch of its GET /api/group (see applyGroupName, used by
+// refreshServerNames in home.js).
 
 // partitionServers splits into { starred, others }, each in array order. Callers
 // pass the ACTIVE subset (archived entries filtered out via partitionArchived).
@@ -128,6 +132,20 @@ export function moveInGroup(servers, url, dir) {
   if (j < 0 || j >= arr.length) return arr;
   [arr[i], arr[j]] = [arr[j], arr[i]];
   return arr;
+}
+
+// applyGroupName returns a NEW servers array with one entry's name set from a
+// live GET /api/group read. A no-op (same array back) if the url is unknown,
+// the fetched name is empty, or it already matches — so callers can cheaply
+// tell "did anything change" via reference equality.
+export function applyGroupName(servers, url, name) {
+  const list = servers || [];
+  if (!name) return list;
+  const i = list.findIndex((s) => s.url === url);
+  if (i < 0 || list[i].name === name) return list;
+  const next = list.slice();
+  next[i] = { ...next[i], name };
+  return next;
 }
 
 // ---- removal tombstones ---------------------------------------------------

@@ -17,6 +17,7 @@ import {
   tombstonedAt,
   mergeRemoved,
   pruneTombstones,
+  applyGroupName,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -219,6 +220,20 @@ await test("filterServers keeps fuzzy matches over name + host, order preserved"
   assert.deepEqual(urls(filterServers(servers, "11ch")), ["https://a4f.11ch.at"], "matches the host");
   assert.deepEqual(urls(filterServers(servers, "")), urls(servers), "empty query = everything");
   assert.deepEqual(filterServers(servers, "zzzz"), [], "no matches");
+});
+
+await test("applyGroupName sets the fetched name and doesn't mutate the input", () => {
+  const servers = [{ url: "a", name: "Old" }];
+  const next = applyGroupName(servers, "a", "New");
+  assert.equal(next[0].name, "New");
+  assert.equal(servers[0].name, "Old", "input untouched");
+});
+
+await test("applyGroupName is a no-op for an unknown url, an empty name, or an unchanged name", () => {
+  const servers = [{ url: "a", name: "Same" }];
+  assert.equal(applyGroupName(servers, "zzz", "New"), servers, "unknown url");
+  assert.equal(applyGroupName(servers, "a", ""), servers, "empty name");
+  assert.equal(applyGroupName(servers, "a", "Same"), servers, "unchanged name");
 });
 
 await test("soleAdminHold engages only on an explicit sole-admin answer (fail-open)", () => {

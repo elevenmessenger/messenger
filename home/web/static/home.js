@@ -25,7 +25,7 @@ import { friendlyCeremonyError, formatCeremonyError } from "/static/ceremony-err
 import {
   partitionServers, partitionArchived, setArchived,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
-  addTombstone, clearTombstone, mergeRemoved,
+  addTombstone, clearTombstone, mergeRemoved, applyGroupName,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
@@ -188,6 +188,7 @@ async function signIn() {
   vault = { obj: opened.obj, keys: opened.keys, version: got.version };
   setStatus(""); // "Signed in" is obvious — the list appearing says it
   showVault();
+  refreshServerNames();
 }
 
 // ---- create a sign-in (the up-front "Create your sign-in" action) --------------
@@ -694,6 +695,47 @@ async function persistVault(status = vaultStatus) {
     status("Saved.", "ok");
   } catch (e) {
     status(e.message || "Couldn't save your changes.", "error");
+  }
+}
+
+// ---- keeping saved names in sync with the space's own name ---------------------
+
+// refreshServerNames is a best-effort background sync, fired once each time the
+// vault opens: for every saved space, ask the space itself (its own GET
+// /api/group — public, unauthenticated branding, same data the join cards show)
+// what it's currently called, and adopt it if it's changed. Silent throughout —
+// an unreachable/offline/older-build space just keeps whatever name is already
+// stored; there's nothing here worth surfacing as an error.
+async function refreshServerNames() {
+  if (!vault) return;
+  const targets = vault.obj.servers || [];
+  if (!targets.length) return;
+  const names = await Promise.all(targets.map((s) => fetchGroupName(s.url)));
+  let next = vault.obj.servers;
+  targets.forEach((s, i) => { next = applyGroupName(next, s.url, names[i]); });
+  if (next === vault.obj.servers) return;
+  vault.obj.servers = next;
+  // Don't yank whatever screen is showing out from under the member — only
+  // re-render if the vault list is still the one on screen.
+  if (!$("vault").classList.contains("hidden")) showVault();
+  try { await saveVault(); } catch { /* best-effort; the next vault open retries */ }
+}
+
+// fetchGroupName reads one space's current display name, or null on any
+// failure (offline, network error, an older build with no CORS header, or a
+// slow instance — capped at 5s so one dead space can't stall the others).
+async function fetchGroupName(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(url.replace(/\/+$/, "") + "/api/group", { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return typeof body.name === "string" ? body.name : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1394,6 +1436,7 @@ if (state.token && state.dek) {
         vault = { obj: opened.obj, keys: opened.keys, version: got.version };
         setStatus("");
         showVault();
+        refreshServerNames();
       }
     } catch { /* token or DEK went stale; the button still works */ }
     finally { finishHomeLoader(); }

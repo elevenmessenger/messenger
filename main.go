@@ -4098,6 +4098,10 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 // ---- group name ---------------------------------------------------------
 
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
+	// Cross-origin reads are safe here: the response is unauthenticated plaintext
+	// branding (no cookies/tokens involved), and this lets the home server refresh
+	// a saved space's display name from its own instance without a proxy.
+	w.Header().Set("Access-Control-Allow-Origin", "*")
 	// `avatar` lets clients decide whether to render /api/server-avatar without a
 	// speculative image fetch (used by the join cards, home Save-passkey card, and
 	// the native add-chat screens).
