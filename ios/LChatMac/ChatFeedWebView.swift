@@ -28,8 +28,22 @@ struct ChatFeedWebView: NSViewRepresentable {
     let chat: SavedChat
     let app: MacAppState
     let isActive: Bool
+    // Re-runs updateNSView when the Text Size pref changes so the live page
+    // re-renders at the new size without a reload.
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
 
     func makeCoordinator() -> Coordinator { Coordinator(chat: chat, app: app) }
+
+    // Drive the web feed's text size from the native pref via the page's
+    // --msg-font-size variable (style.css). At the default the override is
+    // REMOVED, so the web's own theme-sheet slider (a browser-local pref)
+    // still rules until the Mac pref is deliberately moved.
+    static func textSizeJS(_ size: Double) -> String {
+        let px = Int(ChatTextSize.snap(size))
+        return px == Int(ChatTextSize.defaultSize)
+            ? "document.documentElement.style.removeProperty('--msg-font-size')"
+            : "document.documentElement.style.setProperty('--msg-font-size','\(px)px')"
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
@@ -88,6 +102,7 @@ struct ChatFeedWebView: NSViewRepresentable {
         // chat switch re-registered the visible webview.
         if isActive { app.activeWebView = web }
         web.registerForDraggedTypes([.fileURL])
+        web.evaluateJavaScript(Self.textSizeJS(chatTextSize), completionHandler: nil)
     }
 
     // Runs on every page load. (1) Window drag: start a native window-drag when the
@@ -326,6 +341,9 @@ struct ChatFeedWebView: NSViewRepresentable {
             // WKWebView clobbers the view's registered drag types during navigation,
             // so re-assert file-drop registration after every page load.
             webView.registerForDraggedTypes([.fileURL])
+            // A navigation wipes inline styles — re-apply the text-size pref.
+            webView.evaluateJavaScript(ChatFeedWebView.textSizeJS(ChatTextSize.current),
+                                       completionHandler: nil)
             // Only the instance's OWN origin counts — for the join fallback AND the
             // identity extraction. The page can navigate to another origin (a link,
             // or the passkey-backup flow visiting the home server): "no session" on

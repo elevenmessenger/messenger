@@ -8,6 +8,7 @@ import AVFoundation
 // (via .id above) to the picked thread.
 struct NativeFeedView: View {
     @StateObject private var model: ChatFeedModel
+    @Environment(\.chatFontSize) private var chatFontSize
     private let isGroup: Bool
     private let roster: [RosterEntry]
     private let myUserId: String
@@ -774,7 +775,7 @@ struct NativeFeedView: View {
                     handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
-                .font(.system(size: 16)) // the feed's reading size, like the web composer
+                .font(.system(size: chatFontSize)) // the feed's reading size, like the web composer
                 .lineLimit(1...9) // grows to ~9 lines, then scrolls within itself
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
