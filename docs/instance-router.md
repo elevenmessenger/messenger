@@ -210,9 +210,16 @@ gets the conversational default (command floor + model; badges AI when
 `ANTHROPIC_API_KEY` is set). A custom bot drops a `<session>.recipe.json`
 alongside its session (`docs/bot-recipes.md`) — behaviour as data, no code.
 
-Supervise it as **one `lchat-bot@<host>.service` per instance**, restarted on
-deploy. Because the sidecar backfills on reconnect, a bot deploy is a plain
-restart — no socket-swap, no drain. One wrinkle: it reaches its instance at the
+Supervise it as **one `lchat-bot@<host>.service` per instance**. The unit execs
+the *same* per-instance live symlink as the instance itself
+(`ExecStart=/opt/lchat/live/%i bot run`), so the bot runs the **same version as its
+app by construction** — and `deploy`/`update` restart the bot right after they
+repoint that symlink and health-check the instance (`deployHostVersion →
+restartBotSidecar`), so the sidecar's code never lags the server. `bot run` with no
+positional args reads `LCHAT_BASE` + the `LCHAT_*_SESSION` paths from the unit's
+EnvironmentFile, so the template is fully generic — a full trio or an Eleven-only
+box both work with no per-host args. Because the sidecar backfills on reconnect,
+that restart is a plain reconnect — no socket-swap, no drain. One wrinkle: it reaches its instance at the
 public URL through the router, so the box must resolve that public hostname **to
 itself**. Pin every hostname the box hosts to loopback in `/etc/hosts`
 (`127.0.0.1 chat.example.com …`) so on-box clients — sidecars, and an instance's
@@ -233,16 +240,11 @@ The session files are **byte-compatible** (`internal/bot/session.go` matches the
 Node `session.json` shape), so a running Node sidecar swaps to Go in place with
 no re-provisioning and no lost identity:
 
-1. Point the unit's `ExecStart` at the Go sidecar, keeping the same session
-   directory and env file:
-   ```ini
-   ExecStart=/opt/lchat/lchat bot run -base https://%i \
-     /data/%i-bot/session.json \
-     /data/%i-bot/eleven-session.json \
-     /data/%i-bot/announcer-session.json
-   ```
-   (The env file still carries `ANTHROPIC_API_KEY` and, if the bot does
-   connected-services, `LCHAT_CONNECT_BROKER_URL`/`_TOKEN`.)
+1. The shipped `lchat-bot@.service` template already execs the versioned Go
+   sidecar — `ExecStart=/opt/lchat/live/%i bot run` — sourcing `LCHAT_BASE` and
+   the `LCHAT_*_SESSION` paths (and `ANTHROPIC_API_KEY`, and
+   `LCHAT_CONNECT_BROKER_URL`/`_TOKEN` for connected-services) from
+   `/data/%i-bot.env`. Nothing per-host to write; `add-bot` just enables it.
 2. `systemctl daemon-reload && systemctl restart lchat-bot@<host>`. The bot
    reconnects, re-declares its kind, and backfills — members see no gap.
 3. The Go sidecar keeps the Node sidecar's `.state.json` (announce memory), so
@@ -251,6 +253,26 @@ no re-provisioning and no lost identity:
 Once **no** unit on the box still `ExecStart`s Node, the Node runtime and the
 `agent/node_modules` install can be removed entirely — the box becomes a pure
 Go deployment.
+
+### Upgrading an existing box to version-tracked bots
+
+Older boxes may carry a **hand-written drop-in** pinning the bot to a fixed
+binary — `/etc/systemd/system/lchat-bot@<host>.service.d/override.conf` with
+`ExecStart=/opt/lchat/lchat bot run …` (or an even older canary path). A drop-in
+`ExecStart` **wins over the template**, so those bots keep running one frozen
+build and never track their instance. Migrate each once:
+
+```sh
+# drop the pin so the versioned template (live/%i) takes effect, and reinstall
+# the current template in case the box predates it
+rm -f /etc/systemd/system/lchat-bot@<host>.service.d/override.conf
+scp deploy/systemd/lchat-bot@.service root@<box>:/etc/systemd/system/   # or re-run `lchat bootstrap`
+systemctl daemon-reload
+systemctl restart lchat-bot@<host>
+```
+
+After this the bot execs `/opt/lchat/live/<host>` and every subsequent
+`deploy`/`update` keeps it in lock-step with the app automatically.
 
 ## The registry (a small control DB)
 
@@ -415,7 +437,8 @@ described in `docs/server-releases.md`:
   binary 404s, which reads as the defaults: auto-update on, stable channel),
   then per instance: downloads + sha256-checks + stages the channel's binary
   and applies it with the exact `deploy --version` dance (repoint → restart →
-  health-check → auto-rollback). A version that fails its health check on one
+  health-check → auto-rollback → **restart the host's bot sidecar** so it tracks
+  the new version too). A version that fails its health check on one
   host is not tried on the rest that pass ("poisoned" for the run); other
   per-host failures log and continue, so one unreachable instance never
   strands the fleet.
@@ -458,7 +481,8 @@ described in `docs/server-releases.md`:
   give resource isolation; `Restart=always` gives crash isolation. Bump
   `LimitNOFILE` (instances × WS connections × SQLite files).
 - `lchat-bot@.service` — the optional per-instance sidecar (`lchat bot run`; see
-  *Bots*). `Restart=always`; a deploy is just a restart (it backfills on reconnect).
+  *Bots*). `Restart=always`; execs the same `live/%i` binary as the instance, so a
+  deploy/update restarts it onto the matching version (it backfills on reconnect).
 
 ## Hardening
 
