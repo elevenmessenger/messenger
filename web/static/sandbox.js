@@ -232,6 +232,21 @@ function themeSnapshot() {
   };
 }
 
+// pushTheme forwards the CURRENT theme to every live sandbox frame, so member
+// apps re-tint the moment the member switches theme/appearance — the shell calls
+// it from its own applyTheme. (Without this a frame keeps its init-time theme
+// until it's re-mounted, e.g. by revisiting the thread.)
+export function pushTheme() {
+  const msg = { type: "theme", ...themeSnapshot() };
+  for (const rec of mounts.values()) {
+    if (rec.port) {
+      try {
+        rec.port.postMessage(msg);
+      } catch {}
+    }
+  }
+}
+
 function seedFrom(state) {
   const s = state || {};
   return { v: s.v === undefined ? null : s.v, vUpTo: s.vUpTo || 0, pend: s.pend || [], chat: s.chat || [] };

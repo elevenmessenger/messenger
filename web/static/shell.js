@@ -94,7 +94,7 @@ import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome co
 import "/static/apps/admin.js"; // the admin panel (admin-only; opened via /admin or setup's chip)
 import "/static/apps/appstudio.js"; // make + manage your own member apps (docs/member-apps.md)
 import { setHost as setChatAppHost, setConnected as setChatAppConnected, appendNotice, setNoticeTyping, feedGlideToBottom } from "/static/apps/chat.js";
-import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
+import { loadMemberApps, setMemberSeeder, setSurfaceRefresh, setMemberAdmin, recentLocalDeploy, pushTheme } from "/static/sandbox.js"; // member-built apps, run sandboxed (docs/member-apps.md)
 import { parseInviteFragment, buildInviteFragment } from "/static/invite.js";
 import { qrCanvas } from "/static/qrcode.js";
 import { initBackupBanner, canRestore, launchRestore, checkRestoreReturn, launchEnrol, isEnrolled, deferBackupNudges } from "/static/backup.js";
@@ -152,6 +152,9 @@ function applyTheme(theme, appearance) {
     (appearance !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", THEME_META[theme].panel[dark ? "dark" : "light"]);
+  // Live-push the new theme to any mounted sandbox frames so they re-tint
+  // in place, rather than waiting to be re-displayed.
+  pushTheme();
 }
 function setTheme(theme) {
   localStorage.setItem(THEME_KEY, theme);
