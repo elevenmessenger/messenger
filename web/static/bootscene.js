@@ -266,6 +266,9 @@ export function startBootScene() {
     },
   };
   scene = S;
+  // The scene elements are CSS-hidden until posed; the canvas is revealed
+  // here once (the DOM text layers ease in per-frame from drawFrame).
+  canvas.style.opacity = "1";
   sizeScene(S);
   S.onResize = () => {
     sizeScene(S);
