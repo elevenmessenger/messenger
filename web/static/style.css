@@ -1524,6 +1524,9 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 
 /* admin: a labelled checkbox row (e.g. "let members invite people") */
 .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 600; }
+/* profile sheet: the Away toggle + its inline error line (never a toast) */
+.away-row { margin-top: 14px; font-size: 14px; }
+.away-note { color: var(--muted); font-size: 13px; min-height: 1em; margin: 4px 0 0 28px; }
 /* BOT badge on admin People rows (shell.js has its own inline-styled agentTag) */
 .bot-tag {
   margin-left: 6px; font-size: 0.7em; font-weight: 600; letter-spacing: 0.03em;
@@ -1662,6 +1665,18 @@ input:focus, textarea:focus { outline: 2px solid var(--accent); border-color: tr
 /* Bigger avatar in the chat list (à la WhatsApp/iMessage); scoped to the list so
    header/profile/reaction avatars keep their sizes. */
 .thread-row .avatar { width: 52px; height: 52px; font-size: 21px; }
+/* Presence dot on DM/self rows: green = online, yellow = away, none = offline.
+   Sits on a wrapper (paintAvatar rewrites the avatar span's content, which would
+   destroy a child); the ring matches the sidebar so it reads as a cutout. */
+.avatar-wrap { position: relative; display: inline-flex; flex: none; }
+.presence-dot {
+  position: absolute; right: 0; bottom: 0; width: 15px; height: 15px;
+  box-sizing: border-box; border-radius: 50%; border: 2.5px solid var(--sidebar);
+  pointer-events: none;
+}
+.thread-row.active .presence-dot { border-color: var(--row-active); }
+.presence-dot.online { background: #34c759; }
+.presence-dot.away { background: #f5b400; }
 .thread-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .thread-row-name { font-size: 16px; font-weight: 600; display: flex; align-items: center; min-width: 0; }
 .thread-row-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

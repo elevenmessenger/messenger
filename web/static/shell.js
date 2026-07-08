@@ -984,6 +984,13 @@ function rosterLabel(userId) {
   return e && e.label ? e.label : "Someone";
 }
 
+// Presence ("online" | "away" | "offline" | "") rides on roster entries: seeded
+// by /api/roster, kept live by "presence" WS frames. "" = unknown (no dot).
+function rosterPresence(userId) {
+  const e = roster.find((x) => x.user_id === userId);
+  return (e && e.presence) || "";
+}
+
 // A small "BOT" tag to mark an agent in the roster picker, so it's clear before
 // you add it that it isn't a person. Self-contained styling (no CSS dependency).
 // Accent by default (a discovery cue in pickers/lists); pass muted=true inline
@@ -1668,12 +1675,30 @@ function renderThreadList() {
       row.appendChild(av);
     } else {
       let loader = null;
+      let presenceUid = "";
       if (t.kind === "group") loader = () => threadAvatarFor(t.id);
       else {
         const u = t.kind === "self" ? myUserId : (t.members || []).find((id) => id !== myUserId);
         loader = () => avatarFor(u);
+        presenceUid = u || "";
       }
-      row.appendChild(avatarEl(threadName[t.id] || "?", loader));
+      const av = avatarEl(threadName[t.id] || "?", loader);
+      // Presence dot on DM/self rows. It lives on a wrapper, not the avatar
+      // span — paintAvatar rewrites the avatar's content when the photo lands.
+      const p = presenceUid ? rosterPresence(presenceUid) : "";
+      if (p === "online" || p === "away") {
+        const wrap = document.createElement("span");
+        wrap.className = "avatar-wrap";
+        wrap.appendChild(av);
+        const dot = document.createElement("span");
+        dot.className = "presence-dot " + p;
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", p === "online" ? "Online" : "Away");
+        wrap.appendChild(dot);
+        row.appendChild(wrap);
+      } else {
+        row.appendChild(av);
+      }
     }
 
     const body = document.createElement("span");
@@ -4431,8 +4456,12 @@ function connectWS() {
     }, 25000);
     // A reconnect (not the first connect) means we were offline — pull anything
     // the socket missed while it was down. The initial connect follows boot()'s
-    // fresh load, so there's nothing to catch up on then.
-    if (everConnected) resyncActive();
+    // fresh load, so there's nothing to catch up on then. Presence transitions
+    // don't resync (they're ephemeral), so re-pull the roster snapshot too.
+    if (everConnected) {
+      resyncActive();
+      loadRoster().then(renderThreadList).catch(() => {});
+    }
     everConnected = true;
     // If we just came back from an OAuth consent redirect, finish it now that the
     // socket's open and roster/threads are loaded.
@@ -4505,6 +4534,16 @@ function connectWS() {
           } catch {}
         }
         await refreshNamesUI(); // a name changed — re-derive any thread titled by it
+      }
+      return;
+    }
+    if (msg.type === "presence") {
+      // Someone came online / went away / left. Roster is the store; the chat
+      // list is the only surface that paints it, so one re-render suffices.
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e && e.presence !== msg.presence) {
+        e.presence = msg.presence;
+        renderThreadList();
       }
       return;
     }
@@ -6004,6 +6043,51 @@ function editProfile() {
   });
   card.appendChild(label);
   card.appendChild(input);
+
+  // Away: pins your presence dot to away, so activity doesn't flip it back to
+  // online. Applies immediately (server-stored, follows you across devices) —
+  // Save is only for the name.
+  const awayRow = document.createElement("label");
+  awayRow.className = "toggle-row away-row";
+  const awayCb = document.createElement("input");
+  awayCb.type = "checkbox";
+  awayCb.disabled = true; // until /api/me reports the current value
+  const awayText = document.createElement("span");
+  awayText.textContent = "Set yourself as away";
+  awayRow.appendChild(awayCb);
+  awayRow.appendChild(awayText);
+  const awayNote = document.createElement("p");
+  awayNote.className = "away-note";
+  fetch(`/api/me?token=${encodeURIComponent(session.token)}`)
+    .then((r) => r.json())
+    .then((me) => {
+      awayCb.checked = !!me.away;
+      awayCb.disabled = false;
+    })
+    .catch(() => {
+      awayNote.textContent = "Couldn't load your status.";
+    });
+  awayCb.onchange = async () => {
+    const away = awayCb.checked;
+    awayCb.disabled = true;
+    awayNote.textContent = "";
+    try {
+      const r = await fetch("/api/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: session.token, away }),
+      });
+      if (!r.ok) throw new Error();
+      // Our own dot updates via the presence frame the server echoes back.
+    } catch {
+      awayCb.checked = !away; // didn't stick — say so inline, no toast
+      awayNote.textContent = "Couldn't update — try again.";
+    } finally {
+      awayCb.disabled = false;
+    }
+  };
+  card.appendChild(awayRow);
+  card.appendChild(awayNote);
 
   const foot = document.createElement("div");
   foot.className = "sheet-foot";
