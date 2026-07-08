@@ -121,11 +121,12 @@ behind at most). The home UI keeps a spinner up for the whole call, so the
 
 A wildcard record also means typo'd or retired subdomains resolve to the
 router. Set the router's `LCHAT_FALLBACK_URL` (e.g. the apex marketing site) so
-those redirect somewhere useful instead of 404ing — with the caveat that over
-HTTPS an unknown host fails TLS before any redirect can happen (no cert is ever
-minted for it); the redirect covers `:80` and hosts whose cert outlived their
-route. Browsers that try https first still show a TLS error for garbage
-subdomains until the router grows wildcard-cert (DNS-01) support.
+those redirect somewhere useful instead of 404ing. On a per-host-cert box an
+unknown host fails TLS before any redirect can happen (no cert is ever minted
+for it), so the redirect only covers `:80` and hosts whose cert outlived their
+route — but with the **wildcard cert** (DNS-01, `instance-router.md § Wildcard
+TLS`) any subdomain of the base domain completes the handshake, so garbage
+subdomains land on the fallback over https too.
 
 ## API
 

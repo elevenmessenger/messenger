@@ -94,17 +94,31 @@ Threat model is unchanged: TLS terminates at the router, but message bodies are
 already E2E ciphertext — the router sees exactly what the app sees, never
 plaintext.
 
-### Optional: wildcard TLS (DNS-01)
+### 🤖 Wildcard TLS (DNS-01) — implemented
 
 HTTP-01 issues one cert per host on first hit — simple, needs no DNS credentials,
-but needs inbound `:80` and can't cover a host before it's requested. When that's
-not enough the cert source is **pluggable**: point the router at a DNS provider and
-it obtains a **wildcard** (`*.example.com`) over DNS-01 instead, covering every
-subdomain instantly with no port-80 dependency. The two can coexist — a wildcard
-for the base domain, HTTP-01 on demand for custom domains outside it. `HostPolicy`
-still gates which hosts are actually served; the wildcard only changes how the
-cert is obtained. Off by default (no DNS creds required); enable it by configuring
-a provider + credentials.
+but rides the Let's Encrypt per-registered-domain rate limit (~50 new certs/week,
+a hard ceiling on space creation) and can't cover a host before it's requested.
+So the router can also hold a **wildcard** (`*.example.com`) obtained over ACME
+**DNS-01** (`wildcard.go`): set `LCHAT_WILDCARD_DOMAINS=example.com` (comma list)
+and `LCHAT_DNSIMPLE_TOKEN` (a DNSimple **account** API token that can manage the
+zone) in `/data/router.env` and restart. The two coexist — the wildcard serves
+any host exactly one label under a configured domain; everything else (other
+domains, the apex, deeper levels) takes the per-host HTTP-01 path, which also
+keeps covering the wildcard domains until the first issuance lands, so a
+DNSimple/ACME outage degrades to today's behaviour rather than a dead router.
+
+Mechanics: a renewal loop checks at startup and every 12h (hourly after a
+failure), re-issuing when the cert is missing or <30 days from expiry. Issuance
+publishes a `_acme-challenge.<domain>` TXT via the DNSimple records API (TTL 60,
+always cleaned up), waits briefly for propagation, and finalizes with a fresh
+ECDSA key. The cert+key persist as `wildcard-<domain>.pem` (0600) in the acme
+cache dir — same backup story as the autocert cache — and load synchronously on
+restart; the ACME account key is `wildcard-account.key` alongside. `HostPolicy`
+still gates which hosts are actually *served* a backend; the wildcard only
+changes how the handshake gets a cert. Deliberate side effect: an unknown
+subdomain of a wildcard domain now completes TLS and gets the router's
+fallback/404 instead of a handshake error.
 
 ## The instance process
 
