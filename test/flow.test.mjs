@@ -363,3 +363,27 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   assert.equal(h2.transcript.some((t) => /^Welcome! 👋/.test(t.text)), false, "hello step skipped on resume");
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
 });
+
+await test("welcome: /skip aborts a running flow — no further bubbles or answers", async () => {
+  const h = harness({ envExtra: welcomeEnv({ suggested: "Luan" }) });
+  h.env.accessBackedUp = () => h.enrolled;
+  runFlow(WELCOME_FLOW, h.env, h.io);
+  await tick();
+  const beforeCount = h.transcript.length;
+  assert.ok(beforeCount > 0, "the flow greeted");
+  assert.ok(h.pendingAsk || h.lastChips, "the flow is waiting on input");
+
+  // /skip sets env.aborted (what skipWelcome does) — the engine must then stop:
+  // a chip tap or a typed answer advances nothing, and no new bubble appears.
+  h.env.aborted = true;
+  const chips = h.lastChips || [];
+  if (chips.length) {
+    chips[0].run();
+    await tick();
+    await tick();
+  }
+  if (h.pendingAsk) {
+    await h.answer("anything");
+  }
+  assert.equal(h.transcript.length, beforeCount, "aborted flow emitted no further bubbles");
+});

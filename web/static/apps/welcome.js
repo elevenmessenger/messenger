@@ -10,7 +10,7 @@
 // + the host binding: the bridge-verb table and the io wiring the engine to
 // eleven.js's feel and shell.js's setup bridge. Like setup it must work with
 // no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
-import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, registerFloorCommand } from "../apps.js";
 import { makeSay, makeLiveSay, sayEvents, sayBubble } from "./eleven.js";
 import { runFlow } from "./flow.js";
 import WELCOME_FLOW from "./welcome.flow.js";
@@ -45,7 +45,45 @@ export const app = defineApp({
 // ---- the host binding -------------------------------------------------------
 
 const running = new Set();
+// Live envs by thread, so /skip can reach a running flow to abort it and
+// un-mute the real Eleven (skipWelcome below).
+const runningEnvs = new Map();
 const say = makeSay("welcome", "welcome.say");
+
+// skipWelcome bails out of onboarding: abort every running welcome flow (its
+// engine guards on env.aborted, its say queue stops, its answer waiter is
+// dropped), hand a live-mode thread back to the real Eleven (un-mute), and
+// mark welcome done so a reload doesn't restart it. Returns whether a flow
+// was actually running. Idempotent — a second /skip is a harmless no-op.
+export function skipWelcome() {
+  let stopped = false;
+  for (const [threadId, env] of runningEnvs) {
+    stopped = true;
+    env.aborted = true;
+    if (env.live) env.live.flowState(false); // the brain has the floor again
+    cancelAnswer(threadId);
+    running.delete(threadId);
+  }
+  runningEnvs.clear();
+  const bridge = setupBridge();
+  if (bridge && bridge.markWelcomeDone) bridge.markWelcomeDone();
+  return stopped;
+}
+
+// /skip ends Eleven's onboarding conversation from anywhere and drops you into
+// a normal chat with her. Client-answered (a private confirmation), like /help.
+registerFloorCommand("/skip", {
+  desc: "Skip Eleven's onboarding and chat normally",
+  args: "",
+  run: (_args, _threadId, reply) => {
+    const stopped = skipWelcome();
+    reply({
+      text: stopped
+        ? "Onboarding skipped — you're chatting with Eleven directly now. Ask her anything."
+        : "Nothing to skip — you're already chatting with Eleven directly.",
+    });
+  },
+});
 
 const stepState = (threadId, step) => {
   const st = appStateFor(threadId, "welcome");
@@ -95,6 +133,7 @@ export function startWelcome(env) {
   const bridge = setupBridge();
   if (!bridge || running.has(env.threadId)) return;
   running.add(env.threadId);
+  runningEnvs.set(env.threadId, env); // so /skip can reach + abort this run
   env.sender = { name: "Eleven", kind: "bot" };
   env.bridge = { myName: () => setupBridge().myName(), enrolled: () => setupBridge().enrolled() };
   env.hasPendingThread = !!env.openPendingThread;
@@ -106,6 +145,7 @@ export function startWelcome(env) {
   };
   env.onEnd = () => {
     running.delete(env.threadId);
+    runningEnvs.delete(env.threadId);
     if (env.live) env.live.flowState(false); // un-mute the real Eleven
   };
   if (env.live) env.live.flowState(true); // the script has the floor

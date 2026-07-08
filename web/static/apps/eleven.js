@@ -56,6 +56,7 @@ export function makeSay(appName, sayType) {
     // its ack prefix differs — otherwise the variant re-emits as a duplicate.
     const key = opts.key || text;
     queue = queue.then(async () => {
+      if (env.aborted) return; // a /skip mid-conversation stops queued bubbles
       // The beat turns the indicator ON and holds it a readable moment (≥1s,
       // scaling with reply length) — but does NOT turn it off: the caller drops
       // it only once the bubble is actually in the feed, so the list never
@@ -121,6 +122,7 @@ export function makeLiveSay(live) {
     const opts = extra || {};
     const key = opts.key || text;
     queue = queue.then(async () => {
+      if (env.aborted) return; // a /skip mid-conversation stops queued bubbles
       const beat = async () => {
         if (!env.typing) return;
         await sleep(opener ? 150 : 300 + Math.random() * 250);

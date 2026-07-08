@@ -229,6 +229,10 @@ export function runFlow(flow, env, io) {
   }
 
   async function enter(id) {
+    // Aborted (a /skip): no further steps, effects, or bubbles. Every path
+    // that advances the flow — auto/goto, a chip tap, a typed answer — funnels
+    // through enter(), so this one guard stops the whole machine cold.
+    if (env.aborted) return;
     const stepCtx = byId[id];
     if (!stepCtx) throw new Error(`flow ${flow.flow}: unknown step "${id}"`);
     const { step } = stepCtx;
