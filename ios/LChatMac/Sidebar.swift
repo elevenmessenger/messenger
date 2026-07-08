@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 // The native sidebar as a Discord/Slack-style server rail: one circular icon per
 // saved instance — its server photo when set, else a coloured initial — the
 // selected icon morphs to a squircle with a leading pill indicator, and a trailing
-// "+" adds one.
+// "…" menu holds everything else (overflow spaces, archived, add, home).
 // Threads *within* an instance are still handled by the web UI — this rail is the
 // native "which instance" switch. Hovering an icon publishes its name + position
 // via RailTooltipKey, which RootView draws as an instant flyout to the right.
@@ -36,10 +36,10 @@ struct Sidebar: View {
                 ForEach(railChats) { chat in
                     icon(chat)
                 }
-                if !overflowChats.isEmpty || !archivedChats.isEmpty {
-                    moreMenu
-                }
-                addButton
+                // Always present: besides the overflow it carries Add a Chat
+                // and the home link (the big "+" it replaces looked heavy under
+                // the ellipsis).
+                moreMenu
             }
             // Top inset clears the floating traffic-light controls (title bar hidden).
             .padding(.top, 34)
@@ -100,6 +100,7 @@ struct Sidebar: View {
                 }
             }
             Divider()
+            Button("Add a Chat…") { app.showAdd = true }
             Button("Manage Spaces on Eleven…") {
                 NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
             }
@@ -133,21 +134,6 @@ struct Sidebar: View {
         }
     }
 
-    private var addButton: some View {
-        Button { app.showAdd = true } label: {
-            Image(systemName: "plus")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 46, height: 46)
-                .background(
-                    RoundedRectangle(cornerRadius: 23, style: .continuous)
-                        .fill(Color.secondary.opacity(0.15))
-                )
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.plain)
-        .railTooltip("Add a chat")
-    }
 
     // Per-instance branding for the rail: the friendly name (icon initial + tooltip)
     // and the server photo. /api/group is public (no token) — name + whether a photo
