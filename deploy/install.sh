@@ -20,6 +20,11 @@ BASE="https://github.com/$REPO/releases/download/server"
 say()  { printf '%s\n' "$*"; }
 fail() { printf 'install: %s\n' "$*" >&2; exit 1; }
 
+# Everything runs from main(), invoked on the last line — so a truncated
+# `curl | bash` transfer fails to parse and executes NOTHING, instead of
+# running whatever prefix happened to arrive.
+main() {
+
 [ "$(id -u)" = 0 ] || fail "must run as root (it installs systemd units and creates the service user) — re-run with sudo"
 [ -d /run/systemd/system ] || fail "this box isn't running systemd — lchat's supervision, zero-downtime deploys, and auto-updates are all systemd units (Ubuntu and Debian are the tested platforms)"
 [ -f /etc/debian_version ] || say "note: not a Debian-family system — Ubuntu/Debian are what we test on; continuing anyway"
@@ -67,3 +72,6 @@ Everything that matters lives in /data — back that up.
 
 Guide: https://github.com/elevenmessenger/releases#readme
 EOF
+
+}
+main "$@"
