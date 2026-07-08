@@ -6635,11 +6635,17 @@ function showNoInvite() {
   // Public branding: reveal the server photo once /api/group confirms one is
   // set (the name is already substituted server-side). Same flag join.js uses.
   fetch("/api/group").then((r) => r.json()).then((g) => {
-    if (g && g.avatar) {
-      const img = document.getElementById("join-brand-photo");
-      if (!img) return;
+    const img = document.getElementById("join-brand-photo");
+    if (!img || !g) return;
+    if (g.avatar) {
       img.alt = g.avatar_alt || "";
       img.src = "/api/server-avatar";
+      img.classList.remove("hidden");
+    } else if (!g.name_set) {
+      // No photo AND no admin-chosen name: an unbranded instance. Show the
+      // Eleven mark rather than a bare default — never a hand-rolled glyph.
+      img.alt = "";
+      img.src = "/static/icon-192.png";
       img.classList.remove("hidden");
     }
   }).catch(() => {});

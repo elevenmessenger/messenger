@@ -218,13 +218,16 @@ export function startBootScene() {
   fetch("/api/group")
     .then((r) => r.json())
     .then((gr) => {
-      if (gr && gr.avatar && img) {
-        img.alt = gr.avatar_alt || "";
-        img.onload = () => {
-          img.hidden = false;
-        };
-        img.src = "/api/server-avatar";
-      }
+      if (!gr || !img) return;
+      // Photo if the admin set one; the Eleven mark if the instance is fully
+      // unbranded (no photo AND no chosen name); the letter tile otherwise.
+      if (gr.avatar) img.alt = gr.avatar_alt || "";
+      else if (!gr.name_set) img.alt = "";
+      else return;
+      img.onload = () => {
+        img.hidden = false;
+      };
+      img.src = gr.avatar ? "/api/server-avatar" : "/static/icon-192.png";
     })
     .catch(() => {});
 
