@@ -12,7 +12,6 @@ struct ServerDrawer: View {
     /// joined by invite link can start syncing its server list any time.
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
-    var onAdd: () -> Void
     // Sign out = full local reset, owned by RootView (final sync push, wipe,
     // fold nav/session back to first-run).
     var onSignOut: () -> Void = {}
@@ -83,15 +82,6 @@ struct ServerDrawer: View {
 
             Divider()
 
-            Button(action: onAdd) {
-                Label("Add a chat", systemImage: "plus")
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
             if #unavailable(iOS 18.0) {
                 // The passkey ceremony (PRF) is iOS 18-only — no sign-in
