@@ -18,6 +18,7 @@ set -eu
 REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
 KEY="${LCHAT_RELEASE_KEY_FILE:-}"
 BIN=lchat-linux-amd64
+BIN_ARM=lchat-linux-arm64
 
 [ -n "$KEY" ] && [ -f "$KEY" ] || {
   echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
@@ -60,23 +61,35 @@ publish)
   NOTES="${*:-$(git log -1 --pretty=%s)}"
 
   OUT="$TMP/$BIN" ./deploy/build-linux.sh "$VER"
+  ARCH=arm64 OUT="$TMP/$BIN_ARM" ./deploy/build-linux.sh "$VER"
   SHA="$(shasum -a 256 "$TMP/$BIN" | cut -d' ' -f1)"
   SIZE="$(wc -c < "$TMP/$BIN" | tr -d ' ')"
+  SHA_ARM="$(shasum -a 256 "$TMP/$BIN_ARM" | cut -d' ' -f1)"
+  SIZE_ARM="$(wc -c < "$TMP/$BIN_ARM" | tr -d ' ')"
   echo "$SHA  $BIN" > "$TMP/$BIN.sha256"
+  echo "$SHA_ARM  $BIN_ARM" > "$TMP/$BIN_ARM.sha256"
 
   if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
     echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
   fi
   gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" \
-    "$TMP/$BIN" "$TMP/$BIN.sha256"
+    "$TMP/$BIN" "$TMP/$BIN.sha256" "$TMP/$BIN_ARM" "$TMP/$BIN_ARM.sha256"
 
   fetch_payload | jq \
     --arg ver "$VER" --arg sha "$SHA" --argjson size "$SIZE" --arg notes "$NOTES" \
+    --arg sha_arm "$SHA_ARM" --argjson size_arm "$SIZE_ARM" \
     --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
+    --arg url_arm "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
     --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '.channels.edge = {version:$ver, url:$url, sha256:$sha, size:$size, notes:$notes, published_at:$now}' \
+    '.channels.edge = {version:$ver, url:$url, sha256:$sha, size:$size,
+       arm64_url:$url_arm, arm64_sha256:$sha_arm, arm64_size:$size_arm,
+       notes:$notes, published_at:$now}' \
     > "$TMP/payload.json"
   sign_and_upload "$TMP/payload.json"
+  # The installer rides the rolling release too, so its URL is always current.
+  if [ -f deploy/install.sh ]; then
+    gh release upload server deploy/install.sh -R "$REPO" --clobber
+  fi
   echo "published server-$VER and pointed edge at it"
   ;;
 
@@ -87,7 +100,9 @@ promote)
 
   fetch_payload > "$TMP/payload.json"
   # Prefer the entry already on a channel (usually promoting edge -> beta ->
-  # stable); otherwise rebuild it from the server-<ver> release's own assets.
+  # stable); otherwise rebuild it from the server-<ver> release's own assets
+  # (arm64 fields only when that release has an arm64 build — pre-arm64
+  # releases stay amd64-only).
   ENTRY="$(jq --arg ver "$VER" '[.channels[] | select(.version == $ver)][0] // empty' "$TMP/payload.json")"
   if [ -z "$ENTRY" ]; then
     gh release download "server-$VER" -R "$REPO" -p "$BIN.sha256" -O "$TMP/$BIN.sha256" || {
@@ -100,10 +115,31 @@ promote)
       --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
       --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       '{version:$ver, url:$url, sha256:$sha, size:$size, notes:$notes, published_at:$now}')"
+    if gh release download "server-$VER" -R "$REPO" -p "$BIN_ARM.sha256" -O "$TMP/$BIN_ARM.sha256" 2>/dev/null; then
+      SHA_ARM="$(cut -d' ' -f1 < "$TMP/$BIN_ARM.sha256")"
+      SIZE_ARM="$(gh release view "server-$VER" -R "$REPO" --json assets \
+        --jq ".assets[] | select(.name == \"$BIN_ARM\") | .size")"
+      ENTRY="$(printf '%s' "$ENTRY" | jq --arg sha "$SHA_ARM" --argjson size "${SIZE_ARM:-0}" \
+        --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN_ARM" \
+        '. + {arm64_url:$url, arm64_sha256:$sha, arm64_size:$size}')"
+    fi
   fi
   jq --arg chan "$CHAN" --argjson entry "$ENTRY" '.channels[$chan] = $entry' \
     "$TMP/payload.json" > "$TMP/payload2.json"
   sign_and_upload "$TMP/payload2.json"
+
+  # Stable also refreshes the rolling release's "latest stable" binaries — the
+  # fixed, JSON-free URLs deploy/install.sh downloads.
+  if [ "$CHAN" = stable ]; then
+    mkdir -p "$TMP/stable"
+    for A in "$BIN" "$BIN.sha256" "$BIN_ARM" "$BIN_ARM.sha256"; do
+      if gh release download "server-$VER" -R "$REPO" -p "$A" -O "$TMP/stable/$A" 2>/dev/null; then
+        gh release upload server "$TMP/stable/$A" -R "$REPO" --clobber
+      else
+        echo "note: server-$VER has no $A — rolling copy not refreshed" >&2
+      fi
+    done
+  fi
   echo "promoted $VER to $CHAN"
   ;;
 

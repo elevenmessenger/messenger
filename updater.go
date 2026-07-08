@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -114,10 +115,20 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	return p, nil
 }
 
-// downloadReleaseBinary fetches a release into the incoming dir and refuses
-// anything whose sha256 doesn't match the signed manifest entry. Returns the
-// temp path; the caller stages it and removes the temp.
+// updaterArch is the architecture this box runs — a var so tests can exercise
+// the arm64 resolution without faking runtime.GOARCH.
+var updaterArch = runtime.GOARCH
+
+// downloadReleaseBinary fetches this box's arch of a release into the incoming
+// dir and refuses anything whose sha256 doesn't match the signed manifest
+// entry. Returns the temp path; the caller stages it and removes the temp.
 func downloadReleaseBinary(e releaseEntry) (string, error) {
+	url, sha, ok := e.forArch(updaterArch)
+	if !ok {
+		// An arm64 box facing a pre-arm64 release: skip, never install the
+		// wrong arch. The next release publishes both and the box catches up.
+		return "", fmt.Errorf("release %s has no %s build — skipping", e.Version, updaterArch)
+	}
 	if err := os.MkdirAll(incomingDir(), 0o755); err != nil {
 		return "", err
 	}
@@ -131,7 +142,7 @@ func downloadReleaseBinary(e releaseEntry) (string, error) {
 		return "", err
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
-	resp, err := client.Get(e.URL)
+	resp, err := client.Get(url)
 	if err != nil {
 		return fail(err)
 	}
@@ -143,7 +154,7 @@ func downloadReleaseBinary(e releaseEntry) (string, error) {
 	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
 		return fail(err)
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != e.SHA256 {
+	if got := hex.EncodeToString(h.Sum(nil)); got != sha {
 		return fail(fmt.Errorf("download %s: sha256 mismatch (refusing to stage)", e.Version))
 	}
 	return f.Name(), nil

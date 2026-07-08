@@ -62,12 +62,32 @@ var releaseManifestURL = envOr("LCHAT_UPDATE_MANIFEST_URL",
 	"https://github.com/elevenmessenger/releases/releases/download/server/manifest.json")
 
 type releaseEntry struct {
-	Version     string `json:"version"`
-	URL         string `json:"url"`
-	SHA256      string `json:"sha256"`
-	Size        int64  `json:"size,omitempty"`
+	Version string `json:"version"`
+	// The flat fields are the amd64 binary — kept flat (not per-arch keyed) so
+	// manifests stay readable by every updater already in the fleet.
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size,omitempty"`
+	// Optional arm64 build of the same version; absent on releases published
+	// before arm64 support (an arm64 box then skips the version, never
+	// installs the wrong arch).
+	ARM64URL    string `json:"arm64_url,omitempty"`
+	ARM64SHA256 string `json:"arm64_sha256,omitempty"`
+	ARM64Size   int64  `json:"arm64_size,omitempty"`
 	Notes       string `json:"notes,omitempty"`
 	PublishedAt string `json:"published_at,omitempty"`
+}
+
+// forArch resolves the binary for a GOARCH: amd64 is the flat fields, arm64
+// the optional ones (ok=false when a release has no build for that arch).
+func (e releaseEntry) forArch(goarch string) (url, sha string, ok bool) {
+	switch goarch {
+	case "amd64":
+		return e.URL, e.SHA256, true
+	case "arm64":
+		return e.ARM64URL, e.ARM64SHA256, e.ARM64URL != ""
+	}
+	return "", "", false
 }
 
 type releaseManifest struct {
@@ -113,6 +133,15 @@ func validateManifest(m *releaseManifest) error {
 		}
 		if raw, err := hex.DecodeString(e.SHA256); err != nil || len(raw) != sha256.Size {
 			return fmt.Errorf("channel %s: sha256 must be %d hex chars", ch, sha256.Size*2)
+		}
+		// The arm64 build is optional, but when present it obeys the same rules.
+		if e.ARM64URL != "" || e.ARM64SHA256 != "" {
+			if !strings.HasPrefix(e.ARM64URL, "https://") && !isLoopbackURL(e.ARM64URL) {
+				return fmt.Errorf("channel %s: arm64 URL must be https (%q)", ch, e.ARM64URL)
+			}
+			if raw, err := hex.DecodeString(e.ARM64SHA256); err != nil || len(raw) != sha256.Size {
+				return fmt.Errorf("channel %s: arm64 sha256 must be %d hex chars", ch, sha256.Size*2)
+			}
 		}
 	}
 	return nil
