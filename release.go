@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ func validChannel(c string) bool {
 
 // releasePubKeyB64 is the Ed25519 public key server releases are signed with
 // (the private half lives in 1Password, never in the repo). A var so tests can
-// swap in their own trust root via setReleasePubKey.
+// swap in their own trust root, and `release verify --pubkey` can override it.
 var releasePubKeyB64 = "6pL2QKDCfXqcYGR6Vr5uUZZKrpV6YVwg9rV0Okb8LY8="
 
 // releaseManifestURL is where the box updater and instances look for the feed.
@@ -107,7 +108,7 @@ func validateManifest(m *releaseManifest) error {
 		if !validVersion(e.Version) || e.Version == "dev" {
 			return fmt.Errorf("channel %s: invalid version %q", ch, e.Version)
 		}
-		if !strings.HasPrefix(e.URL, "https://") {
+		if !strings.HasPrefix(e.URL, "https://") && !isLoopbackURL(e.URL) {
 			return fmt.Errorf("channel %s: binary URL must be https (%q)", ch, e.URL)
 		}
 		if raw, err := hex.DecodeString(e.SHA256); err != nil || len(raw) != sha256.Size {
@@ -115,6 +116,17 @@ func validateManifest(m *releaseManifest) error {
 		}
 	}
 	return nil
+}
+
+// isLoopbackURL allows plain-http binary URLs only on loopback — local feeds
+// and tests; anything remote must be https.
+func isLoopbackURL(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "http" {
+		return false
+	}
+	h := p.Hostname()
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // signReleaseManifest stamps generated_at (now — this is what makes replayed

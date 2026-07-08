@@ -159,6 +159,9 @@ func main() {
 		case "release":
 			runRelease(os.Args[2:])
 			return
+		case "update":
+			runUpdate(os.Args[2:])
+			return
 		case "controld":
 			runControld(os.Args[2:])
 			return
