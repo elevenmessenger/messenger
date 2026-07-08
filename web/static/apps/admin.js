@@ -52,7 +52,14 @@ export const app = defineApp({
 .admin-preview-glyph { font-size: 44px; line-height: 64px; margin-bottom: 12px; }
 .admin-preview-title { font-size: 18px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .admin-preview-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
-.admin-preview-desc { font-size: 13px; color: var(--muted); margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* mirrors .welcome-desc on the real join card: the description is content to
+   read, not chrome — a tinted panel with full-strength text. */
+.admin-preview-desc {
+  font-size: 12px; color: var(--ink); text-align: left;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 10px; padding: 8px 10px; margin-top: 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .admin-preview-caption {
   text-align: center; font-size: 12px; color: var(--muted); margin: 10px 0 6px;
 }
