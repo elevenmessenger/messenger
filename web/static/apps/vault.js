@@ -1,27 +1,39 @@
-// The Vault mini-app: a group's shared secret store. Everything in lchat is
+// The Vault mini-app: a secure store for named secrets. Everything in lchat is
 // already end-to-end encrypted, so a vault is almost free — a secret is just a
-// named value folded from the thread's event log, so the server only ever sees
-// ciphertext, never a name or a value. It's a `shared` app: it runs in the
-// current chat and renders as a panel above the feed, so everyone in the group
-// sees the same vault.
+// named value folded from a thread's event log, so the server only ever sees
+// ciphertext, never a name or a value.
+//
+// It's a `personal` app with `groupCapable: true`, so it works two ways from one
+// codebase (see apps/README.md "Group-scoped apps"):
+//   - PERSONAL: its own full-pane thread in the sidebar, just yours, synced across
+//     your devices — exactly like To-do.
+//   - GROUP: added to a group chat (⋮ → Add apps), where ONE shared instance runs
+//     for everyone. Its events post into the group thread's encrypted log, so every
+//     member folds the same vault. Nothing about render() changes — the same
+//     surface, ctx bound to whichever thread it's acting in.
+//
+// It is a TAKEOVER app (no `chatMessage`): the vault IS the thread's surface, and
+// its events deliberately DON'T project into the chat feed — a secrets tool must
+// not spill "Ana added GITHUB_TOKEN" into the conversation, its previews, or push
+// notifications. The audit trail lives inside the vault surface instead.
 //
 // Two ideas beyond a plain list:
-//   - Locked by default. A value renders masked (••••••) and only reveals when
-//     you tap Reveal — so glancing at the panel can't leak a secret to whoever's
-//     looking over your shoulder. A revealed value auto-re-locks after a moment.
+//   - Locked by default. A value renders masked (••••••) and only reveals when you
+//     click it — so glancing at the screen can't leak a secret to whoever's looking
+//     over your shoulder. A revealed value auto-re-locks after a moment.
 //   - An audit trail. Every add / change / remove is recorded in an append-only
-//     `log` with who did it and when, so the group can see how a secret got there.
+//     `log` with who did it and when, so you can see how a secret got there.
 //
-// Files are a deliberate TODO: a value can only be text today because the
-// mini-app ctx has no file upload/download surface yet (see the "apps"-tagged
-// issue). `kind` is stored on every item so file items fold cleanly once it lands.
+// Files are a deliberate TODO: a value can only be text today because the mini-app
+// ctx has no file upload/download surface yet (see the "apps"-tagged issue #408).
+// `kind` is stored on every item so file items fold cleanly once it lands.
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, keyedList } from "../apps.js";
+import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
 
 // How long a revealed value stays visible before it re-locks itself — short, so a
-// vault left open on screen doesn't sit unmasked. Tapping Reveal again re-arms it.
+// vault left open on screen doesn't sit unmasked. Clicking it again re-arms it.
 const RELOCK_MS = 30000;
 // A fixed-width mask that never leaks the value's length (always the same width,
 // whether the secret is 4 chars or 400).
@@ -60,13 +72,15 @@ function findByName(items, name) {
 // its own `aid` (audit id) minted fresh at emit, so the append-only log dedupes by
 // aid (addItem) — the item id can't, since a change or remove reuses it. The
 // reducer is the deterministic arbiter: a malformed event folds to a no-op, so
-// anything a member (or bot) can post is a safe input.
+// anything a member (or bot) can post is a safe input — which is exactly what
+// `groupCapable` requires (strangers' events are now first-class inputs).
 export const app = defineApp({
   name: "vault",
   title: "Vault",
-  blurb: "Store the group's secrets", // sidebar subtitle before first use (sync w/ native)
+  blurb: "Keep secrets safe", // sidebar subtitle before first use (sync w/ native)
   glyph: "🔒",
-  scope: "shared",
+  scope: "personal",
+  groupCapable: true, // can also be added to a group chat, one shared instance for all
   initialState: () => ({ items: [], log: [] }),
   events: {
     "vault.add": (s, e) => {
@@ -104,16 +118,22 @@ export const app = defineApp({
   },
   commands: {
     // /vault <name> = <value> — familiar first: a Slack/Discord-style command,
-    // with the "= value" shape advertised in the "/" typeahead. Adding through the
-    // command routes into the current chat (shared scope); updating a name that
-    // already exists overwrites it (a store, not an append-only pile).
+    // with the "= value" shape advertised in the "/" typeahead. Because the app is
+    // groupCapable, the framework routes this to the RIGHT instance: your personal
+    // vault from anywhere, or the GROUP's shared vault when typed in a chat that has
+    // Vault added (and "/vault @here …" adds it to a group in one gesture).
     "/vault": {
-      desc: "Store a secret in the group vault",
+      desc: "Store a secret",
       args: "<name> = <value>",
       run: (args, ctx) => {
         const parsed = parseVaultCommand(args);
-        if (!parsed) return; // typeahead shows the "<name> = <value>" hint
+        if (!parsed) {
+          // Bad/blank input still gets a hint (private, where you typed) — but not
+          // the secret typed back at them.
+          return ctx.reply && ctx.reply({ text: "Usage: /vault <name> = <value> — e.g. /vault WiFi = hunter2", short: "vault usage" });
+        }
         addOrUpdate(ctx, parsed.name, parsed.value);
+        ctx.reply && ctx.reply({ text: `Stored “${parsed.name}” in the vault.`, short: `stored “${parsed.name}”`, actions: [{ label: "Open Vault", run: ctx.open }] });
       },
     },
   },
@@ -121,42 +141,44 @@ export const app = defineApp({
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
   styles: `
-.vault-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
-.vault-title { font-size: 13px; font-weight: 700; color: var(--ink); }
-.vault-count { font-size: 11px; color: var(--muted); }
-.vault-add { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.vault-wrap { display: flex; flex-direction: column; gap: 12px; max-width: 560px; width: 100%; margin: 0 auto; }
+.vault-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.vault-title { font-size: 15px; font-weight: 700; color: var(--ink); }
+.vault-count { font-size: 12px; color: var(--muted); }
+.vault-add { display: flex; flex-wrap: wrap; gap: 8px; }
 .vault-add input {
-  flex: 1 1 120px; min-width: 0; padding: 7px 9px; border-radius: 8px; font: inherit; font-size: 13px;
+  flex: 1 1 140px; min-width: 0; padding: 9px 11px; border-radius: 10px; font: inherit; font-size: 14px;
   border: 1px solid var(--border); background: var(--panel); color: var(--ink);
 }
-.vault-add .vault-name { flex: 0 1 130px; }
+.vault-add .vault-name { flex: 0 1 150px; }
 .vault-add-btn { flex: 0 0 auto; }
-.vault-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.vault-empty { font-size: 13px; color: var(--muted); padding: 4px 0; }
+.vault-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .vault-item {
-  display: flex; flex-direction: column; gap: 5px; padding: 9px 10px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+  display: flex; flex-direction: column; gap: 6px; padding: 11px 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--panel);
   transition: border-color 0.15s;
 }
 .vault-item:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
-.vault-row { display: flex; align-items: center; gap: 8px; }
+.vault-row { display: flex; align-items: center; gap: 10px; }
 .vault-name-label {
-  flex: 0 0 auto; max-width: 40%; font-size: 12px; font-weight: 700; color: var(--ink);
+  flex: 0 0 auto; max-width: 40%; font-size: 13px; font-weight: 700; color: var(--ink);
   overflow-wrap: anywhere; letter-spacing: 0.01em;
 }
 /* The masked value is a full-width button that reads as tappable: click it to
    reveal. Locked it's a muted monospace mask; revealed it's crisp and selectable. */
 .vault-value {
-  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px;
-  padding: 4px 8px; border: 1px solid transparent; border-radius: 7px;
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px;
+  padding: 5px 9px; border: 1px solid transparent; border-radius: 8px;
   background: var(--bubble-them); color: var(--muted); font: inherit;
   cursor: var(--ui-cursor, pointer); text-align: left; transition: background 0.12s, border-color 0.12s;
 }
 .vault-value:hover { border-color: var(--border); }
 .vault-value:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.vault-lock { flex: 0 0 auto; font-size: 11px; line-height: 1; }
+.vault-lock { flex: 0 0 auto; font-size: 12px; line-height: 1; }
 .vault-value-text {
   flex: 1 1 auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px; letter-spacing: 0.18em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 13px; letter-spacing: 0.18em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .vault-value.revealed { background: transparent; color: var(--ink); }
 .vault-value.revealed .vault-value-text {
@@ -164,64 +186,97 @@ export const app = defineApp({
 }
 .vault-actions { flex: 0 0 auto; display: flex; gap: 1px; }
 .vault-btn {
-  border: none; background: transparent; color: var(--link); font: inherit; font-size: 11px; font-weight: 600;
-  cursor: var(--ui-cursor, pointer); padding: 3px 6px; border-radius: 6px; white-space: nowrap;
+  border: none; background: transparent; color: var(--link); font: inherit; font-size: 12px; font-weight: 600;
+  cursor: var(--ui-cursor, pointer); padding: 4px 7px; border-radius: 7px; white-space: nowrap;
 }
 .vault-btn:hover { background: var(--bubble-them); }
 .vault-btn--danger { color: var(--muted); }
 .vault-btn--danger:hover { color: #e5484d; background: color-mix(in srgb, #e5484d 12%, transparent); }
-.vault-meta { font-size: 10px; color: var(--muted); }
-.vault-history { margin-top: 10px; }
+.vault-meta { font-size: 11px; color: var(--muted); }
+.vault-history { border-top: 1px solid var(--border); padding-top: 8px; }
 .vault-history-toggle {
-  background: none; border: none; padding: 4px 2px; font: inherit; font-size: 12px; font-weight: 600;
+  background: none; border: none; padding: 4px 2px; font: inherit; font-size: 13px; font-weight: 600;
   color: var(--muted); cursor: var(--ui-cursor, pointer);
 }
 .vault-history-toggle:hover { color: var(--ink); }
-.vault-log { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.vault-log li { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.vault-log { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.vault-log li { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .vault-log .vault-log-who { color: var(--ink); font-weight: 600; }
 `,
 
-  // Panel surface. Incremental, exactly like poll: the framework does NOT wipe
-  // #app-surface between renders, so the add form keeps its half-typed input when
-  // someone else's edit folds in, and a revealed value isn't yanked back to masked
-  // by an unrelated re-render. keyedList reconciles the item rows; the skeleton
-  // (head, form, history) is built once and refreshed in place. Handlers read
-  // `el._ctx` (refreshed each render) rather than a build-time ctx, because the one
-  // #app-surface is reused across threads — a stale ctx would target the wrong one.
-  incremental: true,
+  // Full-pane render (like To-do): an add form, the secrets, then a collapsible
+  // history. Rebuilt from state on every change (not incremental) — the proven
+  // pattern for a groupCapable app, since a group's Interface pane is one shared
+  // element and other members' edits refold here. Handlers close over `ctx` (fresh
+  // each render, bound to whichever thread — your personal one or the group's), so
+  // an emit always lands in the right log. Reveal state lives only on the row DOM,
+  // so a concurrent edit that rebuilds the list re-locks every value — a feature.
   render(state, el, ctx) {
     const items = (state && state.items) || [];
     const log = (state && state.log) || [];
-    // Shared apps render nothing when empty so the panel collapses (invariant #6).
-    // "Empty" here means never used — no secrets AND no history. Once there's a
-    // log, the panel stays (with its add form) even if every secret was removed,
-    // so the audit trail remains reachable.
-    if (!items.length && !log.length) {
-      el.replaceChildren();
-      el._built = false;
-      return;
+
+    const wrap = document.createElement("div");
+    wrap.className = "vault-wrap";
+
+    const head = document.createElement("div");
+    head.className = "vault-head";
+    const title = document.createElement("span");
+    title.className = "vault-title";
+    title.textContent = "🔒 Vault";
+    const count = document.createElement("span");
+    count.className = "vault-count";
+    count.textContent = items.length ? (items.length === 1 ? "1 secret" : `${items.length} secrets`) : "";
+    head.append(title, count);
+    wrap.appendChild(head);
+
+    // Add form — emits directly, so the secret never rides a chat composer.
+    const form = document.createElement("form");
+    form.className = "vault-add";
+    const nameIn = document.createElement("input");
+    nameIn.className = "vault-name";
+    nameIn.placeholder = "Name";
+    nameIn.maxLength = 80;
+    const valIn = document.createElement("input");
+    valIn.className = "vault-val";
+    valIn.type = "password"; // masked while typing — this is a secret going in
+    valIn.placeholder = "Secret value";
+    valIn.autocomplete = "off";
+    const add = document.createElement("button");
+    add.type = "submit";
+    add.className = "vault-add-btn";
+    add.textContent = "Add";
+    form.append(nameIn, valIn, add);
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      const name = nameIn.value.trim();
+      const value = valIn.value; // don't trim a value — leading/trailing chars can matter
+      if (!name || !value) return;
+      addOrUpdate(ctx, name, value);
+      nameIn.value = "";
+      valIn.value = "";
+      nameIn.focus();
+    };
+    wrap.appendChild(form);
+
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "vault-empty";
+      empty.textContent = "No secrets yet — add one above.";
+      wrap.appendChild(empty);
+    } else {
+      const list = document.createElement("ul");
+      list.className = "vault-list";
+      for (const item of items) list.appendChild(buildRow(item, ctx));
+      wrap.appendChild(list);
     }
-    if (!el._built) buildSkeleton(el);
-    el._ctx = ctx;
 
-    el._count.textContent = items.length === 1 ? "1 secret" : `${items.length} secrets`;
-    el._empty.hidden = items.length > 0;
+    if (log.length) wrap.appendChild(buildHistory(log, ctx));
 
-    keyedList(el._list, items, {
-      key: (it) => it.id,
-      // Rebuild a row when its name, value, or last edit changes — which also
-      // re-locks it (a changed secret shouldn't inherit the old one's revealed
-      // state). Untouched rows keep their DOM (and their reveal timers).
-      rev: (it) => `${it.name} ${it.value} ${it.updatedAt || 0}`,
-      render: (it) => buildRow(it, el),
-    });
-
-    refreshHistory(el, log);
+    el.appendChild(wrap);
   },
 });
 
-// addOrUpdate is the one write path the command and the in-panel form share:
+// addOrUpdate is the one write path the command and the in-form Add share:
 // overwrite the secret if its name already exists (case-insensitive), else add a
 // new one. Each event carries a fresh audit id (aid) so the log records it.
 function addOrUpdate(ctx, name, value) {
@@ -238,75 +293,10 @@ function logEntry(log, e, action, name) {
   return addItem(log || [], { id: e.aid, ref: e.id, action, name, by: e.uid || "", byName: e.name || "", at: e.ts || 0 });
 }
 
-// buildSkeleton lays out the parts that don't change per render: the header,
-// the add form, the (keyedList-managed) item list, an empty note, and the
-// collapsible history. Refs are stashed on `el` so render() can refresh them.
-function buildSkeleton(el) {
-  el.replaceChildren();
-  el.classList.add("vault-panel");
-
-  const head = document.createElement("div");
-  head.className = "vault-head";
-  const title = document.createElement("span");
-  title.className = "vault-title";
-  title.textContent = "🔒 Vault";
-  el._count = document.createElement("span");
-  el._count.className = "vault-count";
-  head.append(title, el._count);
-  el.appendChild(head);
-
-  // Add form — emits directly (the value never rides the shared composer, so a
-  // second secret isn't briefly typed into the public chat like the first one is).
-  const form = document.createElement("form");
-  form.className = "vault-add";
-  const nameIn = document.createElement("input");
-  nameIn.className = "vault-name";
-  nameIn.placeholder = "Name";
-  nameIn.maxLength = 80;
-  const valIn = document.createElement("input");
-  valIn.className = "vault-val";
-  valIn.type = "password"; // masked while typing — this is a secret going in
-  valIn.placeholder = "Secret value";
-  valIn.autocomplete = "off";
-  const add = document.createElement("button");
-  add.type = "submit";
-  add.className = "vault-add-btn";
-  add.textContent = "Add";
-  form.append(nameIn, valIn, add);
-  form.onsubmit = (ev) => {
-    ev.preventDefault();
-    const name = nameIn.value.trim();
-    const value = valIn.value; // don't trim a value — leading/trailing chars can matter
-    if (!name || !value) return;
-    addOrUpdate(el._ctx, name, value);
-    nameIn.value = "";
-    valIn.value = "";
-    nameIn.focus();
-  };
-  el.appendChild(form);
-
-  el._empty = document.createElement("div");
-  el._empty.className = "vault-meta";
-  el._empty.textContent = "No secrets stored — add one above.";
-  el._empty.hidden = true;
-  el.appendChild(el._empty);
-
-  el._list = document.createElement("ul");
-  el._list.className = "vault-list";
-  el.appendChild(el._list);
-
-  el._history = document.createElement("div");
-  el._history.className = "vault-history";
-  el.appendChild(el._history);
-
-  el._built = true;
-}
-
 // buildRow renders one secret: the name, its masked value, and Reveal / Copy /
 // Remove actions, plus a small "added / updated by" audit line. The value starts
-// LOCKED; Reveal swaps in the plaintext and arms a re-lock timer. All handlers
-// read el._ctx so an action always targets the currently-open thread.
-function buildRow(item, el) {
+// LOCKED; clicking it (or Reveal) swaps in the plaintext and arms a re-lock timer.
+function buildRow(item, ctx) {
   const li = document.createElement("li");
   li.className = "vault-item";
 
@@ -328,8 +318,10 @@ function buildRow(item, el) {
   const valText = document.createElement("span");
   valText.className = "vault-value-text";
   val.append(lock, valText);
+
   let revealed = false;
   let relock = null;
+  const reveal = document.createElement("button"); // declared here so paint() can label it
   const paint = () => {
     if (relock) {
       clearTimeout(relock);
@@ -351,10 +343,8 @@ function buildRow(item, el) {
 
   const actions = document.createElement("div");
   actions.className = "vault-actions";
-  const reveal = document.createElement("button");
   reveal.type = "button";
   reveal.className = "vault-btn";
-  reveal.textContent = "Reveal";
   reveal.onclick = () => {
     revealed = !revealed;
     paint();
@@ -391,7 +381,7 @@ function buildRow(item, el) {
       }, 4000);
       return;
     }
-    el._ctx.emit({ type: "vault.remove", id: item.id, aid: el._ctx.id() });
+    ctx.emit({ type: "vault.remove", id: item.id, aid: ctx.id() });
   };
   actions.append(reveal, copy, remove);
   paint(); // start locked, with the lock glyph + labels set
@@ -404,8 +394,9 @@ function buildRow(item, el) {
   meta.textContent = auditLine(item);
   li.appendChild(meta);
 
-  // Clear the re-lock timer if the surface is torn down while a value is showing.
-  el._ctx.onCleanup(() => {
+  // Clear the re-lock timer when the surface is torn down while a value is showing
+  // (a redraw or thread switch) so it can't fire against a detached node.
+  ctx.onCleanup(() => {
     if (relock) clearTimeout(relock);
   });
 
@@ -421,22 +412,27 @@ function auditLine(item) {
   return line;
 }
 
-// refreshHistory paints the collapsible audit trail — every add / change / remove,
-// newest first. Kept collapsed by default (its open state rides on the toggle's
-// dataset so it survives re-renders, since the skeleton isn't rebuilt).
-function refreshHistory(el, log) {
-  const wrap = el._history;
-  const open = wrap.dataset.open === "1";
-  wrap.replaceChildren();
-  if (!log.length) return;
+// The history section's expand state, per thread (module scope so it survives the
+// rebuild-on-every-change render — it's transient UI, not fold state).
+const historyOpen = {};
+
+// buildHistory renders the collapsible audit trail — every add / change / remove,
+// newest first — for the app's current thread. Collapsed by default.
+function buildHistory(log, ctx) {
+  const tid = ctx.threadId;
+  const wrap = document.createElement("div");
+  wrap.className = "vault-history";
+  const open = !!historyOpen[tid];
 
   const toggle = document.createElement("button");
   toggle.type = "button";
   toggle.className = "vault-history-toggle";
   toggle.textContent = `${open ? "▾" : "▸"} History (${log.length})`;
   toggle.onclick = () => {
-    wrap.dataset.open = open ? "0" : "1";
-    refreshHistory(el, ((el._ctx.getState() || {}).log) || log);
+    historyOpen[tid] = !open;
+    // Re-render just this section in place (the rest of the surface is unaffected).
+    const next = buildHistory(((ctx.getState() || {}).log) || log, ctx);
+    wrap.replaceWith(next);
   };
   wrap.appendChild(toggle);
 
@@ -446,6 +442,7 @@ function refreshHistory(el, log) {
     for (const entry of [...log].reverse()) ul.appendChild(logRow(entry));
     wrap.appendChild(ul);
   }
+  return wrap;
 }
 
 // logRow renders one audit-trail line: "<who> <verb> <name> · <when>". The name
