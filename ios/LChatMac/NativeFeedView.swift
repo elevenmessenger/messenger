@@ -80,6 +80,15 @@ struct NativeFeedView: View {
     // Transient status-bar line while a video/file fetches ("nothing happened"
     // is worse than a quiet caption; the web shows a radial ring here).
     @State private var busyText: String?
+    // A default command's push-back line ("when should I remind you?") — its
+    // OWN slot, not busyText: the upload paths clear busyText on their own 3s
+    // timers and would wipe an unrelated instruction. The generation counter
+    // makes every clear timer cancel-safe (a re-shown identical prompt must
+    // not be wiped by the previous showing's timer), and dcRouting keeps one
+    // async routing in flight at a time (no double-created reminders).
+    @State private var routeNotice: String?
+    @State private var routeNoticeGen = 0
+    @State private var dcRouting = false
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -587,6 +596,16 @@ struct NativeFeedView: View {
                 composerBanner("Editing message", detail: nil) { cancelEdit() }
             }
             VStack(spacing: 0) {
+                // A default command's push-back ("when should I remind you?")
+                // — inline above the composer, occupying layout, never floating.
+                if let routeNotice {
+                    Text(routeNotice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                }
                 composerRow
                 // Transient feedback only (downloads, upload errors) — no
                 // permanent status line.
@@ -856,6 +875,19 @@ struct NativeFeedView: View {
         staged.contains { $0.attachment == nil }
     }
 
+    // Show (or clear, with nil) the default-command push-back. Every showing
+    // bumps the generation, so an in-flight clear timer from an EARLIER
+    // showing — even of the identical string — can never wipe this one early.
+    private func setRouteNotice(_ text: String?) {
+        routeNoticeGen += 1
+        routeNotice = text
+        guard text != nil else { return }
+        let gen = routeNoticeGen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            if routeNoticeGen == gen { routeNotice = nil }
+        }
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         if let id = editingID {
@@ -887,16 +919,37 @@ struct NativeFeedView: View {
                 break // fall through — a bot answers /help and bot commands
             }
         }
-        // Default-command thread (To-do): plain text — or one of its own verbs,
-        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
-        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // Default-command thread (To-do, Reminders): plain text — or one of the
+        // app's own verbs — becomes the app event instead of a chat message
+        // nobody reads; a bare verb is consumed, never posted. Async because
+        // Reminders schedules server-side first; the sync routing() pre-check
+        // decides whether the draft is ours at all (passthrough → normal send).
         // The routing contract is shared with iOS via routeDefaultCommand.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
-            switch model.routeDefaultCommand(draft, spec: dc) {
-            case .sent: draft = ""; return
-            case .kept: return // bare verb or down socket — draft stays put
-            case .notHandled: break
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           AppDefaultCommand.routing(draft, spec: dc) != .passthrough {
+            // One routing in flight at a time: the draft deliberately stays
+            // visible during the schedule round-trip, so a second Enter must
+            // not double-create the reminder.
+            guard !dcRouting else { return }
+            dcRouting = true
+            let text = draft
+            Task { @MainActor in
+                defer { dcRouting = false }
+                switch await model.routeDefaultCommand(text, spec: dc) {
+                case .sent:
+                    // Clear only what we sent — typing during the schedule
+                    // round-trip must never be wiped by a stale completion.
+                    if draft == text { draft = "" }
+                    setRouteNotice(nil) // a success retires any stale push-back
+                case .rejected(let prompt):
+                    // The app pushing back ("when should I remind you?") — the
+                    // draft stays put to fix; this line is the instruction.
+                    setRouteNotice(prompt)
+                case .kept, .notHandled:
+                    break // draft stays put (down socket)
+                }
             }
+            return
         }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.

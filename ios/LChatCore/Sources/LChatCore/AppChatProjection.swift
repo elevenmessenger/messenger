@@ -21,7 +21,7 @@ public enum AppChatProjection {
     /// apps/<id>.js chatIntro, verbatim.
     public static let intros: [String: String] = [
         "todo": "This is the start of your chat history with To-do. Just type something to add it as a to-do — e.g. buy milk. You can see, add, and check off to-dos in the Interface view.",
-        "remind": "This is the start of your chat history with Reminders. Type /remind me in 10 minutes to Something — e.g. /remind me in 10 minutes to call mum. You can see and manage your reminders in the Interface view.",
+        "remind": "This is the start of your chat history with Reminders. Just type what and when — e.g. call mum in 10 minutes, or standup at 9:00. You can see and manage your reminders in the Interface view.",
     ]
 
     // Inline (not ThreadStore.personalApps): projections run off-main in the

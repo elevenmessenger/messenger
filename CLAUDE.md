@@ -84,6 +84,13 @@ in, so deploy is one file (no cgo).
   and per-thread encrypted state snapshots with optimistic versioning.
   **Authoring guide: `web/static/apps/README.md`** — read it before writing or
   changing a mini-app.
+- `memberapps.go` — **member apps**: apps members build by asking a bot
+  ("build me a habit tracker"). Unlike admin-installed custom apps, member-app
+  code is USER CONTENT: stored as an instance-key-encrypted blob and executed
+  only inside an opaque-origin sandboxed iframe (`/app-sandbox` +
+  `web/static/sandbox.js`/`sandbox-frame.js`) — no network, no keys, no parent
+  DOM. The bot's builder is `internal/bot/appbuild.go`; authoring rules
+  `docs/building-member-apps.md`; design + trust model `docs/member-apps.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Claude / Eleven / Announcer): a separate headless process
   that is just another E2EE member; holds bot private keys + the
