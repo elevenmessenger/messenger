@@ -44,6 +44,10 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access is needed to scan QR codes for joining chats</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

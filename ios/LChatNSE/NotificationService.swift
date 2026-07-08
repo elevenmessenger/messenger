@@ -16,7 +16,7 @@ import UserNotifications
 // banner itself: a store failure never blocks the notification.
 final class NotificationService: UNNotificationServiceExtension {
     private var handler: ((UNNotificationContent) -> Void)?
-    private var bestEffort: UNMutableNotificationContent?
+    private var bestEffort: UNNotificationContent?
 
     // One-shot: the store-ingest Task and the expiry callback can race; the
     // banner must ship exactly once.
@@ -58,6 +58,22 @@ final class NotificationService: UNNotificationServiceExtension {
         content.body = entry.group ? "\(sender): \(text)" : text
         content.threadIdentifier = thread
 
+        // Restyle as a communication notification — the sender's photo (parked
+        // in SharedAvatarCache by the app) as the banner icon, the app icon
+        // badged on its corner. Only a real person-to-person message (named
+        // sender) qualifies; app/system events keep the plain banner, as does
+        // anything the restyle can't handle (no entitlement, no cached photo →
+        // monogram is still applied by the system).
+        var deliver: UNNotificationContent = content
+        if let name = payload.name, !name.isEmpty,
+           let styled = CommunicationNotification.decorate(
+               content, senderName: name, senderUID: payload.uid,
+               origin: entry.origin, conversationID: thread,
+               groupName: entry.group ? entry.title : nil, messageText: text) {
+            deliver = styled
+            bestEffort = styled
+        }
+
         // Ingest into the shared store when the payload carries the message's
         // server id (older servers/relays don't — the banner still works, the
         // app just fetches on open as before). Stored via the same projection
@@ -66,14 +82,15 @@ final class NotificationService: UNNotificationServiceExtension {
               let at = (info["at"] as? NSNumber)?.int64Value,
               let stored = ChatFeedModel.renderable(blob, key: key)
         else {
-            ship(content)
+            ship(deliver)
             return
         }
+        let final = deliver
         Task {
             await MessageStore.shared.upsert(
                 instance: entry.origin, thread: thread,
                 [.init(id: id, at: at, edited: false, reactions: [], payload: stored)])
-            ship(content)
+            ship(final)
         }
     }
 
