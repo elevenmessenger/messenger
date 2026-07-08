@@ -449,6 +449,12 @@ export function installMemberAppState(threadId, appName, value, upTo, chat) {
   if (!app || !app.memberApp) return;
   const states = threadStore(threadId);
   const prev = states.get(appName) || {};
+  // Monotonic horizon only: a second frame (e.g. a transient command frame that
+  // briefly coexists with the thread's visible one) can report an OLDER horizon
+  // than the store already holds; applying it would regress `v` to an earlier
+  // fold while the trim below drops the intervening pend. Ignore stale reports —
+  // the live frame's next report (and reseed on reopen) is authoritative.
+  if ((prev.vUpTo || 0) > (upTo || 0)) return;
   const pend = (prev.pend || []).filter((p) => p && p.meta && p.meta.id > upTo);
   // Preserve `lost`: it records that a MAX_PEND overflow permanently dropped
   // events (sandbox.js queueEvent), and the frame — which doesn't know about

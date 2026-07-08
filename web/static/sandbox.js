@@ -375,15 +375,22 @@ const CHAT_CAP = 200;
 
 // foldCompanionChat folds the frame's projected lines into the thread's Chat
 // view — the SAME path a trusted companion uses (foldAppEventBubble), a
-// chat.msg attributed to the app, deduped by server message id. Then refresh
-// the surfaces so the Chat pane repaints.
+// chat.msg attributed to the app, deduped by message id. Then refresh the
+// surfaces so the Chat pane repaints.
+//
+// The dedupe id is NAMESPACED (`c:<mid>`), not the raw frame-reported mid: a
+// hostile app (which controls its own frame's port) could otherwise report a
+// mid equal to a not-yet-folded real message id in its own thread and, via the
+// chat app's first-writer-wins dedupe, suppress the installer's own later note.
+// Prefixing keeps projected ids in their own space, so they can never collide
+// with a real chat.msg id — folding stays idempotent, ordering is by ts.
 function foldCompanionChat(threadId, app, lines) {
   for (const l of lines) {
     foldHostEvent(
       threadId,
       "chat",
       { type: "chat.msg", name: app.title || app.name, text: l.text, uid: "app:" + app.name, ts: l.ts || Date.now(), action: l.action },
-      { id: l.mid, ts: l.ts },
+      { id: "c:" + l.mid, ts: l.ts },
     );
   }
   if (surfaceRefresh) {
@@ -483,10 +490,16 @@ function teardownTransient(rec) {
 // the apps.js ctx bound to the app's thread (with ctx.reply set by runCommand).
 async function runMemberCommand(app, hostCtx, cmdName, args) {
   const rec = await ensureLogicFrame(app, hostCtx.threadId);
-  if (!rec || !rec.port) return;
-  const spec = await sendCommand(rec, cmdName, args);
-  if (spec && hostCtx.reply) hostCtx.reply(sanitizeReply(spec, app, hostCtx));
-  teardownTransient(rec);
+  if (!rec) return;
+  // finally: a transient frame that never got a port (a load-event timeout)
+  // must still be torn down, or it leaks a stranded hidden iframe.
+  try {
+    if (!rec.port) return;
+    const spec = await sendCommand(rec, cmdName, args);
+    if (spec && hostCtx.reply) hostCtx.reply(sanitizeReply(spec, app, hostCtx));
+  } finally {
+    teardownTransient(rec);
+  }
 }
 
 let cmdSeq = 0;

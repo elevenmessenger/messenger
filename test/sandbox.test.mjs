@@ -354,6 +354,24 @@ test("installMemberAppState preserves the `lost` overflow flag", () => {
   assert.equal(appStateFor(tid, "lossyapp").lost, true, "lost flag erased by state install");
 });
 
+test("installMemberAppState ignores a stale (lower-upTo) report", () => {
+  const manifest = { v: 1, name: "monoapp", title: "M", glyph: "M", types: ["monoapp.e"] };
+  const res = registerMemberApp({ id: "app-mono", manifest, source: NOTES_APP.replace(/notes/g, "monoapp") });
+  assert.equal(res.ok, true, res.reason);
+  const tid = "thread-mono";
+  resetThread(tid);
+  seedThread(tid, { monoapp: { v: null, vUpTo: 0, pend: [] } }, 0);
+  installMemberAppState(tid, "monoapp", { at: 10 }, 10);
+  assert.deepEqual(appStateFor(tid, "monoapp").v, { at: 10 });
+  // A second frame reports an OLDER horizon — must be ignored.
+  installMemberAppState(tid, "monoapp", { at: 5 }, 5);
+  assert.deepEqual(appStateFor(tid, "monoapp").v, { at: 10 }, "stale report regressed state");
+  assert.equal(appStateFor(tid, "monoapp").vUpTo, 10);
+  // A newer horizon still advances.
+  installMemberAppState(tid, "monoapp", { at: 12 }, 12);
+  assert.deepEqual(appStateFor(tid, "monoapp").v, { at: 12 });
+});
+
 test("registerMemberApp refuses collisions and double registration", () => {
   assert.equal(registerMemberApp({ id: "app-t1", manifest: MANIFEST, source: NOTES_APP }).reason, "already registered");
   assert.match(registerMemberApp({ id: "app-t2", manifest: MANIFEST, source: NOTES_APP }).reason, /already exists/);
