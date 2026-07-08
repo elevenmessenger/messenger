@@ -45,7 +45,7 @@ final class HomeSignInModel: ObservableObject {
     /// backup holds onto this device (adding them to `app`).
     func signIn(into app: AppState) async {
         guard let anchor = Self.keyWindow() else {
-            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            phase = .failed("Couldn't find a window to sign in from.")
             return
         }
         guard #available(iOS 18.0, *) else {
@@ -69,7 +69,7 @@ final class HomeSignInModel: ObservableObject {
             // The ceremony ran but the PRF-derived key didn't open the vault —
             // in practice a third-party provider (1Password) answered with a
             // different passkey, or returned a PRF the DEK wasn't wrapped for.
-            phase = .failed("That passkey couldn't unlock your backup. If you have more than one Eleven passkey, choose the one in Apple Passwords (Face ID) from the sheet's options.")
+            phase = .failed("That sign-in couldn't unlock your spaces. If you're offered a choice, pick the Apple Passwords option (Face ID).")
         } catch {
             phase = .failed((error as? HomeClientError).map(Self.message) ?? error.localizedDescription)
         }
@@ -104,7 +104,7 @@ final class HomeSignInModel: ObservableObject {
             return
         }
         guard let anchor = Self.keyWindow() else {
-            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            phase = .failed("Couldn't find a window to sign in from.")
             return
         }
         guard #available(iOS 18.0, *) else {
@@ -120,7 +120,7 @@ final class HomeSignInModel: ObservableObject {
             // If-Match "0" claims "no blob yet" — a fresh account always has none.
             guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
                                                  ifMatch: "0") != nil else {
-                phase = .failed("Couldn't store the backup — try again.")
+                phase = .failed("Couldn't save your spaces — try again.")
                 return
             }
             HomeSessionStore.save(HomeSession(token: result.token,
@@ -155,7 +155,7 @@ final class HomeSignInModel: ObservableObject {
                                                  prf: result.prf)
             guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
                                                  ifMatch: "0") != nil else {
-                return .failed("Couldn't store a backup — try again.")
+                return .failed("Couldn't save your spaces — try again.")
             }
             HomeSessionStore.save(HomeSession(token: result.token,
                                               credentialID: result.credentialID,
@@ -165,7 +165,7 @@ final class HomeSignInModel: ObservableObject {
         guard let opened = try HomeVault.open(fetch.bytes,
                                               credentialID: result.credentialID,
                                               prf: result.prf) else {
-            return .failed("This passkey isn't part of your Eleven backup.")
+            return .failed("That sign-in doesn't unlock these spaces.")
         }
         // Keep the session (link token + DEK, Keychain) so stars/reorders sync
         // to home from now on without another Face ID. The PRF output itself is
@@ -313,10 +313,10 @@ struct SignInFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .emptyBackup:
-            Text("Signed in — no spaces backed up yet. Add one with an invite link.")
+            Text("Signed in — no spaces saved yet. Add one with an invite link.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .backedUp(let n):
-            Label("Backed up \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
+            Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle")

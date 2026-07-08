@@ -119,7 +119,7 @@ struct ServerDrawer: View {
                     Button {
                         Task { await signIn.backUp(into: app) }
                     } label: {
-                        Text("New to Eleven? Back up this device")
+                        Text("New to Eleven? Save your spaces")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,8 +172,8 @@ struct ServerDrawer: View {
     private var statusLine: String? {
         switch signIn.phase {
         case .failed(let msg): return msg
-        case .emptyBackup: return "Signed in — no spaces backed up yet."
-        case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
+        case .emptyBackup: return "Signed in — no spaces saved yet."
+        case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil

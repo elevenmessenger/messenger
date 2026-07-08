@@ -48,6 +48,12 @@ struct LChatMacApp: App {
                 // https invite arriving here still works). add(url:) de-dupes
                 // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
+                    // The browser sign-in handoff returns here
+                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    if MacHomeSignIn.handleCallback(url, into: app) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        return
+                    }
                     guard let raw = inviteLink(fromOpenedURL: url),
                           isValidInvite(raw) else { return }
                     app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))

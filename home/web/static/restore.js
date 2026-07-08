@@ -12,7 +12,7 @@
 // sends us a ret we don't have in the backup gets nothing back.
 
 import {
-  b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, unpackBlob, openBlob, wrapToPublicKey,
+  b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, unpackBlob, openBlob, wrapToPublicKey,
 } from "/static/crypto.js";
 import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
 
@@ -28,6 +28,11 @@ function readPayload() {
   if (!raw) return null;
   try {
     const p = JSON.parse(new TextDecoder().decode(b64urlToBytes(raw)));
+    // Native-app handoff: the app generated {nonce, ephPub} and opened this
+    // page because its own passkey provider can't do PRF (e.g. 1Password's
+    // native macOS provider). No ret URL — the return target is the FIXED
+    // custom scheme in restore(), never caller-supplied.
+    if (p && p.app === 1 && typeof p.nonce === "string" && typeof p.ephPub === "string") return p;
     if (!p || typeof p.ret !== "string" || typeof p.nonce !== "string" || typeof p.ephPub !== "string") return null;
     new URL(p.ret); // must parse — it's the redirect target
     return p;
@@ -40,7 +45,7 @@ const payload = readPayload();
 // Drop the fragment from the address bar as soon as we've read it.
 try { history.replaceState(null, "", location.pathname); } catch {}
 
-const retOrigin = payload ? new URL(payload.ret).origin : null;
+const retOrigin = payload && payload.ret ? new URL(payload.ret).origin : null;
 
 // Ceremony options are pre-fetched (Safari activation — see the enrol page).
 let loginBegin = null;
@@ -50,16 +55,16 @@ function prefetch() {
 
 async function restore() {
   $("restore").disabled = true;
-  setStatus("Waiting for your passkey…", "busy");
+  setStatus("Confirming it’s you…", "busy");
   const { token, credId, prf } = await runLogin(loginBegin);
   if (!prf) {
-    setStatus("Signed in, but this browser didn't return a PRF result, so the backup can't be unlocked here.", "error");
+    setStatus("Signed in, but this browser can't unlock your spaces here. Try another browser.", "error");
     $("restore").disabled = false;
     return;
   }
   const got = await fetchBlob(token);
   if (!got) {
-    setStatus("No backup found for this passkey.", "error");
+    setStatus("Nothing saved for this sign-in yet.", "error");
     $("restore").disabled = false;
     return;
   }
@@ -67,11 +72,29 @@ async function restore() {
   const { keys } = unpackBlob(got.bytes);
   const wrapped = keys[credId];
   if (!wrapped) {
-    setStatus("This passkey isn't one of the backup's keys.", "error");
+    setStatus("That sign-in can't unlock these spaces.", "error");
     $("restore").disabled = false;
     return;
   }
   const dek = await unwrapDEK(wrapped, kek);
+
+  // App handoff: hand the SESSION (link token + blob key) to the native app,
+  // ECIES-wrapped to the ephemeral public key it generated — nothing is ever
+  // plaintext in the return URL, and only the initiating process holds the
+  // matching private key. The custom scheme is hardcoded, so a crafted page
+  // payload can never redirect the session anywhere else.
+  if (payload.app === 1) {
+    const dekB64 = await exportDEK(dek);
+    const session = JSON.stringify({ v: 1, token, credId, dek: dekB64 });
+    const sealed = await wrapToPublicKey(bytesToB64url(new TextEncoder().encode(session)), payload.ephPub);
+    const back = JSON.stringify({ nonce: payload.nonce, wrapped: sealed });
+    setStatus("Unlocked. Handing over to the Eleven app…", "ok");
+    $("actions").classList.add("hidden");
+    $("badge").classList.add("sealed");
+    setTimeout(() => location.replace("elevenmessenger://home-session#" +
+      bytesToB64url(new TextEncoder().encode(back))), 600);
+    return;
+  }
   const { obj } = await openBlob(got.bytes, dek);
 
   // Only the entry whose origin matches the requester (ret) is ever returned.
@@ -80,7 +103,7 @@ async function restore() {
     try { return new URL(s.url).origin === retOrigin; } catch { return false; }
   });
   if (!entry || !entry.credentials) {
-    setStatus(`Your backup doesn't include ${host}. Open the chat from an invite instead.`, "error");
+    setStatus(`Your Eleven account doesn't include ${host}. Open the chat from an invite instead.`, "error");
     $("restore").disabled = false;
     return;
   }
@@ -101,7 +124,7 @@ async function restore() {
 
 const onError = (err) => {
   if (err && err.name === "NotAllowedError") {
-    setStatus("Passkey prompt was cancelled or blocked. If you didn't cancel, try again.", "error");
+    setStatus("Sign-in was cancelled or blocked. If you didn't cancel, try again.", "error");
   } else {
     setStatus((err && err.message) || String(err), "error");
   }
@@ -114,17 +137,22 @@ const onError = (err) => {
 
 // ---- boot ---------------------------------------------------------------------
 
+// The tile names what's being signed in: the requesting chat's host, or the
+// native app for an app handoff (which carries no ret URL — reading .ret
+// unguarded here threw before the ceremony could start).
+const entryName = payload && payload.ret ? new URL(payload.ret).host : "the Eleven app";
+
 if (!payload) {
-  setStatus("This page was opened without a valid request. Go back to your chat and choose “Restore with a passkey”.", "error");
+  setStatus("This page was opened without a valid request. Go back to your chat and tap Sign in.", "error");
   $("actions").classList.add("hidden");
   $("entry").classList.add("hidden"); // no entry to show — a placeholder tile would mislead
 } else if (!window.PublicKeyCredential) {
   // The payload is valid, so the tile can still name the chat under the error.
-  $("entry-host").textContent = new URL(payload.ret).host;
-  setStatus("This browser doesn't support passkeys.", "error");
+  $("entry-host").textContent = entryName;
+  setStatus("This browser can't sign you in — try another browser.", "error");
   $("actions").classList.add("hidden");
 } else {
-  $("entry-host").textContent = new URL(payload.ret).host;
+  $("entry-host").textContent = entryName;
   $("restore").addEventListener("click", () => restore().catch(onError));
   // The user already clicked "Sign in" on the instance — run the ceremony
   // immediately; this page is a loading screen. If the browser refuses a

@@ -2,6 +2,7 @@ import AppKit
 import AuthenticationServices
 import CryptoKit
 import LChatCore
+import Security
 import SwiftUI
 
 // 🤖 "Sign in with Eleven" on the Mac — the Settings-pane counterpart of the
@@ -22,6 +23,7 @@ final class MacHomeSignIn: ObservableObject {
     enum Phase: Equatable {
         case idle
         case working           // the passkey sheet is up
+        case browser           // handed to the default browser; awaiting the callback
         case syncing           // authenticated; fetching + restoring the backup
         case restored(Int)     // servers added to this Mac
         case emptyBackup       // signed in; account holds no servers yet
@@ -38,7 +40,7 @@ final class MacHomeSignIn: ObservableObject {
             return
         }
         guard let anchor = NSApp.keyWindow ?? NSApp.windows.first else {
-            phase = .failed("Couldn't find a window to present the passkey sheet.")
+            phase = .failed("Couldn't find a window to sign in from.")
             return
         }
         phase = .working
@@ -54,7 +56,7 @@ final class MacHomeSignIn: ObservableObject {
             // The ceremony ran but the PRF-derived key didn't open the vault —
             // in practice a third-party provider (1Password) answered with a
             // different passkey, or returned a PRF the DEK wasn't wrapped for.
-            phase = .failed("That passkey couldn't unlock your backup. If you have more than one Eleven passkey, choose the one in Apple Passwords (Touch ID) from the sheet's options.")
+            phase = .failed("That sign-in couldn't unlock your spaces. If you're offered a choice, pick the Apple Passwords option (Touch ID) — or use your browser to sign in.")
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -64,6 +66,84 @@ final class MacHomeSignIn: ObservableObject {
         HomeSessionStore.clear()
         sessionExists = false
         phase = .idle
+    }
+
+    // ---- browser-assisted sign-in ------------------------------------------
+    // 1Password's native macOS provider returns a PRF that doesn't match its
+    // own browser extension's (the context backups are wrapped in), so the
+    // ceremony that WORKS runs in the browser: we generate an ephemeral
+    // keypair + nonce, open /restore with {app:1, nonce, ephPub}, and the page
+    // sends the session back over elevenmessenger://home-session, ECIES-wrapped
+    // to the ephemeral key — which never leaves this process.
+
+    private static var pendingHandoff:
+        (model: MacHomeSignIn, priv: P256.KeyAgreement.PrivateKey, nonce: String)?
+
+    func signInViaBrowser() {
+        let priv = P256.KeyAgreement.PrivateKey()
+        var nonceBytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, nonceBytes.count, &nonceBytes)
+        let nonce = Data(nonceBytes).base64urlEncodedString()
+        Self.pendingHandoff = (self, priv, nonce)
+        let payload: [String: Any] = [
+            "app": 1, "nonce": nonce,
+            "ephPub": Data(priv.publicKey.x963Representation).base64urlEncodedString(),
+        ]
+        guard let json = try? JSONSerialization.data(withJSONObject: payload),
+              let url = URL(string: "https://home.elevenmessenger.com/restore#"
+                            + json.base64urlEncodedString()) else { return }
+        phase = .browser
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Routes the custom-scheme callback (LChatMacApp.onOpenURL). Returns
+    /// whether the URL was a handoff callback (claimed even when nothing is
+    /// pending, so it never falls through to the invite-link parser).
+    static func handleCallback(_ url: URL, into app: MacAppState) -> Bool {
+        guard url.host == "home-session" else { return false }
+        guard let (model, priv, nonce) = pendingHandoff else { return true }
+        pendingHandoff = nil
+        Task { await model.completeBrowserSignIn(url, priv: priv, nonce: nonce, into: app) }
+        return true
+    }
+
+    private func completeBrowserSignIn(_ url: URL, priv: P256.KeyAgreement.PrivateKey,
+                                       nonce: String, into app: MacAppState) async {
+        phase = .syncing
+        struct Handoff: Decodable {
+            let v: Int
+            let token: String
+            let credId: String
+            let dek: String
+        }
+        do {
+            guard let frag = url.fragment?.removingPercentEncoding ?? url.fragment,
+                  let backData = Data(base64urlEncoded: frag),
+                  let back = try? JSONSerialization.jsonObject(with: backData) as? [String: String],
+                  back["nonce"] == nonce, let wrapped = back["wrapped"] else {
+                phase = .failed("The browser handoff didn't match this app's request — try again.")
+                return
+            }
+            let session = try ECIES.unwrapBytes(wrappedB64: wrapped, priv: priv)
+            let h = try JSONDecoder().decode(Handoff.self, from: session)
+            guard let dekRaw = Data(base64urlEncoded: h.dek), dekRaw.count == 32 else {
+                phase = .failed("The browser sent an unusable session — try again.")
+                return
+            }
+            let dek = SymmetricKey(data: dekRaw)
+            guard let fetch = try await HomeClient().fetchBlob(token: h.token) else {
+                phase = .failed("Signed in — nothing saved on this account yet.")
+                return
+            }
+            let contents = try HomeVault.open(fetch.bytes, dek: dek)
+            HomeSessionStore.save(HomeSession(token: h.token, credentialID: h.credId, dek: dek))
+            sessionExists = true
+            let added = app.applyVault(contents.servers)
+            app.syncHome()
+            phase = added > 0 ? .restored(added) : .emptyBackup
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
     }
 
     /// Vault-wins merge, the Mac shape: upsert SavedInstances (identity + star),
@@ -89,7 +169,7 @@ final class MacHomeSignIn: ObservableObject {
                                                  prf: result.prf)
             guard try await HomeClient().putBlob(token: result.token, bytes: sealed.bytes,
                                                  ifMatch: "0") != nil else {
-                return .failed("Couldn't store a backup — try again.")
+                return .failed("Couldn't save your spaces — try again.")
             }
             HomeSessionStore.save(HomeSession(token: result.token,
                                               credentialID: result.credentialID,
@@ -99,7 +179,7 @@ final class MacHomeSignIn: ObservableObject {
         guard let opened = try HomeVault.open(fetch.bytes,
                                               credentialID: result.credentialID,
                                               prf: result.prf) else {
-            return .failed("This passkey isn't part of your Eleven backup.")
+            return .failed("That sign-in doesn't unlock these spaces.")
         }
         HomeSessionStore.save(HomeSession(token: result.token,
                                           credentialID: result.credentialID,
@@ -138,8 +218,14 @@ struct HomeSignInSection: View {
                         }
                     }
                 }
+                Button("Use your browser to sign in") { model.signInViaBrowser() }
+                    .buttonStyle(.link)
+                    .disabled(model.phase.busy)
                 if model.phase == .syncing {
                     Text("Syncing your spaces…").font(.footnote).foregroundStyle(.secondary)
+                }
+                if model.phase == .browser {
+                    Text("Finishing sign-in in your browser…").font(.footnote).foregroundStyle(.secondary)
                 }
                 if case .failed(let msg) = model.phase {
                     Text(msg).font(.footnote).foregroundStyle(.secondary)
@@ -206,6 +292,16 @@ struct MacFirstRun: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 300)
                     }
+                    // The browser path needs no PRF from the app's own
+                    // ceremony, so it isn't macOS 15-gated — and it's THE
+                    // route for third-party providers (1Password) whose
+                    // native PRF doesn't match their extension's.
+                    Button("Use your browser to sign in") { model.signInViaBrowser() }
+                        .buttonStyle(.link)
+                        .font(.callout)
+                        .padding(.top, 2)
+                        .disabled(model.phase.busy)
+
                     Button("Add with an invite link") { app.showAdd = true }
                         .buttonStyle(.link)
                         .padding(.top, 2)
@@ -223,13 +319,16 @@ struct MacFirstRun: View {
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary)
         case .emptyBackup:
-            Text("Signed in — no spaces backed up yet. Add one with an invite link.")
+            Text("Signed in — no spaces saved yet. Add one with an invite link.")
                 .font(.callout).foregroundStyle(.secondary)
         case .restored(let n):
             // Visible only in the beat before the rail fills and RootView
             // swaps this screen out.
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
+        case .browser:
+            Text("Finishing sign-in in your browser…")
+                .font(.callout).foregroundStyle(.secondary)
         case .idle, .working, .syncing:
             EmptyView()
         }
