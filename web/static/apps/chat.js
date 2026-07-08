@@ -290,10 +290,51 @@ function dayLabel(ms) {
 // reactions and the reply tally — and a change to it patches only those rows in
 // place (see patchBubble), never rebuilding, so a decrypted photo's <img> and a
 // playing YouTube embed survive a reaction or an incoming reply landing on it.
+// rootRef walks a reply pointer to its thread's TOP message: new replies point
+// straight at the root, so this is one hop; legacy chains (a reply quoting
+// another reply) are chased through the loaded window. Returns the deepest ref
+// reachable — its .id is the root's sid when the chain resolves, or the last
+// known pointer when the parent scrolled out of the loaded window. Hop-capped
+// so a hostile payload can't cycle forever.
+function rootRef(bySid, reply) {
+  let ref = reply;
+  for (let hops = 0; hops < 100; hops++) {
+    const parent = bySid.get(ref.id);
+    if (!parent || !parent.reply || !parent.reply.id) return ref;
+    ref = parent.reply;
+  }
+  return ref;
+}
+
+// replyTarget: the replyTo a reply to `m` should carry. Replying to any message
+// in a thread continues that thread, so the ref always names the thread's TOP
+// message — never the tapped reply. When the root is loaded, its name/snippet
+// are snapshotted fresh; an unloaded root falls back to the deepest quoted ref
+// we can see. Pure and exported for tests (mirrored natively by
+// ChatFeedModel.replyTarget — pinned by the reply_thread_grouping vector).
+export function replyTarget(msgs, m) {
+  if (!m.reply || !m.reply.id) return { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
+  const bySid = new Map(msgs.map((x) => [x.sid, x]));
+  const ref = rootRef(bySid, m.reply);
+  const root = bySid.get(ref.id);
+  return root
+    ? { id: root.sid, name: root.name, snippet: replySnippet(root.raw) }
+    : { id: ref.id || 0, name: ref.name || "", snippet: ref.snippet || "" };
+}
+
 export function viewItems(msgs) {
-  const replyCounts = new Map(); // parent sid → replies
+  // Reply threads group on the resolved ROOT message: every reply tallies on
+  // its thread's top message (legacy chains resolve transitively), and each
+  // reply carries its root sid (`replyRoot`) so taps/jumps land on the thread.
+  const bySid = new Map(msgs.map((m) => [m.sid, m]));
+  const replyCounts = new Map(); // thread root sid → messages in its thread
+  const roots = new Map(); // reply sid → its thread's root sid
   for (const m of msgs) {
-    if (m.reply && m.reply.id) replyCounts.set(m.reply.id, (replyCounts.get(m.reply.id) || 0) + 1);
+    if (m.reply && m.reply.id) {
+      const root = rootRef(bySid, m.reply).id;
+      roots.set(m.sid, root);
+      replyCounts.set(root, (replyCounts.get(root) || 0) + 1);
+    }
   }
   const out = [];
   let prev = null;
@@ -315,6 +356,7 @@ export function viewItems(msgs) {
       timeSep,
       cont,
       replyCount,
+      replyRoot: roots.get(m.sid) || 0,
       vrev: `${m.rev}|${timeSep ? (timeSep.withDay ? "D" : "t") : ""}|${cont ? 1 : 0}`,
       srev: `${reactSig}|${replyCount}`,
     });
@@ -687,7 +729,9 @@ function renderItem(m, ctx) {
   wrap.dataset.id = m.sid; // lets a reply quote scroll back to this message
   wrap.dataset.t = m.ts;
   wrap.dataset.sender = m.name;
-  if (m.reply && m.reply.id) wrap.dataset.replyTo = m.reply.id;
+  // Tag with the resolved thread root (not the quoted id) so the "N Replies"
+  // jump on the root finds legacy chain replies too.
+  if (m.reply && m.reply.id) wrap.dataset.replyTo = m.replyRoot || m.reply.id;
 
   if (!mine && m.name && host && host.isGroup && host.isGroup(ctx.threadId) && !m.cont) {
     const nm = document.createElement("div");
@@ -2511,7 +2555,8 @@ function buildSkeleton(el, ctx) {
     refreshSend,
     startReply(m) {
       editing = null;
-      replyTo = { id: m.sid, name: m.name, snippet: replySnippet(m.raw) };
+      // Replying to a reply continues its thread: target the TOP message.
+      replyTo = replyTarget(((ctx.getState() || {}).msgs) || [], m);
       refreshBanners();
       // Embedded: the native shell draws the reply banner and focuses its own
       // composer (this one is hidden).
