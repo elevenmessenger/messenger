@@ -35,15 +35,13 @@ final class AppState: ObservableObject {
 
     init() { instances = InstancesStore.load() }
 
-    #if DEBUG
-    /// Dev reset (the drawer's "Reset app"): DevReset has already wiped the
-    /// stores — drop the in-memory mirror so the UI folds back to first-run
-    /// without relaunching (nothing here re-persists).
-    func devReset() {
+    /// Sign-out's second half: AppReset has already wiped the stores — drop
+    /// the in-memory mirror so the UI folds back to first-run without
+    /// relaunching (nothing here re-persists).
+    func eraseAll() {
         instances = []
         serverAvatars = [:]
     }
-    #endif
 
     /// Fetch each server's photo for the switcher. /api/group is public and reports
     /// whether a photo is set, so this works with no key and only fetches the bytes
@@ -388,21 +386,23 @@ struct RootView: View {
                     showServers = false
                     showAdd = true
                 },
-                onReset: {
-                    // Dev reset (Debug builds only — the drawer's button is
-                    // #if DEBUG, and so is AppState.devReset; an ungated call
-                    // here broke the Release archive). Wipe the stores, then
-                    // fold the RUNNING app back to first-run in place — an
-                    // exit(0) here read as a crash. Order matters: wipe first,
-                    // then drop the in-memory mirrors so nothing re-persists.
-                    #if DEBUG
-                    DevReset.wipeAll()
-                    app.devReset()
-                    signIn.refreshSession()
-                    path = []
-                    nav.selectInstance(nil)
-                    showServers = false
-                    #endif
+                onSignOut: {
+                    // Sign out = clear this device (the spaces live in the
+                    // member's Eleven account; signing back in restores them).
+                    // A last sync push first, so even seconds-old changes are
+                    // in the account before the wipe; then wipe, drop the
+                    // in-memory mirrors, and fold to first-run in place.
+                    Task {
+                        if let session = HomeSessionStore.load() {
+                            _ = await HomeSync.push(instances: app.instances, session: session)
+                        }
+                        AppReset.wipeAll()
+                        app.eraseAll()
+                        signIn.refreshSession()
+                        path = []
+                        nav.selectInstance(nil)
+                        showServers = false
+                    }
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

@@ -82,13 +82,9 @@ final class HomeSignInModel: ObservableObject {
         phase = .idle
     }
 
-    /// Forget the home session — the device keeps its servers, it just stops
-    /// syncing them until the next sign-in. (The passkey itself is untouched.)
-    func signOut() {
-        HomeSessionStore.clear()
-        sessionExists = false
-        phase = .idle
-    }
+    // (No partial sign-out exists: with a passkey there's nothing to be half
+    // signed-out OF — Sign out is the full local reset, owned by RootView's
+    // onSignOut so nav state folds with it. The passkey itself is untouched.)
 
     /// Mint a NEW Eleven passkey and seal this device's servers into a fresh
     /// backup. Deliberately a separate act from Sign in (home has no account

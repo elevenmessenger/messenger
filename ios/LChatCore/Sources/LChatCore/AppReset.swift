@@ -1,13 +1,14 @@
 import Foundation
 import Security
 
-// 🤖 Dev-only full reset: wipes everything the app persists — Keychain
-// identities, thread keys, the home session, UserDefaults, and the on-disk
-// stores — so the next launch is a true first run. This exists because
-// Keychain items SURVIVE an app uninstall on iOS: deleting the app and
-// reinstalling brings every identity straight back, which makes first-run
-// flows untestable. Only Debug UI ever calls this.
-public enum DevReset {
+// 🤖 The full local reset behind SIGN OUT: wipes everything the app persists —
+// Keychain identities, thread keys, the home session, UserDefaults, and the
+// on-disk stores — so the next launch is a true first run. Signing out of
+// Eleven MEANS clearing this device: the spaces live in the member's Eleven
+// account, and signing back in restores them (the caller pushes a final sync
+// first). Also the reason a plain uninstall isn't a reset: Keychain items
+// survive app deletion on iOS.
+public enum AppReset {
     public static func wipeAll() {
         // Whole-service deletes (no account = every item), with and without
         // the app-family access group — matching how the stores write.
