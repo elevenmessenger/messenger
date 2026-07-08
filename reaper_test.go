@@ -102,6 +102,7 @@ func TestReapOnceReclaimsOnlyOldEmpties(t *testing.T) {
 	sock := reapControl(t,
 		map[string]int{"unclaimed.11ch.at": 1, "used.11ch.at": 1},
 		map[string]bool{"used.11ch.at": true}, // only used.* completed setup
+		nil,                                   // neither has content
 		deleted, nil)
 	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 
@@ -124,6 +125,57 @@ func TestReapOnceReclaimsOnlyOldEmpties(t *testing.T) {
 	}
 }
 
+func TestReapOnceKeepsSpaceWithContent(t *testing.T) {
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	old := now.Add(-20 * 24 * time.Hour).Unix()
+	id := insertSpaceRow(t, db, "hascontent.11ch.at", old) // old + never set up + 1 member, BUT has content
+
+	deleted := map[string]bool{}
+	sock := reapControl(t,
+		map[string]int{"hascontent.11ch.at": 1},
+		nil, // never set up
+		map[string]bool{"hascontent.11ch.at": true}, // ...but has a message/thread
+		deleted, nil)
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
+
+	reaped, kept := s.reapOnce(now)
+	if reaped != 0 || kept != 1 {
+		t.Fatalf("reaped=%d kept=%d, want 0/1 (content protects it)", reaped, kept)
+	}
+	if deleted["hascontent.11ch.at"] {
+		t.Error("a space with content must NEVER be reaped")
+	}
+	if _, ok, _ := db.spaceOwnedByID(t, id); !ok {
+		t.Error("a space with content should remain in the ledger")
+	}
+}
+
+func TestReapOnceCapsPerSweep(t *testing.T) {
+	db := openTestCloudDB(t)
+	now := time.Unix(2_000_000_000, 0)
+	old := now.Add(-20 * 24 * time.Hour).Unix()
+	members := map[string]int{}
+	for i := 0; i < 5; i++ { // 5 reapable candidates
+		h := "dead" + strconv.Itoa(i) + ".11ch.at"
+		insertSpaceRow(t, db, h, old)
+		members[h] = 1 // all never-set-up, 1 member, no content
+	}
+
+	deleted := map[string]bool{}
+	sock := reapControl(t, members, nil, nil, deleted, nil)
+	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapMax: 2}
+
+	reaped, _ := s.reapOnce(now)
+	if reaped != 2 || len(deleted) != 2 {
+		t.Fatalf("reaped=%d deleted=%d, want 2/2 (per-sweep cap)", reaped, len(deleted))
+	}
+	// the other 3 survive this sweep, to be handled by the next one
+	if remaining, _ := db.spacesOlderThan(now.Unix()); len(remaining) != 3 {
+		t.Errorf("remaining candidates = %d, want 3 (deferred, not lost)", len(remaining))
+	}
+}
+
 func TestReapOnceDryRunDeletesNothing(t *testing.T) {
 	db := openTestCloudDB(t)
 	now := time.Unix(2_000_000_000, 0)
@@ -131,7 +183,7 @@ func TestReapOnceDryRunDeletesNothing(t *testing.T) {
 	insertSpaceRow(t, db, "unclaimed.11ch.at", old)
 
 	deleted := map[string]bool{}
-	sock := reapControl(t, map[string]int{"unclaimed.11ch.at": 1}, nil, deleted, nil)
+	sock := reapControl(t, map[string]int{"unclaimed.11ch.at": 1}, nil, nil, deleted, nil)
 	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour, reapDryRun: true}
 
 	reaped, _ := s.reapOnce(now)
@@ -151,7 +203,7 @@ func TestReapOnceSkipsWhenStatsUnavailable(t *testing.T) {
 
 	deleted := map[string]bool{}
 	// stats endpoint errors for this host → the reaper must skip, never delete.
-	sock := reapControl(t, map[string]int{}, nil, deleted, map[string]bool{"flaky.11ch.at": true})
+	sock := reapControl(t, map[string]int{}, nil, nil, deleted, map[string]bool{"flaky.11ch.at": true})
 	s := &cloudServer{db: db, control: controlClient(sock), controlToken: "t", reapAfter: 14 * 24 * time.Hour}
 
 	reaped, kept := s.reapOnce(now)
@@ -192,18 +244,34 @@ func TestInstanceStatusAndStatsHandler(t *testing.T) {
 	if _, err := fresh.sql.Exec(`INSERT INTO users(id, created_at) VALUES('admin',1)`); err != nil {
 		t.Fatal(err)
 	}
+	// A never-set-up space that nonetheless HAS content (a stray thread) — the
+	// content guard must protect it even though setup_complete is unset.
+	withMsg, err := openDB(filepath.Join(dir, "hascontent.11ch.at.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer withMsg.sql.Close()
+	if _, err := withMsg.sql.Exec(`INSERT INTO users(id, created_at) VALUES('admin',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withMsg.sql.Exec(`INSERT INTO threads(id, kind, created_at) VALUES('t1','group',1)`); err != nil {
+		t.Fatal(err)
+	}
 
-	if m, sc, err := instanceStatus("used.11ch.at"); err != nil || m != 1 || !sc {
-		t.Errorf("instanceStatus(used) = (%d, %v, %v); want (1, true, nil)", m, sc, err)
+	if m, sc, hc, err := instanceStatus("used.11ch.at"); err != nil || m != 1 || !sc || hc {
+		t.Errorf("instanceStatus(used) = (%d, %v, %v, %v); want (1, true, false, nil)", m, sc, hc, err)
 	}
-	if m, sc, err := instanceStatus("fresh.11ch.at"); err != nil || m != 1 || sc {
-		t.Errorf("instanceStatus(fresh) = (%d, %v, %v); want (1, false, nil)", m, sc, err)
+	if m, sc, hc, err := instanceStatus("fresh.11ch.at"); err != nil || m != 1 || sc || hc {
+		t.Errorf("instanceStatus(fresh) = (%d, %v, %v, %v); want (1, false, false, nil)", m, sc, hc, err)
 	}
-	if _, _, err := instanceStatus("missing.11ch.at"); !os.IsNotExist(err) {
+	if m, sc, hc, err := instanceStatus("hascontent.11ch.at"); err != nil || m != 1 || sc || !hc {
+		t.Errorf("instanceStatus(hascontent) = (%d, %v, %v, %v); want (1, false, true, nil)", m, sc, hc, err)
+	}
+	if _, _, _, err := instanceStatus("missing.11ch.at"); !os.IsNotExist(err) {
 		t.Errorf("missing instance should be not-exist, got %v", err)
 	}
 
-	// The stats endpoint, routed + auth-gated, reports setup_complete.
+	// The stats endpoint, routed + auth-gated, reports the signals.
 	c := &controld{tokenHash: hashToken("secret")}
 	srv := httptest.NewServer(c.handler())
 	defer srv.Close()
@@ -220,10 +288,11 @@ func TestInstanceStatusAndStatsHandler(t *testing.T) {
 	var body struct {
 		Members       int  `json:"members"`
 		SetupComplete bool `json:"setup_complete"`
+		HasContent    bool `json:"has_content"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&body)
-	if body.Members != 1 || body.SetupComplete {
-		t.Errorf("stats = %+v, want members 1, setup_complete false", body)
+	if body.Members != 1 || body.SetupComplete || body.HasContent {
+		t.Errorf("stats = %+v, want members 1, setup_complete false, has_content false", body)
 	}
 
 	// No token → 401.
@@ -275,7 +344,7 @@ func (db *cloudDB) spaceOwnedByID(t *testing.T, id int64) (string, bool, error) 
 // fakeControl helper) answering the reaper's stats + delete calls: GET stats
 // returns member count + setup_complete (or 500 when statsErr[host]); DELETE
 // records the host.
-func reapControl(t *testing.T, members map[string]int, setup, deleted, statsErr map[string]bool) string {
+func reapControl(t *testing.T, members map[string]int, setup, content, deleted, statsErr map[string]bool) string {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /instances/{host}/stats", func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +353,7 @@ func reapControl(t *testing.T, members map[string]int, setup, deleted, statsErr 
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"members": members[h], "setup_complete": setup[h]})
+		writeJSON(w, http.StatusOK, map[string]any{"members": members[h], "setup_complete": setup[h], "has_content": content[h]})
 	})
 	mux.HandleFunc("DELETE /instances/{host}", func(w http.ResponseWriter, r *http.Request) {
 		deleted[r.PathValue("host")] = true
