@@ -16,10 +16,10 @@ extension Logger {
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
 // menu bar feel like a Mac app instead of an iPad app in a window.
 //
-// The message feed + composer are still the existing web client (chat.js) loaded
-// in a WKWebView (see ChatFeedWebView): reused as-is, so all rendering and — the
-// load-bearing part — all encryption stay in the one audited web layer. This is
-// the "native chrome around the web feed" spike, minus Catalyst.
+// Fully native: the feed, composer and crypto all run in Swift (LChatCore).
+// The only WKWebViews left are SCOPED — mini-app panels (AppThreadWebView) and
+// nothing else; the full-frame web fallback (and its paste-a-link join) is
+// gone. Entry is by signing in with Eleven; identities ride the vault.
 @main
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -49,23 +49,13 @@ struct LChatMacApp: App {
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
-                // Invite links from outside: the welcome page's
-                // elevenmessenger://add?url=<link> (universal links can't
-                // validate against an ad-hoc-signed app, but a pasted/clicked
-                // https invite arriving here still works). add(url:) de-dupes
-                // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
-                    // The browser sign-in handoff returns here
-                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    // The browser sign-in handoff (elevenmessenger://
+                    // home-session#…) — the ONLY link the Mac app accepts now:
+                    // joining happens on the web, entry here is by signing in.
                     if MacHomeSignIn.handleCallback(url, into: app) {
                         NSApp.activate(ignoringOtherApps: true)
-                        return
                     }
-                    guard let raw = inviteLink(fromOpenedURL: url),
-                          isValidInvite(raw) else { return }
-                    app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
-                    app.showAdd = false // an open add sheet is now moot
-                    NSApp.activate(ignoringOtherApps: true)
                 }
         }
         // Hide the title bar so the feed runs to the top; the web header is made
@@ -75,8 +65,6 @@ struct LChatMacApp: App {
         .defaultSize(width: 1160, height: 820)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Add Chat…") { app.showAdd = true }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 // A MENU shortcut, deliberately: a view-level hidden button
                 // lost ⌘F whenever a greedy first responder (a mini-app's
                 // WKWebView, a text view) swallowed the key equivalent — menu
@@ -187,7 +175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 // Mirrors the iOS AppState, trimmed to what the Mac shell needs.
 final class MacAppState: ObservableObject {
     @Published var chats: [SavedChat]
-    @Published var showAdd = false
     @Published var showPalette = false
     // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
     @Published var names: [String: String] = [:]
@@ -198,17 +185,9 @@ final class MacAppState: ObservableObject {
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
     @Published var recent: [String] = []
-    // The selected instance's webview (set by ChatFeedWebView.updateNSView). NOT
-    // @Published — it's a routing handle, not UI state. A Finder drop can be caught
-    // by any instance's (hidden, stacked) webview, so we always inject the file into
-    // THIS one — the feed you're actually viewing — never a different chat.
-    weak var activeWebView: WKWebView?
-    // Native identities, keyed by origin — the same {token, name, keypair} the
-    // webview keeps in its localStorage session, extracted as each feed loads
-    // (ChatFeedWebView.didFinish) and parked in the Keychain (InstancesStore,
-    // file fallback for unsigned dev builds). Nothing reads these yet: they're
-    // the prerequisite for the native feed (docs/native-chat.md commit 4 —
-    // native WebSocket + decrypt needs the private key natively).
+    // Native identities, keyed by origin ({token, name, keypair}), parked in
+    // the Keychain (InstancesStore) — arriving via the vault (sign-in +
+    // foreground pulls); everything native reads from here.
     @Published private(set) var instances: [SavedInstance]
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that

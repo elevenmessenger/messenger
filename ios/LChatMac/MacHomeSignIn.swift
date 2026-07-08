@@ -335,10 +335,6 @@ struct MacFirstRun: View {
                         .padding(.top, 2)
                         .disabled(model.phase.busy)
 
-                    Button("Add with an invite link") { app.showAdd = true }
-                        .buttonStyle(.link)
-                        .padding(.top, 2)
-                        .disabled(model.phase.busy)
                 }
                 .padding(.bottom, 48)
             }
@@ -352,7 +348,7 @@ struct MacFirstRun: View {
             Label(msg, systemImage: "exclamationmark.triangle")
                 .font(.footnote).foregroundStyle(.secondary)
         case .emptyBackup:
-            Text("Signed in — no spaces saved yet. Add one with an invite link.")
+            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
                 .font(.callout).foregroundStyle(.secondary)
         case .restored(let n):
             // Visible only in the beat before the rail fills and RootView
