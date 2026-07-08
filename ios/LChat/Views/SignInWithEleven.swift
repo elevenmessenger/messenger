@@ -243,7 +243,7 @@ struct SignInFirstRun: View {
                     .accessibilityHidden(true)
                 Text("Welcome to Eleven")
                     .font(.title2.weight(.semibold))
-                Text("Group chat made by dreams")
+                Text("The group chat of dreams")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -284,7 +284,7 @@ struct SignInFirstRun: View {
                     .disabled(model.phase.busy)
 
                     // The home page's privacy pitch, word for word.
-                    Text("No signup required, we don't store any personal details. We can't spam what we don't have.")
+                    Text("No signup required. We don't store any personal details. Spam-free.")
                         .font(.footnote)
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
