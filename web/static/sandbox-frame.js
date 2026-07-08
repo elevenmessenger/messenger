@@ -624,6 +624,19 @@ function bootFrame() {
     }
     chatLines = Array.isArray(seed.chat) ? seed.chat.slice(-CHAT_CAP) : [];
     for (const it of seed.pend || []) if (it && it.e) fold(it.e, it.meta);
+    // Materialise initialState even with zero events to fold: the reducer only
+    // seeds on the first fold, so a freshly-deployed app opened before any event
+    // would otherwise render with state === undefined — and a render that reads
+    // a state field (e.g. `state.count`, as the App Studio starter does) throws.
+    // Folding a benign, unhandled event returns the seeded initialState untouched.
+    if (state === undefined) {
+      try {
+        state = spec.reduce(undefined, { type: "@@lchat/init" }, {});
+      } catch (err) {
+        console.error("member app initialState failed:", err);
+        state = null;
+      }
+    }
     reportState();
     draw();
   };

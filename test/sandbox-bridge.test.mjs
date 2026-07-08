@@ -146,6 +146,31 @@ test("frame reports state + companion chat lines from seeded events", async () =
   d.close();
 });
 
+// The App Studio starter: initialState + a render that reads a state field. With
+// no events to fold, the frame must still seed initialState so render doesn't see
+// `undefined` (regression: "Cannot read properties of undefined (reading 'count')").
+const HELLO_APP = `
+import { defineApp } from "../apps.js";
+export const app = defineApp({
+  name: "hello", title: "Hello", glyph: "H",
+  initialState: () => ({ count: 0 }),
+  events: { "hello.tap": (s) => ({ count: s.count + 1 }) },
+  render(state, el) { el.textContent = "count " + state.count; },
+});
+`;
+
+test("a fresh app with no events reports its initialState (not null)", async () => {
+  const d = await connect({
+    source: HELLO_APP,
+    manifest: { v: 1, name: "hello", title: "Hello", glyph: "H", types: ["hello.tap"], chat: false, commands: [] },
+    seed: { v: null, vUpTo: 0, pend: [], chat: [] },
+  });
+  const st = await d.next((m) => m.type === "state");
+  assert.deepEqual(st.state, { count: 0 });
+  assert.equal(st.upTo, 0);
+  d.close();
+});
+
 test("a live event folds, re-projects, and re-reports", async () => {
   const d = await connect({ source: COMPANION_APP, manifest: MANIFEST, seed: { v: null, vUpTo: 0, pend: [], chat: [] } });
   await d.next((m) => m.type === "state"); // initial (empty)
