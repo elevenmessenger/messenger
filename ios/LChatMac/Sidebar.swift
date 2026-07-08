@@ -13,28 +13,30 @@ import UniformTypeIdentifiers
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
     @State private var dragging: SavedChat?
+    // The folded (unstarred) icons, revealed by the "More" toggle. Auto-opens
+    // when the selected chat lives in the fold, so you never lose your place.
+    @State private var showMore = false
+
+    private var starredChats: [SavedChat] { app.chats.filter { app.isStarred($0) } }
+    private var otherChats: [SavedChat] { app.chats.filter { !app.isStarred($0) } }
 
     var body: some View {
-        let inits = app.initials()
+        // Once anything is starred, the rail shows only the stars; the rest fold
+        // behind "More" (matching the home page + iOS drawer). Nothing starred →
+        // the flat rail, exactly as before.
+        let folded = !starredChats.isEmpty
         return ScrollView {
             VStack(spacing: 10) {
-                ForEach(app.chats) { chat in
-                    ServerIcon(
-                        initial: inits[chat.id] ?? "?",
-                        image: app.avatars[chat.id],
-                        hue: app.hue(for: chat.id),
-                        selected: app.selection == chat.id,
-                        tooltip: app.serverName(chat)
-                    ) { app.selection = chat.id }
-                    .opacity(dragging?.id == chat.id ? 0.5 : 1)
-                    .contextMenu {
-                        Button("Remove", role: .destructive) { app.remove(chat) }
+                ForEach(folded ? starredChats : app.chats) { chat in
+                    icon(chat)
+                }
+                if folded, !otherChats.isEmpty {
+                    moreButton
+                    if showMore {
+                        ForEach(otherChats) { chat in
+                            icon(chat)
+                        }
                     }
-                    .onDrag {
-                        dragging = chat
-                        return NSItemProvider(object: "\(chat.id)" as NSString)
-                    }
-                    .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
                 }
                 addButton
             }
@@ -52,6 +54,51 @@ struct Sidebar: View {
         // Keyed by the SET of chat ids (not the array) so reordering doesn't re-run
         // the name fetch — only adding/removing an instance does.
         .task(id: Set(app.chats.map(\.id))) { await loadNames() }
+        // Selecting something folded pops the fold open (and keeps it open).
+        .onChange(of: app.selection) { _, sel in
+            if otherChats.contains(where: { $0.id == sel }) { showMore = true }
+        }
+        .onAppear { showMore = otherChats.contains { $0.id == app.selection } }
+    }
+
+    private func icon(_ chat: SavedChat) -> some View {
+        ServerIcon(
+            initial: app.initials()[chat.id] ?? "?",
+            image: app.avatars[chat.id],
+            hue: app.hue(for: chat.id),
+            selected: app.selection == chat.id,
+            tooltip: app.serverName(chat)
+        ) { app.selection = chat.id }
+        .opacity(dragging?.id == chat.id ? 0.5 : 1)
+        .contextMenu {
+            // Star/Unstar rides the native identity; a never-opened chat has
+            // none yet, so the item only appears once there's something to pin.
+            if app.canStar(chat) {
+                Button(app.isStarred(chat) ? "Unstar" : "Star") { app.toggleStar(chat) }
+            }
+            Button("Remove", role: .destructive) { app.remove(chat) }
+        }
+        .onDrag {
+            dragging = chat
+            return NSItemProvider(object: "\(chat.id)" as NSString)
+        }
+        .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
+    }
+
+    // The fold toggle between the starred rail and everything else — a quiet
+    // ellipsis circle, Discord's "more servers" idiom.
+    private var moreButton: some View {
+        Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { showMore.toggle() } } label: {
+            Image(systemName: showMore ? "chevron.up" : "ellipsis")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                .frame(maxWidth: .infinity)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .railTooltip(showMore ? "Less" : "More")
     }
 
     private var addButton: some View {

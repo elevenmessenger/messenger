@@ -218,6 +218,10 @@ final class MacAppState: ObservableObject {
         if let i = instances.firstIndex(where: { $0.origin == origin }) {
             inst.myUserId = instances[i].myUserId
             inst.groupName = instances[i].groupName
+            // Every locally-resolved field must survive the refresh — dropping
+            // one silently reverts it on each page load (starred was cleared
+            // this way, un-starring the space everywhere via the vault sync).
+            inst.starred = instances[i].starred
             guard instances[i] != inst else { return }
             instances[i] = inst
         } else {
@@ -295,7 +299,113 @@ final class MacAppState: ObservableObject {
             instances.removeAll { $0.origin == origin }
             InstancesStore.save(instances)
             Logger.identity.info("removed native identity for \(origin, privacy: .public)")
+            syncHome()
         }
+    }
+
+    // ---- home-vault sync ----------------------------------------------------
+
+    /// Instances in RAIL order (`chats` drives the rail; identities without a
+    /// rail entry tail in their stored order) — the order the vault should hold.
+    func instancesInRailOrder() -> [SavedInstance] {
+        var rest = instances
+        var out: [SavedInstance] = []
+        for chat in chats {
+            guard let origin = chat.origin?.absoluteString,
+                  let i = rest.firstIndex(where: { $0.origin == origin }) else { continue }
+            out.append(rest.remove(at: i))
+        }
+        return out + rest
+    }
+
+    /// Push the rail's order + stars to the home vault. DORMANT until Mac
+    /// sign-in ships: the Keychain session is per-app, and the Mac has no
+    /// sign-in entry point yet (needs the webcredentials entitlement — a real
+    /// provisioning profile + this Mac registered — and the macOS 15 PRF API).
+    /// Wired now so starring works locally and syncs the moment sign-in lands;
+    /// until then Mac stars live on this device only (iOS-first, deliberately).
+    func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
+
+    /// Sign-in merge — the vault wins: upsert each vault server's identity +
+    /// star, ensure a rail entry (SavedChat) exists, and apply the vault's
+    /// order to the rail (Mac-only chats tail). Returns how many servers were
+    /// NEW to this Mac. The caller pushes after, so the write-back reflects
+    /// the merged state (the iOS data-loss lesson).
+    func applyVault(_ servers: [HomeVault.Server]) -> Int {
+        var added = 0
+        for s in servers {
+            guard let creds = s.credentials else { continue }   // bookmark entry
+            var inst = SavedInstance(origin: s.url, deviceToken: creds.token,
+                                     screenName: creds.name ?? s.name ?? "",
+                                     userPub: creds.userPub, userPriv: creds.userPriv,
+                                     groupName: s.name ?? "",
+                                     starred: s.isStarred ? true : nil)
+            if let i = instances.firstIndex(where: { $0.origin == s.url }) {
+                inst.myUserId = instances[i].myUserId
+                if inst.groupName.isEmpty { inst.groupName = instances[i].groupName }
+                instances[i] = inst
+            } else {
+                instances.append(inst)
+            }
+            if !chats.contains(where: { $0.origin?.absoluteString == s.url }) {
+                chats.append(SavedChat(url: s.url, name: creds.name ?? ""))
+                added += 1
+            }
+        }
+        // Vault order drives the rail; Mac-only chats keep their relative order
+        // at the end.
+        var rest = chats
+        var ordered: [SavedChat] = []
+        for s in servers {
+            if let i = rest.firstIndex(where: { $0.origin?.absoluteString == s.url }) {
+                ordered.append(rest.remove(at: i))
+            }
+        }
+        chats = ordered + rest
+        InstancesStore.save(instances)
+        MacChatsStore.save(chats)
+        if selection == nil { selection = chats.first?.id }
+        return added
+    }
+
+    // ---- starring (rail = stars only; the rest fold under "More") ----------
+
+    /// Star state lives on the shared SavedInstance (the same record iOS uses and
+    /// the home vault syncs) — a chat is starred iff its native identity is.
+    func isStarred(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.first { $0.origin == origin }?.isStarred ?? false
+    }
+
+    /// A chat can be starred once its native identity exists (extracted on first
+    /// open). Before that there's nothing durable to pin the flag to.
+    func canStar(_ chat: SavedChat) -> Bool {
+        guard let origin = chat.origin?.absoluteString else { return false }
+        return instances.contains { $0.origin == origin }
+    }
+
+    /// Star or unstar a chat: flip the flag on its SavedInstance and reposition
+    /// BOTH lists with the vault's toggleStar semantics (star → end of the starred
+    /// group, unstar → top of the rest), so the rail, iOS, and home stay in step.
+    func toggleStar(_ chat: SavedChat) {
+        guard let origin = chat.origin?.absoluteString,
+              let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
+        var flipped = instances[i]
+        flipped.starred = flipped.isStarred ? nil : true
+        let starredInst = instances.filter { $0.origin != origin && $0.isStarred }
+        let otherInst = instances.filter { $0.origin != origin && !$0.isStarred }
+        instances = starredInst + [flipped] + otherInst
+        InstancesStore.save(instances)
+        // The rail renders from `chats` — mirror the same boundary move there.
+        // (isStarred reads the just-updated instances, so partitioning is fresh.)
+        if let j = chats.firstIndex(where: { $0.id == chat.id }) {
+            let moved = chats.remove(at: j)
+            let starredChats = chats.filter { isStarred($0) }
+            let otherChats = chats.filter { !isStarred($0) }
+            chats = starredChats + [moved] + otherChats
+            MacChatsStore.save(chats)
+        }
+        syncHome()
     }
 
     // Live-reorder the rail during a drag: pull the dragged chat out and reinsert it
@@ -308,7 +418,10 @@ final class MacAppState: ObservableObject {
         chats.insert(item, at: to)
     }
 
-    func persistChats() { MacChatsStore.save(chats) }
+    func persistChats() {
+        MacChatsStore.save(chats)
+        syncHome()
+    }
 
     // Native appearance follows the web feed's light/dark: each webview reports its
     // effective mode (setAppearance), and the *selected* instance's mode drives the

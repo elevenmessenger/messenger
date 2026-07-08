@@ -1,0 +1,180 @@
+import CryptoKit
+import Foundation
+
+// 🤖 The decrypted backup's contents + the read/modify/write cycle against the
+// home server. The blob JSON matches the web's exactly:
+//   { v:1, servers:[ { url, name?, starred?, credentials:{token,userPub,userPriv,name?} } ] }
+// The ARRAY ORDER is the master order; `starred` is a per-server boolean. The
+// list renders as a **Starred** group and the rest, each keeping its own relative
+// array order. home/web/static/serverlist.js is the shared contract — these pure
+// helpers mirror it exactly (HomeVaultTests ports its test), so the native rail
+// and the home page sort a member's spaces identically.
+// Writes are last-writer-wins per url with optimistic-concurrency retry.
+public struct HomeVault {
+    public struct Server: Codable, Equatable {
+        public var url: String
+        public var name: String?
+        public var starred: Bool?
+        // Optional: home can hold a credential-less entry (a space saved by URL
+        // alone — home.js pushes bare {url, name}). Restore skips those; a native
+        // push must preserve them untouched.
+        public var credentials: Credentials?
+
+        public struct Credentials: Codable, Equatable {
+            public var token: String
+            public var userPub: String
+            public var userPriv: String
+            public var name: String?
+
+            public init(token: String, userPub: String, userPriv: String, name: String? = nil) {
+                self.token = token
+                self.userPub = userPub
+                self.userPriv = userPriv
+                self.name = name
+            }
+        }
+
+        public var isStarred: Bool { starred ?? false }
+
+        public init(url: String, name: String? = nil, starred: Bool? = nil,
+                    credentials: Credentials? = nil) {
+            self.url = url
+            self.name = name
+            self.starred = starred
+            self.credentials = credentials
+        }
+    }
+
+    public struct Contents: Codable {
+        public var v: Int
+        public var servers: [Server]
+
+        public init(v: Int = 1, servers: [Server]) {
+            self.v = v
+            self.servers = servers
+        }
+    }
+
+    // ---- pure list helpers (mirror serverlist.js — keep in lockstep) --------
+
+    /// Split into (starred, others), each preserving its own array order.
+    public static func partition(_ servers: [Server]) -> (starred: [Server], others: [Server]) {
+        var starred: [Server] = [], others: [Server] = []
+        for s in servers { if s.isStarred { starred.append(s) } else { others.append(s) } }
+        return (starred, others)
+    }
+
+    /// Flip a server's starred flag AND reposition it: starring sends it to the
+    /// END of the Starred group; unstarring sends it to the TOP of the rest —
+    /// both the boundary between the two groups. Returns a NEW array (never
+    /// mutates the input); an unknown url passes through unchanged.
+    public static func toggleStar(_ servers: [Server], url: String) -> [Server] {
+        guard let target = servers.first(where: { $0.url == url }) else { return servers }
+        var updated = target
+        updated.starred = target.isStarred ? nil : true   // nil ⇒ omitted, like the web's drop
+        let starred = servers.filter { $0.url != url && $0.isStarred }
+        let others = servers.filter { $0.url != url && !$0.isStarred }
+        return starred + [updated] + others
+    }
+
+    /// Swap the entry at `url` with its nearest SAME-GROUP neighbour in `dir`
+    /// (-1 = up, +1 = down), skipping the other group; unchanged if it's already
+    /// at an end of its list. The keyboard-reorder fallback.
+    public static func moveInGroup(_ servers: [Server], url: String, dir: Int) -> [Server] {
+        var arr = servers
+        guard let i = arr.firstIndex(where: { $0.url == url }) else { return arr }
+        let group = arr[i].isStarred
+        var j = i + dir
+        while j >= 0, j < arr.count, arr[j].isStarred != group { j += dir }
+        guard j >= 0, j < arr.count else { return arr }
+        arr.swapAt(i, j)
+        return arr
+    }
+
+    /// Reorder to match `urlsInOrder` (the full top-to-bottom display order);
+    /// entries whose url isn't listed keep their relative order at the end.
+    /// Each entry (with its starred flag + credentials) is preserved.
+    public static func order(_ servers: [Server], urlsInOrder: [String]) -> [Server] {
+        var byUrl = Dictionary(servers.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [Server] = []
+        for url in urlsInOrder {
+            if let s = byUrl.removeValue(forKey: url) { out.append(s) }
+        }
+        for s in servers where byUrl[s.url] != nil { out.append(s) }
+        return out
+    }
+
+    // ---- open a fetched blob with a PRF output ------------------------------
+
+    /// Decrypt a fetched envelope: find our credential's wrapped DEK, unwrap it
+    /// with the PRF-derived KEK, open the blob. Returns nil if this passkey
+    /// isn't one of the backup's keys.
+    public static func open(_ bytes: Data, credentialID: String, prf: Data)
+        throws -> (contents: Contents, dek: SymmetricKey)? {
+        let (keys, _) = try HomeCrypto.unpack(bytes)
+        guard let wrapped = keys[credentialID] else { return nil }
+        let kek = HomeCrypto.kekFromPRF(prf)
+        let dek = try HomeCrypto.unwrapDEK(wrapped, kek: kek)
+        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
+        let contents = try JSONDecoder().decode(Contents.self, from: objJSON)
+        return (contents, dek)
+    }
+
+    /// Open a fetched envelope with an already-unwrapped DEK (a persisted home
+    /// session) — no passkey ceremony needed for routine sync reads.
+    public static func open(_ bytes: Data, dek: SymmetricKey) throws -> Contents {
+        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
+        return try JSONDecoder().decode(Contents.self, from: objJSON)
+    }
+
+    /// The decrypted blob as a RAW JSON object — for read-modify-write cycles
+    /// (HomeSync.push), which must round-trip fields this build doesn't know:
+    /// the web spread-merges unknown keys, and a native writer that re-encoded
+    /// through strict Codable would silently strip them vault-wide.
+    public static func openRawObject(_ bytes: Data, dek: SymmetricKey) throws -> [String: Any] {
+        let (objJSON, _) = try HomeCrypto.openBlob(bytes, dek: dek)
+        return (try JSONSerialization.jsonObject(with: objJSON) as? [String: Any]) ?? [:]
+    }
+
+    /// Re-seal a raw object under the same DEK, keeping the existing wrapped-key
+    /// header (openRawObject's write-back partner).
+    public static func sealRawObject(_ obj: [String: Any], existingEnvelope: Data,
+                                     dek: SymmetricKey) throws -> Data {
+        let (keys, _) = try HomeCrypto.unpack(existingEnvelope)
+        let objJSON = try JSONSerialization.data(withJSONObject: obj)
+        return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
+    }
+
+    /// A brand-new envelope for a first backup: fresh random DEK, wrapped only
+    /// to this passkey (via its PRF-derived KEK) — the web's createBlobFor.
+    public static func sealFresh(_ contents: Contents, credentialID: String, prf: Data)
+        throws -> (bytes: Data, dek: SymmetricKey) {
+        let dek = SymmetricKey(size: .bits256)
+        let wrapped = try HomeCrypto.wrapDEK(dek, kek: HomeCrypto.kekFromPRF(prf))
+        let objJSON = try JSONEncoder().encode(contents)
+        let bytes = try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek,
+                                            keys: [credentialID: wrapped])
+        return (bytes, dek)
+    }
+
+    // ---- write back, preserving every other passkey's wrapped DEK -----------
+
+    /// Re-seal `contents` under the same DEK, keeping the existing wrapped-key
+    /// header so other enrolled passkeys still open the blob.
+    public static func seal(_ contents: Contents, existingEnvelope: Data, dek: SymmetricKey)
+        throws -> Data {
+        let (keys, _) = try HomeCrypto.unpack(existingEnvelope)
+        let objJSON = try JSONEncoder().encode(contents)
+        return try HomeCrypto.sealBlob(objJSON: objJSON, dek: dek, keys: keys)
+    }
+
+    /// Upsert a server by url (last-writer-wins), preserving its position or
+    /// appending at the end.
+    public static func upsert(_ contents: inout Contents, _ server: Server) {
+        if let i = contents.servers.firstIndex(where: { $0.url == server.url }) {
+            contents.servers[i] = server
+        } else {
+            contents.servers.append(server)
+        }
+    }
+}

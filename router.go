@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -166,6 +167,8 @@ func runRouter(args []string) {
 	httpAddr := fs.String("http", envOr("LCHAT_HTTP_ADDR", ":80"), "HTTP listen address (ACME HTTP-01 challenge + redirect to https)")
 	fallbackURL := fs.String("fallback-url", os.Getenv("LCHAT_FALLBACK_URL"),
 		"redirect requests for unknown hosts here, e.g. https://elevenmessenger.com (env: LCHAT_FALLBACK_URL); empty keeps the plain 404")
+	wildcardDomains := fs.String("wildcard-domains", envOr("LCHAT_WILDCARD_DOMAINS", ""),
+		"comma-separated base domains to serve a *.domain wildcard cert for, obtained via ACME DNS-01 (env: LCHAT_WILDCARD_DOMAINS; needs LCHAT_DNSIMPLE_TOKEN)")
 	_ = fs.Parse(args)
 
 	reg, err := openRegistry(*registryPath)
@@ -187,6 +190,29 @@ func runRouter(args []string) {
 			}
 			return fmt.Errorf("acme: host %q not in registry", host)
 		},
+	}
+
+	// Wildcard certs for the space base domain(s) (wildcard.go): any host one
+	// label under a configured domain is served the wildcard; everything else —
+	// and those hosts too, until the first wildcard issuance lands — takes the
+	// per-host autocert path above. Note the deliberate side effect: an unknown
+	// *.11ch.at host now completes the handshake and gets the fallback/404
+	// instead of a TLS error, since no per-host cert has to be minted first.
+	tlsCfg := m.TLSConfig()
+	if doms := splitDomains(*wildcardDomains); len(doms) > 0 {
+		if token := os.Getenv("LCHAT_DNSIMPLE_TOKEN"); token == "" {
+			log.Printf("router: LCHAT_WILDCARD_DOMAINS set but LCHAT_DNSIMPLE_TOKEN missing — wildcard certs stay off (per-host issuance continues)")
+		} else {
+			wc := newWildcardManager(doms, *acmeCache, token)
+			go wc.run()
+			inner := tlsCfg.GetCertificate
+			tlsCfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if cert := wc.certFor(hello.ServerName); cert != nil {
+					return cert, nil
+				}
+				return inner(hello)
+			}
+		}
 	}
 
 	// Reload routes on SIGHUP (add-instance/deploy will also trigger this via the
@@ -227,7 +253,7 @@ func runRouter(args []string) {
 	// header connection exhaustion. No ReadTimeout/WriteTimeout — those would break
 	// long-lived proxied WebSockets.
 	httpSrv := &http.Server{Addr: *httpAddr, Handler: m.HTTPHandler(httpFallback), ReadHeaderTimeout: 10 * time.Second}
-	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: m.TLSConfig(), ReadHeaderTimeout: 10 * time.Second}
+	httpsSrv := &http.Server{Addr: *httpsAddr, Handler: rt, TLSConfig: tlsCfg, ReadHeaderTimeout: 10 * time.Second}
 
 	// :80 serves the ACME HTTP-01 challenge and redirects everything else to https.
 	go func() {
