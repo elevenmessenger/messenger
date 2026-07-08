@@ -1,0 +1,326 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+// Server release channels.
+//
+// Releases are published to a public GitHub repo (the source repo is private,
+// so an unauthenticated box can't read its releases — same reason the Mac app's
+// Sparkle appcast lives there, see ios/release-mac.sh). Each build gets a
+// `server-<ver>` release carrying the linux binary; a single rolling release
+// tagged `server` carries manifest.json, the feed that says which version each
+// channel (edge / beta / stable) currently points at.
+//
+// The manifest is a signed wrapper: {"payload": base64(JSON), "sig": base64}.
+// The Ed25519 signature covers the exact base64 payload bytes (verify first,
+// decode after), so there's no JSON canonicalisation to get wrong, and the
+// payload carries each binary's sha256 — so the binaries need no separate
+// signature and a tampered feed can't repoint a channel at an unblessed build.
+// generated_at is stamped at signing time; the box updater persists the last
+// value it accepted and refuses older manifests, so a replayed stale feed can't
+// downgrade the fleet (an intentional channel pull-back re-signs with a newer
+// timestamp and still applies).
+//
+// Publishing/promotion tooling: deploy/release-server.sh (design + trust model:
+// docs/server-releases.md). The private key stays with the operator
+// (LCHAT_RELEASE_KEY_FILE); only the public key is baked in below.
+
+// releaseChannels is the fixed channel set, riskiest first. edge tracks main,
+// beta is near-stable, stable is the default every new instance starts on.
+var releaseChannels = []string{"edge", "beta", "stable"}
+
+func validChannel(c string) bool {
+	for _, v := range releaseChannels {
+		if c == v {
+			return true
+		}
+	}
+	return false
+}
+
+// releasePubKeyB64 is the Ed25519 public key server releases are signed with
+// (the private half lives in 1Password, never in the repo). A var so tests can
+// swap in their own trust root via setReleasePubKey.
+var releasePubKeyB64 = "6pL2QKDCfXqcYGR6Vr5uUZZKrpV6YVwg9rV0Okb8LY8="
+
+// releaseManifestURL is where the box updater and instances look for the feed.
+// Env-overridable so tests and canaries can point at a local server.
+var releaseManifestURL = envOr("LCHAT_UPDATE_MANIFEST_URL",
+	"https://github.com/elevenmessenger/releases/releases/download/server/manifest.json")
+
+type releaseEntry struct {
+	Version     string `json:"version"`
+	URL         string `json:"url"`
+	SHA256      string `json:"sha256"`
+	Size        int64  `json:"size,omitempty"`
+	Notes       string `json:"notes,omitempty"`
+	PublishedAt string `json:"published_at,omitempty"`
+}
+
+type releaseManifest struct {
+	Schema      int                     `json:"schema"`
+	GeneratedAt time.Time               `json:"generated_at"`
+	Channels    map[string]releaseEntry `json:"channels"`
+}
+
+// signedManifest is the wire format: the signature covers the exact base64
+// payload string, so verification never depends on re-marshalling JSON.
+type signedManifest struct {
+	Payload string `json:"payload"`
+	Sig     string `json:"sig"`
+}
+
+func releasePubKey() (ed25519.PublicKey, error) {
+	raw, err := base64.StdEncoding.DecodeString(releasePubKeyB64)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("bad release public key (%d bytes, err %v)", len(raw), err)
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+// validateManifest rejects a payload that parsed but can't be acted on — an
+// unknown schema, a channel outside the fixed set, or an entry whose version/
+// sha256 the deploy machinery would choke on later.
+func validateManifest(m *releaseManifest) error {
+	if m.Schema != 1 {
+		return fmt.Errorf("unsupported manifest schema %d", m.Schema)
+	}
+	if m.GeneratedAt.IsZero() {
+		return fmt.Errorf("manifest has no generated_at")
+	}
+	for ch, e := range m.Channels {
+		if !validChannel(ch) {
+			return fmt.Errorf("unknown channel %q", ch)
+		}
+		if !validVersion(e.Version) || e.Version == "dev" {
+			return fmt.Errorf("channel %s: invalid version %q", ch, e.Version)
+		}
+		if !strings.HasPrefix(e.URL, "https://") {
+			return fmt.Errorf("channel %s: binary URL must be https (%q)", ch, e.URL)
+		}
+		if raw, err := hex.DecodeString(e.SHA256); err != nil || len(raw) != sha256.Size {
+			return fmt.Errorf("channel %s: sha256 must be %d hex chars", ch, sha256.Size*2)
+		}
+	}
+	return nil
+}
+
+// signReleaseManifest stamps generated_at (now — this is what makes replayed
+// old feeds detectable) and wraps the payload in the signed wire format.
+func signReleaseManifest(priv ed25519.PrivateKey, m *releaseManifest) ([]byte, error) {
+	m.Schema = 1
+	m.GeneratedAt = time.Now().UTC().Truncate(time.Second)
+	if err := validateManifest(m); err != nil {
+		return nil, err
+	}
+	payload, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	b64 := base64.StdEncoding.EncodeToString(payload)
+	sig := ed25519.Sign(priv, []byte(b64))
+	return json.MarshalIndent(signedManifest{
+		Payload: b64,
+		Sig:     base64.StdEncoding.EncodeToString(sig),
+	}, "", "  ")
+}
+
+// verifyReleaseManifest checks the signature against pub and only then decodes
+// and validates the payload. Everything the caller acts on came from under the
+// signature.
+func verifyReleaseManifest(pub ed25519.PublicKey, wrapper []byte) (*releaseManifest, error) {
+	var sm signedManifest
+	if err := json.Unmarshal(wrapper, &sm); err != nil {
+		return nil, fmt.Errorf("manifest wrapper: %v", err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(sm.Sig)
+	if err != nil {
+		return nil, fmt.Errorf("manifest sig: %v", err)
+	}
+	if !ed25519.Verify(pub, []byte(sm.Payload), sig) {
+		return nil, fmt.Errorf("manifest signature verification failed")
+	}
+	payload, err := base64.StdEncoding.DecodeString(sm.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("manifest payload: %v", err)
+	}
+	var m releaseManifest
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return nil, fmt.Errorf("manifest payload: %v", err)
+	}
+	if err := validateManifest(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// readReleaseKey loads the operator's signing key: a file holding the base64
+// Ed25519 seed (written by `lchat release keygen`).
+func readReleaseKey(path string) (ed25519.PrivateKey, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%s: expected a base64 %d-byte Ed25519 seed", path, ed25519.SeedSize)
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// runRelease: `lchat release keygen|sign|verify|payload` — the signing side of
+// the release feed, kept in the binary so the publisher and the box updater
+// share the exact same format code.
+func runRelease(args []string) {
+	if len(args) == 0 {
+		die("release: subcommand required: keygen | sign | verify | payload")
+	}
+	switch args[0] {
+	case "keygen":
+		runReleaseKeygen(args[1:])
+	case "sign":
+		runReleaseSign(args[1:])
+	case "verify":
+		runReleaseVerify(args[1:])
+	case "payload":
+		runReleasePayload(args[1:])
+	default:
+		die("release: unknown subcommand %q (keygen | sign | verify | payload)", args[0])
+	}
+}
+
+// runReleaseKeygen writes the private seed to --out (0600) and prints the
+// public key for baking into release.go. Refuses to overwrite an existing key.
+func runReleaseKeygen(args []string) {
+	fs := flag.NewFlagSet("release keygen", flag.ExitOnError)
+	out := fs.String("out", "", "file to write the base64 private seed to (required)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	if *out == "" {
+		die("release keygen: --out <file> is required")
+	}
+	if _, err := os.Stat(*out); err == nil {
+		die("release keygen: %s already exists — refusing to overwrite a signing key", *out)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		die("release keygen: %v", err)
+	}
+	seed := base64.StdEncoding.EncodeToString(priv.Seed())
+	if err := os.WriteFile(*out, []byte(seed+"\n"), 0o600); err != nil {
+		die("release keygen: %v", err)
+	}
+	fmt.Printf("private seed written to %s — store it in 1Password, never in the repo\n", *out)
+	fmt.Printf("public key (bake into release.go releasePubKeyB64):\n%s\n", base64.StdEncoding.EncodeToString(pub))
+}
+
+// runReleaseSign: payload JSON in, signed wrapper out. Stamps generated_at, so
+// re-signing an edited payload always moves the feed's clock forward.
+func runReleaseSign(args []string) {
+	fs := flag.NewFlagSet("release sign", flag.ExitOnError)
+	keyFile := fs.String("key", envOr("LCHAT_RELEASE_KEY_FILE", ""), "signing key file from `release keygen` (env: LCHAT_RELEASE_KEY_FILE)")
+	in := fs.String("in", "", "payload JSON to sign (the {channels: ...} document; required)")
+	out := fs.String("out", "", "where to write the signed manifest (default: stdout)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	if *keyFile == "" || *in == "" {
+		die("release sign: --key and --in are required")
+	}
+	priv, err := readReleaseKey(*keyFile)
+	if err != nil {
+		die("release sign: %v", err)
+	}
+	raw, err := os.ReadFile(*in)
+	if err != nil {
+		die("release sign: %v", err)
+	}
+	var m releaseManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		die("release sign: %s: %v", *in, err)
+	}
+	wrapper, err := signReleaseManifest(priv, &m)
+	if err != nil {
+		die("release sign: %v", err)
+	}
+	if *out == "" {
+		fmt.Println(string(wrapper))
+		return
+	}
+	if err := os.WriteFile(*out, append(wrapper, '\n'), 0o644); err != nil {
+		die("release sign: %v", err)
+	}
+	fmt.Printf("signed manifest written to %s (generated_at %s)\n", *out, m.GeneratedAt.Format(time.RFC3339))
+}
+
+// runReleaseVerify checks a signed manifest against the baked public key (or
+// --pubkey) and prints the channel table — the same check the box updater runs.
+func runReleaseVerify(args []string) {
+	fs := flag.NewFlagSet("release verify", flag.ExitOnError)
+	in := fs.String("in", "", "signed manifest to verify (required)")
+	pubB64 := fs.String("pubkey", "", "base64 public key to verify against (default: the baked release key)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	if *in == "" {
+		die("release verify: --in <file> is required")
+	}
+	if *pubB64 != "" {
+		releasePubKeyB64 = *pubB64
+	}
+	pub, err := releasePubKey()
+	if err != nil {
+		die("release verify: %v", err)
+	}
+	raw, err := os.ReadFile(*in)
+	if err != nil {
+		die("release verify: %v", err)
+	}
+	m, err := verifyReleaseManifest(pub, raw)
+	if err != nil {
+		die("release verify: %v", err)
+	}
+	fmt.Printf("ok — signed %s\n", m.GeneratedAt.Format(time.RFC3339))
+	for _, ch := range releaseChannels {
+		if e, ok := m.Channels[ch]; ok {
+			fmt.Printf("  %-6s %s  %s\n", ch, e.Version, e.URL)
+		} else {
+			fmt.Printf("  %-6s (unset)\n", ch)
+		}
+	}
+}
+
+// runReleasePayload extracts (and verifies) the payload JSON from a signed
+// manifest, so release-server.sh can edit channel pointers with jq and re-sign.
+func runReleasePayload(args []string) {
+	fs := flag.NewFlagSet("release payload", flag.ExitOnError)
+	in := fs.String("in", "", "signed manifest to read (required)")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+	if *in == "" {
+		die("release payload: --in <file> is required")
+	}
+	pub, err := releasePubKey()
+	if err != nil {
+		die("release payload: %v", err)
+	}
+	raw, err := os.ReadFile(*in)
+	if err != nil {
+		die("release payload: %v", err)
+	}
+	m, err := verifyReleaseManifest(pub, raw)
+	if err != nil {
+		die("release payload: %v", err)
+	}
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		die("release payload: %v", err)
+	}
+	fmt.Println(string(out))
+}

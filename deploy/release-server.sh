@@ -1,0 +1,114 @@
+#!/usr/bin/env sh
+# Publish server releases + move the channel feed (edge / beta / stable).
+#
+# The feed model (docs/server-releases.md): every build gets a GitHub release
+# `server-<ver>` on the public releases repo carrying the linux binary; one
+# rolling release tagged `server` carries manifest.json — the Ed25519-signed
+# feed saying which version each channel points at. Boxes only ever read the
+# manifest; promotion is a manifest edit, no rebuild.
+#
+#   ./deploy/release-server.sh publish [notes...]     # build HEAD -> release server-<sha> -> point edge at it
+#   ./deploy/release-server.sh promote <ver> <chan>   # point beta/stable at an already-published version
+#
+# Needs: gh (authed, write access to $LCHAT_RELEASES_REPO), jq, go, and the
+# signing key at $LCHAT_RELEASE_KEY_FILE (1Password: "Eleven Messenger server
+# release signing key").
+set -eu
+
+REPO="${LCHAT_RELEASES_REPO:-elevenmessenger/releases}"
+KEY="${LCHAT_RELEASE_KEY_FILE:-}"
+BIN=lchat-linux-amd64
+
+[ -n "$KEY" ] && [ -f "$KEY" ] || {
+  echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
+command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
+command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# The signing/manifest code lives in the binary itself, so builder and box
+# can't drift on the format. Build a local tool from this checkout.
+TOOL="$TMP/lchat-tool"
+go build -o "$TOOL" .
+
+# fetch_payload: current feed payload JSON (verified), or a fresh skeleton.
+fetch_payload() {
+  if gh release download server -R "$REPO" -p manifest.json -O "$TMP/manifest.json" 2>/dev/null; then
+    "$TOOL" release payload --in "$TMP/manifest.json"
+  else
+    echo '{"schema":1,"channels":{}}'
+  fi
+}
+
+# sign_and_upload: sign $1 (payload json) and clobber the rolling feed asset.
+sign_and_upload() {
+  "$TOOL" release sign --key "$KEY" --in "$1" --out "$TMP/manifest.json"
+  gh release view server -R "$REPO" >/dev/null 2>&1 || \
+    gh release create server -R "$REPO" --title "Server release feed" \
+      --notes "Rolling release: manifest.json is the channel feed instances update from. See the messenger repo's docs/server-releases.md."
+  gh release upload server "$TMP/manifest.json" -R "$REPO" --clobber
+  "$TOOL" release verify --in "$TMP/manifest.json"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+publish)
+  # A release must correspond to landed main code — same rule as deploys.
+  [ -z "$(git status --porcelain)" ] || { echo "release-server: working tree is dirty — release from clean main" >&2; exit 1; }
+  VER="$(git rev-parse --short HEAD)"
+  NOTES="${*:-$(git log -1 --pretty=%s)}"
+
+  OUT="$TMP/$BIN" ./deploy/build-linux.sh "$VER"
+  SHA="$(shasum -a 256 "$TMP/$BIN" | cut -d' ' -f1)"
+  SIZE="$(wc -c < "$TMP/$BIN" | tr -d ' ')"
+  echo "$SHA  $BIN" > "$TMP/$BIN.sha256"
+
+  if gh release view "server-$VER" -R "$REPO" >/dev/null 2>&1; then
+    echo "release-server: server-$VER already exists on $REPO (promote it, or land a new commit)" >&2; exit 1
+  fi
+  gh release create "server-$VER" -R "$REPO" --title "Server $VER" --notes "$NOTES" \
+    "$TMP/$BIN" "$TMP/$BIN.sha256"
+
+  fetch_payload | jq \
+    --arg ver "$VER" --arg sha "$SHA" --argjson size "$SIZE" --arg notes "$NOTES" \
+    --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
+    --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '.channels.edge = {version:$ver, url:$url, sha256:$sha, size:$size, notes:$notes, published_at:$now}' \
+    > "$TMP/payload.json"
+  sign_and_upload "$TMP/payload.json"
+  echo "published server-$VER and pointed edge at it"
+  ;;
+
+promote)
+  VER="${1:-}"; CHAN="${2:-}"
+  case "$CHAN" in edge|beta|stable) ;; *)
+    echo "usage: release-server.sh promote <ver> edge|beta|stable" >&2; exit 1;; esac
+
+  fetch_payload > "$TMP/payload.json"
+  # Prefer the entry already on a channel (usually promoting edge -> beta ->
+  # stable); otherwise rebuild it from the server-<ver> release's own assets.
+  ENTRY="$(jq --arg ver "$VER" '[.channels[] | select(.version == $ver)][0] // empty' "$TMP/payload.json")"
+  if [ -z "$ENTRY" ]; then
+    gh release download "server-$VER" -R "$REPO" -p "$BIN.sha256" -O "$TMP/$BIN.sha256" || {
+      echo "release-server: no server-$VER release on $REPO" >&2; exit 1; }
+    SHA="$(cut -d' ' -f1 < "$TMP/$BIN.sha256")"
+    SIZE="$(gh release view "server-$VER" -R "$REPO" --json assets \
+      --jq ".assets[] | select(.name == \"$BIN\") | .size")"
+    NOTES="$(gh release view "server-$VER" -R "$REPO" --json body --jq .body)"
+    ENTRY="$(jq -n --arg ver "$VER" --arg sha "$SHA" --argjson size "${SIZE:-0}" --arg notes "$NOTES" \
+      --arg url "https://github.com/$REPO/releases/download/server-$VER/$BIN" \
+      --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{version:$ver, url:$url, sha256:$sha, size:$size, notes:$notes, published_at:$now}')"
+  fi
+  jq --arg chan "$CHAN" --argjson entry "$ENTRY" '.channels[$chan] = $entry' \
+    "$TMP/payload.json" > "$TMP/payload2.json"
+  sign_and_upload "$TMP/payload2.json"
+  echo "promoted $VER to $CHAN"
+  ;;
+
+*)
+  echo "usage: release-server.sh publish [notes...] | promote <ver> edge|beta|stable" >&2
+  exit 1
+  ;;
+esac

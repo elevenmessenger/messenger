@@ -153,6 +153,9 @@ func main() {
 		case "init-versions":
 			runInitVersions(os.Args[2:])
 			return
+		case "release":
+			runRelease(os.Args[2:])
+			return
 		case "controld":
 			runControld(os.Args[2:])
 			return
