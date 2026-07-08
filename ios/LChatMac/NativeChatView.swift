@@ -36,6 +36,7 @@ struct NativeChatView: View {
     @State private var dragStartWidth: Double?
     @Environment(\.colorScheme) private var scheme
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
     private var theme: ChatTheme { .named(themeName) }
 
     private var collapsed: Bool { listWidth < 170 }
@@ -348,6 +349,9 @@ struct NativeChatView: View {
                               })
             .id(thread.id + "|" + thread.threadKeyB64 + "|"
                 + String(UInt(bitPattern: ObjectIdentifier(model).hashValue)))
+            // The Text Size pref (View menu ⌘+/⌘−, Settings slider) drives the
+            // feed's reading size — bubbles + composer; the list stays put.
+            .environment(\.chatFontSize, CGFloat(ChatTextSize.snap(chatTextSize)))
     }
 
     private func feedHeader(_ t: ChatThread) -> some View {
@@ -883,6 +887,12 @@ struct NativeChatView: View {
         guard liveSocket == nil, let base = instance.baseURL else { return }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { frame in
+            // Read on another of this user's devices: clear the dot in place —
+            // no fetch needed, the frame carries the whole change.
+            if frame.type == "read", let tid = frame.thread_id, let at = frame.last_read_at {
+                store.applyReadFrame(threadID: tid, lastReadAt: at)
+                return
+            }
             // Any stored-message mutation anywhere in the instance refreshes
             // the sidebar (previews, ordering, unread) — debounced so a burst
             // is one refresh.

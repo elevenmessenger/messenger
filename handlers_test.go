@@ -1016,6 +1016,161 @@ func TestThreadPinned(t *testing.T) {
 	}
 }
 
+// The read watermark is per-user and forward-only: POSTing it advances
+// last_read_at in getThreads, a stale (older) write never regresses it, and
+// the "read" WS frame fans out to the reader's OTHER devices but never to
+// other members.
+func TestThreadRead(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	tokA, uidA, tid := joinedMember(t, srv, "Alice")
+	m, err := srv.db.insertMessage(tid, "blob", "author")
+	if err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+
+	post := func(path, body string) int {
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("post %s: %v", path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	lastReadForAlice := func() int64 {
+		resp, err := http.Get(ts.URL + "/api/threads?token=" + tokA)
+		if err != nil {
+			t.Fatalf("getThreads: %v", err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Threads []Thread `json:"threads"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for _, th := range out.Threads {
+			if th.ID == tid {
+				return th.LastReadAt
+			}
+		}
+		t.Fatalf("thread %s missing from list", tid)
+		return 0
+	}
+
+	if got := lastReadForAlice(); got != 0 {
+		t.Fatalf("before any read, last_read_at should be 0, got %d", got)
+	}
+
+	// A second device for Alice (same user, own token) and a second member, both
+	// on WebSocket — the read fan-out must reach the former and never the latter.
+	if err := srv.db.createKeyInvite("inv-Alice-2", uidA, "wrap", testClaimHash, 0); err != nil {
+		t.Fatalf("createKeyInvite: %v", err)
+	}
+	tokA2, ok, err := srv.db.claimKeyInvite("inv-Alice-2", "Alice", "", testClaimSecret)
+	if err != nil || !ok {
+		t.Fatalf("claimKeyInvite: ok=%v err=%v", ok, err)
+	}
+	tokB, uidB, _ := joinedMember(t, srv, "Bob")
+	if err := srv.db.addThreadMember(tid, uidB, "wrap-b"); err != nil {
+		t.Fatalf("addThreadMember: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	dial := func(tok string) *websocket.Conn {
+		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws?token="+tok, nil)
+		if err != nil {
+			t.Fatalf("ws dial: %v", err)
+		}
+		return conn
+	}
+	readUntil := func(conn *websocket.Conn, stage string, want func(map[string]any) bool) map[string]any {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s read: %v", stage, err)
+			}
+			var msg map[string]any
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			if want(msg) {
+				return msg
+			}
+		}
+	}
+	connA2 := dial(tokA2)
+	defer connA2.CloseNow()
+	connB := dial(tokB)
+	defer connB.CloseNow()
+	// Prove both registrations landed before the POST below (Dial returns before
+	// the server's register does): a stored-message round-trip through each.
+	if err := connA2.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup-a2"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	readUntil(connA2, "warmup-a2", func(m map[string]any) bool { return m["blob"] == "warmup-a2" })
+	if err := connB.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"warmup-b"}`)); err != nil {
+		t.Fatalf("warmup write: %v", err)
+	}
+	readUntil(connB, "warmup-b", func(m map[string]any) bool { return m["blob"] == "warmup-b" })
+	readUntil(connA2, "warmup-b on A2", func(m map[string]any) bool { return m["blob"] == "warmup-b" })
+
+	at := m.CreatedAt + 10 // past the warmup messages' time
+	if code := post("/api/threads/"+tid+"/read", `{"token":"`+tokA+`","last_read_at":`+strconv.FormatInt(at, 10)+`}`); code != 200 {
+		t.Fatalf("read: got %d", code)
+	}
+	if got := lastReadForAlice(); got != at {
+		t.Fatalf("last_read_at should be %d, got %d", at, got)
+	}
+
+	// Alice's other device hears about it…
+	frame := readUntil(connA2, "read frame", func(m map[string]any) bool { return m["type"] == "read" })
+	if frame["thread_id"] != tid || int64(frame["last_read_at"].(float64)) != at {
+		t.Fatalf("read frame: got %v", frame)
+	}
+	// …Bob never does: the next thing on his socket is a later message, with no
+	// read frame before it (the hub is FIFO, so the read fan-out would have come
+	// first if it had been addressed to him).
+	if err := connA2.Write(ctx, websocket.MessageText, []byte(`{"type":"msg","thread_id":"`+tid+`","blob":"after"}`)); err != nil {
+		t.Fatalf("after write: %v", err)
+	}
+	_, data, err := connB.Read(ctx)
+	if err != nil {
+		t.Fatalf("bob read: %v", err)
+	}
+	var bobMsg map[string]any
+	json.Unmarshal(data, &bobMsg)
+	if bobMsg["type"] != "msg" || bobMsg["blob"] != "after" {
+		t.Fatalf("bob should only see the message, got %s", data)
+	}
+
+	// Forward-only: an older mark from a lagging device changes nothing.
+	if code := post("/api/threads/"+tid+"/read", `{"token":"`+tokA+`","last_read_at":`+strconv.FormatInt(at-5, 10)+`}`); code != 200 {
+		t.Fatalf("stale read: got %d", code)
+	}
+	if got := lastReadForAlice(); got != at {
+		t.Fatalf("stale write must not regress the mark: want %d, got %d", at, got)
+	}
+
+	// Bob has his own mark; Alice's is untouched by it.
+	if code := post("/api/threads/"+tid+"/read", `{"token":"`+tokB+`","last_read_at":`+strconv.FormatInt(at+5, 10)+`}`); code != 200 {
+		t.Fatalf("bob read: got %d", code)
+	}
+	if got := lastReadForAlice(); got != at {
+		t.Fatalf("another member's read must not move Alice's mark: want %d, got %d", at, got)
+	}
+
+	// Guardrails: a missing/zero timestamp is a 400; non-members get 403.
+	if code := post("/api/threads/"+tid+"/read", `{"token":"`+tokA+`"}`); code != 400 {
+		t.Fatalf("zero timestamp should be 400, got %d", code)
+	}
+	tokC, _, _ := joinedMember(t, srv, "Carol")
+	if code := post("/api/threads/"+tid+"/read", `{"token":"`+tokC+`","last_read_at":1}`); code != 403 {
+		t.Fatalf("non-member read should be 403, got %d", code)
+	}
+}
+
 // joinedMember sets up a real "joined" member — a user with a device token and a
 // registered public key — plus a thread they belong to, for exercising the
 // thread-scoped APIs. Returns the device token, the user id, and the thread id.

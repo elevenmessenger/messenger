@@ -19,6 +19,7 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
         public let ephemeral: Bool?    // relay-only traffic (presence) — never stored
         public let message_id: Int64?  // "reaction" frames
         public let reactions: [Reaction]?  // full per-emoji tally after a (un)react
+        public let last_read_at: Int64?    // "read" frames: our watermark, moved on another device
     }
 
     /// Delivered on the main thread.

@@ -16,6 +16,9 @@ import {
   DEFAULT_THEME,
   DEFAULT_APPEARANCE,
   sanitizeActions,
+  normalizeTextSize,
+  TEXT_SIZES,
+  DEFAULT_TEXT_SIZE,
 } from "../web/static/ui.js";
 
 let failures = 0;
@@ -105,6 +108,26 @@ await test("colorScheme: system maps to 'light dark' so light-dark() follows the
   assert.equal(colorScheme("dark"), "dark");
   assert.equal(colorScheme("system"), "light dark");
   assert.equal(colorScheme("anything-else"), "light dark");
+});
+
+await test("normalizeTextSize: valid stops pass through (stored strings too), junk falls back", () => {
+  for (const ok of TEXT_SIZES) {
+    assert.equal(normalizeTextSize(ok), ok);
+    assert.equal(normalizeTextSize(String(ok)), ok); // localStorage returns strings
+  }
+  assert.equal(normalizeTextSize(15), DEFAULT_TEXT_SIZE); // not a slider stop
+  assert.equal(normalizeTextSize("huge"), DEFAULT_TEXT_SIZE);
+  assert.equal(normalizeTextSize(null), DEFAULT_TEXT_SIZE);
+  assert.equal(normalizeTextSize(undefined), DEFAULT_TEXT_SIZE);
+  assert.equal(normalizeTextSize(""), DEFAULT_TEXT_SIZE);
+});
+
+await test("text size default sits one from the top of the ladder", () => {
+  assert.equal(DEFAULT_TEXT_SIZE, 15);
+  // one stop above the default and no more — bigger sizes read as shouting
+  assert.equal(TEXT_SIZES[TEXT_SIZES.length - 2], DEFAULT_TEXT_SIZE);
+  // strictly increasing — the slider steps through them by index
+  for (let i = 1; i < TEXT_SIZES.length; i++) assert.ok(TEXT_SIZES[i] > TEXT_SIZES[i - 1]);
 });
 
 await test("composerToken: detects an emoji shortcode in progress", () => {

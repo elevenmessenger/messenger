@@ -7,6 +7,7 @@ import SwiftUI
 struct MacSettingsView: View {
     @EnvironmentObject var app: MacAppState
     @AppStorage("nativeTheme") private var themeName = "classic"
+    @AppStorage(ChatTextSize.key) private var textSize = ChatTextSize.defaultSize
 
     @State private var name = ""
     @State private var saving = false
@@ -31,6 +32,19 @@ struct MacSettingsView: View {
                     }
                 }
                 .pickerStyle(.radioGroup)
+            }
+            Section {
+                // The iMessage A——A slider: seven stops over the same ladder
+                // as the web slider and the View menu's ⌘+/⌘−.
+                HStack(spacing: 10) {
+                    Text("A").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Slider(value: textSizeIndex,
+                           in: 0...Double(ChatTextSize.stops.count - 1), step: 1)
+                    Text("A").font(.system(size: 19)).foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Text size")
+            } header: {
+                Text("Text size")
             }
             Section("Profile") {
                 Picker("Server", selection: $selectedInstanceID) {
@@ -73,11 +87,8 @@ struct MacSettingsView: View {
             #endif
         }
         .formStyle(.grouped)
-        // Fixed height (not just width): the Settings window sizes per tab, and
-        // after visiting the short Updates pane a height-flexible pane stays
-        // shrunk instead of regrowing. The grouped Form scrolls if it ever
-        // outgrows this.
-        .frame(width: 420, height: 400)
+        // No frame here — the Settings window's single fixed size lives on the
+        // TabView (LChatMacApp), so every tab shares it.
         .onAppear {
             selectedInstanceID = instance?.id
             name = instance?.screenName ?? ""
@@ -86,6 +97,15 @@ struct MacSettingsView: View {
             name = instance?.screenName ?? ""
             note = nil
         }
+    }
+
+    // The slider moves by stop index; the pref stores the point size itself
+    // (snap() forgives any stored off-ladder value).
+    private var textSizeIndex: Binding<Double> {
+        Binding(
+            get: { Double(ChatTextSize.stops.firstIndex(of: ChatTextSize.snap(textSize)) ?? 5) },
+            set: { textSize = ChatTextSize.stops[Int($0.rounded())] }
+        )
     }
 
     private func save() {
