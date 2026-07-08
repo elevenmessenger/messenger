@@ -498,6 +498,7 @@ func runDeploy(args []string) {
 	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
 	all := fs.Bool("all", false, "deploy every instance, one at a time")
 	verFlag := fs.String("version", "", "point the instance(s) at this staged version before restarting (see `lchat stage`)")
+	pinFlag := fs.Bool("pin", false, "also pin the instance(s) to --version, so the auto-updater leaves them alone (the canary flow)")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
 	ver := strings.TrimSpace(*verFlag)
@@ -508,6 +509,9 @@ func runDeploy(args []string) {
 		if _, err := os.Stat(versionBinPath(ver)); err != nil {
 			die("deploy: version %q is not staged — run `lchat stage --file <binary>` first", ver)
 		}
+	}
+	if *pinFlag && ver == "" {
+		die("deploy: --pin requires --version (a pin names one exact build)")
 	}
 
 	unlock, err := acquireDeployLock()
@@ -559,6 +563,18 @@ func runDeploy(args []string) {
 			fmt.Printf("deployed %s @ %s\n", host, ver)
 		} else {
 			fmt.Printf("deployed %s (already on %s)\n", host, ver)
+		}
+		if *pinFlag {
+			// The deploy stands even if the pin write fails — say so precisely.
+			if err := pinHost(rt, ver); err != nil {
+				die("deploy %s: deployed @ %s but PINNING FAILED (%v) — the next update pass may move it; retry with `lchat update pin %s %s`", host, ver, err, host, ver)
+			}
+			fmt.Printf("pinned %s to %s (auto-updates paused)\n", host, ver)
+		} else if prefs, err := fetchUpdatePrefs(rt.Socket); err == nil && prefs.Pin != "" && prefs.Pin != ver {
+			// A stale pin silently freezes the instance on what was just
+			// deployed — surface it so the operator decides.
+			fmt.Printf("note: %s is still pinned to %s — auto-updates stay paused; `lchat update pin %s %s` to repin here, or `lchat update unpin %s` to resume its channel\n",
+				host, prefs.Pin, host, ver, host)
 		}
 	}
 }

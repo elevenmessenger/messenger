@@ -2475,6 +2475,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"update_auto":     s.db.updateAuto(),
 		"update_download": s.db.updateDownload(),
 		"update_channel":  s.db.updateChannel(),
+		"update_pin":      s.db.updatePin(),
 		"update":          s.updateInfo(),
 	})
 }
@@ -2497,6 +2498,10 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		UpdateAuto     *bool   `json:"update_auto"`
 		UpdateDownload *bool   `json:"update_download"`
 		UpdateChannel  *string `json:"update_channel"`
+		// Pin to one exact version ("" clears): the updater skips a pinned
+		// instance entirely. Set by `lchat update pin` / `deploy --pin`; cleared
+		// from the admin UI by picking a channel.
+		UpdatePin *string `json:"update_pin"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
@@ -2506,6 +2511,10 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	// half-applies (fields are independent config keys, not one transaction).
 	if body.UpdateChannel != nil && !validChannel(*body.UpdateChannel) {
 		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
+		return
+	}
+	if body.UpdatePin != nil && *body.UpdatePin != "" && !validVersion(*body.UpdatePin) {
+		httpError(w, http.StatusBadRequest, "invalid pin version")
 		return
 	}
 	if body.UserInvites != nil {
@@ -2540,6 +2549,12 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.UpdateChannel != nil {
 		if err := s.db.setUpdateChannel(*body.UpdateChannel); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdatePin != nil {
+		if err := s.db.setUpdatePin(*body.UpdatePin); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

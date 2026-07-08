@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,6 +79,9 @@ type updatePrefs struct {
 	AutoUpdate   bool   `json:"auto_update"`
 	AutoDownload bool   `json:"auto_download"`
 	Channel      string `json:"channel"`
+	// Pin, when set, freezes the instance on that exact version — the updater
+	// skips it entirely (pin beats channel). How a canary declares itself.
+	Pin string `json:"pin"`
 }
 
 // fetchUpdatePrefs reads an instance's prefs over its unix socket. A binary
@@ -103,6 +107,9 @@ func fetchUpdatePrefs(socket string) (updatePrefs, error) {
 	}
 	if !validChannel(p.Channel) {
 		p.Channel = "stable"
+	}
+	if !validVersion(p.Pin) {
+		p.Pin = "" // a garbled pin must not freeze anything silently
 	}
 	return p, nil
 }
@@ -184,6 +191,9 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 	// A version that failed its health check on one host isn't tried on the
 	// next this pass — one bad build shouldn't bounce every instance in turn.
 	poisoned := map[string]bool{}
+	// Versions instances are pinned to must survive GC even when no channel or
+	// registry row mentions them (a canary's branch build).
+	var pinnedVers []string
 	for _, rt := range routes {
 		if rt.Kind != "instance" {
 			continue
@@ -195,6 +205,14 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 		prefs, err := fetchUpdatePrefs(rt.Socket)
 		if err != nil {
 			fmt.Printf("  %s: unreachable (%v) — skipped\n", rt.Host, err)
+			continue
+		}
+		if prefs.Pin != "" {
+			// Pinned: the instance declared its own version — leave it alone
+			// entirely (this is what keeps a canary from being stomped back to
+			// the channel head an hour after it's deployed).
+			pinnedVers = append(pinnedVers, prefs.Pin)
+			fmt.Printf("  %s: pinned to %s — left alone\n", rt.Host, prefs.Pin)
 			continue
 		}
 		e, ok := m.Channels[prefs.Channel]
@@ -239,19 +257,23 @@ func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
 		}
 	}
 	if !dryRun {
-		gcVersions(reg, m)
+		gcVersions(reg, m, pinnedVers)
 	}
 	return nil
 }
 
 // gcVersions prunes version-store dirs nothing references anymore: kept are
 // every route's current + previous version, every channel head, the control
-// binary's own build, and whatever any live symlink points at (belt and
-// braces — the symlinks are what units actually exec). Without this, hourly
-// edge updates would grow /opt/lchat/versions without bound on a box that
-// enforces a free-disk floor. Leftover crashed downloads are swept too.
-func gcVersions(reg *Registry, m *releaseManifest) {
+// binary's own build, every pinned version (keepExtra), and whatever any live
+// symlink points at (belt and braces — the symlinks are what units actually
+// exec). Without this, hourly edge updates would grow /opt/lchat/versions
+// without bound on a box that enforces a free-disk floor. Leftover crashed
+// downloads are swept too.
+func gcVersions(reg *Registry, m *releaseManifest, keepExtra []string) {
 	keep := map[string]bool{buildVersion: true}
+	for _, v := range keepExtra {
+		keep[v] = true
+	}
 	routes, err := reg.list()
 	if err != nil {
 		return
@@ -294,18 +316,102 @@ func gcVersions(reg *Registry, m *releaseManifest) {
 	}
 }
 
-// runUpdate: `lchat update run|status` — the auto-updater CLI.
+// runUpdate: `lchat update run|status|pin|unpin` — the auto-updater CLI.
 func runUpdate(args []string) {
 	if len(args) == 0 {
-		die("update: subcommand required: run | status")
+		die("update: subcommand required: run | status | pin | unpin")
 	}
 	switch args[0] {
 	case "run":
 		runUpdateRun(args[1:])
 	case "status":
 		runUpdateStatus(args[1:])
+	case "pin":
+		runUpdatePin(args[1:], true)
+	case "unpin":
+		runUpdatePin(args[1:], false)
 	default:
-		die("update: unknown subcommand %q (run | status)", args[0])
+		die("update: unknown subcommand %q (run | status | pin | unpin)", args[0])
+	}
+}
+
+// pinHost writes update_pin into the instance's own settings via its admin API
+// over the unix socket — the pin is instance state (the same value the admin
+// panel shows and /api/update-prefs reports), not a registry side-channel. The
+// admin token comes from the instance's EnvironmentFile, like `admin-link`.
+func pinHost(rt *Route, pin string) error {
+	env, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
+	if err != nil {
+		return err
+	}
+	tok := env["LCHAT_ADMIN_TOKEN"]
+	if tok == "" {
+		return fmt.Errorf("no LCHAT_ADMIN_TOKEN in %s/%s.env", instanceDataDir, rt.Host)
+	}
+	body, err := json.Marshal(map[string]string{"update_pin": pin})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest("POST", "http://lchat/api/admin/settings", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := unixHTTPClient(rt.Socket).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("settings write: %s", resp.Status)
+	}
+	return nil
+}
+
+// runUpdatePin: `lchat update pin <host> [<ver>]` freezes an instance on a
+// version (default: whatever it's running now); `unpin` resumes its channel.
+func runUpdatePin(args []string, pin bool) {
+	cmd := "unpin"
+	if pin {
+		cmd = "pin"
+	}
+	fs := flag.NewFlagSet("update "+cmd, flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("update %s: invalid host %q", cmd, host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("update %s: open registry: %v", cmd, err)
+	}
+	rt, err := reg.get(host)
+	if err != nil || rt == nil || rt.Kind != "instance" {
+		die("update %s: %s is not a managed instance", cmd, host)
+	}
+
+	ver := ""
+	if pin {
+		ver = strings.TrimSpace(fs.Arg(1))
+		if ver == "" {
+			// Default to what the instance is running — "freeze me here".
+			if ver, _ = liveVersion(host); ver == "" {
+				die("update pin: %s has no live version — pass one explicitly", host)
+			}
+		}
+		if !validVersion(ver) {
+			die("update pin: invalid version %q", ver)
+		}
+	}
+	if err := pinHost(rt, ver); err != nil {
+		die("update %s %s: %v", cmd, host, err)
+	}
+	if pin {
+		fmt.Printf("pinned %s to %s (auto-updates paused; `lchat update unpin %s` or pick a channel in its admin panel to resume)\n", host, ver, host)
+	} else {
+		fmt.Printf("unpinned %s (back on its channel from the next update pass)\n", host)
 	}
 }
 
@@ -356,6 +462,8 @@ func runUpdateStatus(args []string) {
 		if prefs, err := fetchUpdatePrefs(rt.Socket); err == nil {
 			channel = prefs.Channel
 			switch {
+			case prefs.Pin != "":
+				auto = "pinned" // pin beats channel; the updater skips this host
 			case prefs.AutoDownload && prefs.AutoUpdate:
 				auto = "dl+upd"
 			case prefs.AutoDownload:

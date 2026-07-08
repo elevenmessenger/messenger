@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func startFakeInstance(t *testing.T, host string, prefsCode int, prefs updatePre
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel,
+			"auto_update": prefs.AutoUpdate, "auto_download": prefs.AutoDownload, "channel": prefs.Channel, "pin": prefs.Pin,
 		})
 	})
 	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
@@ -307,6 +308,49 @@ func TestUpdatePassDryRunTouchesNothing(t *testing.T) {
 	}
 }
 
+func TestUpdatePassSkipsPinnedInstance(t *testing.T) {
+	withTempOpt(t)
+	calls := stubSystemctl(t)
+
+	_, setChannels := startFeed(t, map[string]string{"new1234": "channel-head"})
+	setChannels(map[string]string{"stable": "new1234"})
+
+	reg, err := openRegistry(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pinned to a branch build no channel or registry row mentions (the canary
+	// case) — while the stable channel points somewhere newer.
+	s1 := startFakeInstance(t, "h1.example.com", http.StatusOK,
+		updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable", Pin: "pin7777"}, "")
+	seedInstance(t, reg, "h1.example.com", s1, "old1111")
+	bin := filepath.Join(t.TempDir(), "b")
+	writeFakeBinary(t, bin, "canary-build")
+	if err := stageVersion(bin, "pin7777"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := updatePass(reg, "lchat@", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Left alone entirely: no restart, no symlink move, no channel download.
+	if len(*calls) != 0 {
+		t.Fatalf("pinned instance was touched: %v", *calls)
+	}
+	if v, _ := liveVersion("h1.example.com"); v != "old1111" {
+		t.Fatalf("pinned instance moved to %q", v)
+	}
+	if _, err := os.Stat(versionBinPath("new1234")); !os.IsNotExist(err) {
+		t.Fatal("channel head downloaded for a pinned instance")
+	}
+	// And its pinned build survived the pass's GC despite being orphaned
+	// from the registry/manifest point of view.
+	if _, err := os.Stat(versionBinPath("pin7777")); err != nil {
+		t.Fatal("GC pruned the pinned version")
+	}
+}
+
 func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	withTempOpt(t)
 
@@ -316,7 +360,7 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	}
 	bin := filepath.Join(t.TempDir(), "b")
 	writeFakeBinary(t, bin, "x")
-	for _, v := range []string{"cur1", "prev1", "head1", "orphan1", "orphan2", "linked1"} {
+	for _, v := range []string{"cur1", "prev1", "head1", "orphan1", "orphan2", "linked1", "pinned9"} {
 		if err := stageVersion(bin, v); err != nil {
 			t.Fatal(err)
 		}
@@ -328,9 +372,11 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	}
 	m := &releaseManifest{Channels: map[string]releaseEntry{"stable": {Version: "head1"}}}
 
-	gcVersions(reg, m)
+	// pinned9 is referenced only by an instance's pin (keepExtra) — a canary's
+	// branch build that no registry row or channel mentions.
+	gcVersions(reg, m, []string{"pinned9"})
 
-	for _, keep := range []string{"cur1", "prev1", "head1", "linked1"} {
+	for _, keep := range []string{"cur1", "prev1", "head1", "linked1", "pinned9"} {
 		if _, err := os.Stat(versionBinPath(keep)); err != nil {
 			t.Errorf("gc pruned %s (should be kept)", keep)
 		}
@@ -342,6 +388,58 @@ func TestGCVersionsKeepsEverythingReferenced(t *testing.T) {
 	}
 	// buildVersion ("dev" under test) is always kept — the control binary's own.
 	// (No dir staged for it here; just assert gc didn't error on its absence.)
+}
+
+func TestPinHostWritesViaAdminAPI(t *testing.T) {
+	dir, err := os.MkdirTemp("", "lch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+
+	// pinHost reads the admin token from the instance's EnvironmentFile.
+	prevDataDir := instanceDataDir
+	instanceDataDir = dir
+	t.Cleanup(func() { instanceDataDir = prevDataDir })
+	if err := os.WriteFile(filepath.Join(dir, "h1.example.com.env"), []byte("LCHAT_ADMIN_TOKEN=tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotAuth, gotPin string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/admin/settings", func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		var body struct {
+			UpdatePin *string `json:"update_pin"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		if body.UpdatePin != nil {
+			gotPin = *body.UpdatePin
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	socket := filepath.Join(dir, "h1.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	rt := &Route{Host: "h1.example.com", Kind: "instance", Socket: socket}
+	if err := pinHost(rt, "pin7777"); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer tok123" || gotPin != "pin7777" {
+		t.Fatalf("auth %q pin %q", gotAuth, gotPin)
+	}
+	if err := pinHost(rt, ""); err != nil {
+		t.Fatal(err)
+	}
+	if gotPin != "" {
+		t.Fatalf("unpin sent %q", gotPin)
+	}
 }
 
 func TestAcquireDeployLockExcludes(t *testing.T) {

@@ -274,10 +274,12 @@ export const app = defineApp({
     updSec.appendChild(chanRow);
     const updStatus = statusLine(updSec);
 
-    const paintUpdateInfo = (update, channel) => {
+    const paintUpdateInfo = (update, channel, pin) => {
       const u = update || {};
       let line = `Running build ${u.build || "unknown"}`;
-      if (u.available_version && u.available_version !== u.build) {
+      if (pin) {
+        line += ` — pinned to ${pin}; automatic updates are paused (pick a channel to resume)`;
+      } else if (u.available_version && u.available_version !== u.build) {
         line += ` — ${u.available_version} is available on ${channel}`;
       } else if (u.checked_at) {
         line += ` — up to date on ${channel}`;
@@ -287,14 +289,33 @@ export const app = defineApp({
       updInfo.textContent = line + ".";
     };
 
-    const updState = { update: {}, channel: "stable" };
+    // A pin shows as an extra selected option in the channel picker; choosing
+    // a real channel clears it (one combined write) and the option disappears.
+    const PINNED = "__pinned__";
+    let pinnedOpt = null;
+    const showPinned = (pin) => {
+      if (pinnedOpt) {
+        pinnedOpt.remove();
+        pinnedOpt = null;
+      }
+      if (pin) {
+        pinnedOpt = document.createElement("option");
+        pinnedOpt.value = PINNED;
+        pinnedOpt.textContent = `Pinned to ${pin}`;
+        chanSelect.appendChild(pinnedOpt);
+        chanSelect.value = PINNED;
+      }
+    };
+
+    const updState = { update: {}, channel: "stable", pin: "" };
     const saveUpdatePref = async (patch, revert, saved) => {
       if (await bridge.setUpdatePrefs(patch)) {
         flash(updStatus, saved);
-      } else {
-        revert();
-        flash(updStatus, "Couldn't save — try again.");
+        return true;
       }
+      revert();
+      flash(updStatus, "Couldn't save — try again.");
+      return false;
     };
     autoCheck.onchange = () =>
       saveUpdatePref(
@@ -308,18 +329,22 @@ export const app = defineApp({
         () => (dlCheck.checked = !dlCheck.checked),
         dlCheck.checked ? "New versions will download automatically." : "New versions won't download automatically.",
       );
-    chanSelect.onchange = () => {
+    chanSelect.onchange = async () => {
+      if (chanSelect.value === PINNED) return; // pinning happens via deploy tooling, not here
       const prev = updState.channel;
-      saveUpdatePref(
-        { update_channel: chanSelect.value },
-        () => (chanSelect.value = prev),
+      const revert = () => (chanSelect.value = pinnedOpt ? PINNED : prev);
+      // Picking a channel also clears any pin — that's how updates resume.
+      const ok = await saveUpdatePref(
+        { update_channel: chanSelect.value, update_pin: "" },
+        revert,
         `Now on the ${chanSelect.value} channel.`,
-      ).then(() => {
-        if (chanSelect.value !== prev) {
-          updState.channel = chanSelect.value;
-          paintUpdateInfo(updState.update, updState.channel);
-        }
-      });
+      );
+      if (ok) {
+        updState.channel = chanSelect.value;
+        updState.pin = "";
+        showPinned("");
+        paintUpdateInfo(updState.update, updState.channel, "");
+      }
     };
 
     // ---- Photo ----------------------------------------------------------------
@@ -383,8 +408,10 @@ export const app = defineApp({
       dlCheck.checked = !!info.updateDownload;
       updState.channel = info.updateChannel || "stable";
       updState.update = info.update || {};
+      updState.pin = info.updatePin || "";
       chanSelect.value = updState.channel;
-      paintUpdateInfo(updState.update, updState.channel);
+      showPinned(updState.pin);
+      paintUpdateInfo(updState.update, updState.channel, updState.pin);
       photoState.alt = info.avatarAlt || "";
       photoImg.alt = photoState.alt;
       altInput.value = photoState.alt;

@@ -422,8 +422,19 @@ described in `docs/server-releases.md`:
 - **Prefs are per-instance admin settings** (`update_auto`, `update_download`,
   `update_channel` in the instance's own config table, set from the admin
   consoles). Download-only means "staged, apply manually with
-  `lchat deploy <host> --version <ver>`". **A pinned canary gets stomped like
-  `deploy --all` would** — flip that instance's auto-update off first.
+  `lchat deploy <host> --version <ver>`".
+- **Pinning (the canary story).** In addition to a channel, an instance can be
+  pinned to one exact version (`update_pin`) — the updater skips a pinned
+  instance entirely and its build survives GC, so an hourly pass never stomps
+  a deliberately-deployed canary back to the channel head. Pin beats channel.
+  The canary flow is one command: `lchat deploy test.example.com --version
+  <ver> --pin` (or `lchat update pin <host> [<ver>]`, defaulting to what it
+  runs now). The pin is *instance state* — written through the instance's own
+  admin API (token from its EnvironmentFile), reported by `/api/update-prefs`,
+  and shown in its admin panel as a "Pinned to <ver>" entry in the channel
+  picker; the admin resumes updates by picking a channel (one write that sets
+  the channel and clears the pin), or the operator runs `lchat update unpin
+  <host>`.
 - **A deploy flock** (`/opt/lchat/.deploy.lock`) serialises `deploy`,
   `rollback`, and `update run` across processes; the loser errors immediately
   ("another deploy/rollback/update is running") instead of interleaving the

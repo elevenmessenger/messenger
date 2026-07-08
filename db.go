@@ -133,6 +133,20 @@ func (db *DB) updateChannel() string {
 }
 func (db *DB) setUpdateChannel(c string) error { return db.setConfig("update_channel", c) }
 
+// updatePin, when set, freezes this instance on one exact version — the
+// auto-updater leaves a pinned instance alone entirely (pin beats channel).
+// This is how a canary declares "I'm deliberately on this build": without it,
+// an hourly pass would stomp any manually-deployed version back to the channel
+// head. Empty = not pinned; an unparseable stored value reads as unpinned.
+func (db *DB) updatePin() string {
+	v, _, _ := db.getConfig("update_pin")
+	if !validVersion(v) {
+		return ""
+	}
+	return v
+}
+func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
+
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque
 // ciphertext blobs produced by the browser.

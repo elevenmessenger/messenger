@@ -33,6 +33,7 @@ func (s *Server) getUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 		"auto_update":   s.db.updateAuto(),
 		"auto_download": s.db.updateDownload(),
 		"channel":       s.db.updateChannel(),
+		"pin":           s.db.updatePin(),
 	})
 }
 

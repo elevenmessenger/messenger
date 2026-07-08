@@ -12,6 +12,44 @@ import (
 	"time"
 )
 
+func TestUpdatePinSettings(t *testing.T) {
+	ts, _ := newTestServer(t)
+
+	// A pin must be a plausible version id (it becomes a store dir name).
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_pin":"../evil"}`); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad pin: want 400, got %d", resp.StatusCode)
+	}
+
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_pin":"abc1234"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set pin: %d", resp.StatusCode)
+	}
+	var prefs struct {
+		Channel string `json:"channel"`
+		Pin     string `json:"pin"`
+	}
+	json.NewDecoder(mustGet(t, ts.URL+"/api/update-prefs").Body).Decode(&prefs)
+	if prefs.Pin != "abc1234" {
+		t.Fatalf("prefs pin = %q", prefs.Pin)
+	}
+	var settings struct {
+		UpdatePin string `json:"update_pin"`
+	}
+	json.NewDecoder(adminGet(t, ts.URL+"/api/admin/settings").Body).Decode(&settings)
+	if settings.UpdatePin != "abc1234" {
+		t.Fatalf("settings pin = %q", settings.UpdatePin)
+	}
+
+	// The admin UI resumes updates by picking a channel — one combined write
+	// that sets the channel and clears the pin.
+	if resp := adminPost(t, ts.URL+"/api/admin/settings", `{"update_channel":"beta","update_pin":""}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear pin: %d", resp.StatusCode)
+	}
+	json.NewDecoder(mustGet(t, ts.URL+"/api/update-prefs").Body).Decode(&prefs)
+	if prefs.Pin != "" || prefs.Channel != "beta" {
+		t.Fatalf("after clear = %+v, want no pin on beta", prefs)
+	}
+}
+
 func TestUpdatePrefsDefaultsAndSettings(t *testing.T) {
 	ts, _ := newTestServer(t)
 
