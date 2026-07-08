@@ -70,8 +70,8 @@ echo "✅ Deployed $VERSION successfully"
 **Work summary pattern:** When you finish server work, include a section like:
 ```
 ## Secrets stored in 1Password
-- Item: "lchat push relay token (new-instance.luan.chat)" — relay authentication token, needed for LCHAT_PUSH_RELAY_TOKEN env var
-- Item: "lchat admin token (new-instance.luan.chat)" — admin link at https://new-instance.luan.chat/admin#token=...
+- Item: "lchat push relay token (new-instance.example.com)" — relay authentication token, needed for LCHAT_PUSH_RELAY_TOKEN env var
+- Item: "lchat admin token (new-instance.example.com)" — admin link at https://new-instance.example.com/admin#token=...
 
 ## Scripts to run
 - `./deploy-prod.sh v1.2.3` — deploys a new version to all instances (see docs/deploy-runbook.md for full procedure)
