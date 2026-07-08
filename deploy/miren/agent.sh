@@ -28,7 +28,14 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 cp -R "$REPO"/. "$TMP"/
-rm -rf "$TMP/.git"
+# Trim the context before Miren uploads it (it uploads this dir FIRST, so a fat
+# working tree makes every deploy crawl). The agent image only needs agent/ +
+# web/static/crypto.js (deps are rebuilt via `npm ci` in Dockerfile.agent), so
+# drop the native ios/ build output (~700MB), node_modules everywhere, VCS/agent
+# dirs, the local binary, and *.db. Mirrors deploy/miren.sh.
+rm -rf "$TMP/.git" "$TMP/ios" "$TMP/.claude" "$TMP/lchat" \
+       "$TMP"/*.db "$TMP"/*.db-wal "$TMP"/*.db-shm
+find "$TMP" -name node_modules -type d -prune -exec rm -rf {} + 2>/dev/null || true
 sed "s/__APP__/$APP/g" "$REPO/.miren/agent.app.toml" > "$TMP/.miren/app.toml"
 
 ENVARGS=(-e "LCHAT_BASE=$LCHAT_BASE")
