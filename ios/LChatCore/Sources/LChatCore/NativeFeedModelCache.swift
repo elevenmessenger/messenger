@@ -22,6 +22,12 @@ public final class NativeFeedModelCache {
     private var entries: [String: Entry] = [:] // "instanceID|threadID"
     private let maxEntries = 8
 
+    // The last time the app came (back) to the foreground — the only moment a
+    // parked model can actually be behind the on-disk store. The platform
+    // shell stamps it (iOS: RootView on scenePhase → .active).
+    private var lastWake = Date()
+    public func noteWake() { lastWake = Date() }
+
     /// The live model for a thread — reused (and re-marked recent) when parked,
     /// created and started when not.
     public func model(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> ChatFeedModel {
@@ -29,14 +35,15 @@ public final class NativeFeedModelCache {
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
             // A parked model missed whatever the NSE / background refresh
-            // filed while the app was suspended — merge it from disk now, so
-            // a notification tap lands on an already-caught-up chat. Throttled,
-            // because the open chat screen re-inits (and lands back here) on
-            // EVERY ThreadStore publish, and each catch-up is a full store page
-            // read; while the app is live the model's own socket keeps it
-            // current anyway (the NSE only files while we're suspended, and
-            // foregrounding runs its own catchUpFromStore).
-            if Date().timeIntervalSince(entry.lastCatchUp) > 2 {
+            // filed while the app was SUSPENDED — merge it from disk once per
+            // wake, so a notification tap lands on an already-caught-up chat.
+            // Gated on noteWake() (not time-throttled): the open chat screen
+            // re-inits (and lands back here) on every ThreadStore publish, and
+            // the prewarm re-runs on every return to the list — the hitch log
+            // showed those five-model catch-up bursts each dropping a frame.
+            // While the app is live the models' own sockets keep them current;
+            // the NSE only files while we're suspended.
+            if entry.lastCatchUp < lastWake {
                 entry.lastCatchUp = Date()
                 let model = entry.model
                 Task { await model.catchUpFromStore() }

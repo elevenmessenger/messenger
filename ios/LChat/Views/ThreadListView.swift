@@ -343,7 +343,11 @@ struct ThreadDestination: View {
         // Mini-app threads always take the webview surface — the app's own
         // interface — whatever the native-feed flag says.
         if !t.isApp {
+            // .equatable(): this view re-creates on every store publish; the
+            // gate (see NativeChatScreen: Equatable) skips re-rendering the
+            // whole feed when nothing the screen reads actually changed.
             NativeChatScreen(instance: store.instance, thread: t, store: store)
+                .equatable()
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())

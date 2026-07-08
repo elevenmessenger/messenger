@@ -26,6 +26,10 @@ struct NativeChatScreen: View {
     // methods; the feed itself renders from its own ChatFeedModel.
     let store: ThreadStore
     @ObservedObject private var model: ChatFeedModel
+    // Everything this screen reads from the roster, snapshotted for the
+    // Equatable gate below: member presence (the header's status line / online
+    // count) and agent-ness (badges, hasBot). A change here must re-render.
+    let rosterStamp: [(String?, Bool)]
 
     init(instance: SavedInstance, thread: ChatThread, store: ThreadStore) {
         self.instance = instance
@@ -33,6 +37,10 @@ struct NativeChatScreen: View {
         self.store = store
         self.model = NativeFeedModelCache.shared.model(for: instance, thread: thread,
                                                        myUserId: store.myUserId)
+        self.rosterStamp = thread.members.map { id in
+            let e = store.roster.first { $0.user_id == id }
+            return (e?.presence, e?.isAgent ?? false)
+        }
         // Opened from a notification tap: capture the read watermark NOW —
         // init runs before ThreadDestination's markRead bumps it — so the
         // settle pass can land the FIRST UNREAD at the top of the view
@@ -1347,6 +1355,22 @@ private struct ImageViewer: View {
             .onEnded { _ in
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) { rotation = .zero }
             }
+    }
+}
+
+// The Equatable gate: ThreadDestination re-creates this screen on EVERY
+// ThreadStore publish (it observes the store to resolve the thread), and an
+// un-gated screen re-evaluates its whole message ForEach each time — the hitch
+// log's 188ms "froze for a moment in a bot-active chat". Equal means "nothing
+// this screen reads from the store changed": same chat row (title, preview,
+// unread, pinned, presence — ChatThread is Equatable) and same roster facts
+// for its members (rosterStamp). Model publishes (messages, typing) bypass
+// this gate entirely — @ObservedObject invalidates the view directly.
+extension NativeChatScreen: Equatable {
+    static func == (a: NativeChatScreen, b: NativeChatScreen) -> Bool {
+        a.instance.id == b.instance.id && a.thread == b.thread
+            && a.rosterStamp.count == b.rosterStamp.count
+            && zip(a.rosterStamp, b.rosterStamp).allSatisfy { $0 == $1 }
     }
 }
 

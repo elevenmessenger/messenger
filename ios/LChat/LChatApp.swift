@@ -320,6 +320,10 @@ struct RootView: View {
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
         // appear / server switch, so foregrounding otherwise never refreshed.
         .onChange(of: scenePhase) { _, phase in
+            // Foregrounding is the one moment parked feed models can be behind
+            // the store (the NSE files rows only while we're suspended) — stamp
+            // it so the model cache catches each one up exactly once per wake.
+            if phase == .active { NativeFeedModelCache.shared.noteWake() }
             refreshInbox(when: phase == .active)
             // Leaving for the background arms the next Background App Refresh
             // wake, so chats keep syncing into the local store while we sleep.

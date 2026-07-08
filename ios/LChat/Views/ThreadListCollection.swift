@@ -179,6 +179,13 @@ final class ThreadListController: UICollectionViewController {
             return old != threadsByID[id]
         }
         if !changed.isEmpty { snap.reconfigureItems(changed) }
+        // updateUIViewController fires on every SwiftUI pass over the list —
+        // most deliver the exact rows already showing (a roster-only publish,
+        // a re-appear), and even a no-op diffable apply drops a frame. The
+        // hitch log had this as the single noisiest source (220 drops/session).
+        if changed.isEmpty, populated, ids == dataSource.snapshot().itemIdentifiers {
+            return
+        }
         Perf.timed("list apply rows=\(ids.count) changed=\(changed.count)") {
             dataSource.apply(snap, animatingDifferences: populated)
         }
