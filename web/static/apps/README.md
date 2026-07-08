@@ -124,7 +124,7 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }`. Slash commands. The richer form `{ run, desc, args, local }` feeds the `/` typeahead; `local: true` scopes a command to the app's **own thread** (see "Local & default commands"). |
-| `defaultCommand` |  | The name of a `local` command that plain, non-slash text typed into the app's thread runs (To-do's `"/add"`). Only honoured while no bot member is in the thread. |
+| `defaultCommand` |  | The name of one of the app's commands that plain, non-slash text typed into the app's thread runs — a local verb (To-do's `"/add"`) or, when the global verb IS the in-thread grammar, that global (Reminders' `"/remind"`). Only honoured while no bot member is in the thread. |
 | `composerPlaceholder` | | The composer placeholder shown in the app's thread while `defaultCommand` is active (e.g. `"Add a to-do…"`) — it's how the implicit routing announces itself; set it whenever you set `defaultCommand`. |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
 | `messageAction`|   | `(msg) => spec \| null`. Adds an item to the chat message menu. |
@@ -166,12 +166,19 @@ that's `/todo`, the *routing* verb. Mark a command `local: true` and it becomes 
 **in-thread** verb instead: it resolves — and appears in the typeahead — only
 inside the app's own thread, never elsewhere, so short names like `/add` can't
 collide across apps. In its own thread the local commands lead the typeahead and
-the app's global aliases drop out as redundant.
+the app's global aliases drop out as redundant. An app with **no** local commands
+leads with its globals instead — Reminders' `/remind` heads its own thread's list
+(the global verb is the in-thread verb; nothing supersedes it).
 
-`defaultCommand` names a local command that **plain text runs**: with no bot
-member in the thread, typing `buy milk` into To-do's chat is `/add buy milk` —
+`defaultCommand` names one of the app's commands that **plain text runs**: with
+no bot member in the thread, typing `buy milk` into To-do's chat is `/add buy
+milk`, and typing `call mum in 2h` into Reminders is `/remind call mum in 2h` —
 because sending a chat message no one can answer is a dead end, the message
-becomes the action instead. Three rules keep this honest:
+becomes the action instead. The command can push back: Reminders replies "When
+should I remind you?" for text with no parseable time. (In-thread, replies
+carrying a `short` — transient confirmations — are suppressed, since the event's
+action line is feedback enough; replies without one, content and errors, always
+render.) Three rules keep this honest:
 
 - **Advertise it.** Set `composerPlaceholder` (and write your `chatIntro` to
   say "just type") — implicit routing a user can't see is magic, not delight.

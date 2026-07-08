@@ -1,0 +1,1 @@
+🤖 Reminders works the way To-do now does: open your Reminders chat and just type what and when — "call mum in 10 minutes", "standup at 9:00" — no /remind needed. Forget the time and it'll ask "When should I remind you?" instead of staying silent. (/remind still works from any other conversation.)
