@@ -3049,6 +3049,7 @@ setSetupBridge({
         updateAuto: !!s.update_auto,
         updateDownload: !!s.update_download,
         updateChannel: s.update_channel || "stable",
+        updatePin: s.update_pin || "",
         update: s.update || {},
       };
     } catch {
@@ -3056,7 +3057,7 @@ setSetupBridge({
     }
   },
   // Auto-update prefs — a partial update; pass only the changed field
-  // (update_auto / update_download / update_channel).
+  // (update_auto / update_download / update_channel / update_pin).
   setUpdatePrefs: async (patch) => {
     try {
       return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
