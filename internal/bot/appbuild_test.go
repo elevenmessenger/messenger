@@ -295,6 +295,27 @@ func TestActionLinePayload(t *testing.T) {
 	}
 }
 
+func TestUniqueAppName(t *testing.T) {
+	// Free name is returned unchanged.
+	if got := uniqueAppName("habits", map[string]bool{"todo": true}); got != "habits" {
+		t.Fatalf("free name: got %q", got)
+	}
+	// Taken name gets the first free numeric variant.
+	taken := map[string]bool{"habits": true, "habits2": true}
+	if got := uniqueAppName("habits", taken); got != "habits3" {
+		t.Fatalf("collision: want habits3, got %q", got)
+	}
+	// A max-length base is trimmed so the suffix keeps it within 24 chars.
+	long := "abcdefghijklmnopqrstuvwx" // 24 chars
+	got := uniqueAppName(long, map[string]bool{long: true})
+	if len(got) > 24 || got == long {
+		t.Fatalf("over-long variant %q (len %d)", got, len(got))
+	}
+	if !appNameRe.MatchString(got) {
+		t.Fatalf("variant %q doesn't match the name rule", got)
+	}
+}
+
 func TestStripJS(t *testing.T) {
 	src := `const a = "fetch("; // fetch( in comment
 /* fetch( in block */ const b = ` + "`fetch(${x}`" + `; real(a);`

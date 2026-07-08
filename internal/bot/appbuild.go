@@ -599,6 +599,20 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 		}
 	}
 
+	// A new app's name must not collide with an existing one — the client keys
+	// apps by name (and its event-type prefix). We hold the instance key, so read
+	// the deployed names and pick a free variant rather than colliding; the
+	// requester never chose the name, so "habits" → "habits2" is invisible (the
+	// title they see is unchanged). Done before generation so the event types are
+	// prefixed with the final name from the start.
+	if req.AppID == "" {
+		if taken, err := r.deployedAppNames(instKey); err != nil {
+			r.logf("app build: couldn't read names to de-dupe (%v) — using %q as-is", err, req.Name)
+		} else {
+			req.Name = uniqueAppName(req.Name, taken)
+		}
+	}
+
 	source, types, err := r.generateApp(req, prevSource)
 	if err != nil {
 		fail(err.Error())
@@ -761,6 +775,48 @@ func (r *Runtime) fetchMemberApp(id string, instKey []byte) (*memberAppDoc, erro
 // the given id — so runAppBuild can distinguish "wrong id, make a new one" from
 // a real load error.
 var errMemberAppNotFound = errors.New("no app with that id")
+
+// deployedAppNames returns the set of names of every deployed member app, read
+// via the instance key — so the builder can guarantee a unique name without the
+// server ever seeing (or storing) a name. A blob we can't decrypt is skipped.
+func (r *Runtime) deployedAppNames(instKey []byte) (map[string]bool, error) {
+	var list struct {
+		Apps []struct {
+			Blob string `json:"blob"`
+		} `json:"apps"`
+	}
+	if err := r.get("/api/member-apps", &list); err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, len(list.Apps))
+	for _, a := range list.Apps {
+		var doc memberAppDoc
+		if e2ee.DecryptJSON(instKey, a.Blob, &doc) == nil && doc.Manifest.Name != "" {
+			names[doc.Manifest.Name] = true
+		}
+	}
+	return names, nil
+}
+
+// uniqueAppName returns name if it's free, else the first "name2", "name3", … not
+// in taken, trimming the base so the numeric suffix keeps it within the 24-char
+// name limit. Falls back to the original after an absurd run of collisions.
+func uniqueAppName(name string, taken map[string]bool) string {
+	if !taken[name] {
+		return name
+	}
+	for n := 2; n < 1000; n++ {
+		suffix := fmt.Sprintf("%d", n)
+		base := name
+		if len(base)+len(suffix) > 24 {
+			base = base[:24-len(suffix)]
+		}
+		if cand := base + suffix; !taken[cand] {
+			return cand
+		}
+	}
+	return name
+}
 
 // putMemberApp deploys the encrypted blob with the bot's member token, recording
 // the requester as the app's owner so it's theirs to manage (App Studio
