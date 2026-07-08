@@ -134,6 +134,7 @@ final class ComposerTypeaheadTests: XCTestCase {
                                      appCommands: add).isEmpty,
                       "prefix filtering applies to app commands too")
         XCTAssertEqual(AppDefaultCommand.localCommands(appID: nil).count, 0)
-        XCTAssertEqual(AppDefaultCommand.localCommands(appID: "remind").count, 0)
+        XCTAssertEqual(AppDefaultCommand.localCommands(appID: "poll").count, 0,
+                       "apps with no default-command spec offer no in-thread verbs")
     }
 }

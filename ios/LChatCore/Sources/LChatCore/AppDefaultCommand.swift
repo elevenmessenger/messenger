@@ -20,10 +20,20 @@ public enum AppDefaultCommand {
 
     // One entry per app that declares a defaultCommand on the web — keep in
     // sync with web/static/apps/*.js (like AppChatProjection's tables).
+    // Reminders' verb list is just its global /remind: the web made the global
+    // the default (its "what + when" IS the in-thread grammar), so there's no
+    // local twin to lead with.
     static let specs: [String: Spec] = [
         "todo": Spec(eventType: "todo.add", verbs: ["/add", "/todo"],
                      placeholder: "Add a to-do…", desc: "Add a to-do"),
+        "remind": Spec(eventType: "remind.add", verbs: ["/remind"],
+                       placeholder: "Remind me… e.g. call mum in 2h", desc: "Set a reminder"),
     ]
+
+    // remind.js's "when?" push-back, shown when routed text has no parseable
+    // time — the same wording as the web's usage reply.
+    public static let remindWhenPrompt =
+        "When should I remind you? Try “call mum in 10 minutes”, “standup at 9:00”, or “renew passport | 2026-08-01”."
 
     /// The default-command spec for a thread, or nil when the rule is off:
     /// not an app-thread, no default declared, or a bot member present.
@@ -76,17 +86,28 @@ extension ChatFeedModel {
     /// default command — the ONE shared entry point both native composers call
     /// (NativeChatScreen on iOS, NativeFeedView on the Mac), so the platforms
     /// can't drift on the contract.
-    public enum DefaultCommandOutcome {
-        case sent       // event emitted — clear the draft
-        case kept       // consumed, nothing sent (bare verb, or a down socket) — keep the draft
-        case notHandled // not ours — continue to the normal send path
+    public enum DefaultCommandOutcome: Equatable {
+        case sent             // event emitted — clear the draft
+        case kept             // consumed, nothing sent (bare verb, or a down socket) — keep the draft
+        case rejected(String) // consumed with a push-back to SHOW ("when should I remind you?") — keep the draft
+        case notHandled       // not ours — continue to the normal send path
     }
 
-    public func routeDefaultCommand(_ draft: String, spec: AppDefaultCommand.Spec) -> DefaultCommandOutcome {
+    /// Async because Reminders schedules its fire on the server before
+    /// emitting (remind.js addReminder's order); To-do resolves immediately.
+    public func routeDefaultCommand(_ draft: String, spec: AppDefaultCommand.Spec) async -> DefaultCommandOutcome {
         switch AppDefaultCommand.routing(draft, spec: spec) {
         case .passthrough: return .notHandled
         case .swallow: return .kept
         case .event(let text):
+            if spec.eventType == "remind.add" {
+                // Timeless text is the app pushing back, not an error path —
+                // the composer shows the prompt and keeps the draft for fixing.
+                guard let p = ReminderParse.parse(text) else {
+                    return .rejected(AppDefaultCommand.remindWhenPrompt)
+                }
+                return await addReminder(text: p.text, when: p.when) ? .sent : .kept
+            }
             return sendAppEvent(type: spec.eventType, text: text) ? .sent : .kept
         }
     }

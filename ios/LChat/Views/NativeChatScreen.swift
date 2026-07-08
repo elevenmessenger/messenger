@@ -61,6 +61,7 @@ struct NativeChatScreen: View {
     @State private var caret = 0
     @State private var composerFocused = false // ComposerField's own focus binding (UIKit-backed)
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
+    @State private var routeNotice: String? // a default command's push-back line
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
     @State private var pickerItem: PhotosPickerItem?
@@ -645,6 +646,15 @@ struct NativeChatScreen: View {
             if let ta = nativeTypeahead {
                 typeaheadStrip(ta.items)
             }
+            // A default command pushing back ("when should I remind you?") —
+            // inline above the composer, occupying layout, never floating.
+            if let routeNotice {
+                Text(routeNotice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
             if let replyTo {
                 banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) { self.replyTo = nil }
             }
@@ -764,16 +774,31 @@ struct NativeChatScreen: View {
                 break
             }
         }
-        // Default-command thread (To-do): plain text — or one of its own verbs,
-        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
-        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // Default-command thread (To-do, Reminders): plain text — or one of the
+        // app's own verbs — becomes the app event instead of a chat message
+        // nobody reads; a bare verb is consumed, never posted. Async because
+        // Reminders schedules server-side first; the sync routing() pre-check
+        // decides whether the draft is ours at all (passthrough → normal send).
         // The routing contract is shared with the Mac via routeDefaultCommand.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
-            switch model.routeDefaultCommand(draft, spec: dc) {
-            case .sent: draft = ""; return
-            case .kept: return // bare verb or down socket — draft stays put
-            case .notHandled: break
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           AppDefaultCommand.routing(draft, spec: dc) != .passthrough {
+            let text = draft
+            Task { @MainActor in
+                switch await model.routeDefaultCommand(text, spec: dc) {
+                case .sent:
+                    draft = ""
+                case .rejected(let prompt):
+                    // The draft stays put to fix; the prompt is the instruction,
+                    // so it outlives the usual 3s blip.
+                    routeNotice = prompt
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                        if routeNotice == prompt { routeNotice = nil }
+                    }
+                case .kept, .notHandled:
+                    break // draft stays put (down socket / bare verb)
+                }
             }
+            return
         }
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""

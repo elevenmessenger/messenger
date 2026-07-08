@@ -332,9 +332,11 @@ public final class ChatFeedModel: ObservableObject {
         var replyTo: ReplyRef?
     }
 
-    // A typed mini-app event (todo.add, …) — the web's ctx.emit envelope: the
-    // event fields plus the transport-stamped name/ts/uid. The id is the app
-    // entity's stable identity (test/event-vectors/todo.json pins the shape).
+    // A typed mini-app event (todo.add, remind.add, …) — the web's ctx.emit
+    // envelope: the event fields plus the transport-stamped name/ts/uid. The id
+    // is the app entity's stable identity; `when`/`sid` are remind.add's extras
+    // (nil optionals are omitted, so a todo.add carries neither — the event
+    // vectors pin both shapes).
     private struct AppEventOut: Encodable {
         let type: String
         let id: String
@@ -342,25 +344,66 @@ public final class ChatFeedModel: ObservableObject {
         let name: String
         let ts: Int64
         var uid: String?
+        var when: Double?  // remind.add: fire time, epoch ms
+        var sid: String?   // remind.add: server schedule id ("" = offline fallback)
     }
 
     /// Emit a mini-app event into this thread (the default-command path: plain
     /// text typed into To-do becomes todo.add). Encrypted + sent like any
     /// message; the echo folds back through the app projection, so the action
-    /// line appears exactly as it would from the web.
+    /// line appears exactly as it would from the web. `id` defaults to a fresh
+    /// entity id; remind.add passes its own so the scheduled fire matches.
     @discardableResult
-    public func sendAppEvent(type: String, text: String) -> Bool {
+    public func sendAppEvent(type: String, text: String, id: String = UUID().uuidString,
+                             when: Double? = nil, sid: String? = nil) -> Bool {
         guard !text.isEmpty, let key, let socket else { return false }
-        var payload = AppEventOut(type: type, id: UUID().uuidString, text: text,
+        var payload = AppEventOut(type: type, id: id, text: text,
                                   name: instance.screenName,
                                   ts: Int64(Date().timeIntervalSince1970 * 1000))
         if !myUserId.isEmpty { payload.uid = myUserId }
+        payload.when = when
+        payload.sid = sid
         guard let blob = try? key.encryptJSON(payload),
               let frame = try? JSONEncoder().encode(OutFrame(thread_id: threadID, blob: blob)),
               let json = String(data: frame, encoding: .utf8) else { return false }
         let sent = socket.send(json)
         if sent { typingBeat(active: false) }
         return sent
+    }
+
+    // The scheduled remind.fire payload — encrypted NOW and held by the server
+    // until the due moment (remind.js addReminder's shape: the reminder text
+    // rides ONLY inside the encrypted notice).
+    private struct RemindFireOut: Encodable {
+        let type = "remind.fire"
+        let id: String
+        let notice: Notice
+        let name: String
+        let ts: Int64
+        var uid: String?
+        struct Notice: Encodable {
+            let title: String
+            let body: String
+        }
+    }
+
+    /// The full native reminder write path, mirroring remind.js addReminder:
+    /// schedule the future remind.fire FIRST (its encrypted notice is what
+    /// alerts every device), then record the reminder via remind.add carrying
+    /// the schedule id — or "" when scheduling failed (offline), which the
+    /// render ticker fires best-effort, exactly like the web.
+    public func addReminder(text: String, when: Double) async -> Bool {
+        guard let key else { return false }
+        let id = UUID().uuidString
+        var sid: String? = nil
+        var fire = RemindFireOut(id: id, notice: .init(title: "⏰ Reminder", body: text),
+                                 name: instance.screenName,
+                                 ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { fire.uid = myUserId }
+        if let api, let blob = try? key.encryptJSON(fire) {
+            sid = await api.schedule(thread: threadID, deliverAt: Int64(when / 1000), blob: blob)
+        }
+        return sendAppEvent(type: "remind.add", text: text, id: id, when: when, sid: sid ?? "")
     }
 
     /// Broadcast a /me-style action line ("Paul waves") — the composer builds

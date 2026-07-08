@@ -887,16 +887,32 @@ struct NativeFeedView: View {
                 break // fall through — a bot answers /help and bot commands
             }
         }
-        // Default-command thread (To-do): plain text — or one of its own verbs,
-        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
-        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // Default-command thread (To-do, Reminders): plain text — or one of the
+        // app's own verbs — becomes the app event instead of a chat message
+        // nobody reads; a bare verb is consumed, never posted. Async because
+        // Reminders schedules server-side first; the sync routing() pre-check
+        // decides whether the draft is ours at all (passthrough → normal send).
         // The routing contract is shared with iOS via routeDefaultCommand.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
-            switch model.routeDefaultCommand(draft, spec: dc) {
-            case .sent: draft = ""; return
-            case .kept: return // bare verb or down socket — draft stays put
-            case .notHandled: break
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
+           AppDefaultCommand.routing(draft, spec: dc) != .passthrough {
+            let text = draft
+            Task { @MainActor in
+                switch await model.routeDefaultCommand(text, spec: dc) {
+                case .sent:
+                    draft = ""
+                case .rejected(let prompt):
+                    // Reminders pushing back ("when should I remind you?") —
+                    // the draft stays put to fix. Longer than the 3s upload
+                    // blips: this line is the instruction.
+                    busyText = prompt
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                        if busyText == prompt { busyText = nil }
+                    }
+                case .kept, .notHandled:
+                    break // draft stays put (down socket / bare verb)
+                }
             }
+            return
         }
         // Mid-upload, the send queues instead of blocking (web PR #269): the
         // button spins and fireQueuedSend releases it when the batch resolves.
