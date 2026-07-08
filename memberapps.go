@@ -213,9 +213,14 @@ func (s *Server) serveAppSandbox(w http.ResponseWriter, r *http.Request) {
 	// response and an opaque-origin frame needs no cross-origin module fetch.
 	// sandbox-frame.js must never contain the literal "</script" (pinned by
 	// TestSandboxFrameInlinable), and its bytes must match the hash above.
+	// Mirror the shell's own base rule (html, body { background: var(--bg); color:
+	// var(--ink) }): the frame document then defaults to the theme's page colour,
+	// same as outside it. applyTheme forwards --bg/--ink (and color-scheme, so the
+	// light-dark() in --bg resolves to the right side); no theme yet just falls
+	// back to transparent, never the black UA canvas.
 	w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8">` +
 		`<meta name="referrer" content="no-referrer">` +
-		`<style>html,body{margin:0;padding:0;height:100%}</style></head><body>` +
+		`<style>html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--ink)}</style></head><body>` +
 		`<script type="module">` + string(runtime) +
 		`</script></body></html>`))
 }

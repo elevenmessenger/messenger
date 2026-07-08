@@ -395,13 +395,12 @@ function bootFrame() {
     for (const [k, v] of Object.entries(theme.vars || {})) {
       if (/^--[\w-]+$/.test(k) && typeof v === "string") de.style.setProperty(k, v);
     }
+    // color-scheme on <html> (like the shell) so the light-dark() in --bg (and
+    // other vars) resolves to the right side. Background + text colour come from
+    // the base `html, body { background: var(--bg); color: var(--ink) }` rule the
+    // frame is served with, so forwarding the vars above is all that's needed —
+    // the document then matches the theme's page colour, same as outside it.
     de.style.colorScheme = theme.dark ? "dark" : "light";
-    // Paint the frame's own background to the theme's page colour. Without this
-    // the frame falls back to the UA canvas, which under color-scheme:dark is
-    // pure black — so every app looked black instead of matching the theme. --bg
-    // is a light-dark() value; colorScheme above resolves it to the right side.
-    de.style.background = "var(--bg, transparent)";
-    document.body.style.color = "var(--ink, inherit)";
     if (typeof theme.font === "string" && theme.font) document.body.style.font = theme.font;
   };
 
