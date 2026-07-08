@@ -2006,3 +2006,16 @@ html.native .thread-head {
    the native composer (drag-drop or the native + button stage into it). The composer
    below is hidden, so clear the native bar's height (plus the old 10px breathing room). */
 .native-embed .composer-preview { padding-bottom: calc(10px + var(--native-bottom-inset, 0px)); }
+/* The Interface view (an .app-pane scroller) runs under the same floating
+   native bars as the feed: pad its top with the injected inset so the app's
+   own UI (To-do's add row, Reminders' form) starts clear of the header, and
+   end with a real in-flow spacer — not padding-bottom, which WebKit drops at
+   a scroller's end — so the last row clears the home indicator/keyboard. */
+.native-embed #interface-pane {
+  padding-top: calc(16px + var(--native-top-inset, 0px));
+}
+.native-embed #interface-pane::after {
+  content: "";
+  flex: none;
+  height: calc(16px + var(--native-bottom-inset, 0px));
+}
