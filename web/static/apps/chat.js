@@ -2961,7 +2961,17 @@ function buildSkeleton(el, ctx) {
     if (!editing && !replyTo && text && text[0] !== "/" && !pending.length) {
       const dc = defaultCmd();
       if (dc) {
-        runCommand(dc.name + " " + text, ctx.threadId, (r) => addLocalNotice(ctx, r));
+        const typed = text;
+        runCommand(dc.name + " " + typed, ctx.threadId, (r) => {
+          addLocalNotice(ctx, r);
+          // A reply with no `short` is the command PUSHING BACK ("when should
+          // I remind you?"), not a confirmation — put the typed text back so
+          // it can be fixed, not retyped (matches the native .rejected path).
+          if (r && !r.short && !input.value) {
+            input.value = typed;
+            refreshSend();
+          }
+        });
         resetInput();
         return;
       }

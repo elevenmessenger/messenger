@@ -96,11 +96,13 @@ injectStyles(
 //          `local: true` scopes a command to the app's OWN thread: it resolves
 //          (and shows in the typeahead) only there, never globally — the
 //          in-thread verb (/add) next to the global routing verb (/todo).
-//   defaultCommand — the name of a local command that plain, non-slash text
-//          typed into the app's thread runs (e.g. todo's "/add", so typing
-//          "buy milk" just adds it). Only honoured while NO bot member is in
-//          the thread — with an LLM present, plain text stays a real message
-//          for it to answer (see defaultCommandFor).
+//   defaultCommand — the name of one of the app's commands that plain,
+//          non-slash text typed into the app's thread runs — usually a local
+//          verb (todo's "/add", so typing "buy milk" just adds it), but an app
+//          whose global verb IS its in-thread grammar names that instead
+//          (remind's "/remind"). Only honoured while NO bot member is in the
+//          thread — with an LLM present, plain text stays a real message for
+//          it to answer (see defaultCommandFor).
 //   render, styles (styles injected once → self-contained)
 //   snapshot: false — opt out of state snapshots (for an app whose state IS the
 //          log, like chat, where snapshotting would duplicate the whole thread)
@@ -903,7 +905,7 @@ export function parseCommand(text, threadId) {
   return { name, args, app: commandOwner.get(name) || null, local: false };
 }
 
-// defaultCommandFor: the local command that plain (non-slash) text typed into
+// defaultCommandFor: the command that plain (non-slash) text typed into
 // `threadId` should run — { app, name, spec } — or null when the thread isn't
 // an app-thread, the app declares no defaultCommand, or a bot member is present
 // (an LLM answering the thread makes plain text a real message again, so the
@@ -1093,12 +1095,14 @@ export function runCommand(text, activeThreadId, respond) {
     }
     if (!target) return;
     const ctx = makeCtx(target, app);
-    // ctx.reply is the private "only visible to you" confirmation, rendered where
-    // you TYPED. Skip it when you're already IN the app's thread: there the event
-    // itself lands as a visible action line in the history, so a separate ephemeral
-    // reply would be redundant. From another chat, it confirms where the action went.
+    // ctx.reply is the private "only visible to you" reply, rendered where you
+    // TYPED. When you're already IN the app's thread, CONFIRMATIONS are skipped
+    // — the event itself lands as a visible action line, so echoing it would be
+    // redundant — but a reply with no `short` is content or an error ("when
+    // should I remind you?"), the command's only feedback, so it always shows.
+    // "Has a short" == "is a transient confirmation" (see noticeCalmsDown).
     ctx.reply = (r) => {
-      if (target === activeThreadId) return;
+      if (target === activeThreadId && r && r.short) return;
       reply({ sender, ...r });
     };
     await app.commands[cmd.name].run(args, ctx);
@@ -1116,13 +1120,26 @@ export function runCommand(text, activeThreadId, respond) {
 export function commandCatalog(threadId) {
   const owner = threadId !== undefined ? threadOwnerApp(threadId) : null;
   const out = [];
+  let ownerHasLocals = false;
   if (owner) {
     for (const [name, c] of Object.entries(owner.commands)) {
-      if (c.local) out.push({ name, desc: c.desc, args: c.args, bot: false });
+      if (!c.local) continue;
+      ownerHasLocals = true;
+      out.push({ name, desc: c.desc, args: c.args, bot: false });
+    }
+    // No locals → the app's global verbs ARE its in-thread verbs (Reminders'
+    // /remind), so they lead here instead of dropping out.
+    if (!ownerHasLocals) {
+      for (const [name, c] of Object.entries(owner.commands)) {
+        out.push({ name, desc: c.desc, args: c.args, bot: false });
+      }
     }
   }
   for (const [name, app] of commandOwner.entries()) {
-    if (owner && app === owner) continue; // its global aliases are noise in its own thread
+    // In its own thread the app already led with its verbs above: locals
+    // supersede its global aliases (/todo duplicates /add), and lead-listed
+    // globals must not repeat.
+    if (owner && app === owner) continue;
     let desc = (app.commands[name] && app.commands[name].desc) || "";
     // In a group, say WHERE a group-capable app's command will land: the chat's
     // shared instance if the app is added here, else your personal one — with

@@ -206,7 +206,7 @@ await test("/help is answered privately (client-side); other bot commands pass t
 
 // todo's /add is `local: true` — it exists only inside the To-do thread. Stub the
 // thread-owner lookup the way shell.js injects its threadApp map.
-setThreadOwner((id) => (id === "todoThread" ? "todo" : null));
+setThreadOwner((id) => (id === "todoThread" ? "todo" : id === "remindThread" ? "remind" : null));
 
 await test("a local command resolves only in its app's own thread", () => {
   const inThread = parseCommand("/add buy milk", "todoThread");
@@ -286,6 +286,55 @@ await test("plain text through the default command becomes a to-do (the composer
   assert.equal(sent.length, 1);
   assert.equal(sent[0].event.type, "todo.add");
   assert.equal(sent[0].event.text, "buy milk");
+});
+
+// ---- Reminders: a GLOBAL verb as the default command ----------------------
+
+await test("Reminders' default is its global /remind (no local twin needed)", () => {
+  const dc = defaultCommandFor("remindThread");
+  assert.ok(dc);
+  assert.equal(dc.name, "/remind");
+  assert.equal(dc.app, remindApp);
+  assert.ok(dc.app.composerPlaceholder, "the composer must advertise the routing");
+});
+
+await test("an app with no locals leads its own thread's catalog with its globals", () => {
+  const here = commandCatalog("remindThread");
+  assert.equal(here[0].name, "/remind", "the global verb IS the in-thread verb — it leads");
+  assert.equal(here.filter((c) => c.name === "/remind").length, 1, "listed once, not repeated");
+  assert.ok(here.some((c) => c.name === "/todo"), "other apps' globals stay");
+  assert.ok(!here.some((c) => c.name === "/add"), "another app's LOCAL never leaks in");
+});
+
+await test("plain text with a time becomes a reminder; timeless text gets asked 'when?'", async () => {
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  setAppThreadResolver(async (name) => (name === "remind" ? "remindThread" : "todoThread"));
+  const dc = defaultCommandFor("remindThread");
+  // "call mum in 10 minutes" → remind.add in this thread, and the confirmation
+  // (a `short`-carrying reply) is suppressed in-thread — the action line suffices.
+  assert.equal(runCommand(dc.name + " " + "call mum in 10 minutes", "remindThread", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.filter((e) => e.event.type === "remind.add").length, 1);
+  assert.equal(sent.find((e) => e.event.type === "remind.add").event.text, "call mum");
+  assert.equal(replies.length, 0, "in-thread confirmation is suppressed");
+  // No parseable time → the command pushes back, and THAT reply (no `short`)
+  // renders even in-thread: an error is the command's only feedback.
+  assert.equal(runCommand(dc.name + " " + "call mum", "remindThread", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.filter((e) => e.event.type === "remind.add").length, 1, "nothing added");
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /When should I remind you/);
+  assert.equal(replies[0].sender.name, "Reminders");
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+});
+
+await test("bare /add in the To-do thread shows its usage line (error replies render in-thread)", () => {
+  const replies = [];
+  assert.equal(runCommand("/add", "todoThread", (r) => replies.push(r)), true);
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /Usage: \/add/);
 });
 
 // ---- type ownership (derived from each app's events map) ----------------
