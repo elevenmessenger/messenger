@@ -13,6 +13,8 @@ struct ServerDrawer: View {
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
+    // The dev reset, owned by RootView (it must also fold nav/session state).
+    var onReset: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
@@ -117,7 +119,7 @@ struct ServerDrawer: View {
                     Button {
                         Task { await signIn.backUp(into: app) }
                     } label: {
-                        Text("New to Eleven? Back up this device")
+                        Text("New to Eleven? Save your spaces")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,10 +157,7 @@ struct ServerDrawer: View {
             .buttonStyle(.plain)
             .confirmationDialog("Erase every server, key, and message from this device?",
                                 isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Erase Everything", role: .destructive) {
-                    DevReset.wipeAll()
-                    exit(0)
-                }
+                Button("Erase Everything", role: .destructive, action: onReset)
             }
             #endif
         }
@@ -173,8 +172,8 @@ struct ServerDrawer: View {
     private var statusLine: String? {
         switch signIn.phase {
         case .failed(let msg): return msg
-        case .emptyBackup: return "Signed in — no spaces backed up yet."
-        case .backedUp(let n): return "Backed up \(n) space\(n == 1 ? "" : "s") to Eleven."
+        case .emptyBackup: return "Signed in — no spaces saved yet."
+        case .backedUp(let n): return "Saved \(n) space\(n == 1 ? "" : "s") to Eleven."
         case .restored(let n): return "\(n) space\(n == 1 ? "" : "s") restored."
         case .syncing: return "Syncing your spaces…"
         case .idle, .working: return nil

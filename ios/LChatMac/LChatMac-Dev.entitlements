@@ -2,15 +2,16 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- STAGED, NOT ACTIVE: flip the LChatMac Debug CODE_SIGN_ENTITLEMENTS in
-	     project.yml to this file once this Mac is registered in team J5NDF5PCD8
-	     (scratchpad/register-mac.sh) — the webcredentials association needs a
-	     real Development profile; under ad-hoc signing the build breaks.
-	     ?mode=developer mirrors the iOS Debug entitlement (no Apple-CDN wait);
-	     it must never ship in a release build. -->
+	<!-- Debug-only (active via project.yml's LChatMac Debug
+	     CODE_SIGN_ENTITLEMENTS; needs a real Development profile — the Mac is
+	     registered in team J5NDF5PCD8). The PLAIN association, deliberately:
+	     macOS's ?mode=developer path never engaged (swcd ignored the app even
+	     with developer-mode on, lsregister forced, and its cache reset — AS
+	     1004 throughout), while the normal fetch works because home's AASA is
+	     public. iOS Debug keeps its ?mode=developer entitlement. -->
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>webcredentials:home.elevenmessenger.com?mode=developer</string>
+		<string>webcredentials:home.elevenmessenger.com</string>
 	</array>
 </dict>
 </plist>

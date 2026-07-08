@@ -35,6 +35,16 @@ final class AppState: ObservableObject {
 
     init() { instances = InstancesStore.load() }
 
+    #if DEBUG
+    /// Dev reset (the drawer's "Reset app"): DevReset has already wiped the
+    /// stores — drop the in-memory mirror so the UI folds back to first-run
+    /// without relaunching (nothing here re-persists).
+    func devReset() {
+        instances = []
+        serverAvatars = [:]
+    }
+    #endif
+
     /// Fetch each server's photo for the switcher. /api/group is public and reports
     /// whether a photo is set, so this works with no key and only fetches the bytes
     /// when one exists (and only when we don't already have it). Cheap + idempotent —
@@ -367,6 +377,18 @@ struct RootView: View {
                 onAdd: {
                     showServers = false
                     showAdd = true
+                },
+                onReset: {
+                    // Dev reset: wipe the stores, then fold the RUNNING app
+                    // back to first-run in place — an exit(0) here read as a
+                    // crash. Order matters: wipe first, then drop the
+                    // in-memory mirrors so nothing re-persists.
+                    DevReset.wipeAll()
+                    app.devReset()
+                    signIn.refreshSession()
+                    path = []
+                    nav.selectInstance(nil)
+                    showServers = false
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

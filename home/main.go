@@ -225,6 +225,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data:; connect-src 'self'; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.page)
 }
@@ -249,6 +250,7 @@ func (s *Server) serveEnroll(w http.ResponseWriter, r *http.Request) {
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data:; connect-src 'self'; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.enrollPage)
 }
@@ -259,6 +261,7 @@ func (s *Server) serveRestore(w http.ResponseWriter, r *http.Request) {
 		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
 			"img-src 'self' data:; connect-src 'self'; "+
 			"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Cache-Control", "no-cache") // pages must never outlive a deploy
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write(s.restorePage)
 }

@@ -40,7 +40,11 @@ struct LChatMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // Window, NOT WindowGroup: the root surface is one window, full stop —
+        // WindowGroup let `open`/URL callbacks and reopen events spawn extra
+        // copies of the whole app UI. Windows for breaking specific features
+        // out (a lightbox, an app) can be their own scenes later.
+        Window("Eleven", id: "main") {
             RootView()
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
@@ -51,6 +55,12 @@ struct LChatMacApp: App {
                 // https invite arriving here still works). add(url:) de-dupes
                 // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
+                    // The browser sign-in handoff returns here
+                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    if MacHomeSignIn.handleCallback(url, into: app) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        return
+                    }
                     guard let raw = inviteLink(fromOpenedURL: url),
                           isValidInvite(raw) else { return }
                     app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -240,7 +250,11 @@ final class MacAppState: ObservableObject {
         chats = MacChatsStore.load()
         recent = MacChatsStore.loadRecent()
         instances = InstancesStore.load()
-        selection = chats.first?.id // didSet doesn't fire during init
+        // Launch into the space last open on this Mac (recent[0] — selection's
+        // didSet keeps it current), falling back to the top of the rail.
+        let chatIDs = Set(chats.map(\.id))
+        selection = recent.first { chatIDs.contains($0) } ?? chats.first?.id
+        // didSet doesn't fire during init
     }
 
     // Store (or refresh) the native identity for an origin, extracted from the
