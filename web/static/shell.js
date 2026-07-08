@@ -941,6 +941,15 @@ function installNativeBridge() {
       if (chatAppNative) return chatAppNative.cancelEdit();
       cancelEdit();
     },
+    // Switch a companion app-thread between its Chat and Interface views —
+    // the native header's toggle drives this (the web's own header toggle
+    // isn't rendered in embed, so without it the second view is unreachable
+    // on iOS). No-op for non-app threads (setAppThreadView guards).
+    setAppView(view) {
+      const tid = embed && embed.threadId;
+      if (!tid) return;
+      setAppThreadView(tid, view === "interface" ? "interface" : "chat");
+    },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.

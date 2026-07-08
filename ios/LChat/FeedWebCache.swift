@@ -121,6 +121,7 @@ final class FeedWebCache {
 
     // Runs before any page script: hand chat.js the embed seed for this thread. Only
     // the thread key crosses over — never the user private key.
+    // (AppViewMemory lives below so the seed and ChatView's toggle share one truth.)
     private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
                                    instanceKeyB64: String?) -> WKUserScript? {
         var seed: [String: Any] = [
@@ -129,6 +130,11 @@ final class FeedWebCache {
             "myUserId": myUserId,
             "threadId": thread.id,
             "threadKey": thread.threadKeyB64,
+            // Companion app-threads open on the remembered view (default chat),
+            // deterministically — the native header's toggle (ChatView) drives
+            // any switch and shares this memory, so the button state and the
+            // page always start in agreement, parked OR freshly booted.
+            "view": AppViewMemory.views[thread.id] ?? "chat",
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
@@ -161,4 +167,12 @@ final class FeedWebCache {
         // The controller retains the bridge; break that so the whole page tears down.
         e.web.configuration.userContentController.removeScriptMessageHandler(forName: "lchat")
     }
+}
+
+// The per-thread companion-app view choice ("chat" | "interface") for this
+// session — ONE truth shared by the boot seed above (a fresh page opens on it)
+// and ChatView's header toggle (its button state + live switches). Session
+// memory only, like the web's appThreadView; deliberately not persisted.
+enum AppViewMemory {
+    static var views: [String: String] = [:]
 }

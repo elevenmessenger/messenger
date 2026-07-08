@@ -41,6 +41,14 @@ struct ChatView: View {
     @State private var nativeTypeahead: (token: ComposerToken, items: [TypeaheadItem])?
     @Environment(\.scenePhase) private var scenePhase
 
+    // Which view a companion app-thread shows: the Chat conversation or the
+    // app's Interface, toggled from the header button. Remembered per thread
+    // for the session in AppViewMemory (shared with the webview boot seed)
+    // because a parked page keeps ITS state across reopens and a fresh page
+    // boots from the seed — the button and the page must always agree, and
+    // onAppear re-asserts to be sure.
+    @State private var appView: String
+
     let instance: SavedInstance
     let thread: ChatThread
     var myUserId: String = ""
@@ -56,9 +64,24 @@ struct ChatView: View {
         self.instanceKeyB64 = instanceKeyB64
         bridge = FeedWebCache.shared.bridge(for: instance, thread: thread,
                                             myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        _appView = State(initialValue: AppViewMemory.views[thread.id] ?? "chat")
     }
 
     private var isMac: Bool { ProcessInfo.processInfo.isMacCatalystApp }
+
+    // Companion app-threads (a Chat view AND an Interface view — To-do,
+    // Reminders) get the header toggle; takeover apps are their interface
+    // already, and plain chats have nothing to toggle. The intros table is
+    // LChatCore's existing "which apps are companion" fact.
+    private var isCompanionApp: Bool {
+        thread.appId.flatMap { AppChatProjection.intros[$0] } != nil
+    }
+
+    private func setAppView(_ view: String) {
+        appView = view
+        AppViewMemory.views[thread.id] = view
+        bridge.setAppView(view)
+    }
 
     // Live pinned state: the store row changes as the menu toggles it, so read from
     // there (falling back to the value captured when this view was built).
@@ -138,7 +161,10 @@ struct ChatView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if instance.baseURL != nil { composer }
+            // In the Interface view the app surface owns the whole pane —
+            // including its own inputs (To-do's add row, Reminders' form) —
+            // so the native chat composer steps out of the way.
+            if instance.baseURL != nil, appView == "chat" { composer }
         }
         .background(EdgeOnlyBackGesture())
         .navigationTitle("")
@@ -156,9 +182,18 @@ struct ChatView: View {
             if !isMac { chatHeader }
         }
         .toolbar {
-            // Top-right overflow: pin/unpin and close this chat (both per-user,
-            // synced by the server). Closing pops back to the list.
-            ToolbarItem(placement: .primaryAction) {
+            // Top-right cluster: the companion-app view toggle (Chat ↔
+            // Interface — one button that shows where it TAKES you) beside the
+            // overflow menu (pin/unpin, close; both per-user, server-synced).
+            ToolbarItemGroup(placement: .primaryAction) {
+                if isCompanionApp {
+                    Button {
+                        setAppView(appView == "chat" ? "interface" : "chat")
+                    } label: {
+                        Image(systemName: appView == "chat" ? "square.grid.2x2" : "bubble.left")
+                    }
+                    .accessibilityLabel(appView == "chat" ? "Show app view" : "Show chat")
+                }
                 Menu {
                     Button {
                         store.setPinned(thread, !isPinned)
@@ -180,6 +215,9 @@ struct ChatView: View {
         }
         .onAppear {
             bridge.didAttach(force: consumeNotificationScroll()) // a cached feed may need re-pinning to its newest message
+            // Re-assert the remembered view on the (possibly parked) page so
+            // the toggle button and the webview can never disagree.
+            if isCompanionApp { bridge.setAppView(appView) }
             if isMac { composerFocused = true }
             // A little finesse once the pane has landed: the avatar springs up past
             // full size and settles back — a low damping fraction gives the overshoot.
@@ -639,6 +677,15 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
         applyKeyboardDismiss() // the inner scroller now exists + is on screen
         webView?.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.didAttach && window.lchatNative.didAttach(\(force))")
+    }
+
+    // Switch a companion app-thread's webview between its Chat and Interface
+    // views (shell.js setAppThreadView, via the embed bridge) — the native
+    // header toggle drives this. `view` is "chat" or "interface" (ours, never
+    // user text — safe to interpolate).
+    func setAppView(_ view: String) {
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.setAppView && window.lchatNative.setAppView('\(view)')")
     }
 
     // WKUIDelegate shows nothing for window.confirm()/alert() unless we implement
