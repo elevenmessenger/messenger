@@ -182,19 +182,19 @@ struct ChatView: View {
             if !isMac { chatHeader }
         }
         .toolbar {
-            // Top-right cluster: the companion-app view toggle (Chat ↔
-            // Interface — one button that shows where it TAKES you) beside the
-            // overflow menu (pin/unpin, close; both per-user, server-synced).
-            ToolbarItemGroup(placement: .primaryAction) {
-                if isCompanionApp {
-                    Button {
-                        setAppView(appView == "chat" ? "interface" : "chat")
-                    } label: {
-                        Image(systemName: appView == "chat" ? "square.grid.2x2" : "bubble.left")
-                    }
-                    .accessibilityLabel(appView == "chat" ? "Show app view" : "Show chat")
-                }
+            // Top-right overflow: the companion-app view switch (named for
+            // where it TAKES you — "App view" from chat, "Chat view" from the
+            // app), then pin/unpin and close (both per-user, server-synced).
+            ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    if isCompanionApp {
+                        Button {
+                            setAppView(appView == "chat" ? "interface" : "chat")
+                        } label: {
+                            Label(appView == "chat" ? "App view" : "Chat view",
+                                  systemImage: appView == "chat" ? "square.grid.2x2" : "bubble.left")
+                        }
+                    }
                     Button {
                         store.setPinned(thread, !isPinned)
                     } label: {
