@@ -7,7 +7,14 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, keyedList } from "../apps.js";
+import { defineApp, namespace, addItem, keyedList } from "../apps.js";
+
+// One declaration of the app's prefix, reused everywhere: N.ev("vote") → the
+// "poll.vote" wire type (used as the `events` keys and in every emit/compare),
+// N.cls("bar") → the "poll-bar" CSS class. Change "poll" here and every string
+// below follows — the prefix can't drift. (Inside render/commands the same helper
+// is on ctx as ctx.ev / ctx.cls.)
+const N = namespace("poll");
 
 // pollSummary turns a finished poll into the plain-text results message that
 // gets posted back into the chat — options with their counts, then the verdict
@@ -47,18 +54,18 @@ export const app = defineApp({
   scope: "shared",
   initialState: () => ({ polls: [] }),
   events: {
-    "poll.create": (s, e) => {
+    [N.ev("create")]: (s, e) => {
       const options = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()).map((o) => o.trim()) : [];
       if (!e.id || typeof e.q !== "string" || !e.q.trim() || options.length < 2) return s;
       return { polls: addItem(s.polls, { id: e.id, q: e.q.trim(), options, votes: {}, by: e.uid || "" }) };
     },
-    "poll.vote": (s, e) => {
+    [N.ev("vote")]: (s, e) => {
       const poll = s.polls.find((p) => p.id === e.pollId);
       const choice = e.choice;
       if (!poll || !e.uid || !Number.isInteger(choice) || choice < 0 || choice >= poll.options.length) return s;
       return { polls: s.polls.map((p) => (p.id === e.pollId ? { ...p, votes: { ...p.votes, [e.uid]: choice } } : p)) };
     },
-    "poll.close": (s, e) => ({
+    [N.ev("close")]: (s, e) => ({
       // Only the creator may close (a legacy poll with no `by` accepts anyone).
       polls: s.polls.filter((p) => !(p.id === e.pollId && (!p.by || p.by === e.uid))),
     }),
@@ -71,14 +78,14 @@ export const app = defineApp({
       const hadSeparators = args.includes("|");
       const options = hadSeparators ? parts.filter(Boolean) : ["Yes", "No"];
       if (!q || options.length < 2) return;
-      ctx.emit({ type: "poll.create", id: ctx.id(), q, options });
+      ctx.emit({ type: N.ev("create"), id: ctx.id(), q, options });
     },
   },
 
   // Sidebar presence: a new poll is worth surfacing — preview the question and
   // light the unread dot (votes stay silent; the tally updates live anyway).
-  preview: (e) => (e.type === "poll.create" && e.q ? `📊 ${e.q}` : null),
-  unread: (e) => e.type === "poll.create",
+  preview: (e) => (e.type === N.ev("create") && e.q ? `📊 ${e.q}` : null),
+  unread: (e) => e.type === N.ev("create"),
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
@@ -153,33 +160,33 @@ export const app = defineApp({
 // board.js's handlers read wrap._ctx (#app-surface is reused across threads).
 function buildCard(poll, ctx) {
   const card = document.createElement("div");
-  card.className = "poll-card";
+  card.className = N.cls("card");
   card._poll = poll;
   card._ctx = ctx;
 
   const q = document.createElement("div");
-  q.className = "poll-q";
+  q.className = N.cls("q");
   q.textContent = `📊 ${poll.q}`; // textContent — never innerHTML for user content
   card.appendChild(q);
 
   const opts = document.createElement("div");
-  opts.className = "poll-opts";
+  opts.className = N.cls("opts");
   // One button per option, built once; updateCard fills in fill/tally/mine.
   card._optNodes = poll.options.map((label, i) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "poll-opt";
-    btn.onclick = () => card._ctx.emit({ type: "poll.vote", pollId: poll.id, choice: i });
+    btn.className = N.cls("opt");
+    btn.onclick = () => card._ctx.emit({ type: N.ev("vote"), pollId: poll.id, choice: i });
 
     const fill = document.createElement("span");
-    fill.className = "poll-fill";
+    fill.className = N.cls("fill");
 
     const text = document.createElement("span");
-    text.className = "poll-label";
+    text.className = N.cls("label");
     text.textContent = label; // static — an option's label never changes
 
     const tally = document.createElement("span");
-    tally.className = "poll-tally";
+    tally.className = N.cls("tally");
 
     btn.append(fill, text, tally);
     opts.appendChild(btn);
@@ -192,14 +199,14 @@ function buildCard(poll, ctx) {
   // results back into the chat as a NORMAL message, so classic and lab feeds
   // alike keep a durable record of the outcome.
   const foot = document.createElement("div");
-  foot.className = "poll-foot";
+  foot.className = N.cls("foot");
   card._totalLine = document.createElement("div");
-  card._totalLine.className = "poll-total";
+  card._totalLine.className = N.cls("total");
   foot.appendChild(card._totalLine);
   if (!poll.by || poll.by === ctx.me) {
     const close = document.createElement("button");
     close.type = "button";
-    close.className = "poll-close";
+    close.className = N.cls("close");
     close.textContent = "Close poll";
     // Two-step inline confirm instead of confirm(): embedded webviews (the
     // Mac shell) have no confirm panel — the dialog silently answers false
@@ -218,7 +225,7 @@ function buildCard(poll, ctx) {
         }, 4000);
         return;
       }
-      card._ctx.emit({ type: "poll.close", pollId: card._poll.id });
+      card._ctx.emit({ type: N.ev("close"), pollId: card._poll.id });
       card._ctx.emit({ text: pollSummary(card._poll) }); // a plain chat message — the durable record
     };
     foot.appendChild(close);

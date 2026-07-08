@@ -82,10 +82,10 @@ export const app = defineApp({
   // thread. Your own adds never light the dot (the host's ownMessage gate), and
   // ticks/removals stay quiet everywhere.
   preview(e) {
-    if (e.type === "todo.add" && e.text) return `✓ ${e.name || "Someone"} added “${e.text}”`;
+    if (e.type === N.ev("add") && e.text) return `✓ ${e.name || "Someone"} added “${e.text}”`;
     return null;
   },
-  unread: (e) => e.type === "todo.add",
+  unread: (e) => e.type === N.ev("add"),
 
   // The empty-state intro shown the first time you open this bot's chat.
   chatIntro:

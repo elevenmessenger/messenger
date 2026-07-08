@@ -7,7 +7,14 @@
 //
 // Relative import (not "/static/apps.js") so the reducer is exercisable in Node
 // tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem } from "../apps.js";
+import { defineApp, namespace, addItem } from "../apps.js";
+
+// One declaration of the app's prefix, reused everywhere: N.ev("stroke") → the
+// "board.stroke" wire type (used as the `events` keys and in every emit/compare),
+// N.cls("canvas") → the "board-canvas" CSS class. Change "board" here and every
+// string below follows — the prefix can't drift. (Inside render/commands the same
+// helper is on ctx as ctx.ev / ctx.cls.)
+const N = namespace("board");
 
 // Points are stored in a fixed logical canvas size, not normalized — every
 // device draws the same picture at the same coordinates regardless of its own
@@ -50,31 +57,31 @@ export const app = defineApp({
   scope: "shared",
   initialState: () => ({ open: false, strokes: [] }),
   events: {
-    "board.open": (s) => (s.open ? s : { ...s, open: true }),
-    "board.close": (s) => (s.open ? { ...s, open: false } : s),
-    "board.stroke": (s, e) => {
+    [N.ev("open")]: (s) => (s.open ? s : { ...s, open: true }),
+    [N.ev("close")]: (s) => (s.open ? { ...s, open: false } : s),
+    [N.ev("stroke")]: (s, e) => {
       const points = sanitizePoints(e.points);
       if (!e.id || !points) return s;
       const color = COLORS.includes(e.color) ? e.color : COLORS[0];
       const width = WIDTHS.includes(e.width) ? e.width : WIDTHS[1];
       return { ...s, strokes: addItem(s.strokes, { id: e.id, points, color, width }) };
     },
-    "board.clear": (s) => (s.strokes.length ? { ...s, strokes: [] } : s),
+    [N.ev("clear")]: (s) => (s.strokes.length ? { ...s, strokes: [] } : s),
   },
   commands: {
     // /board opens the whiteboard panel; /board clear wipes it; /board close hides it.
     "/board": (args, ctx) => {
       const a = args.trim().toLowerCase();
-      if (a === "clear") ctx.emit({ type: "board.clear" });
-      else if (a === "close") ctx.emit({ type: "board.close" });
-      else ctx.emit({ type: "board.open" });
+      if (a === "clear") ctx.emit({ type: N.ev("clear") });
+      else if (a === "close") ctx.emit({ type: N.ev("close") });
+      else ctx.emit({ type: N.ev("open") });
     },
   },
 
   // Sidebar presence: opening is worth surfacing, like poll's create; strokes
   // (and closing) stay quiet — the panel updates live anyway.
-  preview: (e) => (e.type === "board.open" ? "🎨 opened the whiteboard" : null),
-  unread: (e) => e.type === "board.open",
+  preview: (e) => (e.type === N.ev("open") ? "🎨 opened the whiteboard" : null),
+  unread: (e) => e.type === N.ev("open"),
 
   // This app's CSS travels with it — the framework injects it once. It reads the
   // theme's CSS variables (var(--accent) etc.) so it follows the chosen theme.
@@ -136,7 +143,7 @@ export const app = defineApp({
   incremental: true,
   render(state, el, ctx) {
     const s = state || {};
-    let wrap = el.querySelector(".board-wrap");
+    let wrap = el.querySelector("." + N.cls("wrap"));
     if (!s.open) {
       if (wrap) wrap.remove();
       return;
@@ -150,7 +157,7 @@ export const app = defineApp({
       wrap.classList.remove("minimized");
     }
     wrap._ctx = ctx;
-    paintStrokes(wrap.querySelector(".board-base"), s.strokes || []);
+    paintStrokes(wrap.querySelector("." + N.cls("base")), s.strokes || []);
   },
 });
 
@@ -186,19 +193,19 @@ function drawStroke(g, stroke) {
 // thread is actually active when the user actually draws/clears/closes.
 function buildBoard() {
   const wrap = document.createElement("div");
-  wrap.className = "board-wrap";
+  wrap.className = N.cls("wrap");
 
   const header = document.createElement("div");
-  header.className = "board-header";
+  header.className = N.cls("header");
   const title = document.createElement("span");
-  title.className = "board-title";
+  title.className = N.cls("title");
   title.textContent = "🎨 Whiteboard";
   header.appendChild(title);
-  header.appendChild(Object.assign(document.createElement("div"), { className: "board-spacer" }));
+  header.appendChild(Object.assign(document.createElement("div"), { className: N.cls("spacer") }));
 
   const minBtn = document.createElement("button");
   minBtn.type = "button";
-  minBtn.className = "board-min";
+  minBtn.className = N.cls("min");
   const setMinLabel = () => {
     const min = wrap.classList.contains("minimized");
     minBtn.textContent = min ? "Expand" : "Minimize";
@@ -213,22 +220,22 @@ function buildBoard() {
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "board-close-btn";
+  closeBtn.className = N.cls("close-btn");
   closeBtn.textContent = "Close";
   closeBtn.setAttribute("aria-label", "Close whiteboard");
   // Non-destructive: hides the panel (board.close), but the drawing is still
   // there — /board reopens it exactly as it was. Nothing to confirm.
-  closeBtn.onclick = () => wrap._ctx.emit({ type: "board.close" });
+  closeBtn.onclick = () => wrap._ctx.emit({ type: N.ev("close") });
   header.appendChild(closeBtn);
 
   wrap.appendChild(header);
 
   const body = document.createElement("div");
-  body.className = "board-body";
+  body.className = N.cls("body");
   wrap.appendChild(body);
 
   const toolbar = document.createElement("div");
-  toolbar.className = "board-toolbar";
+  toolbar.className = N.cls("toolbar");
 
   let color = COLORS[0];
   let width = WIDTHS[1];
@@ -236,7 +243,7 @@ function buildBoard() {
   const swatches = COLORS.map((c, i) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "board-swatch" + (i === 0 ? " selected" : "");
+    b.className = N.cls("swatch") + (i === 0 ? " selected" : "");
     b.style.background = c;
     b.setAttribute("aria-label", "Color " + c);
     b.onclick = () => {
@@ -251,9 +258,9 @@ function buildBoard() {
   const sizes = WIDTHS.map((w, i) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "board-size" + (i === 1 ? " selected" : "");
+    b.className = N.cls("size") + (i === 1 ? " selected" : "");
     const dot = document.createElement("span");
-    dot.className = "board-size-dot";
+    dot.className = N.cls("size-dot");
     dot.style.width = dot.style.height = 4 + i * 4 + "px";
     b.appendChild(dot);
     b.setAttribute("aria-label", sizeLabels[i] + " brush");
@@ -265,11 +272,11 @@ function buildBoard() {
     return b;
   });
 
-  toolbar.appendChild(Object.assign(document.createElement("div"), { className: "board-spacer" }));
+  toolbar.appendChild(Object.assign(document.createElement("div"), { className: N.cls("spacer") }));
 
   const clear = document.createElement("button");
   clear.type = "button";
-  clear.className = "board-clear";
+  clear.className = N.cls("clear");
   clear.textContent = "Clear";
   // Two-step inline confirm (see poll.js's Close poll) rather than confirm():
   // embedded webviews have no confirm panel, so the dialog would silently
@@ -286,19 +293,19 @@ function buildBoard() {
     }
     delete clear.dataset.armed;
     clear.textContent = "Clear";
-    wrap._ctx.emit({ type: "board.clear" });
+    wrap._ctx.emit({ type: N.ev("clear") });
   };
   toolbar.appendChild(clear);
   body.appendChild(toolbar);
 
   const stage = document.createElement("div");
-  stage.className = "board-stage";
+  stage.className = N.cls("stage");
   const base = document.createElement("canvas");
-  base.className = "board-base";
+  base.className = N.cls("base");
   base.width = CANVAS_W;
   base.height = CANVAS_H;
   const live = document.createElement("canvas");
-  live.className = "board-live";
+  live.className = N.cls("live");
   live.width = CANVAS_W;
   live.height = CANVAS_H;
   stage.append(base, live);
@@ -336,7 +343,7 @@ function buildBoard() {
     const points = drawing.points;
     drawing = null;
     live.getContext("2d").clearRect(0, 0, CANVAS_W, CANVAS_H);
-    if (points.length >= 2) wrap._ctx.emit({ type: "board.stroke", id: wrap._ctx.id(), points, color, width });
+    if (points.length >= 2) wrap._ctx.emit({ type: N.ev("stroke"), id: wrap._ctx.id(), points, color, width });
   };
   live.addEventListener("pointerup", finishStroke);
   live.addEventListener("pointercancel", finishStroke);

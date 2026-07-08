@@ -108,7 +108,8 @@ These fields still do **nothing** in a member app — do not emit them:
 ## The shape of an app: `defineApp(spec)`
 
 ```js
-import { defineApp, addItem, removeItem } from "../apps.js";
+import { defineApp, namespace, addItem, removeItem } from "../apps.js";
+const N = namespace("habit");   // one prefix declaration — see Namespacing
 export const app = defineApp({ /* fields below */ });
 ```
 
@@ -148,14 +149,32 @@ updateItem(list, id, patch) // replace the matching item with { ...item, ...patc
 removeItem(list, id)        // drop the matching item
 ```
 
+### Namespacing — declare the prefix once
+
+Your event types (`habit.add`, joined with `.`) and CSS classes (`habit-row`,
+joined with `-`) all carry the app's name as a prefix. Declare it once with
+`namespace(name)` — which **must equal `name`** (the sandbox validates that your
+types are name-prefixed) — and derive the rest, so it can't drift:
+
+```js
+const N = namespace("habit");
+// events keys:   [N.ev("add")]  →  "habit.add"
+// emit / compare: ctx.ev("add") →  "habit.add"   (ctx.ev === N.ev)
+// css classes:    ctx.cls("row") → "habit-row"   (the styles blob stays literal)
+```
+
+Use `N.ev(...)` for the `events` map keys and `ctx.ev(...)` / `ctx.cls(...)` in
+`render`/`commands`. It's optional (leave it off and it defaults to `name`), but
+it's the recommended way to satisfy hard constraint 8.
+
 ## Emitting events
 
 `ctx.emit(event)` — the event needs a `type` and whatever your reducer reads.
 **Mint `ctx.id()` once for a new entity** and reuse that id in follow-ups:
 
 ```js
-ctx.emit({ type: "habit.add", id: ctx.id(), text });
-ctx.emit({ type: "habit.remove", id: item.id });
+ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });    // "habit.add"
+ctx.emit({ type: ctx.ev("remove"), id: item.id });        // "habit.remove"
 ```
 
 A form is a common input; wire its `onsubmit` (native submission does nothing
@@ -169,7 +188,7 @@ form.onsubmit = (e) => {
   e.preventDefault();                 // the runtime also blocks it, but be explicit
   const text = input.value.trim();
   if (!text) return;
-  ctx.emit({ type: "habit.add", id: ctx.id(), text });
+  ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text }); // "habit.add"
   input.value = "";                   // the list itself redraws when the event folds back
 };
 el.appendChild(form);
@@ -192,6 +211,7 @@ fold redraw.
 | `ctx.unschedule(sid)`       | Cancel a pending scheduled event. |
 | `ctx.emitEphemeral(event)`  | Relay-only delivery — never stored, never folded. |
 | `ctx.id()`                  | A fresh unique id for a new entity. |
+| `ctx.ev(name)` / `ctx.cls(name)` | Your event type / CSS class from a short name — `ctx.ev("add")` → `"habit.add"`, `ctx.cls("row")` → `"habit-row"` (see Namespacing). |
 | `ctx.me` / `ctx.meName`     | The member's user id / screen name. |
 | `ctx.getState()`            | The latest folded state. |
 | `ctx.threadId`              | The app's thread id. |
@@ -204,10 +224,10 @@ For time-based alerts, put a `notice` on the **scheduled** event:
 ```js
 const id = ctx.id();
 const sid = await ctx.schedule(
-  { type: "water.remind", id, notice: { title: "💧 Water break", body: "Time for a glass." } },
+  { type: ctx.ev("remind"), id, notice: { title: "💧 Water break", body: "Time for a glass." } },
   Date.now() + 60 * 60 * 1000,
 );
-ctx.emit({ type: "water.set", id, sid: sid || "" });
+ctx.emit({ type: ctx.ev("set"), id, sid: sid || "" });
 ```
 
 ## Commands — quick capture from any chat
@@ -223,7 +243,7 @@ commands: {
   "/habit": (args, ctx) => {
     const name = args.trim();
     if (!name) return ctx.reply({ text: "Usage: /habit <name> — e.g. /habit drink water" });
-    ctx.emit({ type: "habit.add", id: ctx.id(), text: name });
+    ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text: name });
     ctx.reply({ text: `Tracking “${name}”.`, short: `tracking ${name}` });
   },
 },
@@ -254,7 +274,7 @@ commands: {
     run: (args, ctx) => {           // args is still the raw string
       const name = args.trim();
       if (!name) return ctx.reply({ text: "Usage: /habit <name>" });
-      ctx.emit({ type: "habit.add", id: ctx.id(), text: name });
+      ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text: name });
       ctx.reply({ text: `Tracking “${name}”.` });
     },
   },
@@ -337,7 +357,11 @@ habit tracker: add habits, tick them off today, streaks derived in render.
 
 ```js
 // habits.js
-import { defineApp, addItem, updateItem, removeItem } from "../apps.js";
+import { defineApp, namespace, addItem, updateItem, removeItem } from "../apps.js";
+
+// One declaration of the prefix — N.ev("add") → "habit.add" (event type),
+// N.cls("row") → "habit-row" (CSS class). See Namespacing above.
+const N = namespace("habit");
 
 const DAY = 24 * 60 * 60 * 1000;
 const dayOf = (ts) => Math.floor(ts / DAY);
@@ -350,18 +374,18 @@ export const app = defineApp({
   initialState: () => ({ items: [] }),
 
   events: {
-    "habit.add": (s, e) =>
+    [N.ev("add")]: (s, e) =>
       e.id && typeof e.text === "string" && e.text.trim()
         ? { items: addItem(s.items, { id: e.id, text: e.text.trim(), ticks: [] }) }
         : s,
-    "habit.tick": (s, e) => ({
+    [N.ev("tick")]: (s, e) => ({
       items: s.items.map((h) => {
         if (h.id !== e.id) return h;
         const d = dayOf(e.ts || 0);
         return h.ticks.includes(d) ? h : { ...h, ticks: [...h.ticks, d].slice(-400) };
       }),
     }),
-    "habit.remove": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    [N.ev("remove")]: (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
 
   styles: `
@@ -376,7 +400,7 @@ export const app = defineApp({
   render(state, el, ctx) {
     const items = (state && state.items) || [];
     const form = document.createElement("form");
-    form.className = "habit-form";
+    form.className = ctx.cls("form");          // "habit-form"
     const input = document.createElement("input");
     input.placeholder = "Add a habit…";
     const add = document.createElement("button");
@@ -385,7 +409,7 @@ export const app = defineApp({
     form.onsubmit = (ev) => {
       ev.preventDefault();
       const text = input.value.trim();
-      if (text) ctx.emit({ type: "habit.add", id: ctx.id(), text });
+      if (text) ctx.emit({ type: ctx.ev("add"), id: ctx.id(), text });
       input.value = "";
     };
     el.appendChild(form);
@@ -393,23 +417,23 @@ export const app = defineApp({
     const today = dayOf(Date.now());
     for (const h of items) {
       const row = document.createElement("div");
-      row.className = "habit-row";
+      row.className = ctx.cls("row");           // "habit-row"
       const done = h.ticks.includes(today);
       const tick = document.createElement("button");
       tick.textContent = done ? "✅" : "⬜";
       tick.disabled = done;
-      tick.onclick = () => ctx.emit({ type: "habit.tick", id: h.id });
+      tick.onclick = () => ctx.emit({ type: ctx.ev("tick"), id: h.id });
       const name = document.createElement("span");
-      name.className = "habit-name";
+      name.className = ctx.cls("name");         // "habit-name"
       name.textContent = h.text; // user content → textContent, never innerHTML
       let streak = 0;
       for (let d = today; h.ticks.includes(d); d--) streak++;
       const st = document.createElement("span");
-      st.className = "habit-streak";
+      st.className = ctx.cls("streak");         // "habit-streak"
       st.textContent = streak ? `${streak}🔥` : "";
       const rm = document.createElement("button");
       rm.textContent = "×";
-      rm.onclick = () => ctx.emit({ type: "habit.remove", id: h.id });
+      rm.onclick = () => ctx.emit({ type: ctx.ev("remove"), id: h.id });
       row.append(tick, name, st, rm);
       el.appendChild(row);
     }
@@ -422,7 +446,7 @@ export const app = defineApp({
 1. **Idempotent fold** — same event twice, same state (dedupe on entity id).
 2. **Pure, immutable reducers** — spread, never mutate.
 3. **Don't set `name`/`ts`/`uid` on emit.**
-4. **Namespace event types** with the app `name`.
+4. **Namespace event types** with the app `name` — `namespace(name)` derives them.
 5. **Never `innerHTML` user content.**
 6. **Tolerate `undefined` state in render** (first open).
 7. **A scheduled event arrives later, into different state** — its fold must

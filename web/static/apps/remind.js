@@ -19,7 +19,14 @@
 //
 // Relative import (not "/static/apps.js") so the parser + reducer are exercisable
 // in Node tests while still resolving to /static/apps.js in the browser.
-import { defineApp, addItem, updateItem, removeItem, partitionByGrace, DONE_GRACE_MS } from "../apps.js";
+import { defineApp, namespace, addItem, updateItem, removeItem, partitionByGrace, DONE_GRACE_MS } from "../apps.js";
+
+// One declaration of the app's prefix, reused everywhere: N.ev("add") → the
+// "remind.add" wire type (used as the `events` keys and in every emit/compare),
+// N.cls("item") → the "remind-item" CSS class. Change "remind" here and every
+// string below follows — the prefix can't drift. (Inside render/commands the same
+// helper is on ctx as ctx.ev / ctx.cls.)
+const N = namespace("remind");
 
 // ---- time parsing (pure, unit-tested) -----------------------------------
 
@@ -150,10 +157,10 @@ function absTime(when) {
 async function addReminder(ctx, text, when) {
   const id = ctx.id();
   const sid = await ctx.schedule(
-    { type: "remind.fire", id, notice: { title: "⏰ Reminder", body: text } },
+    { type: N.ev("fire"), id, notice: { title: "⏰ Reminder", body: text } },
     when,
   );
-  ctx.emit({ type: "remind.add", id, text, when, sid: sid || "" });
+  ctx.emit({ type: N.ev("add"), id, text, when, sid: sid || "" });
 }
 
 // dismiss removes a reminder; an unfired one also cancels its server schedule
@@ -161,7 +168,7 @@ async function addReminder(ctx, text, when) {
 // delivery, the late remind.fire folds onto a removed id — a no-op.
 function dismiss(ctx, item) {
   if (!item.fired && item.sid) ctx.unschedule(item.sid);
-  ctx.emit({ type: "remind.done", id: item.id });
+  ctx.emit({ type: N.ev("done"), id: item.id });
 }
 
 // A reminder is { id, text, when, ts, sid, fired, firedAt }, folded soonest-first.
@@ -184,14 +191,14 @@ export const app = defineApp({
   groupCapable: true,
   initialState: () => ({ items: [] }),
   events: {
-    "remind.add": (s, e) => {
+    [N.ev("add")]: (s, e) => {
       if (!e.id || !e.text || !e.when) return s;
       const items = addItem(s.items, { id: e.id, text: e.text, when: e.when, ts: e.ts || 0, sid: e.sid || "", fired: false, firedAt: 0 });
       items.sort((a, b) => a.when - b.when);
       return { items };
     },
-    "remind.fire": (s, e) => ({ items: updateItem(s.items, e.id, { fired: true, firedAt: e.ts || 0 }) }),
-    "remind.done": (s, e) => ({ items: removeItem(s.items, e.id) }),
+    [N.ev("fire")]: (s, e) => ({ items: updateItem(s.items, e.id, { fired: true, firedAt: e.ts || 0 }) }),
+    [N.ev("done")]: (s, e) => ({ items: removeItem(s.items, e.id) }),
   },
   commands: {
     "/remind": {
@@ -229,11 +236,11 @@ export const app = defineApp({
     // Firing is the bot messaging YOU (a bubble); setting one is an action you
     // took. In a GROUP the bubble speaks to everyone — the reminder may have
     // been set by another member, so "you asked me" would be wrong there.
-    if (e.type === "remind.fire") {
+    if (e.type === N.ev("fire")) {
       const body = (e.notice && e.notice.body) || "";
       return opts && opts.group ? `Reminder: “${body}”` : `You asked me to remind you: “${body}”`;
     }
-    if (e.type === "remind.add") {
+    if (e.type === N.ev("add")) {
       const at = absTime(e.when);
       return { text: `set a reminder: “${e.text}”${at ? " — " + at : ""}`, action: true };
     }
@@ -242,12 +249,12 @@ export const app = defineApp({
 
   preview(e) {
     // The reminder text rides in the scheduled event's encrypted notice.
-    if (e.type === "remind.fire") return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
+    if (e.type === N.ev("fire")) return "⏰ " + ((e.notice && e.notice.body) || "Reminder fired");
     return null;
   },
 
   unread(e) {
-    return e.type === "remind.fire";
+    return e.type === N.ev("fire");
   },
 
   styles: `
@@ -316,18 +323,18 @@ export const app = defineApp({
     const firedAt = (i) => (i.fired ? i.firedAt || 1 : 0);
 
     const pane = document.createElement("div");
-    pane.className = "remind-pane";
+    pane.className = N.cls("pane");
 
     const form = document.createElement("form");
-    form.className = "remind-form";
+    form.className = N.cls("form");
     const input = document.createElement("input");
-    input.className = "remind-input";
+    input.className = N.cls("input");
     input.type = "text";
     input.placeholder = "Call the plumber in 2h";
     input.setAttribute("aria-label", "Reminder");
     const add = document.createElement("button");
     add.type = "submit";
-    add.className = "remind-add";
+    add.className = N.cls("add");
     add.textContent = "Add";
     form.onsubmit = (ev) => {
       ev.preventDefault();
@@ -340,14 +347,14 @@ export const app = defineApp({
     pane.appendChild(form);
 
     const hint = document.createElement("p");
-    hint.className = "remind-hint";
+    hint.className = N.cls("hint");
     hint.textContent = "e.g. “… in 30m”, “… at 9:00”, or “… | 2026-08-01 14:00”";
     pane.appendChild(hint);
 
     const listEl = document.createElement("div"); // upcoming + just-fired (grace)
     pane.appendChild(listEl);
     const previousEl = document.createElement("div");
-    previousEl.className = "remind-previous";
+    previousEl.className = N.cls("previous");
     pane.appendChild(previousEl);
     el.appendChild(pane);
 
@@ -364,14 +371,14 @@ export const app = defineApp({
       listEl.replaceChildren();
       if (!visible.length) {
         const empty = document.createElement("div");
-        empty.className = "remind-empty";
+        empty.className = N.cls("empty");
         empty.textContent = archived.length
           ? "No upcoming reminders."
           : "No reminders yet. Add one above, or type /remind in any chat.";
         listEl.appendChild(empty);
       } else {
         const ul = document.createElement("ul");
-        ul.className = "remind-list";
+        ul.className = N.cls("list");
         for (const item of visible) ul.appendChild(buildRow(item, now, ctx));
         listEl.appendChild(ul);
       }
@@ -381,7 +388,7 @@ export const app = defineApp({
         const open = !!previousOpen[tid];
         const toggle = document.createElement("button");
         toggle.type = "button";
-        toggle.className = "remind-previous-toggle";
+        toggle.className = N.cls("previous-toggle");
         toggle.textContent = `${open ? "▾" : "▸"} Previous reminders (${archived.length})`;
         toggle.onclick = () => {
           previousOpen[tid] = !previousOpen[tid];
@@ -390,7 +397,7 @@ export const app = defineApp({
         previousEl.appendChild(toggle);
         if (open) {
           const ul = document.createElement("ul");
-          ul.className = "remind-list";
+          ul.className = N.cls("list");
           for (const item of [...archived].sort((a, b) => (b.firedAt || 0) - (a.firedAt || 0))) {
             ul.appendChild(buildRow(item, now, ctx));
           }
@@ -409,11 +416,11 @@ export const app = defineApp({
     const firedLocally = new Set(); // guard against re-firing within this render
     ctx.interval(() => {
       const now = Date.now();
-      for (const li of listEl.querySelectorAll(".remind-item")) {
+      for (const li of listEl.querySelectorAll("." + N.cls("item"))) {
         if (li.classList.contains("fired")) continue; // settling/fired rows don't tick
         const id = li.dataset.id;
         const when = +li.dataset.when;
-        const whenEl = li.querySelector(".remind-when");
+        const whenEl = li.querySelector("." + N.cls("when"));
         const due = now >= when;
         if (whenEl) {
           whenEl.textContent = relTime(when, now);
@@ -443,19 +450,19 @@ const previousOpen = {};
 function buildRow(item, now, ctx) {
   const grace = !!(item.fired && item.firedAt && now - item.firedAt < DONE_GRACE_MS);
   const li = document.createElement("li");
-  li.className = "remind-item" + (item.fired ? " fired" : "") + (grace ? " grace" : "");
+  li.className = N.cls("item") + (item.fired ? " fired" : "") + (grace ? " grace" : "");
   li.dataset.id = item.id;
   li.dataset.when = item.when;
 
   const main = document.createElement("div");
-  main.className = "remind-main";
+  main.className = N.cls("main");
   const text = document.createElement("div");
-  text.className = "remind-text";
+  text.className = N.cls("text");
   text.textContent = item.text; // user content — textContent, never innerHTML
   main.appendChild(text);
 
   const when = document.createElement("div");
-  when.className = "remind-when";
+  when.className = N.cls("when");
   if (item.fired) {
     when.textContent = item.firedAt ? "Reminded · " + relTime(item.firedAt, now) : "Reminded";
   } else {
@@ -467,7 +474,7 @@ function buildRow(item, now, ctx) {
   // Absolute time for an upcoming reminder more than a day out (relative alone is vague).
   if (!item.fired && item.when - now > 86400000) {
     const abs = document.createElement("div");
-    abs.className = "remind-abs";
+    abs.className = N.cls("abs");
     abs.textContent = absTime(item.when);
     main.appendChild(abs);
   }
@@ -481,7 +488,7 @@ function buildRow(item, now, ctx) {
 function removeButton(ctx, item) {
   const rm = document.createElement("button");
   rm.type = "button";
-  rm.className = "remind-remove";
+  rm.className = N.cls("remove");
   rm.setAttribute("aria-label", item.fired ? "Delete from history" : "Cancel reminder");
   rm.textContent = "×";
   rm.onclick = () => dismiss(ctx, item);
@@ -494,16 +501,16 @@ function removeButton(ctx, item) {
 function graceRing(elapsed) {
   const NS = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "remind-ring");
+  svg.setAttribute("class", N.cls("ring"));
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const track = document.createElementNS(NS, "circle");
-  track.setAttribute("class", "remind-ring-track");
+  track.setAttribute("class", N.cls("ring-track"));
   track.setAttribute("cx", "12");
   track.setAttribute("cy", "12");
   track.setAttribute("r", "10");
   const fill = document.createElementNS(NS, "circle");
-  fill.setAttribute("class", "remind-ring-fill");
+  fill.setAttribute("class", N.cls("ring-fill"));
   fill.setAttribute("cx", "12");
   fill.setAttribute("cy", "12");
   fill.setAttribute("r", "10");
@@ -520,5 +527,5 @@ function graceRing(elapsed) {
 // preview — just surfaced later, by whichever of your devices had the pane open.
 // Idempotent: the fold flags it, so reopening won't re-fire.
 function fire(item, ctx) {
-  ctx.emit({ type: "remind.fire", id: item.id, notice: { title: "⏰ Reminder", body: item.text } });
+  ctx.emit({ type: N.ev("fire"), id: item.id, notice: { title: "⏰ Reminder", body: item.text } });
 }

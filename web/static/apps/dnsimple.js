@@ -13,7 +13,13 @@
 // It's a COMPANION app: implementing chatMessage(e) opts into the Chat | Interface
 // split (see apps/README.md). Your domain list is folded state, so it persists
 // across devices and survives reopen via the snapshot, just like any other app.
-import { defineApp } from "../apps.js";
+import { defineApp, namespace } from "../apps.js";
+
+// One declaration of the app's event-type prefix, reused everywhere: N.ev("domains")
+// → the "dnsimple.domains" wire type. NOTE: the CSS classes intentionally use a
+// shorter `dns-` prefix (not matching the "dnsimple" name), so they're left as
+// literals — a single namespace can't produce both "dnsimple." and "dns-".
+const N = namespace("dnsimple");
 
 // A tiny helper so both the Chat projection and the reducer agree on wording.
 const summary = (domains) =>
@@ -51,7 +57,7 @@ export const app = defineApp({
   // One event: a fetched domain list. The latest refresh wins (replace, not
   // append). Validate defensively — a malformed event folds to a no-op.
   events: {
-    "dnsimple.domains": (s, e) =>
+    [N.ev("domains")]: (s, e) =>
       Array.isArray(e.domains) ? { domains: normalizeDomains(e.domains), fetchedAt: e.ts || s.fetchedAt } : s,
   },
 
@@ -301,7 +307,7 @@ export const app = defineApp({
         // Emit the list as an event: it folds into state (so the Interface and
         // Chat both update and it syncs across your devices) and triggers a
         // re-render from the framework with the fresh domains.
-        ctx.emit({ type: "dnsimple.domains", domains: res.domains || [] });
+        ctx.emit({ type: N.ev("domains"), domains: res.domains || [] });
       } else {
         // Loud, in the main area — a failed load must never look like "no domains".
         const msg = (res && res.error) || "Couldn't reach DNSimple just now.";

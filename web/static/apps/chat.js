@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
+import { defineApp, namespace, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -55,6 +55,10 @@ const TYPING_INTERVAL_MS = 10000;
 const TYPING_EXPIRY_S = 15;
 const MARK_TAG = { b: "strong", i: "em", s: "s", code: "code" };
 const coarse = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches;
+
+// Event TYPES only: N.ev("msg") → "chat.msg", etc. (chat reuses the original
+// feed's shared CSS classes — .msg/.bubble/.feed/… — which stay literal.)
+const N = namespace("chat");
 
 // Per-thread presence: name → epoch ms until which they count as typing.
 // Ephemeral events never fold, so this lives outside reducer state — it's
@@ -379,7 +383,7 @@ export const app = defineApp({
   // ephemeral hook below). The no-op fold claims the type; if a hostile client
   // stores one as a real message, it folds to nothing.
   events: {
-    "chat.typing": (s) => s,
+    [N.ev("typing")]: (s) => s,
   },
 
   // Host-only folds: the existing protocol, translated. Messages key on the
@@ -392,7 +396,7 @@ export const app = defineApp({
   // reactions ride viewItems' soft rev and patch the row in place (see patchBubble),
   // so reacting never recreates the bubble's photo or its playing YouTube embed.
   hostEvents: {
-    "chat.msg": (s, e, meta) => {
+    [N.ev("msg")]: (s, e, meta) => {
       const text = typeof e.text === "string" ? e.text : "";
       const atts = Array.isArray(e.attachments) ? e.attachments.filter((a) => a && a.id) : [];
       const sid = (meta && meta.id) || 0;
@@ -426,17 +430,17 @@ export const app = defineApp({
       msgs.sort((a, b) => a.sid - b.sid);
       return { msgs };
     },
-    "chat.react": (s, e) => ({
+    [N.ev("react")]: (s, e) => ({
       msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
     }),
-    "chat.edit": (s, e) => ({
+    [N.ev("edit")]: (s, e) => ({
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;
         const text = typeof e.text === "string" ? e.text : m.text;
         return { ...m, text, raw: { ...m.raw, text }, edited: true, rev: m.rev + 1 };
       }),
     }),
-    "chat.delete": (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
+    [N.ev("delete")]: (s, e) => ({ msgs: s.msgs.filter((m) => m.sid !== e.msgId) }),
   },
 
   // Typing: relay-only, never stored or folded. The server echoes your own beat
@@ -445,7 +449,7 @@ export const app = defineApp({
   // messages folds into view. A uid-less legacy beat falls back to the screen
   // name, mirroring the original feed's `payload.name === session.name` guard.
   ephemeral(e, ctx) {
-    if (e.type !== "chat.typing" || !e.name) return;
+    if (e.type !== N.ev("typing") || !e.name) return;
     if (e.uid ? e.uid === ctx.me : e.name === ctx.meName) return;
     let m = typing.get(ctx.threadId);
     if (!m) typing.set(ctx.threadId, (m = new Map()));
@@ -2849,7 +2853,7 @@ function buildSkeleton(el, ctx) {
   let beating = false; // a beat receivers are currently showing
   const sendBeat = (expiry) => {
     lastEmit = Date.now();
-    ctx.emitEphemeral({ type: "chat.typing", expiry });
+    ctx.emitEphemeral({ type: N.ev("typing"), expiry });
   };
   const beatTyping = () => {
     lastBeat = Date.now();

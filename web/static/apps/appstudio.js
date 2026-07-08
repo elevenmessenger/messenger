@@ -10,7 +10,7 @@
 // It's a TRUSTED compiled-in app (it holds the token + instance key to
 // encrypt/deploy), so the privileged work lives in ../sandbox.js; App Studio
 // is just the UI over it. The authoring rules are at GET /api/member-app-guide.
-import { defineApp } from "../apps.js";
+import { defineApp, namespace } from "../apps.js";
 import {
   listDeployedApps,
   listAppVersions,
@@ -19,6 +19,10 @@ import {
   extractManifest,
   openMemberApp,
 } from "../sandbox.js";
+
+// One declaration of the app's prefix: N.ev("x") → the "appstudio.x" wire type,
+// N.cls("x") → the "appstudio-x" CSS class (reached as ctx.ev / ctx.cls in render).
+const N = namespace("appstudio");
 
 // Static in-code SVG (safe for innerHTML — no user content).
 const ICON_DOWNLOAD =
@@ -39,7 +43,9 @@ function downloadSource(source, name) {
   URL.revokeObjectURL(url);
 }
 
-const STARTER = `import { defineApp } from "../apps.js";
+const STARTER = `import { defineApp, namespace } from "../apps.js";
+
+const N = namespace("hello"); // N.ev("tap") → "hello.tap", N.cls("btn") → "hello-btn"
 
 export const app = defineApp({
   name: "hello",            // unique lowercase id — rename for your app
@@ -49,13 +55,14 @@ export const app = defineApp({
   initialState: () => ({ count: 0 }),
 
   events: {
-    "hello.tap": (s) => ({ count: s.count + 1 }),
+    [N.ev("tap")]: (s) => ({ count: s.count + 1 }),
   },
 
   render(state, el, ctx) {
     const btn = document.createElement("button");
     btn.textContent = "Say hello";
-    btn.onclick = () => ctx.emit({ type: "hello.tap" });
+    btn.className = ctx.cls("btn");
+    btn.onclick = () => ctx.emit({ type: ctx.ev("tap") });
     el.appendChild(btn);
     if (state.count > 0) {
       const p = document.createElement("p");

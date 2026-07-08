@@ -10,11 +10,14 @@
 // + the host binding: the bridge-verb table and the io wiring the engine to
 // eleven.js's feel and shell.js's setup bridge. Like setup it must work with
 // no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
-import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
+import { defineApp, namespace, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
 import { makeSay, sayEvents, sayBubble } from "./eleven.js";
 import { runFlow } from "./flow.js";
 import WELCOME_FLOW from "./welcome.flow.js";
 import { startTour } from "./tutorial.js";
+
+// One declaration of the app's prefix — N.ev("step") → the "welcome.step" wire type.
+const N = namespace("welcome");
 
 export const app = defineApp({
   name: "welcome",
@@ -31,13 +34,13 @@ export const app = defineApp({
   scope: "system",
   initialState: () => ({ steps: {}, said: {} }),
   events: {
-    "welcome.step": (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
-    ...sayEvents("welcome.say"),
+    [N.ev("step")]: (s, e) => (e.step ? { ...s, steps: { ...s.steps, [e.step]: { done: true, value: e.value || "" } } } : s),
+    ...sayEvents(N.ev("say")),
   },
   chatMessage(e) {
-    const line = sayBubble(e, "welcome.say");
+    const line = sayBubble(e, N.ev("say"));
     if (line) return line;
-    if (e.type !== "welcome.step" || !e.label) return null;
+    if (e.type !== N.ev("step") || !e.label) return null;
     return { text: e.label, action: true };
   },
 });
@@ -45,7 +48,7 @@ export const app = defineApp({
 // ---- the host binding -------------------------------------------------------
 
 const running = new Set();
-const say = makeSay("welcome", "welcome.say");
+const say = makeSay("welcome", N.ev("say"));
 
 const stepState = (threadId, step) => {
   const st = appStateFor(threadId, "welcome");
@@ -107,7 +110,7 @@ export function startWelcome(env) {
     ask: awaitAnswer,
     cancelAnswer,
     verb: makeVerb(env),
-    record: (step, label, value) => emitAppEvent(env.threadId, { type: "welcome.step", step, label, value: value || "" }),
+    record: (step, label, value) => emitAppEvent(env.threadId, { type: N.ev("step"), step, label, value: value || "" }),
     done: (step) => {
       const s = stepState(env.threadId, step);
       return !!(s && s.done);
