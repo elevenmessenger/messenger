@@ -62,7 +62,7 @@ func TestCertForMatchesExactlyOneLabel(t *testing.T) {
 	for _, host := range []string{
 		"11ch.at",             // apex isn't covered by *.11ch.at
 		"a.b.11ch.at",         // deeper level isn't either
-		"family.luan.chat",    // other domains take the autocert path
+		"chat.example.com",    // other domains take the autocert path
 		"evil-11ch.at",        // suffix must be a label boundary
 		"x.11ch.at.evil.com",  // not our domain at all
 	} {
@@ -99,7 +99,7 @@ func TestWrappedGetCertificateFallsThrough(t *testing.T) {
 	if got, _ := get(&tls.ClientHelloInfo{ServerName: "space.11ch.at"}); got != cert {
 		t.Fatal("wildcard host didn't get the wildcard cert")
 	}
-	if got, _ := get(&tls.ClientHelloInfo{ServerName: "family.luan.chat"}); got != fallthroughCert {
+	if got, _ := get(&tls.ClientHelloInfo{ServerName: "chat.example.com"}); got != fallthroughCert {
 		t.Fatal("non-wildcard host didn't fall through to autocert")
 	}
 }
