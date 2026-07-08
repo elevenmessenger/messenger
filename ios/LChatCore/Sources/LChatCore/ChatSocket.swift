@@ -102,19 +102,33 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
     deinit { stop() }
 
     // "connected" arrives via the delegate when the handshake actually
-    // completes — resuming the task only means we've started trying.
+    // completes — resuming the task only means we've started trying. The
+    // delegate queue is a background queue now, so hop to main before touching
+    // main-owned state (`task`) or the consumer's callback.
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                            didOpenWithProtocol protocol: String?) {
-        guard webSocketTask === task else { return }
-        onStatus?("connected")
+        DispatchQueue.main.async { [weak self] in
+            guard let self, webSocketTask === self.task else { return }
+            self.onStatus?("connected")
+        }
     }
+
+    // Frames land (and their JSON decodes) here, off main — every socket on the
+    // instance receives EVERY thread's frames, so a busy group otherwise decodes
+    // the same burst on the main thread once per open/parked model.
+    private let receiveQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.name = "chat-socket-receive"
+        return q
+    }()
 
     private func connect(gen: Int) {
         guard gen == generation else { return }
         var req = URLRequest(url: url)
         req.setValue(origin, forHTTPHeaderField: "Origin")
         if session == nil {
-            session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+            session = URLSession(configuration: .default, delegate: self, delegateQueue: receiveQueue)
         }
         let task = session!.webSocketTask(with: req)
         self.task = task
@@ -136,23 +150,27 @@ public final class ChatSocket: NSObject, URLSessionWebSocketDelegate {
 
     private func receive(_ task: URLSessionWebSocketTask, gen: Int) {
         task.receive { [weak self] result in
+            // Decode on the delegate queue (background, serial — order kept);
+            // only the generation check + delivery hop to main.
+            var frame: Frame?
+            if case .success(.string(let text)) = result {
+                frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8))
+            }
+            let failed: Bool
+            if case .failure = result { failed = true } else { failed = false }
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
-                switch result {
-                case .success(let message):
-                    if case .string(let text) = message,
-                       let frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8)) {
-                        self.onFrame?(frame)
-                    }
-                    self.receive(task, gen: gen)
-                case .failure:
+                if failed {
                     // Dropped (sleep, network blip, server restart) — reconnect and
                     // let the consumer refetch what it missed.
                     self.onStatus?("reconnecting…")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                         self?.connect(gen: gen)
                     }
+                    return
                 }
+                if let frame { self.onFrame?(frame) }
+                self.receive(task, gen: gen)
             }
         }
     }

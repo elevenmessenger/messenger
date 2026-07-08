@@ -255,19 +255,24 @@ struct NativeChatScreen: View {
                                     title: thread.title)
                 // Share-sheet handoff: stage each shared file as an upload
                 // (encrypt + upload run exactly like a picked photo), then
-                // burn the inbox copies.
+                // burn the inbox copies. The reads happen off main — a shared
+                // video is tens of MB, and this runs on the open-the-chat frame.
                 if let share = Self.pendingShare, share.thread == thread.id {
                     Self.pendingShare = nil
-                    for url in share.files {
-                        guard let data = try? Data(contentsOf: url) else { continue }
-                        let ext = url.pathExtension.lowercased()
-                        if ["mp4", "mov", "m4v"].contains(ext) {
-                            stageVideoData(data, name: url.lastPathComponent)
-                        } else {
-                            stageImageData(data, name: url.lastPathComponent)
+                    Task {
+                        for url in share.files {
+                            guard let data = await Task.detached(priority: .userInitiated,
+                                                                 operation: { try? Data(contentsOf: url) }).value
+                            else { continue }
+                            let ext = url.pathExtension.lowercased()
+                            if ["mp4", "mov", "m4v"].contains(ext) {
+                                stageVideoData(data, name: url.lastPathComponent)
+                            } else {
+                                stageImageData(data, name: url.lastPathComponent)
+                            }
                         }
+                        ShareInbox.clear(share.files)
                     }
-                    ShareInbox.clear(share.files)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     withAnimation(.spring(response: 0.42, dampingFraction: 0.45)) { avatarPop = true }
@@ -1128,7 +1133,12 @@ struct NativeChatScreen: View {
                 staged.removeAll { $0.id == entry.id }
                 return
             }
-            if !isVideo, let thumb = processImage(data, maxDim: 288),
+            // The chip's thumbnail is a full image decode + downscale — off
+            // main like the upload's own processing (Task {} here inherits the
+            // view's main actor).
+            if !isVideo,
+               let thumb = await Task.detached(priority: .userInitiated,
+                                               operation: { processImage(data, maxDim: 288) }).value,
                let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].preview = UIImage(data: thumb.bytes)
             }
@@ -1145,15 +1155,19 @@ struct NativeChatScreen: View {
 
     // Stage raw image bytes (paste / share-sheet handoff) as an upload.
     private func stageImageData(_ data: Data, name: String = "pasted.jpg") {
-        var entry = StagedUpload(name: name)
-        if let thumb = processImage(data, maxDim: 288) {
-            entry.preview = UIImage(data: thumb.bytes)
-        }
+        let entry = StagedUpload(name: name)
         staged.append(entry)
         let onProgress: @MainActor (Double) -> Void = { p in
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // Thumbnail decode off main (it used to run synchronously in the
+            // caller — a paste stalled the keyboard for the whole decode).
+            if let thumb = await Task.detached(priority: .userInitiated,
+                                               operation: { processImage(data, maxDim: 288) }).value,
+               let i = staged.firstIndex(where: { $0.id == entry.id }) {
+                staged[i].preview = UIImage(data: thumb.bytes)
+            }
             let att = await model.uploadImage(data, name: name, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att
@@ -1181,9 +1195,6 @@ struct NativeChatScreen: View {
     }
 
     private func stageFile(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
         guard fileAllowed(name) else { return }
         let entry = StagedUpload(name: name)
@@ -1193,6 +1204,18 @@ struct NativeChatScreen: View {
             if let i = staged.firstIndex(where: { $0.id == entry.id }) { staged[i].progress = p }
         }
         Task {
+            // The read happens off main — a picked file can be tens of MB, and
+            // Data(contentsOf:) is a synchronous disk read. The security scope
+            // must bracket the read itself, so it moves with it.
+            let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+                guard url.startAccessingSecurityScopedResource() else { return nil }
+                defer { url.stopAccessingSecurityScopedResource() }
+                return try? Data(contentsOf: url)
+            }.value
+            guard let data else {
+                staged.removeAll { $0.id == entry.id }
+                return
+            }
             let att = await model.uploadFile(data, name: name, mimeType: type, onProgress: onProgress)
             if let att, let i = staged.firstIndex(where: { $0.id == entry.id }) {
                 staged[i].attachment = att

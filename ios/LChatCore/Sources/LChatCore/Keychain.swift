@@ -114,15 +114,26 @@ public enum InstancesStore {
 // because the decrypted title is user content: same posture as
 // SharedThreadKeys, which already parks decrypted titles for the NSE.
 public enum LastOpenedChat {
-    public struct Entry: Codable {
+    public struct Entry: Codable, Equatable {
         public let origin: String
         public let thread: String
         public let title: String
     }
 
+    // A Keychain write costs 5-50ms and note() runs at the exact moment a chat
+    // opens — the one frame that must not stall. Skip re-noting the same chat
+    // and do the real write off the main thread (Keychain is thread-safe; the
+    // same treatment SharedThreadKeys got).
+    private static let writeQueue = DispatchQueue(label: "last-opened-chat", qos: .utility)
+    private static var lastNoted: Entry? // touched only on writeQueue
+
     public static func note(origin: String, thread: String, title: String) {
-        Keychain.save(Entry(origin: origin, thread: thread, title: title),
-                      account: "last-opened-chat")
+        let entry = Entry(origin: origin, thread: thread, title: title)
+        writeQueue.async {
+            guard entry != lastNoted else { return }
+            lastNoted = entry
+            Keychain.save(entry, account: "last-opened-chat")
+        }
     }
 
     public static func load() -> Entry? {

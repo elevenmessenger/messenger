@@ -49,10 +49,34 @@ public final class ThreadStore: ObservableObject {
         return AvatarSource(blobID: blobID, keyB64: key, baseURL: base, token: instance.deviceToken)
     }
 
+    // refresh() fires on any instance activity (the list's live socket, a push
+    // while the app is open, foregrounding), so overlapping calls are the norm,
+    // not the exception. Serialise them on a task chain: passes never interleave
+    // their read-modify-write of the published state, and every caller still
+    // returns only after a full pass that STARTED after its call (createChat
+    // awaits refresh() and then expects the new thread in `threads`).
+    private var refreshChain: Task<Void, Never>?
+
     public func refresh() async {
+        let prev = refreshChain
+        let task = Task { [weak self] in
+            await prev?.value
+            await self?.refreshOnce()
+        }
+        refreshChain = task
+        await task.value
+    }
+
+    private func refreshOnce() async {
         guard let api else { loadError = "This instance's address is invalid."; return }
-        loading = true
-        defer { loading = false }
+        // The published spinner only matters before the first rows exist — the
+        // steady-state refreshes (every message anywhere lands here, debounced)
+        // must not toggle a @Published var twice per pass, because every
+        // objectWillChange re-renders the whole chat list AND re-evaluates the
+        // pushed chat screen.
+        let showSpinner = threads.isEmpty
+        if showSpinner { loading = true }
+        defer { if showSpinner { loading = false } }
 
         await api.ensurePubkey(instance.userPub)
 
@@ -61,7 +85,8 @@ public final class ThreadStore: ObservableObject {
             myUserId = me.user_id
         }
         let wrappedInstanceKey = await api.instanceKeyWrapped()
-        instanceName = await api.groupName()
+        let name = await api.groupName()
+        if instanceName != name { instanceName = name }
         let serverThreads = await api.threads()
 
         // ALL crypto in one detached pass — the instance-key unwrap, roster
@@ -76,12 +101,16 @@ public final class ThreadStore: ObservableObject {
                       wrappedInstanceKey: wrappedInstanceKey, serverThreads: serverThreads)
         }.value
         instanceKeyB64 = folded.instanceKeyB64
-        roster = folded.people
         rosterLabels = folded.rosterLabels
         for (tid, mark) in folded.readMarks {
             serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
         }
-        threads = folded.rows
+        // Publish only real changes: most activity-driven refreshes fold to the
+        // exact rows already showing (e.g. a message in the open chat that its
+        // own feed already rendered), and an unchanged publish still costs a
+        // full list diff + reconfigure and a chat-screen body pass on main.
+        if roster != folded.people { roster = folded.people }
+        if threads != folded.rows { threads = folded.rows }
     }
 
     // Everything refresh() publishes, computed off the main actor.
@@ -339,10 +368,15 @@ public final class ThreadStore: ObservableObject {
     /// roster and any DM/self row showing that member — the between-refresh
     /// counterpart of the stamp refresh() reads off /api/roster.
     public func applyPresence(userID: String, state: String) {
-        if let i = roster.firstIndex(where: { $0.user_id == userID }) {
+        // Presence beats repeat the current state constantly — only a real
+        // transition is worth an objectWillChange (each publish re-renders the
+        // whole chat list and re-evaluates the pushed chat screen).
+        if let i = roster.firstIndex(where: { $0.user_id == userID }),
+           roster[i].presence != state {
             roster[i].presence = state
         }
         for i in threads.indices where !threads[i].isApp
+            && threads[i].presence != state
             && presenceUserID(kind: threads[i].kind, members: threads[i].members) == userID {
             threads[i].presence = state
         }
@@ -466,7 +500,11 @@ public final class ThreadStore: ObservableObject {
     public func markRead(_ thread: ChatThread) {
         ReadState.setManualUnread(instance: instance.id, thread: thread.id, at: 0)
         ReadState.setLastSeen(instance: instance.id, thread: thread.id, at: thread.lastAt)
-        if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i].unread = false }
+        // Publish only a real flip — markRead re-fires on every arrival while
+        // the chat is open and on every open of an already-read chat.
+        if let i = threads.firstIndex(where: { $0.id == thread.id }), threads[i].unread {
+            threads[i].unread = false
+        }
         Self.onMarkRead?(thread.id)
         if thread.lastAt > (serverReadMarks[thread.id] ?? 0) {
             serverReadMarks[thread.id] = thread.lastAt
