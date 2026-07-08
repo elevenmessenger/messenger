@@ -176,7 +176,7 @@ await test("archiving sends the item to the TOP of the archived group, active ke
   assert.deepEqual(urls(archived), ["x", "y"], "x is the top of the archive");
 });
 
-await test("unarchiving sends the item to the TOP of the active others, below Starred", () => {
+await test("unarchiving sends the item to the BOTTOM of the active list", () => {
   const servers = [
     { url: "s", starred: true },
     { url: "a" },
@@ -187,7 +187,7 @@ await test("unarchiving sends the item to the TOP of the active others, below St
   const entry = next.find((s) => s.url === "z");
   assert.equal("archived" in entry, false, "unarchived entry carries no flag");
   const { active, archived } = partitionArchived(next);
-  assert.deepEqual(urls(active), ["s", "z", "a"], "z is top of others, under Starred s");
+  assert.deepEqual(urls(active), ["s", "a", "z"], "z rejoins at the bottom, after kept spaces");
   assert.deepEqual(urls(archived), ["y"], "y stays archived");
 });
 

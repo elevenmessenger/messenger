@@ -32,8 +32,9 @@ export function partitionArchived(servers) {
 // `on` AND repositioned to keep the master order active-first-then-archived:
 //   archive   → drop `starred` (an archived space leaves your rail) and send it to
 //               the TOP of the archived group (most-recently-archived first).
-//   unarchive → drop `archived` and send it to the TOP of the active "others"
-//               group (below Starred), mirroring how unstar returns an entry.
+//   unarchive → drop `archived` and send it to the BOTTOM of the active "others"
+//               group (the end of the visible list) — a returning space rejoins
+//               at the back, not ahead of the spaces you kept.
 // Unknown urls pass through unchanged; the input array/entry is never mutated.
 export function setArchived(servers, url, on) {
   const list = servers || [];
@@ -48,7 +49,7 @@ export function setArchived(servers, url, on) {
     return [...starred, ...others, { ...base, archived: true }, ...archived];
   }
   const base = (({ archived, ...keep }) => keep)(target); // back to the list
-  return [...starred, base, ...others, ...archived];
+  return [...starred, ...others, base, ...archived];
 }
 
 // toggleStar returns a NEW servers array with the entry's starred flag flipped
