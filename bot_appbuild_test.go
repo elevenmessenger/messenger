@@ -186,6 +186,70 @@ func TestBotBuildsAndDeploysMemberApp(t *testing.T) {
 	}
 }
 
+// The model sometimes invents an app_id for a BRAND-NEW app (it did this for
+// "let me build a hello button" → app_id "hello-button"). That id doesn't
+// exist, so the builder must fall through to creating a new app rather than
+// failing with "no app with id …".
+func TestBotBuildsWithBogusAppId(t *testing.T) {
+	fakeAI := scriptedAnthropic(t,
+		[]map[string]any{
+			{"type": "text", "text": "On it."},
+			{"type": "tool_use", "name": "create_app", "input": map[string]any{
+				"app_id": "hello-button", // does not exist — a model slip
+				"name":   "notes", "title": "Quick Notes", "glyph": "📝",
+				"spec": "notes list",
+			}},
+		},
+		[]map[string]any{{"type": "text", "text": builtNotesApp}},
+	)
+	t.Setenv("ANTHROPIC_BASE_URL", fakeAI.URL)
+
+	ts, s := newTestServer(t)
+	owner := provisionNamed(t, ts.URL, "Owner", false)
+	claude := provisionNamed(t, ts.URL, "Claude", true)
+	dmID, dmKey := createThreadKind(t, ts.URL, s, "dm", owner, claude)
+	ownerUID, _ := s.db.deviceTokenUser(owner.Token)
+	claudeUID, _ := s.db.deviceTokenUser(claude.Token)
+
+	instKey, _ := e2ee.GenerateKey()
+	wrapped, _ := e2ee.WrapThreadKey(e2ee.B64uEncode(instKey), claude.UserPub)
+	grant, _ := json.Marshal(map[string]any{"token": owner.Token, "grants": []map[string]string{{"user_id": claudeUID, "wrapped": wrapped}}})
+	if resp, err := http.Post(ts.URL+"/api/instance-key", "application/json", bytes.NewReader(grant)); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("grant: %v %d", err, resp.StatusCode)
+	}
+
+	dir := t.TempDir()
+	sessionPath := dir + "/claude.session.json"
+	if err := claude.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go (&bot.Engine{Base: ts.URL, Session: claude, SessionPath: sessionPath, Recipe: bot.DefaultRecipe(), AIKey: "test-key", Ready: func() { close(ready) }, Logf: t.Logf}).Run(ctx)
+	awaitReady(t, ready)
+
+	blob, _ := e2ee.EncryptJSON(dmKey, map[string]any{"name": owner.Name, "uid": ownerUID, "text": "a hello button please", "ts": time.Now().UnixMilli()})
+	body, _ := json.Marshal(map[string]string{"thread_id": dmID, "blob": blob})
+	http.Post(ts.URL+"/api/messages?token="+owner.Token, "application/json", bytes.NewReader(body))
+
+	// Despite the bogus app_id, a NEW app is created (fresh app- id), not failed.
+	waitFor(t, "app created despite bogus id", func() bool {
+		apps, _ := s.db.listMemberApps()
+		return len(apps) == 1
+	})
+	apps, _ := s.db.listMemberApps()
+	if !strings.HasPrefix(apps[0].ID, "app-") || apps[0].ID == "hello-button" {
+		t.Fatalf("should have minted a fresh id, got %q", apps[0].ID)
+	}
+	replies := botReplies(t, s, dmID, dmKey, "Claude")
+	for _, r := range replies {
+		if strings.Contains(r.Text, "couldn't") || strings.Contains(r.Text, "no app with id") {
+			t.Fatalf("build should not have reported a failure: %q", r.Text)
+		}
+	}
+}
+
 const builtCompanionApp = "```js\n" + `import { defineApp, addItem } from "../apps.js";
 import { formatBytes } from "../format.js";
 

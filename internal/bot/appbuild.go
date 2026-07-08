@@ -29,6 +29,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -159,8 +160,10 @@ func createAppTool() anthTool {
 			"type": "object",
 			"properties": map[string]any{
 				"app_id": map[string]any{
-					"type":        "string",
-					"description": "ONLY when updating an app you built earlier in this conversation — its id from your earlier reply. Omit to create a new app.",
+					"type": "string",
+					"description": "ONLY to UPDATE an app you already built in this conversation — pass the exact opaque id " +
+						"from your earlier reply (looks like \"app-1a2b3c4d\"). NEVER invent one, and never use the app's name " +
+						"here. Omit entirely to create a new app (the usual case).",
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -506,16 +509,23 @@ func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, request
 	prevSource := ""
 	if req.AppID != "" {
 		doc, err := r.fetchMemberApp(req.AppID, instKey)
-		if err != nil {
+		switch {
+		case errors.Is(err, errMemberAppNotFound):
+			// The model supplied an app_id for an app that doesn't exist — a
+			// common slip where it invents an id (or reuses the app name) for a
+			// NEW app. Don't fail: treat it as a create and mint a fresh id.
+			r.logf("app build: app_id %q not found — creating a new app instead", req.AppID)
+			req.AppID = ""
+		case err != nil:
 			fail(fmt.Sprintf("I couldn't load the app to update (%v).", err))
 			return
-		}
-		if doc.Manifest.Owner == "" || doc.Manifest.Owner != requesterUID {
+		case doc.Manifest.Owner == "" || doc.Manifest.Owner != requesterUID:
 			fail("that app isn't one I can change for you — only the person it was built for can, by asking me themselves.")
 			return
+		default:
+			prevSource = doc.Source
+			req.Name = doc.Manifest.Name
 		}
-		prevSource = doc.Source
-		req.Name = doc.Manifest.Name
 	}
 
 	source, types, err := r.generateApp(req, prevSource)
@@ -664,8 +674,13 @@ func (r *Runtime) fetchMemberApp(id string, instKey []byte) (*memberAppDoc, erro
 		}
 		return &doc, nil
 	}
-	return nil, fmt.Errorf("no app with id %s", id)
+	return nil, fmt.Errorf("%w: %s", errMemberAppNotFound, id)
 }
+
+// errMemberAppNotFound is returned by fetchMemberApp when no deployed app has
+// the given id — so runAppBuild can distinguish "wrong id, make a new one" from
+// a real load error.
+var errMemberAppNotFound = errors.New("no app with that id")
 
 // putMemberApp deploys the encrypted blob with the bot's member token.
 func (r *Runtime) putMemberApp(id, blob string) error {
