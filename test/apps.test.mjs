@@ -47,7 +47,9 @@ import {
   groupAppsFor,
   groupCapableApps,
   parseAppMention,
+  parseHere,
   runAppMention,
+  setThreadIsGroup,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -1419,6 +1421,68 @@ await test("/todo typed in a chat with To-do ADDED targets the GROUP instance", 
   await tick();
   assert.equal(sent2[0].threadId, "todoThread");
   resetThread("grp5");
+});
+
+await test("parseHere: leading @here only, breaking on whitespace", () => {
+  assert.deepEqual(parseHere("@here buy milk"), { rest: "buy milk" });
+  assert.deepEqual(parseHere("@here"), { rest: "" });
+  assert.deepEqual(parseHere("  @here   buy milk  "), { rest: "buy milk" });
+  assert.equal(parseHere("@heresy is text"), null);
+  assert.equal(parseHere("buy milk @here"), null);
+  assert.equal(parseHere(""), null);
+});
+
+await test("/todo @here installs the app into the group AND files the item there", async () => {
+  resetThread("grp6");
+  setThreadIsGroup((id) => id === "grp6");
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  setAppThreadResolver(async () => {
+    throw new Error("@here never routes to the personal thread");
+  });
+  assert.equal(runCommand("/todo @here camp chairs", "grp6", (r) => replies.push(r)), true);
+  await tick();
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  assert.equal(sent.length, 2);
+  assert.deepEqual([sent[0].threadId, sent[0].event.type, sent[0].event.app], ["grp6", "groupapps.add", "todo"]);
+  assert.deepEqual([sent[1].threadId, sent[1].event.type, sent[1].event.text], ["grp6", "todo.add", "camp chairs"]);
+  // In-thread the install + add action lines are the record — no extra reply.
+  assert.deepEqual(replies, []);
+  // A bare "/todo @here" is JUST the install; already-added → no duplicate add.
+  foldEvent("grp6", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const sent2 = [];
+  setEmitTransport((threadId, event) => (sent2.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/todo @here", "grp6", (r) => replies.push(r)), true);
+  await tick();
+  assert.deepEqual(sent2, [], "already added + no text → nothing to emit");
+  setThreadIsGroup(null);
+  resetThread("grp6");
+});
+
+await test("@here outside a group (or for an unshareable app) explains instead of mis-filing", async () => {
+  setThreadIsGroup(() => false);
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push(event), Promise.resolve(true)));
+  assert.equal(runCommand("/todo @here buy milk", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.length, 0, "nothing emitted — the text is not silently filed anywhere");
+  assert.match(replies[0].text, /only works in a group chat/);
+  setThreadIsGroup(null);
+});
+
+await test("the / catalog says where a group-capable command lands", () => {
+  resetThread("grp7");
+  setThreadIsGroup((id) => id === "grp7");
+  const desc = (list) => list.find((c) => c.name === "/todo").desc;
+  assert.match(desc(commandCatalog("grp7")), /yours — @here to share$/);
+  foldEvent("grp7", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  assert.match(desc(commandCatalog("grp7")), /shared in this chat$/);
+  // Outside a group the hint would be noise — the plain desc stands.
+  assert.equal(desc(commandCatalog("chatX")), "Add a to-do");
+  setThreadIsGroup(null);
+  resetThread("grp7");
 });
 
 await test("runAppMention: a bare mention gets the usage reply; plain text never matches", async () => {

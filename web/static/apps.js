@@ -681,6 +681,14 @@ let threadHasBotFn = null;
 export function setThreadHasBot(fn) {
   threadHasBotFn = fn;
 }
+// Whether a thread is a GROUP chat — the surface that can host shared app
+// instances ("@here", the Add-apps sheet). shell.js injects the kind lookup;
+// absent (Node tests inject a stub, native embeds may not) → nothing is a group,
+// so "@here" degrades to an explanatory reply, never a mis-filed event.
+let threadIsGroupFn = null;
+export function setThreadIsGroup(fn) {
+  threadIsGroupFn = fn;
+}
 // Which app OWNS a thread (a kind=="self" app-thread's app name, else null) —
 // shell.js injects its threadApp lookup. This is what scopes local commands and
 // the default command to the app's own thread. Absent → no thread is app-owned.
@@ -976,6 +984,17 @@ export function runAppMention(text, threadId, respond) {
   return true;
 }
 
+// parseHere pulls the "@here" flag off a command's arguments — the general
+// pattern "/todo @here buy milk": the flag addresses THIS chat's shared
+// instance, installing the app first if it isn't added yet (see runCommand).
+// Only a LEADING "@here" counts, and it must break on whitespace ("@heresy"
+// is just text). Returns { rest } with the remaining args, or null when the
+// flag isn't present. Pure, so it's testable in Node.
+export function parseHere(args) {
+  const m = /^@here(?:\s+([\s\S]*))?$/.exec((args || "").trim());
+  return m ? { rest: (m[1] || "").trim() } : null;
+}
+
 // /me is unlike every other command: it BROADCASTS a real message (an
 // action-style line, `{text, action:true}`) rather than answering privately,
 // so the composer (chat.js) handles it directly, before runCommand ever sees
@@ -1031,16 +1050,46 @@ export function runCommand(text, activeThreadId, respond) {
   const app = cmd.app;
   (async () => {
     let target = activeThreadId;
-    // A LOCAL command only exists in the thread it was typed in — it targets
-    // that thread directly, no routing. A global personal command routes to
-    // its own app-thread from anywhere — UNLESS the app is ADDED to the chat
-    // you're typing in (groupAppsFor): the group's shared instance is the
-    // nearer scope, so "/todo" in that chat files into the GROUP list, exactly
-    // like "@To-do". Your personal list stays reachable from its own thread
-    // (and from any chat without the app).
-    const addedHere = groupAppsFor(activeThreadId).some((a) => a.name === app.name);
-    if (!cmd.local && app.scope === "personal" && !addedHere) {
-      target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    let args = cmd.args;
+    const sender = { name: app.title || app.name, glyph: app.glyph, kind: "app" };
+    // "/todo @here buy milk" — the @here flag addresses THIS chat's shared
+    // instance, INSTALLING the app into the group first if needed (the same
+    // groupapps.add the Add-apps sheet emits, so everyone gets the widget bar
+    // and the action line). A bare "/todo @here" is just the install. Only
+    // meaningful for a group-capable personal app in a group — anywhere else
+    // it answers with a private explanation rather than mis-filing the text.
+    const here = !cmd.local && app.scope === "personal" && parseHere(args);
+    if (here) {
+      args = here.rest;
+      if (!app.groupCapable) {
+        reply({ sender, text: `${app.title || app.name} can't be shared to a chat.` });
+        return;
+      }
+      if (!(threadIsGroupFn && threadIsGroupFn(activeThreadId))) {
+        reply({ sender, text: `@here shares an app with a group — it only works in a group chat.` });
+        return;
+      }
+      if (!groupAppsFor(activeThreadId).some((a) => a.name === app.name)) {
+        const sent = await emitAppEvent(activeThreadId, { type: "groupapps.add", app: app.name });
+        if (!sent) {
+          reply({ sender, text: `Couldn't add ${app.title || app.name} — check your connection and try again.` });
+          return;
+        }
+      }
+      if (!args) return; // just the install — the "added … to this chat" action line is the record
+      // target stays THIS chat: the event goes to the shared instance.
+    } else {
+      // A LOCAL command only exists in the thread it was typed in — it targets
+      // that thread directly, no routing. A global personal command routes to
+      // its own app-thread from anywhere — UNLESS the app is ADDED to the chat
+      // you're typing in (groupAppsFor): the group's shared instance is the
+      // nearer scope, so "/todo" in that chat files into the GROUP list, exactly
+      // like "@To-do". Your personal list stays reachable from its own thread
+      // (and from any chat without the app).
+      const addedHere = groupAppsFor(activeThreadId).some((a) => a.name === app.name);
+      if (!cmd.local && app.scope === "personal" && !addedHere) {
+        target = resolveAppThread ? await resolveAppThread(app.name) : null;
+      }
     }
     if (!target) return;
     const ctx = makeCtx(target, app);
@@ -1050,9 +1099,9 @@ export function runCommand(text, activeThreadId, respond) {
     // reply would be redundant. From another chat, it confirms where the action went.
     ctx.reply = (r) => {
       if (target === activeThreadId) return;
-      reply({ sender: { name: app.title || app.name, glyph: app.glyph, kind: "app" }, ...r });
+      reply({ sender, ...r });
     };
-    await app.commands[cmd.name].run(cmd.args, ctx);
+    await app.commands[cmd.name].run(args, ctx);
   })();
   return true;
 }
@@ -1074,9 +1123,16 @@ export function commandCatalog(threadId) {
   }
   for (const [name, app] of commandOwner.entries()) {
     if (owner && app === owner) continue; // its global aliases are noise in its own thread
+    let desc = (app.commands[name] && app.commands[name].desc) || "";
+    // In a group, say WHERE a group-capable app's command will land: the chat's
+    // shared instance if the app is added here, else your personal one — with
+    // the "@here" flag as the discoverable way to share it (see runCommand).
+    if (desc && app.scope === "personal" && app.groupCapable && threadId !== undefined && threadIsGroupFn && threadIsGroupFn(threadId)) {
+      desc += groupAppsFor(threadId).some((a) => a.name === app.name) ? " · shared in this chat" : " · yours — @here to share";
+    }
     out.push({
       name,
-      desc: (app.commands[name] && app.commands[name].desc) || "",
+      desc,
       args: (app.commands[name] && app.commands[name].args) || "",
       bot: false,
     });

@@ -50,6 +50,7 @@ import {
   setToast,
   setDefaultBot,
   setThreadHasBot,
+  setThreadIsGroup,
   setThreadOwner,
   setThreadOpener,
   setHostBridge,
@@ -3025,6 +3026,12 @@ setDefaultBot(() => {
 // as the "/" typeahead).
 setThreadHasBot((id) => threadHasBot(id));
 setThreadOwner((id) => threadApp[id] || null); // scopes local + default commands to an app's own thread
+// Which threads can host shared app instances — gates "@here" and the typeahead's
+// shared/personal hints to group chats.
+setThreadIsGroup((id) => {
+  const t = threads.find((x) => x.id === id);
+  return !!t && t.kind === "group";
+});
 // Space info for Eleven's guided tour: the group name plus the optional
 // administrator identity. The admin fields are member-gated, so read /api/group
 // with our token; the tour degrades to just the name if it's unset or fails.

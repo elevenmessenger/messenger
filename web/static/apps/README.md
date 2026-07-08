@@ -202,6 +202,16 @@ model; it's the existing one pointed at a different thread:
   there files into the shared list, exactly like "@To-do" (see `runCommand`).
   Everywhere else it keeps routing to your personal app-thread, so the same
   verb always addresses the instance you're looking at.
+- **`@here` installs and shares in one gesture.** In a group *without* the
+  app, "/todo @here buy milk" adds the app to the group (the same
+  `groupapps.add` the sheet emits, so everyone gets the widget bar and the
+  action line) and files the item into the new shared instance; a bare
+  "/todo @here" just installs. Anywhere the flag can't apply — not a group,
+  or an app that can't be shared — it answers with a private explanation
+  instead of mis-filing the text. The "/" typeahead makes all of this
+  discoverable: a group-capable command's description says where it will
+  land — "shared in this chat" when the app is added, "yours — @here to
+  share" when it isn't.
 
 What `groupCapable` asks of your app: nothing beyond the standard invariants —
 a pure, idempotent, validating reducer (strangers' events are now first-class
