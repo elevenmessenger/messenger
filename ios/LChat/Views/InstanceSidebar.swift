@@ -13,6 +13,8 @@ struct ServerDrawer: View {
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
     var onAdd: () -> Void
+    // The dev reset, owned by RootView (it must also fold nav/session state).
+    var onReset: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
@@ -155,10 +157,7 @@ struct ServerDrawer: View {
             .buttonStyle(.plain)
             .confirmationDialog("Erase every server, key, and message from this device?",
                                 isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Erase Everything", role: .destructive) {
-                    DevReset.wipeAll()
-                    exit(0)
-                }
+                Button("Erase Everything", role: .destructive, action: onReset)
             }
             #endif
         }

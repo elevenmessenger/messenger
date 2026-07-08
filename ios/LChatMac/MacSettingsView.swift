@@ -80,7 +80,16 @@ struct MacSettingsView: View {
                     ) {
                         Button("Erase Everything", role: .destructive) {
                             DevReset.wipeAll()
-                            NSApp.terminate(nil)
+                            // Relaunch fresh rather than bare-terminate — a
+                            // sudden quit reads as a crash. The new instance
+                            // boots against the wiped stores (first-run).
+                            let cfg = NSWorkspace.OpenConfiguration()
+                            cfg.createsNewApplicationInstance = true
+                            NSWorkspace.shared.openApplication(
+                                at: Bundle.main.bundleURL, configuration: cfg
+                            ) { _, _ in
+                                DispatchQueue.main.async { NSApp.terminate(nil) }
+                            }
                         }
                     }
             }

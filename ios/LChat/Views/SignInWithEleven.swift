@@ -69,6 +69,13 @@ final class HomeSignInModel: ObservableObject {
         }
     }
 
+    /// Re-read the Keychain session (the dev reset wipes it out from under the
+    /// model) and drop any terminal status back to the idle pitch.
+    func refreshSession() {
+        sessionExists = HomeSessionStore.load() != nil
+        phase = .idle
+    }
+
     /// Forget the home session — the device keeps its servers, it just stops
     /// syncing them until the next sign-in. (The passkey itself is untouched.)
     func signOut() {
