@@ -721,7 +721,7 @@ function hideLoading() {
     // cover-out, NOT the global .hidden — that's display:none !important and
     // would snap the cover off with no cross-fade.
     el.classList.add("cover-out");
-    setTimeout(() => el.remove(), 750); // after the CSS fade (0.7s with .scene-out)
+    setTimeout(() => el.remove(), 400); // after the CSS fade (0.35s with .scene-out)
   }, clicked);
 }
 

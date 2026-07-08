@@ -4,7 +4,7 @@
 // the server's avatar; while the app actually loads, the level drifts up
 // through the green — zen, no hurry — and the moment boot finishes it slams
 // to eleven (Back-to-the-Future fast), red igniting behind the avatar, holds
-// a beat, and cross-fades straight into the chat. A slow deck of quotes cycles in the lower third; the
+// a beat, and exits on two quick fades — scene to cover, cover to chat. A slow deck of quotes cycles in the lower third; the
 // slam politely waits until the quote on stage has been readable — even a
 // fast boot gives the first quote its moment.
 //
@@ -145,7 +145,8 @@ const ROAD_SIGMA = 0.042; // half-thickness of a strip at its near end
 const ROAD_CONV = 1.0; //   …and MEET at the far end, behind the avatar
 const SCALE_TOP = 0.78; //  the far end sits at 22% height — the lockup's spot
 const PUNCH = 190; //       green → eleven, DeLorean fast
-const HOLD = 950; //        let the red land — then the cover cross-fades to the chat
+const HOLD = 950; //        let the red land
+const BOW = 320; //         a quick fade to the bare cover, then the cover fades to the chat
 const MIN_READ = 3200; //   a quote on stage gets at least this before the punch
 const Q_FADE = 2200,
   Q_HOLD = 7600; //         one quote every ~12s — genuinely slow
@@ -246,6 +247,7 @@ export function startBootScene() {
     motes: [],
     level: 0,
     elevenGlow: 0,
+    fade: 0,
     phase: "climb",
     t0: performance.now(),
     readyT: 0,
@@ -299,10 +301,10 @@ export function startBootScene() {
   S.raf = requestAnimationFrame(tick);
 }
 
-// Punch to eleven. Returns how long hideLoading must hold the cover solid:
-// any reading-time owed to the quote on stage, plus the punch and the hold.
-// There's no bow — the scene stays at full eleven while the cover itself
-// cross-fades into the chat (.scene-out stretches that fade).
+// Punch to eleven. Returns how long hideLoading must hold the cover: any
+// reading-time owed to the quote on stage, plus the punch/hold/bow. The exit
+// is two quick fades: the scene fades to the bare cover (the bow), then the
+// cover itself fades into the chat (.scene-out).
 export function finishBootScene() {
   const S = scene;
   if (!S) return 0; // boot paths that never showed the scene just fade
@@ -313,7 +315,7 @@ export function finishBootScene() {
   S.punchAt = now + wait;
   S.phase = "armed";
   S.cover.classList.add("scene-out");
-  return Math.round(wait + PUNCH + HOLD);
+  return Math.round(wait + PUNCH + HOLD + BOW);
 }
 
 function sizeScene(S) {
@@ -399,9 +401,17 @@ function stepChoreo(S, now) {
       S.phase = "hold";
     }
   } else if (S.phase === "hold") {
-    // …and stay at eleven: the cover fades out over the chat from here.
     S.level = 10;
     S.elevenGlow = 1;
+    if (now - S.readyT >= HOLD) {
+      S.readyT = now;
+      S.phase = "bow";
+    }
+  } else if (S.phase === "bow") {
+    // first fade: the scene melts to the bare cover, still at eleven
+    S.level = 10;
+    S.elevenGlow = 1;
+    S.fade = Math.min(1, (now - S.readyT) / BOW);
   }
 }
 
@@ -620,14 +630,16 @@ function drawFrame(S, dt, now) {
     for (let x = ox; x < W; x += 256) for (let y = oy; y < H; y += 256) g.drawImage(S.grain, x, y);
     g.restore();
   }
-  // DOM layers: brand eases in at the start; the spinner leaves at the punch
-  // (work is done — the light says the rest); the quote runs its own, much
-  // slower clock. The exit is the COVER's cross-fade, not a scene fade.
+  // DOM layers: brand eases in at the start and takes the bow with the scene;
+  // the spinner leaves at the punch (work is done — the light says the rest);
+  // the quote runs its own, much slower clock.
   const rise = Math.min(1, (now - S.t0) / 350);
+  const out = 1 - S.fade;
   const els = S.els;
-  if (els.brand) els.brand.style.opacity = rise.toFixed(3);
-  if (els.footer) els.footer.style.opacity = (0.8 * rise).toFixed(3);
+  if (els.brand) els.brand.style.opacity = (rise * out).toFixed(3);
+  if (els.footer) els.footer.style.opacity = (0.8 * rise * out).toFixed(3);
   if (els.spin) els.spin.style.opacity = S.phase === "climb" || S.phase === "armed" ? "0.85" : "0";
   if (els.quote && !S.reduced)
-    els.quote.style.opacity = (S.qStart == null ? 0 : quoteOpacity(now - S.qStart, Q_FADE, Q_HOLD)).toFixed(3);
+    els.quote.style.opacity = ((S.qStart == null ? 0 : quoteOpacity(now - S.qStart, Q_FADE, Q_HOLD)) * out).toFixed(3);
+  S.canvas.style.opacity = out.toFixed(3);
 }
