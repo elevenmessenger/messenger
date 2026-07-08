@@ -169,6 +169,16 @@ struct NativeChatView: View {
         .sheet(isPresented: $showInvite) {
             InviteSomeoneSheet(store: store)
         }
+        // ⌘[ / ⌘] step through the chat list, wrapping — the change's SIGN is
+        // the direction (LChatMacApp's menu items move the tick ±1).
+        .onChange(of: app.cycleChatTick) { old, new in
+            guard isActive else { return }
+            let list = visibleThreads
+            guard !list.isEmpty else { return }
+            let dir = new > old ? 1 : -1
+            let at = list.firstIndex { $0.id == selectedID } ?? (dir == 1 ? -1 : 0)
+            selectedID = list[(at + dir + list.count) % list.count].id
+        }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id else { return }
             // "user:"/"app:" rows have no thread yet — create (the server

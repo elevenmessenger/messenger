@@ -83,6 +83,13 @@ struct LChatMacApp: App {
                 // items win the same way ⌘C does.
                 Button("Find Chat…") { app.focusSearchTick += 1 }
                     .keyboardShortcut("f", modifiers: .command)
+                // ⌘[ / ⌘] step through the chat list (Slack's ⌥↑/↓, in the
+                // bracket idiom Paul asked for). Ticks, not toggles — each
+                // press must fire even when the direction repeats.
+                Button("Previous Chat") { app.cycleChatTick -= 1 }
+                    .keyboardShortcut("[", modifiers: .command)
+                Button("Next Chat") { app.cycleChatTick += 1 }
+                    .keyboardShortcut("]", modifiers: .command)
             }
             // View → Make Text Bigger/Smaller (Messages' menu), stepping the
             // same ladder as the Settings slider and the web's. The menu key
@@ -218,6 +225,10 @@ final class MacAppState: ObservableObject {
     @Published var nativeChats: [NativePaletteChat] = []
     // Bumped by File ▸ Find Chat (⌘F) — the active surface focuses its search.
     @Published var focusSearchTick = 0
+    // ⌘[ / ⌘] chat cycling: the SIGN of each change is the direction (the
+    // counter moves ±1), and any change is one step — the active NativeChatView
+    // observes it.
+    @Published var cycleChatTick = 0
     // A "open this thread AND land on this message" request (search hits):
     // the matching feed consumes it once its history contains the target.
     @Published var nativeJump: NativeJumpTarget?
