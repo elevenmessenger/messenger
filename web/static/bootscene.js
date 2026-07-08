@@ -147,7 +147,7 @@ const SCALE_TOP = 0.78; //  the far end sits at 22% height — the lockup's spot
 const PUNCH = 190; //       green → eleven, DeLorean fast
 const HOLD = 950; //        let the red land
 const BOW = 750; //         everything fades before the chat is revealed
-const MIN_READ = 4500; //   a quote on stage gets at least this before the punch
+const MIN_READ = 3200; //   a quote on stage gets at least this before the punch
 const Q_FADE = 2200,
   Q_HOLD = 7600; //         one quote every ~12s — genuinely slow
 
@@ -375,10 +375,10 @@ function stepChoreo(S, now) {
   const t = now - S.t0;
   if (S.phase === "climb") {
     // the amp warming up — zen; it can never leave the green on its own
-    S.level = 6.2 * (1 - Math.exp(-t / 7000));
+    S.level = 6.2 * (1 - Math.exp(-t / 5000));
   } else if (S.phase === "armed") {
     // finishBootScene ran; we're honouring the quote's reading time
-    S.level = 6.2 * (1 - Math.exp(-t / 7000));
+    S.level = 6.2 * (1 - Math.exp(-t / 5000));
     if (now >= S.punchAt) {
       S.readyT = now;
       S.levelAtReady = S.level;
