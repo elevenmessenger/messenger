@@ -675,9 +675,11 @@ public final class ChatFeedModel: ObservableObject {
     // the length-scaled stall).
     // Map a stored (already-decrypted) page into view messages and publish.
     private func publishStored(_ stored: [MessageStore.StoredMessage]) {
-        var list: [Message] = stored.compactMap(viewMessage)
-        Self.refreshReplyCounts(&list)
-        messages = list
+        Perf.timed("publishStored \(threadID.prefix(6)) n=\(stored.count)") {
+            var list: [Message] = stored.compactMap(viewMessage)
+            Self.refreshReplyCounts(&list)
+            messages = list
+        }
     }
 
     // One stored row → one view message (nil for non-chat payloads).
@@ -702,18 +704,20 @@ public final class ChatFeedModel: ObservableObject {
     public func catchUpFromStore() async {
         guard ready else { return } // the initial load reads the store itself
         let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
-        var list = messages
-        let known = Set(list.map(\.id))
-        var changed = false
-        for s in stored where !known.contains(s.id) {
-            guard let msg = viewMessage(s) else { continue }
-            list.append(msg)
-            changed = true
+        Perf.timed("catchUp \(threadID.prefix(6)) stored=\(stored.count) have=\(messages.count)") {
+            var list = messages
+            let known = Set(list.map(\.id))
+            var changed = false
+            for s in stored where !known.contains(s.id) {
+                guard let msg = viewMessage(s) else { continue }
+                list.append(msg)
+                changed = true
+            }
+            guard changed else { return }
+            list.sort { $0.id < $1.id }
+            Self.refreshReplyCounts(&list)
+            messages = list
         }
-        guard changed else { return }
-        list.sort { $0.id < $1.id }
-        Self.refreshReplyCounts(&list)
-        messages = list
     }
 
     private func foldPageDetached(_ rows: [ServerMessage]) async {
@@ -746,21 +750,23 @@ public final class ChatFeedModel: ObservableObject {
         Task.detached(priority: .utility) {
             await MessageStore.shared.upsert(instance: instanceID, thread: tid, stored)
         }
-        var list = messages
-        var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
-        for var msg in fresh {
-            if let i = indexByID[msg.id] {
-                if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
-                if !msg.edited { msg.edited = list[i].edited }
-                list[i] = msg
-            } else {
-                list.append(msg)
-                indexByID[msg.id] = list.count - 1
+        Perf.timed("foldPage \(threadID.prefix(6)) fresh=\(fresh.count) have=\(messages.count)") {
+            var list = messages
+            var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
+            for var msg in fresh {
+                if let i = indexByID[msg.id] {
+                    if msg.reactions.isEmpty { msg.reactions = list[i].reactions }
+                    if !msg.edited { msg.edited = list[i].edited }
+                    list[i] = msg
+                } else {
+                    list.append(msg)
+                    indexByID[msg.id] = list.count - 1
+                }
             }
+            list.sort { $0.id < $1.id }
+            Self.refreshReplyCounts(&list)
+            messages = list
         }
-        list.sort { $0.id < $1.id }
-        Self.refreshReplyCounts(&list)
-        messages = list
     }
 
     private func apply(_ frame: ChatSocket.Frame) {
@@ -946,10 +952,12 @@ public final class ChatFeedModel: ObservableObject {
     private func foldDecrypted(id: Int64, at: Int64, payload: MessagePayload?,
                                edited: Bool, reactions: [Reaction]) {
         var list = messages
-        fold(id: id, at: at, payload: payload,
-             edited: edited, reactions: reactions, into: &list)
-        Self.refreshReplyCounts(&list)
-        messages = list
+        Perf.timed("foldLive \(threadID.prefix(6)) have=\(list.count)") {
+            fold(id: id, at: at, payload: payload,
+                 edited: edited, reactions: reactions, into: &list)
+            Self.refreshReplyCounts(&list)
+            messages = list
+        }
         if let payload {
             storeMirror(.init(id: id, at: at, edited: edited,
                               reactions: reactions, payload: payload))

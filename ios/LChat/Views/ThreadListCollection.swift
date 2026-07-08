@@ -179,7 +179,9 @@ final class ThreadListController: UICollectionViewController {
             return old != threadsByID[id]
         }
         if !changed.isEmpty { snap.reconfigureItems(changed) }
-        dataSource.apply(snap, animatingDifferences: populated)
+        Perf.timed("list apply rows=\(ids.count) changed=\(changed.count)") {
+            dataSource.apply(snap, animatingDifferences: populated)
+        }
         populated = true
     }
 

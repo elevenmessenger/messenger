@@ -14,6 +14,13 @@ struct LChatApp: App {
         // Sockets heartbeat "active" while the app is frontmost (presence +
         // push suppression) — wired per platform because LChatCore can't see UIKit.
         ChatSocket.appIsActive = { UIApplication.shared.applicationState == .active }
+        #if DEBUG
+        // The hitch hunt: a display link stamps every dropped frame with the
+        // main-thread work (Perf.timed breadcrumbs from core + the views) that
+        // ran just before it → Documents/hitches.log, pulled via devicectl.
+        HitchLogger.shared.start()
+        Perf.sink = { HitchLogger.shared.note($0) }
+        #endif
     }
 
     var body: some Scene {

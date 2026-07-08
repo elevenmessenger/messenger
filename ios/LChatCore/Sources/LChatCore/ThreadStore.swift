@@ -109,8 +109,10 @@ public final class ThreadStore: ObservableObject {
         // exact rows already showing (e.g. a message in the open chat that its
         // own feed already rendered), and an unchanged publish still costs a
         // full list diff + reconfigure and a chat-screen body pass on main.
-        if roster != folded.people { roster = folded.people }
-        if threads != folded.rows { threads = folded.rows }
+        Perf.timed("store publish rows=\(folded.rows.count)") {
+            if roster != folded.people { roster = folded.people }
+            if threads != folded.rows { threads = folded.rows }
+        }
     }
 
     // Everything refresh() publishes, computed off the main actor.

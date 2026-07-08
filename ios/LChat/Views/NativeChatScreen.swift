@@ -250,6 +250,7 @@ struct NativeChatScreen: View {
             .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
             .onAppear {
+                Perf.note("chat appear \(thread.id.prefix(6)) n=\(model.messages.count) ready=\(model.ready)")
                 model.start()
                 LastOpenedChat.note(origin: instance.origin, thread: thread.id,
                                     title: thread.title)
@@ -349,12 +350,16 @@ struct NativeChatScreen: View {
                 return
             }
         }
-        proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        Perf.timed("settle pin \(thread.id.prefix(6)) n=\(model.messages.count)") {
+            proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+        }
         // Tight: every pin cancels an in-progress user scroll, so this window
         // is exactly the "scrolling feels dead" period — keep it minimal.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             if model.messages.last?.id == id {
-                proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                Perf.timed("settle repin \(thread.id.prefix(6))") {
+                    proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
+                }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
