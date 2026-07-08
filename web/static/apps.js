@@ -1031,10 +1031,17 @@ export function runCommand(text, activeThreadId, respond) {
   const app = cmd.app;
   (async () => {
     let target = activeThreadId;
-    // A LOCAL command only exists in the thread it was typed in — it targets that
-    // thread directly, no routing. A global personal command routes to its own
-    // app-thread from anywhere.
-    if (!cmd.local && app.scope === "personal") target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    // A LOCAL command only exists in the thread it was typed in — it targets
+    // that thread directly, no routing. A global personal command routes to
+    // its own app-thread from anywhere — UNLESS the app is ADDED to the chat
+    // you're typing in (groupAppsFor): the group's shared instance is the
+    // nearer scope, so "/todo" in that chat files into the GROUP list, exactly
+    // like "@To-do". Your personal list stays reachable from its own thread
+    // (and from any chat without the app).
+    const addedHere = groupAppsFor(activeThreadId).some((a) => a.name === app.name);
+    if (!cmd.local && app.scope === "personal" && !addedHere) {
+      target = resolveAppThread ? await resolveAppThread(app.name) : null;
+    }
     if (!target) return;
     const ctx = makeCtx(target, app);
     // ctx.reply is the private "only visible to you" confirmation, rendered where

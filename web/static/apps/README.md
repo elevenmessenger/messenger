@@ -193,6 +193,11 @@ model; it's the existing one pointed at a different thread:
   typeahead. This is the *explicit* form of defaultCommand: a group's plain
   text is real conversation, so a group app must never eat it implicitly
   (`defaultCommand`'s automatic form stays personal-thread-only).
+- **Slash commands scope to the nearest instance.** In a chat that has the app
+  added, its global command acts on the GROUP instance — "/todo buy milk"
+  there files into the shared list, exactly like "@To-do" (see `runCommand`).
+  Everywhere else it keeps routing to your personal app-thread, so the same
+  verb always addresses the instance you're looking at.
 
 What `groupCapable` asks of your app: nothing beyond the standard invariants —
 a pure, idempotent, validating reducer (strangers' events are now first-class

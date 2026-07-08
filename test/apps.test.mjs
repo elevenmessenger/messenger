@@ -1374,6 +1374,35 @@ await test("runAppMention emits the default command's event into the GROUP threa
   resetThread("grp3");
 });
 
+await test("/todo typed in a chat with To-do ADDED targets the GROUP instance", async () => {
+  resetThread("grp5");
+  foldEvent("grp5", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
+  const sent = [];
+  const replies = [];
+  setEmitTransport((threadId, event) => (sent.push({ threadId, event }), Promise.resolve(true)));
+  // Resolver poisoned: with the app added here, /todo must NOT open a personal
+  // app-thread — the group's shared instance is the nearer scope.
+  setAppThreadResolver(async () => {
+    throw new Error("group-scoped commands never route to the personal thread");
+  });
+  assert.equal(runCommand("/todo group milk", "grp5", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].threadId, "grp5", "the event lands in the group thread");
+  assert.equal(sent[0].event.type, "todo.add");
+  assert.equal(sent[0].event.text, "group milk");
+  // In-thread the folded action line is the record — no separate confirmation.
+  assert.deepEqual(replies, []);
+  setAppThreadResolver(async () => "todoThread"); // restore for later tests
+  // Without the app added (any other chat), /todo still routes personally.
+  const sent2 = [];
+  setEmitTransport((threadId, event) => (sent2.push({ threadId, event }), Promise.resolve(true)));
+  assert.equal(runCommand("/todo personal milk", "chatX"), true);
+  await tick();
+  assert.equal(sent2[0].threadId, "todoThread");
+  resetThread("grp5");
+});
+
 await test("runAppMention: a bare mention gets the usage reply; plain text never matches", async () => {
   resetThread("grp4");
   foldEvent("grp4", { type: "groupapps.add", app: "todo", name: "Ana" }, { id: 1 });
