@@ -194,7 +194,7 @@ struct MacFirstRun: View {
                         .disabled(model.phase.busy)
 
                         // The home page's privacy pitch, word for word.
-                        Text("No signup required. We don't store any personal details. Spam-free.")
+                        Text("No signup required. We don't store any personal details. We can't spam what we don't have.")
                             .font(.footnote)
                             .foregroundStyle(.tertiary)
                             .multilineTextAlignment(.center)
