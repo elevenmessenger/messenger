@@ -221,9 +221,19 @@ func TestUpdatePassAppliesPerPrefs(t *testing.T) {
 		t.Fatalf("h2 registry = %s", rt.Version)
 	}
 
-	// Exactly two restarts: h1 and h4.
+	// Two instances moved (h1, h4); each restarts the instance and then its bot
+	// sidecar so the bot tracks the new version (restartBotSidecar). Four calls,
+	// no more — h2 (download-only) and h3 (downloads off) never restart.
 	got := strings.Join(*calls, "; ")
-	if !strings.Contains(got, "restart lchat@h1.example.com") || !strings.Contains(got, "restart lchat@h4.example.com") || len(*calls) != 2 {
+	for _, want := range []string{
+		"restart lchat@h1.example.com", "try-restart lchat-bot@h1.example.com",
+		"restart lchat@h4.example.com", "try-restart lchat-bot@h4.example.com",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in systemctl calls = %v", want, *calls)
+		}
+	}
+	if len(*calls) != 4 {
 		t.Fatalf("systemctl calls = %v", *calls)
 	}
 
