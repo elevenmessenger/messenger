@@ -6,7 +6,7 @@ import Foundation
 // Keep in lockstep with format.js; parity cases from test/format.test.mjs run
 // in RichTextTests. Block-level structure (``` fences, > quotes) is a follow-up.
 
-public enum RichToken: Equatable {
+public enum RichToken: Equatable, Sendable {
     case text(String)
     case link(String, URL)     // display text + validated http(s) href
     case bold(String)
@@ -131,7 +131,7 @@ public func richTokens(_ text: String) -> [RichToken] {
 /// One block of a message, parsed BEFORE inline formatting so markers inside a
 /// fence stay verbatim: normal text, a ``` fence (rendered verbatim), or a run
 /// of "> " quote lines (markers stripped, still inline-formatted).
-public enum BlockToken: Equatable {
+public enum BlockToken: Equatable, Sendable {
     case p(String)
     case code(String, lang: String)
     case quote(String)

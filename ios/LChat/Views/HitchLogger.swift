@@ -38,6 +38,7 @@ final class HitchLogger {
         let dt = l.timestamp - lastTimestamp
         let expected = l.duration > 0 ? l.duration : 1.0 / 60.0
         guard dt > expected * 1.6 else { return } // a properly dropped frame
+        guard dt < 2 else { return } // display link paused (app suspended), not a hitch
         let ms = Int(dt * 1000)
         pending.append("HITCH \(ms)ms at \(String(format: "%.3f", l.timestamp)) | recent: "
                        + recentNotes.joined(separator: " · "))

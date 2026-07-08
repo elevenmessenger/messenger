@@ -484,6 +484,7 @@ public struct MessageBubble: View {
     // each time was a per-frame cost that read as periodic scroll hitching.
     @MainActor private static var richMemo: [String: AttributedString] = [:]
     @MainActor private static var blockMemo: [String: [BlockToken]] = [:]
+    @MainActor private static var tokenMemo: [String: [RichToken]] = [:]
 
     @MainActor static func cachedBlocks(_ text: String) -> [BlockToken] {
         if let hit = blockMemo[text] { return hit }
@@ -491,6 +492,45 @@ public struct MessageBubble: View {
         let parsed = blockTokens(text)
         blockMemo[text] = parsed
         return parsed
+    }
+
+    @MainActor private static func cachedRichTokens(_ text: String) -> [RichToken] {
+        if let hit = tokenMemo[text] { return hit }
+        if tokenMemo.count > 900 { tokenMemo.removeAll() } // crude cap, like blockMemo
+        let parsed = richTokens(text)
+        tokenMemo[text] = parsed
+        return parsed
+    }
+
+    /// Pre-parse a page's texts OFF the main thread and merge into the memos.
+    /// The regex tokenisation (blocks + inline runs) is the expensive half of a
+    /// long message's first render; ChatFeedModel calls this as a page folds,
+    /// so by the time rows materialise the parse is a dictionary hit. The
+    /// AttributedString assembly stays at render — it bakes in theme + size.
+    public static func prewarm(_ texts: [String]) async {
+        let missing = await MainActor.run {
+            texts.filter { !$0.isEmpty && blockMemo[$0] == nil }
+        }
+        guard !missing.isEmpty else { return }
+        let parsed: [(String, [BlockToken], [(String, [RichToken])])] =
+            await Task.detached(priority: .userInitiated) {
+                missing.map { text in
+                    let blocks = blockTokens(text)
+                    let rich: [(String, [RichToken])] = blocks.compactMap { b in
+                        switch b {
+                        case .p(let s), .quote(let s): return (s, richTokens(s))
+                        case .code: return nil // fences render verbatim, no inline parse
+                        }
+                    }
+                    return (text, blocks, rich)
+                }
+            }.value
+        await MainActor.run {
+            for (text, blocks, rich) in parsed {
+                blockMemo[text] = blocks
+                for (s, tokens) in rich { tokenMemo[s] = tokens }
+            }
+        }
     }
 
     private func richText(_ text: String) -> AttributedString {
@@ -506,7 +546,7 @@ public struct MessageBubble: View {
 
     private func buildRichText(_ text: String) -> AttributedString {
         var out = AttributedString()
-        for token in richTokens(text) {
+        for token in Self.cachedRichTokens(text) {
             switch token {
             case .text(let s):
                 out += AttributedString(s)

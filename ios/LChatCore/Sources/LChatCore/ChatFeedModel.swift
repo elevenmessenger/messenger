@@ -338,8 +338,12 @@ public final class ChatFeedModel: ObservableObject {
             guard let self else { return }
             self.status = s
             // A reconnect may have missed frames; re-pull history (upsert by id,
-            // so this is idempotent) to converge.
-            if s == "connected", !self.messages.isEmpty { Task { await self.loadHistory(api) } }
+            // so this is idempotent) to converge. Not while the initial load is
+            // still folding — the first "connected" of a cold open lands mid-load
+            // and doubled every open's fetch+fold.
+            if s == "connected", !self.messages.isEmpty, !self.loadingHistory {
+                Task { await self.loadHistory(api) }
+            }
         }
         self.socket = socket
         socket?.start()
@@ -616,13 +620,24 @@ public final class ChatFeedModel: ObservableObject {
         return http.statusCode < 300
     }
 
+    // True while a history pull is folding — the socket's on-connect re-pull
+    // (there for RECONNECTS, which may have missed frames) skips when the
+    // initial load is still in flight, instead of double-fetching every cold
+    // open (the first "connected" always lands mid-load).
+    private var loadingHistory = false
+
     private func loadHistory(_ api: LChatAPI) async {
+        loadingHistory = true
+        defer { loadingHistory = false }
         // INSTANT open: the local store (decrypted once, at ingest) renders
         // before the network answers; the fetch below then converges by
         // upsert. Cold threads just wait for the fetch as before.
         if messages.isEmpty {
             let cached = await MessageStore.shared.page(instance: instance.id, thread: threadID)
             if !cached.isEmpty, messages.isEmpty {
+                // Long messages' regex parse happens off main NOW, so the rows
+                // materialising right after this publish hit warm memos.
+                await MessageBubble.prewarm(cached.compactMap(\.payload.text))
                 publishStored(cached)
                 // Only mark ready if something actually rendered: rows stored
                 // before a projection existed (app-thread events) can filter
@@ -704,6 +719,7 @@ public final class ChatFeedModel: ObservableObject {
     public func catchUpFromStore() async {
         guard ready else { return } // the initial load reads the store itself
         let stored = await MessageStore.shared.page(instance: instance.id, thread: threadID)
+        await MessageBubble.prewarm(stored.compactMap(\.payload.text))
         Perf.timed("catchUp \(threadID.prefix(6)) stored=\(stored.count) have=\(messages.count)") {
             var list = messages
             let known = Set(list.map(\.id))
@@ -750,6 +766,8 @@ public final class ChatFeedModel: ObservableObject {
         Task.detached(priority: .utility) {
             await MessageStore.shared.upsert(instance: instanceID, thread: tid, stored)
         }
+        // Parse the page's rich text off main before the publish materialises rows.
+        await MessageBubble.prewarm(fresh.map(\.text))
         Perf.timed("foldPage \(threadID.prefix(6)) fresh=\(fresh.count) have=\(messages.count)") {
             var list = messages
             var indexByID = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
