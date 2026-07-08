@@ -64,12 +64,10 @@ import { buildInviteFragment } from "../web/static/invite.js";
 import {
   CONFIG_PATH,
   DEFAULT_DB_PATH,
-  BOT_SESSION_PATH,
   dbFiles,
   readConfig,
   writeConfig,
   clearConfig,
-  clearBotSession,
 } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -285,12 +283,6 @@ async function main() {
   // the (now-empty) instance, so we re-seed.
   const reusing = !!existing && existsSync(dbPath);
   if (existing && !reusing) log("config found but its db is gone — starting fresh");
-  // A fresh instance invalidates the dev bot's stored identity (its user won't
-  // exist in the new db), so clear it — lchat-dev-bot will re-provision.
-  if (!reusing && existsSync(BOT_SESSION_PATH)) {
-    clearBotSession();
-    log("fresh instance — cleared the stored dev-bot session (it'll re-provision)");
-  }
 
   const onboarding = reusing ? existing.mode === "onboarding" : isOnboarding;
   const adminToken = reusing ? existing.adminToken : randomBytes(16).toString("hex");

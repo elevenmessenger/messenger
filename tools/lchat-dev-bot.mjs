@@ -26,6 +26,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomSecret, deriveInvite } from "../web/static/crypto.js";
+import { readConfig } from "./dev-config.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -44,20 +45,25 @@ function die(msg) {
 if (process.argv.includes("-h") || process.argv.includes("--help")) {
   process.stdout.write(
     "lchat-dev-bot — mint an agent invite, provision + run the Claude bot\n" +
-      "  ANTHROPIC_API_KEY=… tools/lchat-dev-bot.mjs --base http://127.0.0.1:PORT --admin TOKEN\n" +
+      "  ANTHROPIC_API_KEY=… tools/lchat-dev-bot.mjs [--base http://127.0.0.1:PORT] [--admin TOKEN]\n" +
+      "  --base/--admin default to .lchat-dev.json (written by lchat-dev-up), then $LCHAT_BASE/$LCHAT_ADMIN_TOKEN\n" +
       "  --name NAME  --session PATH  --no-available\n",
   );
   process.exit(0);
 }
 
-const base = (arg("base", process.env.LCHAT_BASE) || "").replace(/\/$/, "");
-const admin = arg("admin", process.env.LCHAT_ADMIN_TOKEN);
+// Fall back to whatever lchat-dev-up wrote so a bare `tools/lchat-dev-bot.mjs`
+// just works against the running local server. Order: explicit flag > env >
+// dev config file.
+const cfg = readConfig() || {};
+const base = (arg("base", process.env.LCHAT_BASE || cfg.base) || "").replace(/\/$/, "");
+const admin = arg("admin", process.env.LCHAT_ADMIN_TOKEN || cfg.adminToken);
 const name = arg("name", "Claude");
 const available = !process.argv.includes("--no-available");
 const apiKey = process.env.ANTHROPIC_API_KEY || "";
 
-if (!base) die("set --base (or LCHAT_BASE) to the server URL, e.g. http://127.0.0.1:8080");
-if (!admin) die("set --admin (or LCHAT_ADMIN_TOKEN) to the server's admin token");
+if (!base) die("set --base (or LCHAT_BASE, or run lchat-dev-up first) to the server URL, e.g. http://127.0.0.1:8080");
+if (!admin) die("set --admin (or LCHAT_ADMIN_TOKEN, or run lchat-dev-up first) to the server's admin token");
 
 async function reachable() {
   try {

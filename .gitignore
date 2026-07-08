@@ -8,10 +8,9 @@
 *.db-wal
 *.db-shm
 
-# Local dev state written by tools/lchat-dev-{up,bot}.mjs — the admin token and
-# the dev bot's keys/device token. (The db they point at is covered by *.db.)
+# Local dev state written by tools/lchat-dev-up.mjs (holds the dev admin token;
+# the db it points at is covered by the *.db rules above)
 .lchat-dev.json
-.lchat-dev-bot.json
 
 # macOS
 .DS_Store
