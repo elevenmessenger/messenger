@@ -41,29 +41,37 @@ import (
 // The real signal is `setup_complete`: absent until the admin finishes the setup
 // conversation (markSetupComplete), then "1". members is returned too, as a
 // belt-and-suspenders guard (don't reap if anyone beyond the seeded admin joined).
-func instanceStatus(host string) (members int, setupComplete bool, err error) {
+func instanceStatus(host string) (members int, setupComplete, hasContent bool, err error) {
 	path := filepath.Join(instanceDataDir, host+".db")
 	if _, err := os.Stat(path); err != nil {
-		return 0, false, err // not-exist propagates → the caller answers unknown_host
+		return 0, false, false, err // not-exist propagates → the caller answers unknown_host
 	}
 	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(3000)")
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	defer conn.Close()
 	conn.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&members); err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	var v string
 	switch err := conn.QueryRowContext(ctx, "SELECT value FROM config WHERE key='setup_complete'").Scan(&v); err {
 	case nil, sql.ErrNoRows: // absent = never set up
 	default:
-		return 0, false, err
+		return 0, false, false, err
 	}
-	return members, v == "1", nil
+	// hasContent guards against a false positive: any message or thread means the
+	// space was actually used, so it's never reaped no matter what setup_complete
+	// says. EXISTS short-circuits, so this stays O(1) even on a large DB.
+	var hasMsg, hasThread int
+	if err := conn.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM messages), EXISTS(SELECT 1 FROM threads)").Scan(&hasMsg, &hasThread); err != nil {
+		return 0, false, false, err
+	}
+	return members, v == "1", hasMsg == 1 || hasThread == 1, nil
 }
 
 // ---- trash purge (controld-side, root) ----------------------------------------
@@ -129,30 +137,31 @@ func runTrashPurge(keep time.Duration) {
 
 // ---- the reaper (cloud-side) ---------------------------------------------------
 
-// controlStatus asks the control daemon whether a space was ever set up (and its
-// member count, as a guard).
-func (s *cloudServer) controlStatus(host string) (members int, setupComplete bool, err error) {
+// controlStatus asks the control daemon whether a space was ever set up, plus
+// the member count and whether it has any content — the reaper's guards.
+func (s *cloudServer) controlStatus(host string) (members int, setupComplete, hasContent bool, err error) {
 	req, err := http.NewRequest("GET", "http://control/instances/"+host+"/stats", nil)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.controlToken)
 	resp, err := s.control.Do(req)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, false, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
+		return 0, false, false, fmt.Errorf("control stats %s: HTTP %d", host, resp.StatusCode)
 	}
 	var body struct {
 		Members       int  `json:"members"`
 		SetupComplete bool `json:"setup_complete"`
+		HasContent    bool `json:"has_content"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
-	return body.Members, body.SetupComplete, nil
+	return body.Members, body.SetupComplete, body.HasContent, nil
 }
 
 // reapLoop sweeps every interval; enabled only when reapAfter>0.
@@ -172,10 +181,13 @@ func (s *cloudServer) reapLoop(interval time.Duration) {
 }
 
 // reapOnce reclaims never-claimed spaces older than reapAfter. It deletes only a
-// space the control daemon confirms was NEVER set up (setup_complete absent) AND
-// that nobody beyond the pre-seeded admin joined (members <= 1); anything set up,
-// in use, or whose status can't be read is left untouched (a stats error is a
-// skip, never a reap). Returns counts.
+// space the control daemon confirms was NEVER set up (setup_complete absent), that
+// nobody beyond the pre-seeded admin joined (members <= 1), AND that has zero
+// content (no messages or threads) — three independent guards, so a space with any
+// real use survives all of them. Anything set up / in use / with content / whose
+// status can't be read is left untouched (a stats error is a skip, never a reap).
+// A per-sweep cap (reapMax) bounds the blast radius of any future mis-classification
+// to a handful of recoverable archives before an operator would notice. Returns counts.
 func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 	cutoff := now.Add(-s.reapAfter).Unix()
 	cands, err := s.db.spacesOlderThan(cutoff)
@@ -184,19 +196,23 @@ func (s *cloudServer) reapOnce(now time.Time) (reaped, kept int) {
 		return 0, 0
 	}
 	for _, c := range cands {
-		members, setupComplete, err := s.controlStatus(c.Host)
+		members, setupComplete, hasContent, err := s.controlStatus(c.Host)
 		if err != nil {
 			log.Printf("cloud: reaper: skip %s (stats unavailable): %v", c.Host, err)
 			continue
 		}
-		if setupComplete || members > 1 {
+		if setupComplete || members > 1 || hasContent {
 			kept++
-			continue // set up, or someone else joined — never reap
+			continue // set up, someone else joined, or has content — never reap
 		}
 		created := time.Unix(c.CreatedAt, 0).UTC().Format(time.RFC3339)
 		if s.reapDryRun {
 			log.Printf("cloud: reaper: WOULD reclaim %s (id %d, never set up, created %s)", c.Host, c.ID, created)
 			continue
+		}
+		if s.reapMax > 0 && reaped >= s.reapMax {
+			log.Printf("cloud: reaper: per-sweep cap (%d) reached — deferring the rest to the next sweep", s.reapMax)
+			break
 		}
 		status, body, err := s.controlDelete(c.Host)
 		if err != nil {

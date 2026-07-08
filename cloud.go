@@ -80,6 +80,7 @@ type cloudServer struct {
 	quota        int           // max spaces per (caller, requester)
 	reapAfter    time.Duration // reclaim never-claimed spaces older than this (0 = reaper off)
 	reapDryRun   bool          // log what the reaper would reclaim, delete nothing
+	reapMax      int           // max reclaims per sweep (blast-radius cap; 0 = unlimited)
 }
 
 func (s *cloudServer) handler() http.Handler {
@@ -367,6 +368,7 @@ func runCloud(args []string) {
 	reapAfterDays := fs.Int("reap-after-days", envInt("LCHAT_CLOUD_REAP_AFTER_DAYS", 0), "reclaim never-claimed (zero-member) spaces older than this many days; 0 disables the reaper")
 	reapIntervalHours := fs.Int("reap-interval-hours", envInt("LCHAT_CLOUD_REAP_INTERVAL_HOURS", 6), "how often the reaper sweeps")
 	reapDryRun := fs.Bool("reap-dry-run", os.Getenv("LCHAT_CLOUD_REAP_DRY_RUN") != "", "log what the reaper would reclaim without deleting anything")
+	reapMax := fs.Int("reap-max-per-sweep", envInt("LCHAT_CLOUD_REAP_MAX_PER_SWEEP", 5), "cap reclaims per reaper sweep (blast-radius bound; 0 = unlimited)")
 	_ = fs.Parse(args)
 
 	if *baseDomain == "" || !validHost("x."+*baseDomain) {
@@ -394,6 +396,7 @@ func runCloud(args []string) {
 		quota:        *quota,
 		reapAfter:    time.Duration(*reapAfterDays) * 24 * time.Hour,
 		reapDryRun:   *reapDryRun,
+		reapMax:      *reapMax,
 	}
 	go s.reapLoop(time.Duration(*reapIntervalHours) * time.Hour)
 	ln, where, err := listen(*addr, *socketPath)
