@@ -81,9 +81,15 @@ These fields still do **nothing** in a member app — do not emit them:
    and `.` after the prefix.
 9. **Reducers are pure, immutable, and idempotent by entity id.** Folding the
    same add twice must produce one item (the collection helpers guarantee it).
-10. **Never set `name`, `ts`, or `uid` on an emitted event** — the transport
-    injects them; read them in your reducer (`e.ts` for times, never
-    `Date.now()` in a fold).
+10. **Never carry app data in `name`, `ts`, or `uid`** — the transport
+    **overwrites** these three with the sender's screen name, the send time,
+    and the sender's user id (every event carries them, exactly like a chat
+    message's author). Read them in your reducer (`e.ts` for times, never
+    `Date.now()` in a fold); never set them. *Symptom if you ignore this:* an
+    event that put its payload in `name` folds back with your **own screen
+    name** in it — e.g. `{ type:"habit.add", name:"drink water" }` comes back as
+    `name:"James"`, so every habit is named after you. Put app data in a field
+    you own — `text`, `label`, `title`, `habit` — never `name`.
 11. **Validate events in the reducer, not at the emitter.** Malformed events
     fold to a no-op, never a crash.
 12. **You never touch the server, keys, or tokens.**
@@ -109,7 +115,7 @@ export const app = defineApp({ /* fields below */ });
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed the empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `render`       | ✓ | `(state, el, ctx) => void`. Draws the whole surface. |
-| `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. Slash commands (see Commands). |
+| `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }`. `args` passed to the handler is the **raw text string** (not a parsed object); the object form's `desc`/`args` are typeahead labels. See Commands. |
 | `defaultCommand` |   | The name of one of your `commands` (e.g. `"/add"`). In the companion Chat view, plain (non-slash) text runs it — so typing "buy milk" adds an item, just like To-do. Requires that command; omit if not wanted. |
 | `chatMessage`  |   | `(event) => { text, action? } \| string \| null`. Opting in makes the app a **companion** (Chat + Interface views); see Companion chat. |
 | `styles`       |   | A CSS string, injected once. Use the theme variables below. |
@@ -214,6 +220,38 @@ commands: {
     if (!name) return ctx.reply({ text: "Usage: /habit <name> — e.g. /habit drink water" });
     ctx.emit({ type: "habit.add", id: ctx.id(), text: name });
     ctx.reply({ text: `Tracking “${name}”.`, short: `tracking ${name}` });
+  },
+},
+```
+
+**The handler always receives `args` as a raw string** — everything typed after
+the command word, already trimmed (`"/habit drink water"` → `args` is
+`"drink water"`). There is **no structured or typed argument parsing**: no
+options schema, no `args.name`, no parsed object. If you want fields, split the
+string yourself (`const [first, ...rest] = args.split(/\s+/)`). This is
+deliberately simpler than Discord/Slack slash-command *options* — do not model
+those here, and never write a handler that expects a parsed argument object.
+
+The richer object form is **`{ run, desc, args }`**, and every field is display
+or handler — none of them is a schema:
+
+- `run(args, ctx)` — the handler, same signature as the bare function (`args`
+  is still the raw string).
+- `desc` — a one-line description for the `/` typeahead.
+- `args` — a **usage-hint string** shown in the typeahead (e.g. `"<name>"`). It
+  is a *label*, not an argument declaration; nothing parses it.
+
+```js
+commands: {
+  "/habit": {
+    desc: "Track a new habit",
+    args: "<name>",                 // typeahead hint — a label, NOT a schema
+    run: (args, ctx) => {           // args is still the raw string
+      const name = args.trim();
+      if (!name) return ctx.reply({ text: "Usage: /habit <name>" });
+      ctx.emit({ type: "habit.add", id: ctx.id(), text: name });
+      ctx.reply({ text: `Tracking “${name}”.` });
+    },
   },
 },
 ```
