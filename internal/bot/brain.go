@@ -241,8 +241,49 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		r.logf("claude: %v", err)
 		return Reply{}, false
 	}
+	// Result tools (feed discovery) round-trip: run them, hand the outputs
+	// back, let the model continue — bounded, and chip proposals from every
+	// round are kept. Every tool_use in a round must get a tool_result (the
+	// API's pairing rule), so chip tools in a mixed round are acknowledged.
+	var actions []map[string]any
+	for round := 0; round < 3; round++ {
+		actions = append(actions, actionsFromToolUse(resp.Content)...)
+		uses := toolUses(resp.Content)
+		hasResultTool := false
+		for _, u := range uses {
+			if isResultTool(u.Name) {
+				hasResultTool = true
+			}
+		}
+		if !hasResultTool {
+			break
+		}
+		context = append(context, anthMessage{Role: "assistant", Content: resp.Content})
+		var results []anthBlock
+		for _, u := range uses {
+			out := "attached"
+			if isResultTool(u.Name) {
+				out = r.runResultTool(u)
+			}
+			results = append(results, anthBlock{Type: "tool_result", ToolUseID: u.ID, Content: out})
+		}
+		context = append(context, anthMessage{Role: "user", Content: results})
+		resp, err = r.ai.create(anthRequest{
+			Model:     r.model,
+			MaxTokens: 4096,
+			System:    r.systemBlocks(),
+			Thinking:  adaptiveThinking(r.model),
+			Tools:     r.replyTools(),
+			Messages:  context,
+		})
+		if err != nil {
+			r.logf("claude: %v", err)
+			return Reply{}, false
+		}
+	}
+	// (The final response's actions were collected by its loop round — the
+	// break happens after collection, so nothing is double-counted.)
 	text := strings.TrimSpace(resp.text())
-	actions := actionsFromToolUse(resp.Content)
 	// Self-heal the promised-button case: threads full of pre-annotation chip
 	// texts bait the model into promising a button WITHOUT the tool call. The
 	// promise is detectable, so make it deterministic: ask once more with a
@@ -359,12 +400,27 @@ func chipTools() []anthTool {
 func (r *Runtime) replyTools() []anthTool {
 	tools := chipTools()
 	if r.Factory != nil {
-		tools = append(tools, createBotTool())
+		tools = append(tools, createBotTool(), discoverFeedsTool())
 	}
 	if r.Spec != nil {
 		tools = append(tools, updateCharterTool())
 	}
 	return tools
+}
+
+// resultTools are the conversational tools whose OUTPUT the model needs
+// (round-tripped as tool_results, unlike chip tools, which only attach
+// buttons). The set gates modelReply's loop — chip-only replies keep the
+// original single-shot path.
+func isResultTool(name string) bool { return name == "discover_feeds" }
+
+func (r *Runtime) runResultTool(u anthBlock) string {
+	switch u.Name {
+	case "discover_feeds":
+		return runDiscoverFeeds(u.Input)
+	default:
+		return "unknown tool"
+	}
 }
 
 // specProperties is the builder tools' shared input schema — the flat form of
