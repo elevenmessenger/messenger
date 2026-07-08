@@ -1,0 +1,495 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The box-side auto-updater: `lchat update run`, fired hourly by
+// lchat-update.timer (root — it stages binaries and restarts units, like
+// lchat-control). One pass reads the signed channel feed (release.go), asks
+// each instance what its admin chose (GET /api/update-prefs over the unix
+// socket — instances are sandboxed and can't update themselves), then
+// downloads/stages/applies per those prefs, reusing the exact deploy dance
+// (deployHostVersion: repoint → restart → health-check → auto-rollback).
+// It shares the deploy flock with `deploy`/`rollback`, so a timer firing
+// mid-operator-deploy waits its turn (fails fast, next tick retries).
+//
+// Trust + anti-replay: the manifest is Ed25519-verified, binaries are hashed
+// against the signed sha256, and the last accepted generated_at is persisted —
+// a replayed stale feed is refused, so nobody can downgrade the fleet by
+// re-serving an old (validly signed) manifest. See docs/server-releases.md.
+
+func incomingDir() string { return filepath.Join(optDir, "incoming") }
+
+// manifestStampPath persists the newest generated_at ever accepted.
+func manifestStampPath() string { return filepath.Join(optDir, "manifest-stamp") }
+
+func readManifestStamp() time.Time {
+	raw, err := os.ReadFile(manifestStampPath())
+	if err != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(raw)))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func writeManifestStamp(t time.Time) error {
+	return os.WriteFile(manifestStampPath(), []byte(t.Format(time.RFC3339)+"\n"), 0o644)
+}
+
+// fetchReleaseManifest downloads and signature-verifies the channel feed.
+// Shared with the instance-side availability checker (updatecheck.go).
+func fetchReleaseManifest(url string) (*releaseManifest, error) {
+	pub, err := releasePubKey()
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch manifest: %s", resp.Status)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return verifyReleaseManifest(pub, raw)
+}
+
+// updatePrefs is what an instance's admin chose (GET /api/update-prefs).
+type updatePrefs struct {
+	AutoUpdate   bool   `json:"auto_update"`
+	AutoDownload bool   `json:"auto_download"`
+	Channel      string `json:"channel"`
+	// Pin, when set, freezes the instance on that exact version — the updater
+	// skips it entirely (pin beats channel). How a canary declares itself.
+	Pin string `json:"pin"`
+}
+
+// fetchUpdatePrefs reads an instance's prefs over its unix socket. A binary
+// too old to have the endpoint 404s — that means the defaults (on/on/stable),
+// which is exactly how a pre-feature fleet adopts auto-updating.
+func fetchUpdatePrefs(socket string) (updatePrefs, error) {
+	defaults := updatePrefs{AutoUpdate: true, AutoDownload: true, Channel: "stable"}
+	client := unixHTTPClient(socket)
+	resp, err := client.Get("http://lchat/api/update-prefs")
+	if err != nil {
+		return defaults, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return defaults, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return defaults, fmt.Errorf("update-prefs: %s", resp.Status)
+	}
+	var p updatePrefs
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&p); err != nil {
+		return defaults, err
+	}
+	if !validChannel(p.Channel) {
+		p.Channel = "stable"
+	}
+	if !validVersion(p.Pin) {
+		p.Pin = "" // a garbled pin must not freeze anything silently
+	}
+	return p, nil
+}
+
+// downloadReleaseBinary fetches a release into the incoming dir and refuses
+// anything whose sha256 doesn't match the signed manifest entry. Returns the
+// temp path; the caller stages it and removes the temp.
+func downloadReleaseBinary(e releaseEntry) (string, error) {
+	if err := os.MkdirAll(incomingDir(), 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(incomingDir(), "dl-")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fail := func(err error) (string, error) {
+		os.Remove(f.Name())
+		return "", err
+	}
+	client := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := client.Get(e.URL)
+	if err != nil {
+		return fail(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Errorf("download %s: %s", e.Version, resp.Status))
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+		return fail(err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != e.SHA256 {
+		return fail(fmt.Errorf("download %s: sha256 mismatch (refusing to stage)", e.Version))
+	}
+	return f.Name(), nil
+}
+
+// ensureVersionStaged makes a manifest entry's binary available in the version
+// store, downloading it if needed. Idempotent across hosts in one pass.
+func ensureVersionStaged(e releaseEntry) error {
+	if _, err := os.Stat(versionBinPath(e.Version)); err == nil {
+		return nil
+	}
+	tmp, err := downloadReleaseBinary(e)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	return stageVersion(tmp, e.Version)
+}
+
+// updatePass is one full check-and-apply sweep, split from runUpdateRun so
+// tests drive it directly (die()-free: per-host problems log and continue —
+// an unreachable instance must not strand the rest of the fleet unchecked).
+func updatePass(reg *Registry, unitTmpl string, dryRun bool) error {
+	m, err := fetchReleaseManifest(releaseManifestURL)
+	if err != nil {
+		// No feed is a normal state (the releases repo may not exist yet, or
+		// the box is offline) — never an error exit the timer would flap on.
+		fmt.Printf("update: no usable manifest (%v) — nothing to do\n", err)
+		return nil
+	}
+	if last := readManifestStamp(); m.GeneratedAt.Before(last) {
+		return fmt.Errorf("manifest generated_at %s is older than the last accepted %s — refusing a replayed feed",
+			m.GeneratedAt.Format(time.RFC3339), last.Format(time.RFC3339))
+	}
+	if !dryRun {
+		if err := writeManifestStamp(m.GeneratedAt); err != nil {
+			return fmt.Errorf("record manifest stamp: %v", err)
+		}
+	}
+
+	routes, err := reg.list()
+	if err != nil {
+		return err
+	}
+	// A version that failed its health check on one host isn't tried on the
+	// next this pass — one bad build shouldn't bounce every instance in turn.
+	poisoned := map[string]bool{}
+	// Versions instances are pinned to must survive GC even when no channel or
+	// registry row mentions them (a canary's branch build).
+	var pinnedVers []string
+	for _, rt := range routes {
+		if rt.Kind != "instance" {
+			continue
+		}
+		if rt.Status != "ready" {
+			fmt.Printf("  %s: skipped (status %s)\n", rt.Host, rt.Status)
+			continue
+		}
+		prefs, err := fetchUpdatePrefs(rt.Socket)
+		if err != nil {
+			fmt.Printf("  %s: unreachable (%v) — skipped\n", rt.Host, err)
+			continue
+		}
+		if prefs.Pin != "" {
+			// Pinned: the instance declared its own version — leave it alone
+			// entirely (this is what keeps a canary from being stomped back to
+			// the channel head an hour after it's deployed).
+			pinnedVers = append(pinnedVers, prefs.Pin)
+			fmt.Printf("  %s: pinned to %s — left alone\n", rt.Host, prefs.Pin)
+			continue
+		}
+		e, ok := m.Channels[prefs.Channel]
+		if !ok {
+			fmt.Printf("  %s: channel %s has no release yet\n", rt.Host, prefs.Channel)
+			continue
+		}
+		cur, _ := liveVersion(rt.Host)
+		if cur == e.Version {
+			continue // up to date — stay quiet on the hourly tick
+		}
+		if !prefs.AutoDownload && !prefs.AutoUpdate {
+			fmt.Printf("  %s: %s available on %s (downloads off — admin's call)\n", rt.Host, e.Version, prefs.Channel)
+			continue
+		}
+		if dryRun {
+			fmt.Printf("  %s: would update %s -> %s (%s)\n", rt.Host, cur, e.Version, prefs.Channel)
+			continue
+		}
+		if err := ensureVersionStaged(e); err != nil {
+			fmt.Printf("  %s: %v\n", rt.Host, err)
+			continue
+		}
+		if !prefs.AutoUpdate {
+			fmt.Printf("  %s: %s downloaded and staged (auto-update off — apply with `lchat deploy %s --version %s`)\n",
+				rt.Host, e.Version, rt.Host, e.Version)
+			continue
+		}
+		if poisoned[e.Version] {
+			fmt.Printf("  %s: skipping %s (failed health check on another instance this pass)\n", rt.Host, e.Version)
+			continue
+		}
+		rtCopy := rt
+		changed, err := deployHostVersion(reg, &rtCopy, unitTmpl+rt.Host, e.Version)
+		if err != nil {
+			poisoned[e.Version] = true
+			fmt.Printf("  %s: update to %s failed: %v\n", rt.Host, e.Version, err)
+			continue
+		}
+		if changed {
+			fmt.Printf("  %s: updated %s -> %s (%s)\n", rt.Host, cur, e.Version, prefs.Channel)
+		}
+	}
+	if !dryRun {
+		gcVersions(reg, m, pinnedVers)
+	}
+	return nil
+}
+
+// gcVersions prunes version-store dirs nothing references anymore: kept are
+// every route's current + previous version, every channel head, the control
+// binary's own build, every pinned version (keepExtra), and whatever any live
+// symlink points at (belt and braces — the symlinks are what units actually
+// exec). Without this, hourly edge updates would grow /opt/lchat/versions
+// without bound on a box that enforces a free-disk floor. Leftover crashed
+// downloads are swept too.
+func gcVersions(reg *Registry, m *releaseManifest, keepExtra []string) {
+	keep := map[string]bool{buildVersion: true}
+	for _, v := range keepExtra {
+		keep[v] = true
+	}
+	routes, err := reg.list()
+	if err != nil {
+		return
+	}
+	for _, rt := range routes {
+		keep[rt.Version], keep[rt.PrevVersion] = true, true
+	}
+	if m != nil {
+		for _, e := range m.Channels {
+			keep[e.Version] = true
+		}
+	}
+	if links, err := os.ReadDir(liveDir()); err == nil {
+		for _, l := range links {
+			if v, err := liveVersion(l.Name()); err == nil {
+				keep[v] = true
+			}
+		}
+	}
+	entries, err := os.ReadDir(versionsDir())
+	if err != nil {
+		return
+	}
+	for _, en := range entries {
+		if !en.IsDir() || keep[en.Name()] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(versionsDir(), en.Name())); err == nil {
+			fmt.Printf("  pruned unused version %s\n", en.Name())
+		}
+	}
+	// Our downloads are temp-then-removed; a surviving dl-* file is a crashed
+	// pass. (Operator-scp'd files in incoming/ are left alone.)
+	if files, err := os.ReadDir(incomingDir()); err == nil {
+		for _, f := range files {
+			if strings.HasPrefix(f.Name(), "dl-") {
+				_ = os.Remove(filepath.Join(incomingDir(), f.Name()))
+			}
+		}
+	}
+}
+
+// runUpdate: `lchat update run|status|pin|unpin` — the auto-updater CLI.
+func runUpdate(args []string) {
+	if len(args) == 0 {
+		die("update: subcommand required: run | status | pin | unpin")
+	}
+	switch args[0] {
+	case "run":
+		runUpdateRun(args[1:])
+	case "status":
+		runUpdateStatus(args[1:])
+	case "pin":
+		runUpdatePin(args[1:], true)
+	case "unpin":
+		runUpdatePin(args[1:], false)
+	default:
+		die("update: unknown subcommand %q (run | status | pin | unpin)", args[0])
+	}
+}
+
+// pinHost writes update_pin into the instance's own settings via its admin API
+// over the unix socket — the pin is instance state (the same value the admin
+// panel shows and /api/update-prefs reports), not a registry side-channel. The
+// admin token comes from the instance's EnvironmentFile, like `admin-link`.
+func pinHost(rt *Route, pin string) error {
+	env, err := readEnvFile(filepath.Join(instanceDataDir, rt.Host+".env"))
+	if err != nil {
+		return err
+	}
+	tok := env["LCHAT_ADMIN_TOKEN"]
+	if tok == "" {
+		return fmt.Errorf("no LCHAT_ADMIN_TOKEN in %s/%s.env", instanceDataDir, rt.Host)
+	}
+	body, err := json.Marshal(map[string]string{"update_pin": pin})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest("POST", "http://lchat/api/admin/settings", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := unixHTTPClient(rt.Socket).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("settings write: %s", resp.Status)
+	}
+	return nil
+}
+
+// runUpdatePin: `lchat update pin <host> [<ver>]` freezes an instance on a
+// version (default: whatever it's running now); `unpin` resumes its channel.
+func runUpdatePin(args []string, pin bool) {
+	cmd := "unpin"
+	if pin {
+		cmd = "pin"
+	}
+	fs := flag.NewFlagSet("update "+cmd, flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	host := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	if !validHost(host) {
+		die("update %s: invalid host %q", cmd, host)
+	}
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("update %s: open registry: %v", cmd, err)
+	}
+	rt, err := reg.get(host)
+	if err != nil || rt == nil || rt.Kind != "instance" {
+		die("update %s: %s is not a managed instance", cmd, host)
+	}
+
+	ver := ""
+	if pin {
+		ver = strings.TrimSpace(fs.Arg(1))
+		if ver == "" {
+			// Default to what the instance is running — "freeze me here".
+			if ver, _ = liveVersion(host); ver == "" {
+				die("update pin: %s has no live version — pass one explicitly", host)
+			}
+		}
+		if !validVersion(ver) {
+			die("update pin: invalid version %q", ver)
+		}
+	}
+	if err := pinHost(rt, ver); err != nil {
+		die("update %s %s: %v", cmd, host, err)
+	}
+	if pin {
+		fmt.Printf("pinned %s to %s (auto-updates paused; `lchat update unpin %s` or pick a channel in its admin panel to resume)\n", host, ver, host)
+	} else {
+		fmt.Printf("unpinned %s (back on its channel from the next update pass)\n", host)
+	}
+}
+
+func runUpdateRun(args []string) {
+	fs := flag.NewFlagSet("update run", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	unitTmpl := fs.String("unit", envOr("LCHAT_UNIT", "lchat@"), "systemd instance unit template prefix")
+	dryRun := fs.Bool("dry-run", false, "report what would change without staging or restarting anything")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	unlock, err := acquireDeployLock()
+	if err != nil {
+		die("update: %v", err)
+	}
+	defer unlock()
+
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("update: open registry: %v", err)
+	}
+	if err := updatePass(reg, *unitTmpl, *dryRun); err != nil {
+		die("update: %v", err)
+	}
+}
+
+// runUpdateStatus prints where every instance stands relative to its channel.
+func runUpdateStatus(args []string) {
+	fs := flag.NewFlagSet("update status", flag.ExitOnError)
+	registryPath := fs.String("registry", envOr("LCHAT_REGISTRY", "/data/registry.db"), "router registry SQLite path")
+	_ = fs.Parse(reorderFlagsFirst(fs, args))
+
+	reg, err := openRegistry(*registryPath)
+	if err != nil {
+		die("update: open registry: %v", err)
+	}
+	routes, err := reg.list()
+	if err != nil {
+		die("update: %v", err)
+	}
+	m, merr := fetchReleaseManifest(releaseManifestURL)
+
+	fmt.Printf("%-34s %-8s %-8s %-12s %s\n", "HOST", "CHANNEL", "AUTO", "CURRENT", "AVAILABLE")
+	for _, rt := range routes {
+		if rt.Kind != "instance" {
+			continue
+		}
+		channel, auto := "?", "?"
+		if prefs, err := fetchUpdatePrefs(rt.Socket); err == nil {
+			channel = prefs.Channel
+			switch {
+			case prefs.Pin != "":
+				auto = "pinned" // pin beats channel; the updater skips this host
+			case prefs.AutoDownload && prefs.AutoUpdate:
+				auto = "dl+upd"
+			case prefs.AutoDownload:
+				auto = "dl"
+			case prefs.AutoUpdate:
+				auto = "upd"
+			default:
+				auto = "off"
+			}
+		}
+		cur, _ := liveVersion(rt.Host)
+		if cur == "" {
+			cur = "-"
+		}
+		avail := "-"
+		if m != nil {
+			if e, ok := m.Channels[channel]; ok {
+				avail = e.Version
+				if e.Version == cur {
+					avail += " (current)"
+				}
+			}
+		}
+		fmt.Printf("%-34s %-8s %-8s %-12s %s\n", rt.Host, channel, auto, cur, avail)
+	}
+	if merr != nil {
+		fmt.Printf("(no manifest: %v)\n", merr)
+	}
+}

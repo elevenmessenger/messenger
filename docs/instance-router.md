@@ -402,6 +402,54 @@ returned 200.
 The router itself changes rarely; when it does, its own front listener gets
 zero-downtime via `SO_REUSEPORT` / systemd socket activation.
 
+## 🤖 Auto-updating (release channels)
+
+Instances can keep themselves current without an operator driving `deploy` —
+built on the versioned-deploy machinery above plus the signed release feed
+described in `docs/server-releases.md`:
+
+- **`lchat update run`** (fired hourly by `lchat-update.timer`, installed +
+  enabled by `bootstrap`; root, like `lchat-control`) fetches and
+  Ed25519-verifies the channel manifest, asks each *ready* instance what its
+  admin chose (`GET /api/update-prefs` over its unix socket — a pre-feature
+  binary 404s, which reads as the defaults: auto-update on, stable channel),
+  then per instance: downloads + sha256-checks + stages the channel's binary
+  and applies it with the exact `deploy --version` dance (repoint → restart →
+  health-check → auto-rollback). A version that fails its health check on one
+  host is not tried on the rest that pass ("poisoned" for the run); other
+  per-host failures log and continue, so one unreachable instance never
+  strands the fleet.
+- **Prefs are per-instance admin settings** (`update_auto`, `update_download`,
+  `update_channel` in the instance's own config table, set from the admin
+  consoles). Download-only means "staged, apply manually with
+  `lchat deploy <host> --version <ver>`".
+- **Pinning (the canary story).** In addition to a channel, an instance can be
+  pinned to one exact version (`update_pin`) — the updater skips a pinned
+  instance entirely and its build survives GC, so an hourly pass never stomps
+  a deliberately-deployed canary back to the channel head. Pin beats channel.
+  The canary flow is one command: `lchat deploy test.example.com --version
+  <ver> --pin` (or `lchat update pin <host> [<ver>]`, defaulting to what it
+  runs now). The pin is *instance state* — written through the instance's own
+  admin API (token from its EnvironmentFile), reported by `/api/update-prefs`,
+  and shown in its admin panel as a "Pinned to <ver>" entry in the channel
+  picker; the admin resumes updates by picking a channel (one write that sets
+  the channel and clears the pin), or the operator runs `lchat update unpin
+  <host>`.
+- **A deploy flock** (`/opt/lchat/.deploy.lock`) serialises `deploy`,
+  `rollback`, and `update run` across processes; the loser errors immediately
+  ("another deploy/rollback/update is running") instead of interleaving the
+  swap dance. A timer pass that loses simply retries next tick.
+- **Anti-replay**: the newest accepted `generated_at` persists in
+  `/opt/lchat/manifest-stamp`; older (validly signed but stale) manifests are
+  refused, so the feed can be pulled backward only by *re-signing* — a
+  deliberate act with the key.
+- **GC**: after a pass, version-store dirs nothing references (no route's
+  current/previous, no channel head, no live symlink, not the control binary's
+  own build) are pruned, and crashed `dl-*` downloads in `incoming/` are
+  swept — hourly edge updates stay disk-bounded.
+- **`lchat update status`** prints HOST / CHANNEL / AUTO / CURRENT / AVAILABLE
+  across the fleet; `lchat update run --dry-run` shows what a pass would do.
+
 ## Supervision (systemd)
 
 - `lchat-router.service` — `Restart=always`, socket-activated (its own

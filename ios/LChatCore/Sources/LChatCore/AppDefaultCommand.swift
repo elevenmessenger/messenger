@@ -10,14 +10,19 @@ import Foundation
 public enum AppDefaultCommand {
     public struct Spec: Equatable {
         public let eventType: String    // the app event plain text emits ("todo.add")
-        public let command: String      // the local verb it sugar-coats ("/add")
+        // The verbs that add IN this thread, verb-stripped: the local command
+        // first ("/add" — the drift gate pins it to todo.js defaultCommand),
+        // then the app's global alias ("/todo"), which the web also runs here.
+        public let verbs: [String]
         public let placeholder: String  // the composer's advertisement of the routing
+        public let desc: String         // the local verb's typeahead one-liner ("Add a to-do")
     }
 
     // One entry per app that declares a defaultCommand on the web — keep in
     // sync with web/static/apps/*.js (like AppChatProjection's tables).
     static let specs: [String: Spec] = [
-        "todo": Spec(eventType: "todo.add", command: "/add", placeholder: "Add a to-do…"),
+        "todo": Spec(eventType: "todo.add", verbs: ["/add", "/todo"],
+                     placeholder: "Add a to-do…", desc: "Add a to-do"),
     ]
 
     /// The default-command spec for a thread, or nil when the rule is off:
@@ -27,19 +32,62 @@ public enum AppDefaultCommand {
         return specs[appID]
     }
 
-    /// The event text a composer draft should emit under `spec`, or nil to send
-    /// the draft as a normal message. Plain text routes wholesale; the app's own
-    /// local verb ("/add buy milk") routes with the verb stripped; any other
-    /// slash text is left alone (a "/" always means command, never content).
-    public static func route(_ text: String, spec: Spec) -> String? {
+    /// The app-local commands the "/" typeahead lists inside `appID`'s own
+    /// thread — the native slice of the web's commandCatalog(threadId), where
+    /// local verbs lead and the app's global alias drops out as redundant.
+    /// Unlike spec(), NOT bot-gated: the verb works in the thread either way.
+    public static func localCommands(appID: String?) -> [(name: String, desc: String)] {
+        guard let appID, let spec = specs[appID], let verb = spec.verbs.first else { return [] }
+        return [(name: verb, desc: spec.desc)]
+    }
+
+    /// What the composer should do with a draft in a default-command thread.
+    public enum Routing: Equatable {
+        case event(String) // emit the app event carrying this text
+        // Consumed with nothing to emit (a bare verb): the caller keeps the
+        // draft and sends NOTHING — the native stand-in for the web's private
+        // usage reply, and never a dead chat bubble.
+        case swallow
+        case passthrough   // not ours — the normal send path decides
+    }
+
+    /// Classify a draft. Plain text routes wholesale; one of the app's verbs
+    /// ("/add buy milk", or the global "/todo buy milk" exactly as the web runs
+    /// it in-thread) routes with the verb stripped; a bare verb is swallowed;
+    /// any other slash text passes through (a "/" always means command).
+    public static func routing(_ text: String, spec: Spec) -> Routing {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.first != "/" { return trimmed }
-        if trimmed.lowercased() == spec.command { return nil } // bare verb — nothing to add
-        if trimmed.lowercased().hasPrefix(spec.command + " ") {
-            let args = trimmed.dropFirst(spec.command.count).trimmingCharacters(in: .whitespaces)
-            return args.isEmpty ? nil : args
+        guard !trimmed.isEmpty else { return .passthrough }
+        if trimmed.first != "/" { return .event(trimmed) }
+        let lower = trimmed.lowercased()
+        for verb in spec.verbs {
+            if lower == verb { return .swallow } // bare verb — nothing to add
+            if lower.hasPrefix(verb + " ") {
+                let args = trimmed.dropFirst(verb.count).trimmingCharacters(in: .whitespaces)
+                return args.isEmpty ? .swallow : .event(args)
+            }
         }
-        return nil
+        return .passthrough
+    }
+}
+
+extension ChatFeedModel {
+    /// The composer-facing outcome of routing a draft through a thread's
+    /// default command — the ONE shared entry point both native composers call
+    /// (NativeChatScreen on iOS, NativeFeedView on the Mac), so the platforms
+    /// can't drift on the contract.
+    public enum DefaultCommandOutcome {
+        case sent       // event emitted — clear the draft
+        case kept       // consumed, nothing sent (bare verb, or a down socket) — keep the draft
+        case notHandled // not ours — continue to the normal send path
+    }
+
+    public func routeDefaultCommand(_ draft: String, spec: AppDefaultCommand.Spec) -> DefaultCommandOutcome {
+        switch AppDefaultCommand.routing(draft, spec: spec) {
+        case .passthrough: return .notHandled
+        case .swallow: return .kept
+        case .event(let text):
+            return sendAppEvent(type: spec.eventType, text: text) ? .sent : .kept
+        }
     }
 }

@@ -3039,9 +3039,30 @@ setSetupBridge({
         fetch(`/api/group?token=${encodeURIComponent(session.token)}`).then((r) => r.json()),
         fetch("/api/admin/settings", { headers: adminAuth() }).then((r) => r.json()),
       ]);
-      return { name: g.name || "", nameSet: !!g.name_set, email: g.admin_email || "", avatar: !!g.avatar, avatarAlt: g.avatar_alt || "", userInvites: !!s.user_invites };
+      return {
+        name: g.name || "",
+        nameSet: !!g.name_set,
+        email: g.admin_email || "",
+        avatar: !!g.avatar,
+        avatarAlt: g.avatar_alt || "",
+        userInvites: !!s.user_invites,
+        updateAuto: !!s.update_auto,
+        updateDownload: !!s.update_download,
+        updateChannel: s.update_channel || "stable",
+        updatePin: s.update_pin || "",
+        update: s.update || {},
+      };
     } catch {
       return null;
+    }
+  },
+  // Auto-update prefs — a partial update; pass only the changed field
+  // (update_auto / update_download / update_channel / update_pin).
+  setUpdatePrefs: async (patch) => {
+    try {
+      return (await fetch("/api/admin/settings", { method: "POST", headers: adminAuth(), body: JSON.stringify(patch) })).ok;
+    } catch {
+      return false;
     }
   },
   // Edit the photo's alt text without re-uploading the image.

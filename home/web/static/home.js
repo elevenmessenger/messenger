@@ -513,8 +513,9 @@ function showNewSpaceResult(host, setupLink) {
     // pitching passkeys from scratch. Query param, not fragment: the secret
     // stays alone in the fragment. (Query never carries anything sensitive.)
     a.href = setupLink.replace("/join/setup#", "/join/setup?src=home#");
-    a.target = "_blank";
-    a.rel = "noopener";
+    // Same tab, not a new one: setting up a space is where you're headed next,
+    // and you'll come back here (to your list) once it's done — no reason to
+    // strand this page behind a second tab.
     a.textContent = "Set up your space →";
     const note = document.createElement("p");
     note.className = "sub";

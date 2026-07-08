@@ -65,7 +65,7 @@ export const app = defineApp({
 }
 .admin-row { display: flex; gap: 10px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
 .admin-row label { flex: 0 0 104px; font-size: 14px; color: var(--muted); }
-.admin-row input[type="text"], .admin-row input[type="email"] {
+.admin-row input[type="text"], .admin-row input[type="email"], .admin-row select {
   flex: 1 1 160px; min-width: 0; font: inherit; padding: 8px 12px;
   border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--ink);
 }
@@ -125,6 +125,28 @@ export const app = defineApp({
       setTimeout(() => {
         if (elm.textContent === msg) elm.textContent = "";
       }, 2500);
+    };
+    // A setting-as-a-sentence row: text on the left, sliding switch on the
+    // right. Returns the checkbox for wiring.
+    const switchRow = (parent, text) => {
+      const row = document.createElement("div");
+      row.className = "admin-row";
+      const wrap = document.createElement("label");
+      wrap.className = "admin-switch-label";
+      const t = document.createElement("span");
+      t.className = "admin-switch-text";
+      t.textContent = text;
+      const sw = document.createElement("span");
+      sw.className = "admin-switch";
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      const knob = document.createElement("span");
+      knob.className = "knob";
+      sw.append(check, knob);
+      wrap.append(t, sw);
+      row.appendChild(wrap);
+      parent.appendChild(row);
+      return check;
     };
 
     // ---- The invitation preview: what these settings actually control -------
@@ -207,24 +229,7 @@ export const app = defineApp({
 
     // ---- Permissions ---------------------------------------------------------
     const perms = section("Permissions");
-    const invRow = document.createElement("div");
-    invRow.className = "admin-row";
-    // The setting IS the sentence: text on the left, switch on the right.
-    const invWrap = document.createElement("label");
-    invWrap.className = "admin-switch-label";
-    const invText = document.createElement("span");
-    invText.className = "admin-switch-text";
-    invText.textContent = "Members can invite people";
-    const invSwitch = document.createElement("span");
-    invSwitch.className = "admin-switch";
-    const invCheck = document.createElement("input");
-    invCheck.type = "checkbox";
-    const invKnob = document.createElement("span");
-    invKnob.className = "knob";
-    invSwitch.append(invCheck, invKnob);
-    invWrap.append(invText, invSwitch);
-    invRow.appendChild(invWrap);
-    perms.appendChild(invRow);
+    const invCheck = switchRow(perms, "Members can invite people");
     const permsStatus = statusLine(perms);
 
     invCheck.onchange = async () => {
@@ -235,6 +240,110 @@ export const app = defineApp({
       } else {
         invCheck.checked = !want; // revert — the server didn't take it
         flash(permsStatus, "Couldn't save — try again.");
+      }
+    };
+
+    // ---- Updates ---------------------------------------------------------------
+    const updSec = section("Updates");
+    const updDesc = document.createElement("p");
+    updDesc.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    updDesc.textContent =
+      "The server can keep itself up to date. Stable is well tested; Beta gets features a little earlier; Edge is the bleeding edge. Updates install in seconds and never touch your data.";
+    updSec.appendChild(updDesc);
+    const updInfo = document.createElement("p");
+    updInfo.style.cssText = "font-size:13px;color:var(--muted);margin:0 0 12px";
+    updSec.appendChild(updInfo);
+    const autoCheck = switchRow(updSec, "Install updates automatically");
+    const dlCheck = switchRow(updSec, "Download new versions automatically");
+    const chanRow = document.createElement("div");
+    chanRow.className = "admin-row";
+    const chanLabel = document.createElement("label");
+    chanLabel.textContent = "Channel";
+    const chanSelect = document.createElement("select");
+    for (const [value, text] of [
+      ["stable", "Stable — well tested (recommended)"],
+      ["beta", "Beta — near-stable"],
+      ["edge", "Edge — the bleeding edge"],
+    ]) {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      chanSelect.appendChild(o);
+    }
+    chanRow.append(chanLabel, chanSelect);
+    updSec.appendChild(chanRow);
+    const updStatus = statusLine(updSec);
+
+    const paintUpdateInfo = (update, channel, pin) => {
+      const u = update || {};
+      let line = `Running build ${u.build || "unknown"}`;
+      if (pin) {
+        line += ` — pinned to ${pin}; automatic updates are paused (pick a channel to resume)`;
+      } else if (u.available_version && u.available_version !== u.build) {
+        line += ` — ${u.available_version} is available on ${channel}`;
+      } else if (u.checked_at) {
+        line += ` — up to date on ${channel}`;
+      } else {
+        line += " — hasn't checked for updates yet";
+      }
+      updInfo.textContent = line + ".";
+    };
+
+    // A pin shows as an extra selected option in the channel picker; choosing
+    // a real channel clears it (one combined write) and the option disappears.
+    const PINNED = "__pinned__";
+    let pinnedOpt = null;
+    const showPinned = (pin) => {
+      if (pinnedOpt) {
+        pinnedOpt.remove();
+        pinnedOpt = null;
+      }
+      if (pin) {
+        pinnedOpt = document.createElement("option");
+        pinnedOpt.value = PINNED;
+        pinnedOpt.textContent = `Pinned to ${pin}`;
+        chanSelect.appendChild(pinnedOpt);
+        chanSelect.value = PINNED;
+      }
+    };
+
+    const updState = { update: {}, channel: "stable", pin: "" };
+    const saveUpdatePref = async (patch, revert, saved) => {
+      if (await bridge.setUpdatePrefs(patch)) {
+        flash(updStatus, saved);
+        return true;
+      }
+      revert();
+      flash(updStatus, "Couldn't save — try again.");
+      return false;
+    };
+    autoCheck.onchange = () =>
+      saveUpdatePref(
+        { update_auto: autoCheck.checked },
+        () => (autoCheck.checked = !autoCheck.checked),
+        autoCheck.checked ? "Updates will install automatically." : "Updates won't install until you choose to.",
+      );
+    dlCheck.onchange = () =>
+      saveUpdatePref(
+        { update_download: dlCheck.checked },
+        () => (dlCheck.checked = !dlCheck.checked),
+        dlCheck.checked ? "New versions will download automatically." : "New versions won't download automatically.",
+      );
+    chanSelect.onchange = async () => {
+      if (chanSelect.value === PINNED) return; // pinning happens via deploy tooling, not here
+      const prev = updState.channel;
+      const revert = () => (chanSelect.value = pinnedOpt ? PINNED : prev);
+      // Picking a channel also clears any pin — that's how updates resume.
+      const ok = await saveUpdatePref(
+        { update_channel: chanSelect.value, update_pin: "" },
+        revert,
+        `Now on the ${chanSelect.value} channel.`,
+      );
+      if (ok) {
+        updState.channel = chanSelect.value;
+        updState.pin = "";
+        showPinned("");
+        paintUpdateInfo(updState.update, updState.channel, "");
       }
     };
 
@@ -295,6 +404,14 @@ export const app = defineApp({
       nameInput.value = info.name || "";
       emailInput.value = info.email || "";
       invCheck.checked = !!info.userInvites;
+      autoCheck.checked = !!info.updateAuto;
+      dlCheck.checked = !!info.updateDownload;
+      updState.channel = info.updateChannel || "stable";
+      updState.update = info.update || {};
+      updState.pin = info.updatePin || "";
+      chanSelect.value = updState.channel;
+      showPinned(updState.pin);
+      paintUpdateInfo(updState.update, updState.channel, updState.pin);
       photoState.alt = info.avatarAlt || "";
       photoImg.alt = photoState.alt;
       altInput.value = photoState.alt;

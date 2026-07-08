@@ -77,16 +77,19 @@ public enum TypeaheadItem: Equatable, Identifiable {
 
 /// shell.js typeaheadItems: candidates for a token, ranked identically to the
 /// web (top 8; commands prefix-matched and bot-gated; mentions substring-matched
-/// against the roster minus yourself). The native catalog is BOT_COMMANDS only —
-/// the bot answers those server-side, so they work without a webview; the
-/// client-owned mini-app commands (/todo, /remind) come with the app layer.
+/// against the roster minus yourself). The command catalog is `appCommands` —
+/// the thread's app-local verbs (web commandCatalog(threadId): they lead the
+/// list, bot or no bot; see AppDefaultCommand.localCommands) — then
+/// BOT_COMMANDS, which need a bot in the thread to answer them. The rest of the
+/// web's client-owned commands (/todo, /remind, /help…) still come with the app
+/// layer.
 public func typeaheadItems(_ token: ComposerToken, roster: [RosterEntry],
-                           myUserId: String, hasBot: Bool) -> [TypeaheadItem] {
+                           myUserId: String, hasBot: Bool,
+                           appCommands: [(name: String, desc: String)] = []) -> [TypeaheadItem] {
     switch token.kind {
     case .command:
-        guard hasBot else { return [] }
         let q = token.query.lowercased()
-        return botCommands
+        return (appCommands + (hasBot ? botCommands : []))
             .filter { $0.name.dropFirst().lowercased().hasPrefix(q) }
             .prefix(8)
             .map { .command(name: $0.name, desc: $0.desc) }

@@ -96,6 +96,9 @@ type Server struct {
 	// reading on any one of them — not just the exact device they're on.
 	active      sync.Map
 	activeUsers sync.Map
+	// upd caches the last verified release-manifest fetch, so the admin console
+	// can say whether the tracked channel has something newer (updatecheck.go).
+	upd updateState
 }
 
 func main() {
@@ -152,6 +155,12 @@ func main() {
 			return
 		case "init-versions":
 			runInitVersions(os.Args[2:])
+			return
+		case "release":
+			runRelease(os.Args[2:])
+			return
+		case "update":
+			runUpdate(os.Args[2:])
 			return
 		case "controld":
 			runControld(os.Args[2:])
@@ -228,6 +237,7 @@ func main() {
 	// Mini-app scheduling: deliver due "future messages" (miniapps.go). Tests
 	// call sweepDueScheduled directly, so only the real server runs the ticker.
 	go s.runScheduler()
+	go s.runUpdateChecker()
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {
@@ -401,6 +411,7 @@ func (s *Server) handler() http.Handler {
 	// Frontend build version — clients poll this on returning to the app and reload
 	// if it changed (auto-update). No auth: it's just a build hash.
 	mux.HandleFunc("GET /api/version", s.getVersion)
+	mux.HandleFunc("GET /api/update-prefs", s.getUpdatePrefs)
 	mux.HandleFunc("GET /api/changelog", s.getChangelog)
 	// The mini-app authoring guide. Static documentation compiled into the
 	// binary — never instance data — so, like /api/version, it isn't token-gated:
@@ -2457,10 +2468,15 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user_invites":   s.db.usersCanInvite(),
-		"admin_name":     s.db.getAdminName(),
-		"admin_email":    s.db.getAdminEmail(),
-		"setup_complete": s.db.setupComplete(),
+		"user_invites":    s.db.usersCanInvite(),
+		"admin_name":      s.db.getAdminName(),
+		"admin_email":     s.db.getAdminEmail(),
+		"setup_complete":  s.db.setupComplete(),
+		"update_auto":     s.db.updateAuto(),
+		"update_download": s.db.updateDownload(),
+		"update_channel":  s.db.updateChannel(),
+		"update_pin":      s.db.updatePin(),
+		"update":          s.updateInfo(),
 	})
 }
 
@@ -2477,9 +2493,28 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 		// The photo's alt text, editable without re-uploading the image (the
 		// admin panel's alt field). Plaintext branding, like the photo itself.
 		AvatarAlt *string `json:"avatar_alt"`
+		// Auto-update prefs (docs/server-releases.md); the box updater acts on
+		// them, the instance just stores + reports them.
+		UpdateAuto     *bool   `json:"update_auto"`
+		UpdateDownload *bool   `json:"update_download"`
+		UpdateChannel  *string `json:"update_channel"`
+		// Pin to one exact version ("" clears): the updater skips a pinned
+		// instance entirely. Set by `lchat update pin` / `deploy --pin`; cleared
+		// from the admin UI by picking a channel.
+		UpdatePin *string `json:"update_pin"`
 	}
 	if json.NewDecoder(r.Body).Decode(&body) != nil {
 		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	// Validate everything before writing anything, so a rejected request never
+	// half-applies (fields are independent config keys, not one transaction).
+	if body.UpdateChannel != nil && !validChannel(*body.UpdateChannel) {
+		httpError(w, http.StatusBadRequest, "unknown channel (edge, beta, or stable)")
+		return
+	}
+	if body.UpdatePin != nil && *body.UpdatePin != "" && !validVersion(*body.UpdatePin) {
+		httpError(w, http.StatusBadRequest, "invalid pin version")
 		return
 	}
 	if body.UserInvites != nil {
@@ -2496,6 +2531,30 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.AvatarAlt != nil {
 		if err := s.db.setConfig("server_avatar_alt", trimAltText(*body.AvatarAlt)); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdateAuto != nil {
+		if err := s.db.setUpdateAuto(*body.UpdateAuto); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdateDownload != nil {
+		if err := s.db.setUpdateDownload(*body.UpdateDownload); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdateChannel != nil {
+		if err := s.db.setUpdateChannel(*body.UpdateChannel); err != nil {
+			httpError(w, http.StatusInternalServerError, "db error")
+			return
+		}
+	}
+	if body.UpdatePin != nil {
+		if err := s.db.setUpdatePin(*body.UpdatePin); err != nil {
 			httpError(w, http.StatusInternalServerError, "db error")
 			return
 		}

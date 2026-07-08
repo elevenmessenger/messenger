@@ -764,14 +764,16 @@ struct NativeChatScreen: View {
                 break
             }
         }
-        // Default-command thread (To-do): plain text — or its own local verb,
-        // "/add buy milk" — becomes the app event instead of a chat message
-        // nobody reads. Mirrors the web composer + apps.js defaultCommandFor;
-        // other slash text still falls through to a normal send, like the web.
-        if staged.isEmpty, replyTo == nil, let dc = defaultCommand,
-           let eventText = AppDefaultCommand.route(draft, spec: dc) {
-            if model.sendAppEvent(type: dc.eventType, text: eventText) { draft = "" }
-            return
+        // Default-command thread (To-do): plain text — or one of its own verbs,
+        // "/add buy milk" / "/todo buy milk" — becomes the app event instead of
+        // a chat message nobody reads; a bare verb is consumed, never posted.
+        // The routing contract is shared with the Mac via routeDefaultCommand.
+        if staged.isEmpty, replyTo == nil, let dc = defaultCommand {
+            switch model.routeDefaultCommand(draft, spec: dc) {
+            case .sent: draft = ""; return
+            case .kept: return // bare verb or down socket — draft stays put
+            case .notHandled: break
+            }
         }
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
@@ -836,8 +838,11 @@ struct NativeChatScreen: View {
             nativeTypeahead = nil
             return
         }
+        // App-local verbs (/add in To-do) lead the strip, bot or no bot —
+        // the web's commandCatalog(threadId).
         let items = typeaheadItems(token, roster: store.roster,
-                                   myUserId: store.myUserId, hasBot: hasBot)
+                                   myUserId: store.myUserId, hasBot: hasBot,
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 

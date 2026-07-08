@@ -117,4 +117,23 @@ final class ComposerTypeaheadTests: XCTestCase {
                        ["/theme ", "/themes "])
         XCTAssertTrue(typeaheadItems(tok, roster: roster, myUserId: "u2", hasBot: false).isEmpty)
     }
+
+    // App-local verbs (web commandCatalog(threadId)): they show in the owning
+    // thread with or without a bot, lead the list, and prefix-filter like the rest.
+    func testAppCommandsListedWithoutBotAndLeadWithOne() {
+        let add = AppDefaultCommand.localCommands(appID: "todo")
+        let bare = ComposerToken(kind: .command, query: "", start: 0)
+        XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: false,
+                                      appCommands: add).map(\.insert),
+                       ["/add "], "no bot → the local verb still shows, alone")
+        XCTAssertEqual(typeaheadItems(bare, roster: roster, myUserId: "u2", hasBot: true,
+                                      appCommands: add).map(\.insert).first,
+                       "/add ", "with a bot the local verb leads the catalog")
+        let miss = ComposerToken(kind: .command, query: "the", start: 0)
+        XCTAssertTrue(typeaheadItems(miss, roster: roster, myUserId: "u2", hasBot: false,
+                                     appCommands: add).isEmpty,
+                      "prefix filtering applies to app commands too")
+        XCTAssertEqual(AppDefaultCommand.localCommands(appID: nil).count, 0)
+        XCTAssertEqual(AppDefaultCommand.localCommands(appID: "remind").count, 0)
+    }
 }

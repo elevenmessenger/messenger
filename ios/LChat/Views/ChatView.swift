@@ -296,8 +296,11 @@ struct ChatView: View {
         }
         let members = Set(thread.members)
         let hasBot = store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+        // App-local verbs (/add in To-do) lead the strip, bot or no bot — the
+        // web's commandCatalog(threadId). The webview runs whatever's picked.
         let items = typeaheadItems(token, roster: store.roster,
-                                   myUserId: store.myUserId, hasBot: hasBot)
+                                   myUserId: store.myUserId, hasBot: hasBot,
+                                   appCommands: AppDefaultCommand.localCommands(appID: thread.appId))
         nativeTypeahead = items.isEmpty ? nil : (token, items)
     }
 
@@ -406,24 +409,37 @@ struct ChatView: View {
         .padding(.top, 8)
     }
 
+    // The thread's default command (To-do: plain text adds a to-do). The web
+    // pipeline inside the webview does the actual routing (sendText → the
+    // composer submit path) — this only shapes the NATIVE chrome around it:
+    // the placeholder advertises the routing and the attach button goes
+    // (text-only surface), mirroring NativeChatScreen and the Mac.
+    private var defaultCommand: AppDefaultCommand.Spec? {
+        let members = Set(thread.members)
+        let hasBot = store.roster.contains { members.contains($0.user_id) && $0.isAgent }
+        return AppDefaultCommand.spec(appID: thread.appId, hasBot: hasBot)
+    }
+
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            Menu {
-                Button { presentAfterMenu { showPhotos = true } } label: { Label("Photo Library", systemImage: "photo") }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .medium))
-                    .frame(width: 36, height: 36)
-                    .floatingGlass(in: Circle())
+            if defaultCommand == nil {
+                Menu {
+                    Button { presentAfterMenu { showPhotos = true } } label: { Label("Photo Library", systemImage: "photo") }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .floatingGlass(in: Circle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             HStack(alignment: .bottom, spacing: 6) {
                 ComposerField(
                     text: $text,
                     focused: $composerFocused,
                     caret: $caret,
-                    placeholder: "Message",
+                    placeholder: defaultCommand?.placeholder ?? "Message",
                     sendOnReturn: isMac,
                     onSend: { if canSend { send() } }
                 )

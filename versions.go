@@ -287,6 +287,12 @@ func runRollback(args []string) {
 	all := fs.Bool("all", false, "roll back every instance that has a previous version")
 	_ = fs.Parse(reorderFlagsFirst(fs, args))
 
+	unlock, err := acquireDeployLock()
+	if err != nil {
+		die("rollback: %v", err)
+	}
+	defer unlock()
+
 	reg, err := openRegistry(*registryPath)
 	if err != nil {
 		die("rollback: open registry: %v", err)

@@ -44,6 +44,17 @@ var unitControl string
 //go:embed deploy/systemd/lchat-cloud.service
 var unitCloud string
 
+// The auto-updater (updater.go): a root oneshot fired hourly by its timer.
+// Enabled by bootstrap — a pass with no reachable release feed is a no-op, so
+// it's safe everywhere, and a box provisioned tomorrow auto-updates without a
+// runbook step anyone has to remember.
+//
+//go:embed deploy/systemd/lchat-update.service
+var unitUpdate string
+
+//go:embed deploy/systemd/lchat-update.timer
+var unitUpdateTimer string
+
 // serviceUser is the unprivileged account every unit runs as (see the hardened
 // units in deploy/systemd). bootstrap creates it and hands it the data + runtime
 // dirs; the router keeps CAP_NET_BIND_SERVICE to still bind :80/:443.
@@ -142,6 +153,8 @@ func runBootstrap(args []string) {
 	write(filepath.Join(*unitDir, "lchat-home.service"), unitHome)
 	write(filepath.Join(*unitDir, "lchat-control.service"), unitControl)
 	write(filepath.Join(*unitDir, "lchat-cloud.service"), unitCloud)
+	write(filepath.Join(*unitDir, "lchat-update.service"), unitUpdate)
+	write(filepath.Join(*unitDir, "lchat-update.timer"), unitUpdateTimer)
 	write("/etc/tmpfiles.d/lchat.conf", tmpfilesConf)
 
 	if err := ensureControlToken(); err != nil {
@@ -158,6 +171,9 @@ func runBootstrap(args []string) {
 	if err := systemctl("enable", "--now", "lchat-router"); err != nil {
 		die("bootstrap: start router: %v", err)
 	}
-	fmt.Println("bootstrap: router installed and started")
+	if err := systemctl("enable", "--now", "lchat-update.timer"); err != nil {
+		die("bootstrap: enable update timer: %v", err)
+	}
+	fmt.Println("bootstrap: router installed and started (auto-update timer enabled)")
 	fmt.Println("  next: lchat add-instance <host>")
 }

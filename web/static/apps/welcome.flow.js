@@ -47,6 +47,10 @@ export default {
           goto: "name",
         },
       ],
+      // The passkey ceremony returns asynchronously (a redirect back, or tabbing
+      // back from a system browser); auto-detect that return and carry on without
+      // a manual "Continue" tap.
+      settle: { when: "bridge.enrolled" },
       // One bubble, chips attached — context and ask together, so the opening
       // run is two messages (intro + this), not three.
       bubbles: [

@@ -39,6 +39,7 @@ async function init() {
   wireGroupName();
   wireServerAvatar();
   wireUserInvites();
+  wireUpdates();
   wireCustomApps();
   wireTestPush();
   wireCreateAdmin();
@@ -62,6 +63,95 @@ async function wireUserInvites() {
       return toast("Couldn't save that");
     }
     toast(box.checked ? "Members can now invite people" : "Only you can invite now");
+  };
+}
+
+// ---- updates (auto-update settings + what the channel offers) -----------
+
+// Feedback is inline (the status + feedback lines occupy layout space) — no
+// floating toast, per the convention in CLAUDE.md.
+async function wireUpdates() {
+  const auto = document.getElementById("updateAuto");
+  const dl = document.getElementById("updateDownload");
+  const chan = document.getElementById("updateChannel");
+  const status = document.getElementById("updateStatus");
+  const feedback = document.getElementById("updateFeedback");
+
+  const flash = (msg, isError = false) => {
+    feedback.textContent = msg;
+    feedback.style.color = isError ? "#c0392b" : "";
+    setTimeout(() => {
+      if (feedback.textContent === msg) feedback.textContent = "";
+    }, 4000);
+  };
+
+  const renderStatus = (s) => {
+    const u = s.update || {};
+    let line = `Running build ${u.build || "unknown"}`;
+    if (s.update_pin) {
+      line += ` — pinned to ${s.update_pin}; automatic updates are paused (pick a channel to resume)`;
+    } else if (u.available_version && u.available_version !== u.build) {
+      line += ` — ${u.available_version} is available on ${s.update_channel}`;
+    } else if (u.checked_at) {
+      line += ` — up to date on ${s.update_channel}`;
+    } else {
+      line += " — hasn't checked for updates yet";
+    }
+    status.textContent = line + ".";
+  };
+
+  // A pin shows as an extra selected option in the channel picker; choosing a
+  // real channel clears it (one combined write) and the option disappears.
+  const PINNED = "__pinned__";
+  let pinnedOpt = null;
+  const showPinned = (pin) => {
+    if (pinnedOpt) {
+      pinnedOpt.remove();
+      pinnedOpt = null;
+    }
+    if (pin) {
+      pinnedOpt = document.createElement("option");
+      pinnedOpt.value = PINNED;
+      pinnedOpt.textContent = `Pinned to ${pin}`;
+      chan.appendChild(pinnedOpt);
+      chan.value = PINNED;
+    }
+  };
+
+  let prevChannel = "stable";
+  try {
+    const s = await (await api("GET", "/api/admin/settings")).json();
+    auto.checked = !!s.update_auto;
+    dl.checked = !!s.update_download;
+    chan.value = prevChannel = s.update_channel || "stable";
+    showPinned(s.update_pin);
+    renderStatus(s);
+  } catch {}
+
+  const save = async (body, revert) => {
+    const res = await api("POST", "/api/admin/settings", body);
+    if (!res.ok) {
+      revert();
+      flash("Couldn't save that", true);
+      return false;
+    }
+    // Re-read so the status line reflects the (possibly new) channel at once.
+    try {
+      renderStatus(await (await api("GET", "/api/admin/settings")).json());
+    } catch {}
+    flash("Saved");
+    return true;
+  };
+  auto.onchange = () => save({ update_auto: auto.checked }, () => (auto.checked = !auto.checked));
+  dl.onchange = () => save({ update_download: dl.checked }, () => (dl.checked = !dl.checked));
+  chan.onchange = async () => {
+    if (chan.value === PINNED) return; // pinning happens via deploy tooling, not here
+    const revert = () => (chan.value = pinnedOpt ? PINNED : prevChannel);
+    // Picking a channel also clears any pin — that's how updates resume.
+    if (await save({ update_channel: chan.value, update_pin: "" }, revert)) {
+      prevChannel = chan.value;
+      showPinned("");
+    }
   };
 }
 

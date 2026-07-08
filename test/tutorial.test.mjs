@@ -45,6 +45,18 @@ await test("every step is attributed to Eleven and the tour ends with a 🎉", a
   assert.match(steps[steps.length - 1].text, /🎉/); // celebratory ending
 });
 
+await test("skipIntro jumps past the 'fancy a tour?' greeting straight into the tour", async () => {
+  setDefaultBot(() => null); // no Eleven to DM → the tour renders in place
+  const steps = [];
+  startTour((spec) => steps.push(spec), null, { skipIntro: true });
+  await tick(); // spaceInfo().finally → toElevenDm(elevenTour resolves null)
+  await tick(); // → the first real step
+  assert.ok(steps.length >= 1, "a step rendered");
+  assert.doesNotMatch(steps[0].text, /Fancy a quick tour/); // the greeting is skipped
+  assert.doesNotMatch(steps[0].text, /your guide to this app/); // ...and its intro line
+  assert.match(steps[0].text, /You're in /); // it opens on the space step instead
+});
+
 await test("the default path skips the security deep-dive; picking it shows it", async () => {
   setDefaultBot(() => null);
   const plain = textOf(await walk()); // taps "No thanks" at the privacy step

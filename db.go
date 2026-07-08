@@ -106,6 +106,47 @@ func (db *DB) setUsersCanInvite(on bool) error {
 	return db.setConfig("user_invites_enabled", v)
 }
 
+// Update settings: whether this instance follows its release channel (see
+// docs/server-releases.md). Unlike usersCanInvite, the booleans default ON —
+// an absent key reads true — so a fresh instance keeps itself current unless
+// the admin opts out. The box updater reads these via GET /api/update-prefs.
+func (db *DB) updateAuto() bool {
+	v, ok, _ := db.getConfig("update_auto")
+	return !ok || v == "1"
+}
+func (db *DB) setUpdateAuto(on bool) error { return db.setConfig("update_auto", boolStr(on)) }
+
+func (db *DB) updateDownload() bool {
+	v, ok, _ := db.getConfig("update_download")
+	return !ok || v == "1"
+}
+func (db *DB) setUpdateDownload(on bool) error { return db.setConfig("update_download", boolStr(on)) }
+
+// updateChannel is the release channel this instance tracks; anything unset or
+// unrecognised (e.g. a channel later renamed) falls back to stable.
+func (db *DB) updateChannel() string {
+	v, _, _ := db.getConfig("update_channel")
+	if !validChannel(v) {
+		return "stable"
+	}
+	return v
+}
+func (db *DB) setUpdateChannel(c string) error { return db.setConfig("update_channel", c) }
+
+// updatePin, when set, freezes this instance on one exact version — the
+// auto-updater leaves a pinned instance alone entirely (pin beats channel).
+// This is how a canary declares "I'm deliberately on this build": without it,
+// an hourly pass would stomp any manually-deployed version back to the channel
+// head. Empty = not pinned; an unparseable stored value reads as unpinned.
+func (db *DB) updatePin() string {
+	v, _, _ := db.getConfig("update_pin")
+	if !validVersion(v) {
+		return ""
+	}
+	return v
+}
+func (db *DB) setUpdatePin(v string) error { return db.setConfig("update_pin", v) }
+
 // DB wraps the SQLite connection. Note: the server never stores message
 // plaintext or any encryption key. Messages live here only as opaque
 // ciphertext blobs produced by the browser.
