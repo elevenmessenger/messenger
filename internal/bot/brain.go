@@ -257,6 +257,12 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		if err != nil {
 			return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
 		}
+		// One build at a time per requester in a thread: if they re-ask while the
+		// last one is still running (the ~minute reads as a hang), don't kick off
+		// a second — that's how a single request becomes two deployed apps.
+		if !r.beginBuild(tc.ID, tc.SenderUID) {
+			return Reply{Text: "I'm still building your last app — hang tight, I'll post it here the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
+		}
 		go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
 		if text == "" {
 			text = fmt.Sprintf("🔨 On it — building %s %s now. I'll post here when it's ready (about a minute).", req.Title, req.Glyph)

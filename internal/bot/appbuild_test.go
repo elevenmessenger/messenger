@@ -256,6 +256,31 @@ func TestParseAppBuildReqCommands(t *testing.T) {
 	}
 }
 
+// The in-flight guard is what stops a re-ask mid-build from deploying the app
+// twice: the second beginBuild for the same (thread, uid) must be refused until
+// endBuild releases it, while a different thread or requester is unaffected.
+func TestBuildInFlightGuard(t *testing.T) {
+	r := &Runtime{}
+	if !r.beginBuild("t1", "u1") {
+		t.Fatal("first build should be allowed")
+	}
+	if r.beginBuild("t1", "u1") {
+		t.Fatal("a duplicate concurrent build should be refused")
+	}
+	// A different requester, or a different thread, is its own slot.
+	if !r.beginBuild("t1", "u2") {
+		t.Fatal("a different requester should be allowed to build")
+	}
+	if !r.beginBuild("t2", "u1") {
+		t.Fatal("the same requester in another thread should be allowed")
+	}
+	// Releasing t1/u1 lets a retry through; the others stay independent.
+	r.endBuild("t1", "u1")
+	if !r.beginBuild("t1", "u1") {
+		t.Fatal("build should be allowed again after endBuild")
+	}
+}
+
 func TestStripJS(t *testing.T) {
 	src := `const a = "fetch("; // fetch( in comment
 /* fetch( in block */ const b = ` + "`fetch(${x}`" + `; real(a);`

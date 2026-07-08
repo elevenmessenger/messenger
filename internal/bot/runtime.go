@@ -66,6 +66,12 @@ type Runtime struct {
 
 	wmu  sync.Mutex // coder/websocket allows one concurrent writer
 	conn *websocket.Conn
+
+	// building guards against duplicate concurrent app builds: a member who
+	// re-asks during the ~minute a build takes (thinking it hung) would otherwise
+	// get the app built twice. Keyed by thread + requester uid (appbuild.go).
+	buildMu  sync.Mutex
+	building map[string]bool
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the

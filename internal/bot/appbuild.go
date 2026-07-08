@@ -453,20 +453,64 @@ func extractCodeBlock(text string) string {
 	return strings.TrimSpace(best)
 }
 
+// beginBuild atomically marks an app build in flight for (thread, requester).
+// It returns false if one is already running, so the caller declines to start a
+// duplicate — the fix for a member re-asking mid-build and getting two apps.
+func (r *Runtime) beginBuild(threadID, uid string) bool {
+	key := threadID + "\x00" + uid
+	r.buildMu.Lock()
+	defer r.buildMu.Unlock()
+	if r.building == nil {
+		r.building = map[string]bool{}
+	}
+	if r.building[key] {
+		return false
+	}
+	r.building[key] = true
+	return true
+}
+
+// endBuild clears the in-flight marker (deferred by runAppBuild), so the next
+// request — including a retry after a failed build — can start.
+func (r *Runtime) endBuild(threadID, uid string) {
+	r.buildMu.Lock()
+	delete(r.building, threadID+"\x00"+uid)
+	r.buildMu.Unlock()
+}
+
 // runAppBuild is the whole pipeline, run on its own goroutine so a ~minute of
 // generation never blocks the bot's other threads. It posts its own result
-// (or failure) to the thread when done.
+// (or failure) to the thread when done. The caller must have reserved the build
+// slot via beginBuild; this releases it on return.
 func (r *Runtime) runAppBuild(tc *ThreadCtx, req appBuildReq, requester, requesterUID string) {
-	// Keep the "…is typing" beat alive for the whole build.
+	defer r.endBuild(tc.ID, requesterUID)
+
+	// Keep the "…is typing" beat alive for the whole build, and — because a
+	// build runs about a minute and the bare typing dots read as "hung" to a
+	// waiting member — post an occasional proof-of-life line. The typing beat is
+	// the fine-grained (10s) heartbeat; these are coarse (~25s) checkpoints, kept
+	// few and capped so they reassure without spamming the thread.
 	stop := make(chan struct{})
 	go func() {
 		tc.Typing(15)
-		t := time.NewTicker(10 * time.Second)
-		defer t.Stop()
+		beat := time.NewTicker(10 * time.Second)
+		defer beat.Stop()
+		nudge := time.NewTicker(25 * time.Second)
+		defer nudge.Stop()
+		nudges := []string{
+			"⏳ Still on it — writing and checking the code.",
+			"⏳ Almost there — validating the app before I deploy it.",
+		}
+		i := 0
 		for {
 			select {
-			case <-t.C:
+			case <-beat.C:
 				tc.Typing(15)
+			case <-nudge.C:
+				if i < len(nudges) {
+					r.postReply(tc.ID, tc.key, Reply{Text: nudges[i]})
+					i++
+				}
 			case <-stop:
 				tc.Typing(0)
 				return
