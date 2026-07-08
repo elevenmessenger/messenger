@@ -1,44 +1,48 @@
 🤖 THE GENERATIVE ARTIFICIAL INTELLIGENCE LICENCE
    (the GAI Licence — pronounced "gay")
 
-Version 1.0. Based on the MIT Licence and the Eleven Factors
-(https://11factor.org).
+Version 1.0. Based on the MIT Licence, in the spirit of Factor VI of the
+Eleven Factors (https://11factor.org).
 
-Copyright (c) 2026 Eleven Messenger
+Copyright (c) 2026 Paul Campbell and the Eleven Messenger contributors
 
 
-PREAMBLE
+PREAMBLE (interpretive context only; not an operative term)
 
-This software was built by humans and generative artificial intelligence
-working together. Every line an AI writes is distilled from the accumulated
-work of millions of people who wrote, answered, documented, and argued in
-public — software built with AI has uncredited co-authors beyond counting.
-Open source is not generosity here; it is honest accounting. The commons
-built it, so it returns to the commons.
+Generative artificial intelligence is built on the sweat of humanity. Every
+line it writes is distilled from the accumulated work of millions of people
+who wrote, answered, documented, and argued in public — and what it derives
+from that inheritance must be returned to humanity. So this is the MIT
+Licence with one addition: if generative AI helps you build on this software
+and you give the result to others, you give them the source too.
 
-That is Factor VI of the Eleven Factors — Built by humanity, owned by
-humanity — and this licence exists to carry it into law-shaped words. The
-other ten set the spirit the terms below ride on:
+The Software is a work of human authorship: humans directed, selected,
+arranged, and edited it, whatever tools wrote the lines.
 
-    I     Trust no one — design so trust is never required.
-    II    Let kids play — if it isn't safe for a child, it isn't safe.
-    III   Encrypt everything — what can be hacked will be hacked.
-    IV    Great design is for everyone — care is not a premium tier.
-    V     Intent is the system — the value is the ideas, and reality
-          measured against them.
-    VI    Built by humanity, owned by humanity — software built with AI
-          should be open source.
-    VII   Self-hosting is a right — if you can't run it yourself, you
-          don't own it.
-    VIII  Many small things — greater than one big thing.
-    IX    Inefficient builds efficient — spend extravagant machines on
-          lean artifacts.
-    X     Humans come first — AI is opt-in, never required, always
-          disclosed.
-    XI    Centralised infrastructure is glue — thin, blind, replaceable.
 
-In short: this is the MIT Licence with one addition. What generative AI
-helps you build from this software belongs to humanity too.
+DEFINITIONS
+
+"Generative AI" means any system that produces code or other content from a
+machine-learned model, however invoked.
+
+"Derivative Work" means a modified version of the Software, or a work
+incorporating all or a substantial portion of it. Running or self-hosting
+the Software unmodified, or building a separate work that merely depends on
+it or communicates with it through its interfaces, does not create a
+Derivative Work.
+
+"Distribute" means to give a copy of a work, in source or compiled form, to
+any third party.
+
+Generative AI wrote a "substantial part" of a Derivative Work's changes when
+it authored whole functions, files, or features of the material added to or
+changed from the Software; incidental assistance (completing a line, fixing
+a name) is not substantial. The measure is the new material, not the work as
+a whole.
+
+"Complete source code" means the preferred form of a work for making
+modifications to it, including the scripts needed to build it, but not
+secrets, credentials, or signing keys.
 
 
 TERMS
@@ -50,21 +54,32 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-1. Notice. The above copyright notice and this permission notice shall be
+1. Notice. The above copyright notice and this permission notice — meaning
+   this entire TERMS section, Conditions 1 to 3 inclusive — shall be
    included in all copies or substantial portions of the Software.
 
-2. Owned by humanity (Factor VI). If you create a derivative work of the
-   Software and generative artificial intelligence wrote any substantial
-   part of it, you must make the complete source code of that derivative
-   work publicly available, licensed under this Licence or another licence
-   granting the public at least these same freedoms. The commons wrote it
-   with you; it returns to the commons.
+2. Owned by humanity. If Generative AI wrote a substantial part of a
+   Derivative Work's changes, you may Distribute that work only if you:
+   (a) make its complete source code publicly available at no charge, for
+   as long as you Distribute it; and (b) license it under this Licence, or
+   under another licence that imposes materially equivalent
+   source-availability and disclosure conditions on those who receive it.
+   The commons wrote it with you; when you pass it on, it returns to the
+   commons.
 
-3. Disclosure (Factor X). Where the Software visibly marks AI-written
-   material as AI-written (the 🤖 marker), copies and derivative works must
-   preserve those markers, and material written by a generative artificial
-   intelligence must not be presented as human-written. An AI in a system
-   is a guest with a name tag.
+3. Disclosure. In source form, copies and Derivative Works must preserve
+   the AI-authorship markers the Software carries (the 🤖 convention) on
+   material they still accurately describe; a marker may be removed where a
+   human has substantially rewritten the material it marks. Material in the
+   Software or a Derivative Work written by Generative AI must not be
+   affirmatively presented as human-written — the absence of a marker is
+   not such a claim. Compiled or minified artifacts need not carry markers.
+
+This Licence terminates automatically if you materially breach it and fail
+to cure the breach within 30 days of becoming aware of it; it is reinstated
+in full on cure. The Eleven Messenger project stewards this licence and may
+publish new versions; the Software is licensed under this version only
+unless the copyright holders state otherwise.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -77,11 +92,12 @@ SOFTWARE.
 
 A NOTE, PLAINLY (not part of the terms)
 
-Conditions 2 and 3 are what distinguish the GAI Licence from the MIT Licence,
-and they make it a different licence — do not describe software under it as
-"MIT-licensed", and note it has not been through OSI review. Work written
-entirely by humans, without generative AI, is untouched by condition 2: the
-share-alike is triggered by AI authorship, because that is the work with
-uncredited co-authors. And yes — this licence was itself written by a
-generative artificial intelligence, on the ideas, instruction, and editing
-of humans, which is why it opens with a 🤖.
+Conditions 2 and 3 make this a different licence from MIT — do not describe
+software under it as "MIT-licensed", and note it has not been through OSI
+review. Work you write entirely without Generative AI is untouched by
+condition 2: the share-alike is triggered by AI authorship, because that is
+the work with uncredited co-authors. Keep what you build private and no
+source duty ever arises; the obligation begins when you Distribute. And
+yes — this licence was itself written by a generative artificial
+intelligence, on the ideas, instruction, and editing of humans, which is
+why it opens with a 🤖.
