@@ -52,9 +52,19 @@ public struct LChatAPI {
     /// Grant the instance key to members: [{user_id, wrapped}] where each
     /// wrapped blob is the key ECIES-wrapped to that member's pubkey — the
     /// server stores blobs it can't open (mirrors the web's grantInstanceKeyTo).
+    /// True only on a REAL 200 — callers publish labels under this key, so a
+    /// swallowed 4xx/5xx must not read as success.
     @discardableResult
     public func grantInstanceKey(_ grants: [[String: String]]) async -> Bool {
-        await postJSON("api/instance-key", ["token": token, "grants": grants])
+        guard let url = URL(string: "api/instance-key", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["token": token, "grants": grants]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
     /// Messages in a thread after a cursor id — used to count unread (the feed

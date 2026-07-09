@@ -350,43 +350,36 @@ struct RootView: View {
             guard signIn.sessionExists, !app.instances.isEmpty else { return }
             spacesOffered = await HomeClient().features()
         }
-        .fullScreenCover(isPresented: $showCreate) {
+        .fullScreenCover(isPresented: $showCreate, onDismiss: { createModel = nil }) {
             if let model = createModel {
-                CreateSpaceView(model: model)
-                    .interactiveDismissDisabled(model.busy)
+                CreateSpaceSheet(model: model)
             }
+        }
+        // A features() fetch that failed once must not hide the affordance for
+        // the whole session — re-check whenever the drawer opens.
+        .onChange(of: showServers) { _, open in
+            guard open, !spacesOffered, signIn.sessionExists, !app.instances.isEmpty else { return }
+            Task { spacesOffered = await HomeClient().features() }
         }
     }
 
-    // The goes-to-eleven create flow: provision via home (the held sign-in
-    // token), claim the setup link natively, and land in the new space. The
-    // instance is persisted (and vault-pushed) the moment the claim succeeds,
-    // so quitting at the naming step can't orphan a space that exists.
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown,
+    // so quitting at the confetti can't strand a half-born space.
     private func makeCreateModel() -> CreateSpaceModel {
         CreateSpaceModel(
             create: { [weak app] in
-                guard let app, let session = HomeSessionStore.load() else {
-                    throw HomeClient.SpaceCreateError(
-                        message: "Sign in first — your new space is saved into your account.")
-                }
-                let creation = try await HomeClient().createSpace(token: session.token)
                 // Carry the name you already go by (your most recent space).
                 let screenName = await MainActor.run {
-                    app.instances.first(where: { !$0.isArchived })?.screenName
-                        ?? app.instances.first?.screenName ?? ""
+                    app?.instances.first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
                 }
-                let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
-                                                      screenName: screenName)
-                await MainActor.run { app.add(inst) }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.add(inst) }
                 return inst
             },
-            finish: { inst, name in
-                var inst = inst
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken,
-                                        name: trimmed)
-                if !trimmed.isEmpty { inst.groupName = trimmed }
-                app.add(inst)
+            finish: { inst, _ in
                 select(inst)
                 showCreate = false
             },

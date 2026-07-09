@@ -72,6 +72,11 @@ public final class CreateSpaceModel: ObservableObject {
     private var driver: Timer?
     private var lastDetent = 1
     private var winddownT0: TimeInterval?  // failure ramp-down start
+    // Assistive overpull is armed per-increment with a short deadline: holding
+    // the increment (repeated calls) sustains it toward the snap, a single
+    // flick lapses harmlessly — the web's key-held semantics (fader.js clears
+    // overpull on keyup), not a one-tap space creation.
+    private var a11yOverpullUntil: TimeInterval?
     private var settled: Result<SavedInstance, Error>?
     private(set) var claimed: SavedInstance?
 
@@ -116,6 +121,25 @@ public final class CreateSpaceModel: ObservableObject {
     func dragEnded() {
         dragging = false
         overpull = false
+        a11yOverpullUntil = nil
+    }
+
+    /// The assistive increment: step the dial; at the top, arm the hold with a
+    /// deadline so only a SUSTAINED series of increments reaches eleven.
+    func a11yIncrement(now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        guard phase == .slide, winddownT0 == nil else { return }
+        if value >= 9.99 {
+            overpull = true
+            a11yOverpullUntil = now + 0.4
+        } else {
+            value = min(10, value.rounded() + 1)
+        }
+    }
+
+    func a11yDecrement() {
+        guard phase == .slide, winddownT0 == nil else { return }
+        value = max(1, value.rounded() - 1)
+        dragEnded()
     }
 
     /// One simulation step, fired by the driver timer at display rate — a
@@ -142,6 +166,12 @@ public final class CreateSpaceModel: ObservableObject {
                     winddownT0 = nil
                 }
             } else {
+                // A lapsed assistive hold disarms (the finger path clears via
+                // dragEnded instead — a live drag never carries a deadline).
+                if let until = a11yOverpullUntil, now > until {
+                    overpull = false
+                    a11yOverpullUntil = nil
+                }
                 if overpull && value >= 9.99 {
                     pressure = min(1, pressure + dt * 1000 / FaderMath.holdMS)
                     haptics.holdPulse(pressure: pressure, now: now)
@@ -252,6 +282,21 @@ public final class CreateSpaceModel: ObservableObject {
         if phase == .snap || phase == .build || phase == .done { return 1 }
         return ((value - 1) / 9) * FaderMath.runEnd
             + (pressure > 0 ? pressure * (1 - FaderMath.runEnd) * 0.35 : 0)
+    }
+}
+
+/// The sheet/cover wrapper BOTH platforms present: it observes the model, so
+/// the escape gate actually re-evaluates when the create starts (a plain
+/// .interactiveDismissDisabled at an unobserving call site froze at its
+/// presentation-time value — Escape could kill the sheet mid-create).
+public struct CreateSpaceSheet: View {
+    @ObservedObject var model: CreateSpaceModel
+
+    public init(model: CreateSpaceModel) { self.model = model }
+
+    public var body: some View {
+        CreateSpaceView(model: model)
+            .interactiveDismissDisabled(model.busy)
     }
 }
 
@@ -475,15 +520,12 @@ public struct CreateSpaceView: View {
         .accessibilityElement()
         .accessibilityLabel("Volume slider — slide to eleven to create your space")
         .accessibilityAdjustableAction { direction in
-            // The keyboard/assistive path: nudge to 10, then one more push arms
-            // the hold (mirrors fader.js's ArrowRight overpull).
+            // The assistive path: step to 10, then KEEP incrementing to hold
+            // toward eleven (each arm lapses in 0.4s — fader.js's key-held
+            // overpull, never a one-tap create).
             switch direction {
-            case .increment:
-                if model.value >= 9.99 { model.dragChanged(x: .infinity, trackWidth: 1000) }
-                else { model.value = min(10, model.value.rounded() + 1) }
-            case .decrement:
-                model.value = max(1, model.value.rounded() - 1)
-                model.dragEnded()
+            case .increment: model.a11yIncrement()
+            case .decrement: model.a11yDecrement()
             @unknown default: break
             }
         }
@@ -848,7 +890,15 @@ public final class CreateHaptics {
 
     func stopSputter() { sputtering = false }
 
-    func stopAll() { stopSputter() }
+    func stopAll() {
+        stopSputter()
+        #if os(iOS)
+        // The engine keeps a hardware session alive until stopped — dismissal
+        // must actually shut it down, not just quiet the pattern flags.
+        engine?.stop()
+        engine = nil
+        #endif
+    }
 
     func success() {
         stopSputter()

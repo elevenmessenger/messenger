@@ -53,7 +53,27 @@ public struct SpaceClaimError: LocalizedError {
     init(_ m: String) { message = m }
 }
 
+/// The whole native pipeline, run under "Building your space" and finished
+/// BEFORE success is declared: provision via home, claim the setup link, and
+/// apply the minimal setup — so quitting at the confetti can't strand a
+/// half-born space, and setup_complete (the reaper's not-abandoned signal)
+/// never rides on a fire-and-forget call after the fact.
+public enum SpaceCreationFlow {
+    public static func run(screenName: String) async throws -> SavedInstance {
+        guard let session = HomeSessionStore.load() else {
+            throw SpaceClaimError("Sign in first — your new space is saved into your account.")
+        }
+        let creation = try await HomeClient().createSpace(token: session.token)
+        let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
+                                              screenName: screenName)
+        await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken, name: "")
+        return inst
+    }
+}
+
 public enum SpaceClaim {
+    static let cantReach = "Couldn't reach your new space — check your connection and try again."
+
     /// Claim a `/join/setup#<T>` link natively and stand the space up for this
     /// device: device token, fresh identity keypair, registered pubkey, minted
     /// instance key, published label. Returns a ready-to-add SavedInstance
@@ -68,21 +88,32 @@ public enum SpaceClaim {
         }
 
         // The invite must still be live (single-use; the server only ever sees
-        // the derived id, never T).
+        // the derived id, never T). A network failure is a network failure —
+        // never misreported as "expired" (the retry-able and the dead-end are
+        // different problems).
         struct InviteInfo: Decodable { let ok: Bool?; let grants_admin: Bool? }
-        let info: InviteInfo? = try? await getJSON(
-            base.appending(path: "/api/key-invite/\(derived.id)"))
-        guard info?.ok == true else {
+        let info: InviteInfo
+        do {
+            info = try await getJSON(base.appending(path: "/api/key-invite/\(derived.id)"))
+        } catch {
+            throw SpaceClaimError(cantReach)
+        }
+        guard info.ok == true else {
             throw SpaceClaimError("This setup link has expired or was already used.")
         }
 
         // Claim: proof-of-possession is the derived claim secret; a setup
         // invite ships no wrapped key, so `wrapped` rides empty.
         struct ClaimResp: Decodable { let ok: Bool?; let token: String? }
-        let claim: ClaimResp? = try? await postJSON(
-            base.appending(path: "/api/key-invite/\(derived.id)/claim"),
-            body: ["wrapped": "", "claim_secret": derived.claimSecret])
-        guard claim?.ok == true, let token = claim?.token, !token.isEmpty else {
+        let claim: ClaimResp
+        do {
+            claim = try await postJSON(
+                base.appending(path: "/api/key-invite/\(derived.id)/claim"),
+                body: ["wrapped": "", "claim_secret": derived.claimSecret])
+        } catch {
+            throw SpaceClaimError(cantReach)
+        }
+        guard claim.ok == true, let token = claim.token, !token.isEmpty else {
             throw SpaceClaimError("Couldn't claim your space — the setup link may already be used.")
         }
 
@@ -101,17 +132,18 @@ public enum SpaceClaim {
         // First member of a brand-new space: bootstrap the instance key
         // (shell.js setupInstanceKey's mint branch) so labels, profile photos
         // and native invites work without the space ever being opened on web.
-        // Best-effort — a web visit heals a missing key via the nudge path.
+        // Best-effort — a web visit heals a missing key via the nudge path —
+        // but the label publishes ONLY once the grant verifiably landed:
+        // a label under a key the server never kept decrypts for no one.
         if !inst.myUserId.isEmpty,
            let status = await api.instanceKeyStatus(),
            status.wrapped == nil, status.have.isEmpty {
             let raw = ECIES.randomAESKey()
-            if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub) {
-                await api.grantInstanceKey([["user_id": inst.myUserId, "wrapped": wrapped]])
-                if !screenName.isEmpty, let ik = try? GroupKey(rawKey: raw),
-                   let blob = try? ik.encryptJSON(screenName) {
-                    await api.postLabel(labelBlob: blob)
-                }
+            if let wrapped = try? ECIES.wrap(rawKey: raw, recipientPubB64: keypair.pub),
+               await api.grantInstanceKey([["user_id": inst.myUserId, "wrapped": wrapped]]),
+               !screenName.isEmpty, let ik = try? GroupKey(rawKey: raw),
+               let blob = try? ik.encryptJSON(screenName) {
+                await api.postLabel(labelBlob: blob)
             }
         }
         return inst
@@ -160,13 +192,24 @@ public enum SpaceSetup {
         if !trimmed.isEmpty {
             // setGroup clears any field it isn't sent; a fresh space has an
             // empty trio, so sending empties alongside the name is faithful.
-            ok = await post(base, "/api/admin/group", token: token,
-                            json: ["name": String(trimmed.prefix(60)),
-                                   "admin_name": "", "admin_email": ""]) && ok
+            ok = await retrying { await post(base, "/api/admin/group", token: token,
+                                             json: ["name": String(trimmed.prefix(60)),
+                                                    "admin_name": "", "admin_email": ""]) } && ok
         }
-        ok = await post(base, "/api/admin/settings", token: token,
-                        json: ["user_invites": true, "setup_complete": true]) && ok
+        // setup_complete is the reaper's not-abandoned signal — worth retries.
+        ok = await retrying { await post(base, "/api/admin/settings", token: token,
+                                         json: ["user_invites": true, "setup_complete": true]) } && ok
         return ok
+    }
+
+    /// Up to three attempts with a short breath between — the call runs right
+    /// after the instance's first health check, when a hiccup is most likely.
+    private static func retrying(_ op: () async -> Bool) async -> Bool {
+        for attempt in 0..<3 {
+            if await op() { return true }
+            if attempt < 2 { try? await Task.sleep(nanoseconds: 400_000_000) }
+        }
+        return false
     }
 
     private static func post(_ base: URL, _ path: String, token: String,

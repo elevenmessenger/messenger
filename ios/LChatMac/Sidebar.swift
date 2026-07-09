@@ -77,11 +77,17 @@ struct Sidebar: View {
             guard signOut.sessionExists, !app.instances.isEmpty else { return }
             spacesOffered = await HomeClient().features()
         }
-        .sheet(isPresented: $showCreate) {
+        // Re-check the features gate whenever the app comes forward, so one
+        // flaky fetch can't hide the "+" for the whole session.
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !spacesOffered, signOut.sessionExists, !app.instances.isEmpty else { return }
+            Task { spacesOffered = await HomeClient().features() }
+        }
+        .sheet(isPresented: $showCreate, onDismiss: { createModel = nil }) {
             if let model = createModel {
-                CreateSpaceView(model: model)
+                CreateSpaceSheet(model: model)
                     .frame(minWidth: 480, minHeight: 540)
-                    .interactiveDismissDisabled(model.busy)
             }
         }
         // File → New Space lands here — the Sidebar owns the create sheet.
@@ -142,34 +148,23 @@ struct Sidebar: View {
         .railTooltip("Create a New Space")
     }
 
-    // The goes-to-eleven create flow: provision via home (the held sign-in
-    // token), claim the setup link natively, and land in the new space. The
-    // instance persists (and vault-pushes) the moment the claim succeeds.
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown,
+    // so an escape at the confetti can't strand a half-born space.
     private func makeCreateModel() -> CreateSpaceModel {
         CreateSpaceModel(
             create: { [weak app] in
-                guard let app, let session = HomeSessionStore.load() else {
-                    throw HomeClient.SpaceCreateError(
-                        message: "Sign in first — your new space is saved into your account.")
-                }
-                let creation = try await HomeClient().createSpace(token: session.token)
                 // Carry the name you already go by (your rail's first space).
                 let screenName = await MainActor.run {
-                    app.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
-                        ?? app.instances.first?.screenName ?? ""
+                    app?.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
                 }
-                let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
-                                                      screenName: screenName)
-                await MainActor.run { app.addInstance(inst) }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.addInstance(inst) }
                 return inst
             },
-            finish: { inst, name in
-                var inst = inst
-                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken,
-                                        name: trimmed)
-                if !trimmed.isEmpty { inst.groupName = trimmed }
-                app.addInstance(inst)
+            finish: { _, _ in
                 showCreate = false
             },
             cancel: { showCreate = false })
