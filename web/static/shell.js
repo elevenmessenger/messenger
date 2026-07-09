@@ -2694,15 +2694,16 @@ setHostBridge({
       const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
       return r.ok ? (await r.json()).services || [] : [];
     },
-    // True while a returned OAuth code is being exchanged (or waiting to be) — so
-    // the surface can show "Connecting…" instead of flashing "Not connected".
+    // The service whose returned OAuth code is being exchanged (or waiting to
+    // be), else "" — so the surface can show that row as "Connecting…" instead
+    // of flashing "Not connected". Truthy/falsy for old callers.
     pending() {
-      if (oauthCompleting) return true;
       try {
         const p = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
-        return !!(p && p.code);
+        if (oauthCompleting) return (p && p.service) || "dnsimple";
+        return p && p.code ? p.service || "dnsimple" : "";
       } catch {
-        return false;
+        return "";
       }
     },
     async disconnect(service) {
@@ -2713,6 +2714,13 @@ setHostBridge({
     // Warm the OAuth config so the Connect click can open the popup directly.
     prepare(service) {
       loadOAuthCfg(service);
+    },
+    // Whether the broker has an OAuth app for this service — the catalog only
+    // renders a "Connect with X" button when the flow can actually start
+    // (otherwise the row offers paste-a-token alone).
+    async oauthReady(service) {
+      const cfg = await loadOAuthCfg(service);
+      return !!(cfg && cfg.client_id && cfg.authorize_url && cfg.redirect_uri);
     },
     // Open the authorize popup. If config is already warm (the surface prefetched
     // it), open synchronously so the click's user-gesture is kept and the popup

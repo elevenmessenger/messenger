@@ -10,7 +10,8 @@
     "pat_help": "https://support.dnsimple.com/articles/api-access-token/ — create a token scoped to the domains you want managed",
     "oauth": {
       "authorize_url": "https://dnsimple.com/oauth/authorize",
-      "scopes": []
+      "scopes": [],
+      "token_url": "https://api.dnsimple.com/v2/oauth/access_token"
     }
   },
   "ops": [

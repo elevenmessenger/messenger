@@ -42,10 +42,14 @@ type Auth struct {
 	OAuth         *OAuthInfo        `json:"oauth"`
 }
 
-// OAuthInfo is present when the connect broker has an app registered for the
-// service (client secrets live on the broker, never here).
+// OAuthInfo is present when the service supports the broker OAuth flow
+// (client secrets live on the broker, never here). The URLs are public
+// provider endpoints; the broker reads them from its embedded copy of this
+// manifest, so registering a new OAuth service is: manifest gains this block,
+// broker env gains the client id + secret.
 type OAuthInfo struct {
 	AuthorizeURL string   `json:"authorize_url"`
+	TokenURL     string   `json:"token_url"` // the code→token exchange endpoint (broker-only)
 	Scopes       []string `json:"scopes"`
 }
 
@@ -152,6 +156,20 @@ func validate(m *Manifest) error {
 	}
 	if err := validateBase(m.Auth.Base); err != nil {
 		return fmt.Errorf("manifest %q: %w", m.ID, err)
+	}
+	// An OAuth-capable service must spell both provider endpoints, https —
+	// the broker builds its flow from these.
+	if m.Auth.Kind == "oauth" || m.Auth.Kind == "both" {
+		o := m.Auth.OAuth
+		if o == nil {
+			return fmt.Errorf("manifest %q: auth.kind %q without auth.oauth", m.ID, m.Auth.Kind)
+		}
+		for name, u := range map[string]string{"authorize_url": o.AuthorizeURL, "token_url": o.TokenURL} {
+			parsed, err := url.Parse(u)
+			if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+				return fmt.Errorf("manifest %q: auth.oauth.%s %q must be an https URL", m.ID, name, u)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for i := range m.Ops {

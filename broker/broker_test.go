@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// newTestBroker stands up a broker with two configured OAuth apps: dnsimple
+// (the legacy default) and github (the multi-service path). Both point their
+// token endpoint at tokenURL.
 func newTestBroker(t *testing.T, tokenURL string) *httptest.Server {
 	t.Helper()
 	db, err := openDB(filepath.Join(t.TempDir(), "broker.db"))
@@ -18,16 +21,29 @@ func newTestBroker(t *testing.T, tokenURL string) *httptest.Server {
 		t.Fatalf("openDB: %v", err)
 	}
 	s := &Server{
-		db:           db,
-		adminHash:    hashToken("admintok"),
-		clientID:     "cid",
-		clientSecret: "sec",
-		redirectURI:  "https://broker.example/oauth/dnsimple/callback",
-		authorizeURL: "https://dnsimple.com/oauth/authorize",
-		tokenURL:     tokenURL,
-		http:         &http.Client{Timeout: 5 * time.Second},
-		perInstance:  newRateLimiter(60, 10),
-		global:       newRateLimiter(600, 100),
+		db:        db,
+		adminHash: hashToken("admintok"),
+		apps: map[string]*oauthApp{
+			"dnsimple": {
+				service:      "dnsimple",
+				clientID:     "cid",
+				clientSecret: "sec",
+				redirectURI:  "https://broker.example/oauth/dnsimple/callback",
+				authorizeURL: "https://dnsimple.com/oauth/authorize",
+				tokenURL:     tokenURL,
+			},
+			"github": {
+				service:      "github",
+				clientID:     "gh-cid",
+				clientSecret: "gh-sec",
+				redirectURI:  "https://broker.example/oauth/github/callback",
+				authorizeURL: "https://github.com/login/oauth/authorize",
+				tokenURL:     tokenURL,
+			},
+		},
+		http:        &http.Client{Timeout: 5 * time.Second},
+		perInstance: newRateLimiter(60, 10),
+		global:      newRateLimiter(600, 100),
 	}
 	// expose the db to tests via a helper server that shares it
 	ts := httptest.NewServer(s.handler())
@@ -108,6 +124,109 @@ func TestConfig(t *testing.T) {
 	}
 	if _, leaked := c["client_secret"]; leaked {
 		t.Fatalf("/config leaked the client_secret")
+	}
+}
+
+// The multi-service path: /api/exchange with service=github uses GitHub's own
+// client pair and sends Accept: application/json (GitHub answers form-encoded
+// without it); /config?service= serves per-service params; unknown services
+// are refused everywhere.
+func TestMultiServiceExchangeAndConfig(t *testing.T) {
+	var gotAccept, gotClientID string
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotAccept = r.Header.Get("Accept")
+		gotClientID = r.FormValue("client_id")
+		if r.FormValue("client_secret") != "gh-sec" {
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"error":"incorrect_client_credentials","error_description":"The client_id and/or client_secret passed are incorrect."}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"gho_tok","token_type":"bearer","scope":""}`))
+	}))
+	t.Cleanup(gh.Close)
+	ts := newTestBroker(t, gh.URL)
+	_, tok, err := testDB.mintToken("https://test.example.com")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	req, _ := http.NewRequest("POST", ts.URL+"/api/exchange", strings.NewReader(`{"service":"github","code":"c1","state":"s1"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("github exchange: got %d", resp.StatusCode)
+	}
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if out.AccessToken != "gho_tok" {
+		t.Fatalf("access_token = %q", out.AccessToken)
+	}
+	if gotAccept != "application/json" {
+		t.Fatalf("Accept = %q, want application/json (GitHub answers form-encoded without it)", gotAccept)
+	}
+	if gotClientID != "gh-cid" {
+		t.Fatalf("client_id = %q — the exchange used the wrong service's app", gotClientID)
+	}
+
+	// Per-service public config.
+	respC, _ := http.Get(ts.URL + "/config?service=github")
+	defer respC.Body.Close()
+	var c map[string]string
+	json.NewDecoder(respC.Body).Decode(&c)
+	if c["client_id"] != "gh-cid" || !strings.Contains(c["authorize_url"], "github.com") || !strings.HasSuffix(c["redirect_uri"], "/oauth/github/callback") {
+		t.Fatalf("github config = %v", c)
+	}
+	if _, leaked := c["client_secret"]; leaked {
+		t.Fatalf("/config leaked the client_secret")
+	}
+
+	// Unknown service: config 404s, exchange refuses.
+	respU, _ := http.Get(ts.URL + "/config?service=nope")
+	respU.Body.Close()
+	if respU.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown-service config: got %d want 404", respU.StatusCode)
+	}
+	reqU, _ := http.NewRequest("POST", ts.URL+"/api/exchange", strings.NewReader(`{"service":"nope","code":"c1"}`))
+	reqU.Header.Set("Authorization", "Bearer "+tok)
+	respX, _ := http.DefaultClient.Do(reqU)
+	respX.Body.Close()
+	if respX.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown-service exchange: got %d want 400", respX.StatusCode)
+	}
+}
+
+// The relay bounces a github code to the instance's github callback path, and
+// refuses a service the broker has no app for.
+func TestCallbackRelayGitHub(t *testing.T) {
+	ts := newTestBroker(t, "http://unused")
+	if _, _, err := testDB.mintToken("https://test.example.com"); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	good := base64.RawURLEncoding.EncodeToString([]byte("https://test.example.com")) + ".nonce123"
+	resp, err := noRedirect.Get(ts.URL + "/oauth/github/callback?code=XYZ&state=" + good)
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("callback: got %d want 302", resp.StatusCode)
+	}
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "https://test.example.com/oauth/github/callback?") || !strings.Contains(loc, "code=XYZ") {
+		t.Fatalf("relay Location = %q", loc)
+	}
+	respU, _ := noRedirect.Get(ts.URL + "/oauth/nope/callback?code=XYZ&state=" + good)
+	respU.Body.Close()
+	if respU.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown-service callback: got %d want 404", respU.StatusCode)
 	}
 }
 

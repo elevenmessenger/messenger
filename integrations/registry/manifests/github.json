@@ -4,11 +4,19 @@
   "name": "GitHub",
   "category": "development",
   "auth": {
-    "kind": "pat",
+    "kind": "both",
     "base": "https://api.github.com",
     "authorization": "Bearer",
-    "headers": { "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    "pat_help": "https://github.com/settings/personal-access-tokens — create a fine-grained token limited to the repositories you want reachable"
+    "headers": {
+      "Accept": "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28"
+    },
+    "pat_help": "https://github.com/settings/personal-access-tokens — create a fine-grained token limited to the repositories you want reachable",
+    "oauth": {
+      "authorize_url": "https://github.com/login/oauth/authorize",
+      "token_url": "https://github.com/login/oauth/access_token",
+      "scopes": []
+    }
   },
   "ops": [
     {
@@ -17,7 +25,13 @@
       "access": "read",
       "method": "GET",
       "path": "/user",
-      "pick": { "fields": ["login", "name", "html_url"] }
+      "pick": {
+        "fields": [
+          "login",
+          "name",
+          "html_url"
+        ]
+      }
     },
     {
       "id": "repos.list",
@@ -45,7 +59,14 @@
       "access": "read",
       "method": "GET",
       "path": "/repos/{owner}/{repo}/issues?state=open&per_page=50",
-      "args": { "owner": { "required": true }, "repo": { "required": true } },
+      "args": {
+        "owner": {
+          "required": true
+        },
+        "repo": {
+          "required": true
+        }
+      },
       "pick": {
         "fields": [
           "number",
@@ -67,13 +88,28 @@
       "method": "POST",
       "path": "/repos/{owner}/{repo}/issues",
       "args": {
-        "owner": { "required": true },
-        "repo": { "required": true },
-        "title": { "required": true },
+        "owner": {
+          "required": true
+        },
+        "repo": {
+          "required": true
+        },
+        "title": {
+          "required": true
+        },
         "body": {}
       },
-      "body_json": { "title": "{title}", "body": "{body}" },
-      "pick": { "fields": ["number", "title", "html_url"] },
+      "body_json": {
+        "title": "{title}",
+        "body": "{body}"
+      },
+      "pick": {
+        "fields": [
+          "number",
+          "title",
+          "html_url"
+        ]
+      },
       "confirm": "Open the issue “{title}” in {owner}/{repo}?"
     }
   ]

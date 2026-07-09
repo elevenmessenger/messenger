@@ -128,13 +128,29 @@ can do, growable by PR without touching this codebase. The pipeline:
    scoped one-shot grant and round-trips the op → outcome as a private notice.
 5. The catalog — `GET /api/integrations` + broker `GET /registry`; the
    Integrations app lists every service with paste-a-scoped-PAT (verified on
-   save via `viewer`) and OAuth where the broker has an app (DNSimple).
+   save via `viewer`) and a "Connect with X" button for any service the
+   broker has an OAuth app for.
 6. The GitHub app — repos, per-repo open issues/PRs, open-an-issue (the first
    write a member performs from inside an app, consented by the form itself).
+7. **The OAuth relay is service-generic.** The golden path is: OAuth on the
+   provider's own site whenever the broker has an app (the catalog probes
+   `/api/oauth/config?service=` and only shows the button when the flow can
+   actually start); paste-a-scoped-token is the fallback. The broker holds one
+   confidential client per service — DNSimple on its legacy `LCHAT_DNSIMPLE_*`
+   envs, everything else on `LCHAT_OAUTH_<ID>_CLIENT_ID`/`_CLIENT_SECRET`
+   (provider endpoints come from the manifest's `auth.oauth`; the redirect
+   defaults to the broker's own `/oauth/<id>/callback`). Enabling GitHub OAuth
+   is therefore: create the GitHub App (callback = the broker's
+   `/oauth/github/callback`), set the two envs, restart the broker — no
+   instance or client deploy. Prefer a **GitHub App** over a classic OAuth
+   app: members pick which repositories at consent time (least privilege as a
+   consent screen), and its exchange rides the same confidential broker flow.
 
-Out of scope, called out honestly: standing charter grants (above), OAuth
-apps for the three new services (manifests say `pat` until each app is
-registered in the broker), Disconnect-revokes-provider-side, native catalog
-UI (connected services remain web-only), and the Node reference sidecar
-(`agent/`) neither executes registry ops nor proposes `service_op` — the Go
-sidecar is the production path.
+Out of scope, called out honestly: standing charter grants (above),
+registering the OAuth apps themselves (a human act per provider; Stripe and
+HubSpot manifests stay `pat` until theirs exist), GitHub App token expiry
+(start with expiration off; the 8-hour + refresh-token mode is a natural fit
+for the temporal-grant design later), Disconnect-revokes-provider-side,
+native catalog UI (connected services remain web-only), and the Node
+reference sidecar (`agent/`) neither executes registry ops nor proposes
+`service_op` — the Go sidecar is the production path.

@@ -1,21 +1,23 @@
-// The Eleven connect broker: the one place the shared DNSimple OAuth client_id +
-// client_secret live, so instances (and their bot sidecars) never hold the secret
-// — the same move as the push relay for the APNs .p8. See docs/connected-services.md.
+// The Eleven connect broker: the one place OAuth client_id + client_secret
+// pairs live (one per integration service), so instances (and their bot
+// sidecars) never hold a secret — the same move as the push relay for the APNs
+// .p8. See docs/connected-services.md + docs/integrations.md.
 //
-// It does two jobs, both for a CONFIDENTIAL OAuth client (DNSimple offers no
-// public/PKCE client):
+// It does two jobs, both for CONFIDENTIAL OAuth clients (DNSimple offers no
+// public/PKCE client; GitHub's exchange requires the secret even with PKCE):
 //
-//  1. Redirect relay (GET /oauth/dnsimple/callback) — the single registered
-//     redirect_uri for the whole fleet. DNSimple redirects here with a one-time
-//     ?code; the broker bounces it back to the originating instance (read from an
-//     allowlisted `state`). It sees only a single-use code — no secret, no token —
-//     so a relay compromise leaks nothing usable.
+//  1. Redirect relay (GET /oauth/{service}/callback) — each service's single
+//     registered redirect_uri for the whole fleet. The provider redirects here
+//     with a one-time ?code; the broker bounces it back to the originating
+//     instance (read from an allowlisted `state`). It sees only a single-use
+//     code — no secret, no token — so a relay compromise leaks nothing usable.
 //
 //  2. Token exchange (POST /api/exchange) — a bot sidecar authenticates with a
-//     per-instance bearer token and sends {code, state}; the broker swaps it for
-//     an access token using the client_secret it holds, and returns the token.
-//     It stores nothing; the sidecar seals the token to the member. This is the
-//     one place that holds the secret and transiently sees a user token.
+//     per-instance bearer token and sends {service, code, state}; the broker
+//     swaps it for an access token using the client_secret it holds, and
+//     returns the token. It stores nothing; the sidecar seals the token to the
+//     member. This is the one place that holds secrets and transiently sees a
+//     user token.
 package main
 
 import (
@@ -39,16 +41,25 @@ import (
 
 const maxBodyBytes = 8 << 10
 
-type Server struct {
-	db        *DB
-	adminHash string // sha256 of LCHAT_ADMIN_TOKEN; constant-time compared
-
+// oauthApp is one provider's confidential OAuth client — the secret this
+// broker exists to guard, plus the public endpoints of its flow. One per
+// service; DNSimple keeps its legacy env names, every other service is
+// configured generically (loadOAuthApps).
+type oauthApp struct {
+	service      string
 	clientID     string
 	clientSecret string
 	redirectURI  string // the broker's own registered callback; sent verbatim at exchange
 	authorizeURL string // where the browser sends the user to consent (public)
-	tokenURL     string // DNSimple token endpoint (overridable for tests)
-	http         *http.Client
+	tokenURL     string // the provider's code→token endpoint (overridable for tests)
+}
+
+type Server struct {
+	db        *DB
+	adminHash string // sha256 of LCHAT_ADMIN_TOKEN; constant-time compared
+
+	apps map[string]*oauthApp // service id → its confidential client
+	http *http.Client
 
 	perInstance *rateLimiter
 	global      *rateLimiter
@@ -60,11 +71,11 @@ func main() {
 	flag.Parse()
 
 	// Fail loud: a misconfigured broker breaks connecting services fleet-wide.
+	// DNSimple stays required (the legacy contract of the deployed unit); other
+	// services are additive — configured when their env pair is present.
 	admin := os.Getenv("LCHAT_ADMIN_TOKEN")
-	clientID := os.Getenv("LCHAT_DNSIMPLE_CLIENT_ID")
-	clientSecret := os.Getenv("LCHAT_DNSIMPLE_CLIENT_SECRET")
-	redirectURI := os.Getenv("LCHAT_DNSIMPLE_REDIRECT_URI") // e.g. https://connect.elevenmessenger.com/oauth/dnsimple/callback
-	if admin == "" || clientID == "" || clientSecret == "" || redirectURI == "" {
+	apps := loadOAuthApps()
+	if admin == "" || apps["dnsimple"] == nil {
 		log.Fatal("broker: LCHAT_ADMIN_TOKEN, LCHAT_DNSIMPLE_CLIENT_ID, LCHAT_DNSIMPLE_CLIENT_SECRET, LCHAT_DNSIMPLE_REDIRECT_URI are required")
 	}
 
@@ -73,21 +84,75 @@ func main() {
 		log.Fatalf("open db: %v", err)
 	}
 	s := &Server{
-		db:           db,
-		adminHash:    hashToken(admin),
-		clientID:     clientID,
-		clientSecret: clientSecret,
-		redirectURI:  redirectURI,
-		authorizeURL: envOr("LCHAT_DNSIMPLE_AUTHORIZE_URL", "https://dnsimple.com/oauth/authorize"),
-		tokenURL:     envOr("LCHAT_DNSIMPLE_TOKEN_URL", "https://api.dnsimple.com/v2/oauth/access_token"),
-		http:         &http.Client{Timeout: 15 * time.Second},
-		perInstance:  newRateLimiter(60, 10),
-		global:       newRateLimiter(600, 100),
+		db:          db,
+		adminHash:   hashToken(admin),
+		apps:        apps,
+		http:        &http.Client{Timeout: 15 * time.Second},
+		perInstance: newRateLimiter(60, 10),
+		global:      newRateLimiter(600, 100),
 	}
-	log.Printf("connect broker listening on %s (db: %s, redirect: %s)", *addr, *dbPath, redirectURI)
+	services := make([]string, 0, len(apps))
+	for id := range apps {
+		services = append(services, id)
+	}
+	log.Printf("connect broker listening on %s (db: %s, oauth apps: %s)", *addr, *dbPath, strings.Join(services, ", "))
 	if err := serve(*addr, s.handler()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// loadOAuthApps builds the per-service confidential clients from env.
+// DNSimple reads its legacy LCHAT_DNSIMPLE_* names. Every other OAuth-capable
+// registry service reads LCHAT_OAUTH_<ID>_CLIENT_ID / _CLIENT_SECRET (unset →
+// that service simply isn't offered), with the provider endpoints defaulting
+// to the manifest's auth.oauth block and the redirect defaulting to this
+// broker's own /oauth/<id>/callback (derived from the DNSimple redirect's
+// origin, or set explicitly with LCHAT_OAUTH_<ID>_REDIRECT_URI).
+func loadOAuthApps() map[string]*oauthApp {
+	apps := map[string]*oauthApp{}
+	dnsRedirect := os.Getenv("LCHAT_DNSIMPLE_REDIRECT_URI") // e.g. https://connect.elevenmessenger.com/oauth/dnsimple/callback
+	if id, secret := os.Getenv("LCHAT_DNSIMPLE_CLIENT_ID"), os.Getenv("LCHAT_DNSIMPLE_CLIENT_SECRET"); id != "" && secret != "" && dnsRedirect != "" {
+		apps["dnsimple"] = &oauthApp{
+			service:      "dnsimple",
+			clientID:     id,
+			clientSecret: secret,
+			redirectURI:  dnsRedirect,
+			authorizeURL: envOr("LCHAT_DNSIMPLE_AUTHORIZE_URL", "https://dnsimple.com/oauth/authorize"),
+			tokenURL:     envOr("LCHAT_DNSIMPLE_TOKEN_URL", "https://api.dnsimple.com/v2/oauth/access_token"),
+		}
+	}
+	// The broker's public origin, for deriving other services' redirect URIs.
+	selfOrigin := ""
+	if u, err := url.Parse(dnsRedirect); err == nil && u.Host != "" {
+		selfOrigin = u.Scheme + "://" + u.Host
+	}
+	for _, m := range integrations.MustRegistry().List() {
+		if m.ID == "dnsimple" || m.Auth.OAuth == nil || (m.Auth.Kind != "oauth" && m.Auth.Kind != "both") {
+			continue
+		}
+		prefix := "LCHAT_OAUTH_" + strings.ToUpper(strings.ReplaceAll(m.ID, "-", "_"))
+		id, secret := os.Getenv(prefix+"_CLIENT_ID"), os.Getenv(prefix+"_CLIENT_SECRET")
+		if id == "" || secret == "" {
+			continue
+		}
+		redirect := os.Getenv(prefix + "_REDIRECT_URI")
+		if redirect == "" && selfOrigin != "" {
+			redirect = selfOrigin + "/oauth/" + m.ID + "/callback"
+		}
+		if redirect == "" {
+			log.Printf("broker: %s has a client id but no derivable redirect uri — skipped", m.ID)
+			continue
+		}
+		apps[m.ID] = &oauthApp{
+			service:      m.ID,
+			clientID:     id,
+			clientSecret: secret,
+			redirectURI:  redirect,
+			authorizeURL: envOr(prefix+"_AUTHORIZE_URL", m.Auth.OAuth.AuthorizeURL),
+			tokenURL:     envOr(prefix+"_TOKEN_URL", m.Auth.OAuth.TokenURL),
+		}
+	}
+	return apps
 }
 
 // serve listens on addr: a "/"-prefixed addr is a unix socket (how the router
@@ -119,17 +184,19 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /", s.root)
 
-	// Public config: the non-secret OAuth params an instance needs to start a flow
-	// (client_id, authorize URL, the broker's redirect_uri). No secret here — so
-	// instances need NO DNSimple config of their own; they just ask the broker.
+	// Public config: the non-secret OAuth params an instance needs to start a
+	// flow (client_id, authorize URL, the broker's redirect_uri), per service —
+	// so instances need NO provider config of their own; they just ask the
+	// broker. ?service defaults to dnsimple (the pre-multi-service clients).
 	mux.HandleFunc("GET /config", s.configHandler)
 
 	// The public integrations registry (docs/integrations.md): the reviewed
 	// manifests, so every instance's web catalog can grow between deploys.
 	mux.HandleFunc("GET /registry", s.registryHandler)
 
-	// Redirect relay: DNSimple's single registered redirect target for the fleet.
-	mux.HandleFunc("GET /oauth/dnsimple/callback", s.callback)
+	// Redirect relay: each service's single registered redirect target for the
+	// whole fleet.
+	mux.HandleFunc("GET /oauth/{service}/callback", s.callback)
 	// Token exchange: a sidecar swaps a code for a token. Bearer instance token.
 	mux.HandleFunc("POST /api/exchange", s.exchange)
 
@@ -150,13 +217,25 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("Eleven connect broker. Holds the OAuth app secret; relays codes; exchanges tokens. See docs/connected-services.md.\n"))
 }
 
-// configHandler serves the public OAuth params (no secret) so an instance can
-// start a flow without holding any DNSimple config of its own.
+// configHandler serves one service's public OAuth params (no secret) so an
+// instance can start a flow without holding any provider config of its own. A
+// service the broker has no app for is a 404 — the instance renders that as
+// "OAuth not offered" and falls back to paste-a-token.
 func (s *Server) configHandler(w http.ResponseWriter, r *http.Request) {
+	service := r.URL.Query().Get("service")
+	if service == "" {
+		service = "dnsimple" // pre-multi-service clients never send the param
+	}
+	app := s.apps[service]
+	if app == nil {
+		http.Error(w, "unknown service", http.StatusNotFound)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"client_id":     s.clientID,
-		"authorize_url": s.authorizeURL,
-		"redirect_uri":  s.redirectURI,
+		"service":       app.service,
+		"client_id":     app.clientID,
+		"authorize_url": app.authorizeURL,
+		"redirect_uri":  app.redirectURI,
 	})
 }
 
@@ -170,13 +249,18 @@ func (s *Server) registryHandler(w http.ResponseWriter, r *http.Request) {
 
 // ---- redirect relay --------------------------------------------------------
 
-// callback is the fleet's single registered redirect_uri. DNSimple sends a
-// one-time ?code (or ?error) + the ?state we minted. `state` is
-// base64url(origin) + "." + nonce; we decode the origin, refuse it unless an
-// admin has registered it (originAllowed — so this can never be an open
+// callback is the fleet's single registered redirect_uri per service. The
+// provider sends a one-time ?code (or ?error) + the ?state we minted. `state`
+// is base64url(origin) + "." + nonce; we decode the origin, refuse it unless
+// an admin has registered it (originAllowed — so this can never be an open
 // redirector), and 302 the code+state on to that instance's own callback page,
 // which hands it to the app. We hold nothing and see only a single-use code.
 func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
+	service := r.PathValue("service")
+	if s.apps[service] == nil {
+		http.Error(w, "unknown service", http.StatusNotFound)
+		return
+	}
 	q := r.URL.Query()
 	state := q.Get("state")
 	dot := strings.IndexByte(state, '.')
@@ -195,7 +279,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown instance", http.StatusBadRequest)
 		return
 	}
-	dest, err := url.Parse(origin + "/oauth/dnsimple/callback")
+	dest, err := url.Parse(origin + "/oauth/" + service + "/callback")
 	if err != nil {
 		http.Error(w, "bad origin", http.StatusBadRequest)
 		return
@@ -225,18 +309,27 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Code  string `json:"code"`
-		State string `json:"state"`
+		Service string `json:"service"`
+		Code    string `json:"code"`
+		State   string `json:"state"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil || body.Code == "" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if body.Service == "" {
+		body.Service = "dnsimple" // pre-multi-service sidecars never send it
+	}
+	app := s.apps[body.Service]
+	if app == nil {
+		http.Error(w, "unknown service", http.StatusBadRequest)
+		return
+	}
 
-	token, err := s.exchangeCode(body.Code, body.State)
+	token, err := s.exchangeCode(app, body.Code, body.State)
 	if err != nil {
 		// Log the failure for us (never the code or token), return a generic error.
-		log.Printf("exchange[%s]: %v", origin, err)
+		log.Printf("exchange[%s %s]: %v", origin, body.Service, err)
 		http.Error(w, "exchange failed", http.StatusBadGateway)
 		return
 	}
@@ -246,17 +339,25 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 
 // exchangeCode swaps an authorization code for an access token as a confidential
 // client (client_secret held here). Standard OAuth token request, form-encoded.
-func (s *Server) exchangeCode(code, state string) (string, error) {
+// Accept: application/json matters: GitHub answers form-encoded without it;
+// DNSimple answers JSON either way.
+func (s *Server) exchangeCode(app *oauthApp, code, state string) (string, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", s.clientID)
-	form.Set("client_secret", s.clientSecret)
+	form.Set("client_id", app.clientID)
+	form.Set("client_secret", app.clientSecret)
 	form.Set("code", code)
-	form.Set("redirect_uri", s.redirectURI)
+	form.Set("redirect_uri", app.redirectURI)
 	if state != "" {
 		form.Set("state", state)
 	}
-	resp, err := s.http.Post(s.tokenURL, "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	req, err := http.NewRequest("POST", app.tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.http.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -264,12 +365,16 @@ func (s *Server) exchangeCode(code, state string) (string, error) {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	var out struct {
 		AccessToken string `json:"access_token"`
-		Message     string `json:"message"`
+		Message     string `json:"message"`           // DNSimple's error shape
+		Error       string `json:"error"`             // GitHub's error shape
+		ErrorDesc   string `json:"error_description"` // (a 200 can still carry an error)
 	}
 	_ = json.Unmarshal(raw, &out)
 	if resp.StatusCode != http.StatusOK || out.AccessToken == "" {
-		if out.Message != "" {
-			return "", fmt.Errorf("provider %d: %s", resp.StatusCode, out.Message)
+		for _, msg := range []string{out.Message, out.ErrorDesc, out.Error} {
+			if msg != "" {
+				return "", fmt.Errorf("provider %d: %s", resp.StatusCode, msg)
+			}
 		}
 		return "", fmt.Errorf("provider %d", resp.StatusCode)
 	}

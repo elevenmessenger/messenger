@@ -97,9 +97,18 @@ export const app = defineApp({
     el.appendChild(wrap);
 
     const host = ctx.host && ctx.host.connected;
-    if (host && host.prepare) host.prepare("dnsimple"); // warm OAuth config so Connect opens directly
     let busy = false; // an OAuth start in flight
     let catalog; // undefined until fetched; null/[] = fetch failed → fallback
+
+    // Whether a service can actually start an OAuth flow here (manifest says
+    // oauth-capable AND the broker has an app registered). null = unknown yet;
+    // the OAuth button renders only once this confirms, so a service whose app
+    // isn't registered offers paste-a-token alone instead of a dead button.
+    const oauthOK = {};
+    const oauthCapable = (svc) => {
+      const kind = (svc.auth && svc.auth.kind) || "";
+      return kind === "oauth" || kind === "both";
+    };
 
     // One catalog row: name · category · status, then the action buttons and
     // the (collapsed) paste-a-token detail. All text via textContent.
@@ -135,10 +144,10 @@ export const app = defineApp({
       rowNote.className = "connect-rownote";
       item.appendChild(rowNote);
 
-      // OAuth stays exactly the DNSimple flow it has always been — the broker
-      // only has an app registered for DNSimple today.
-      const kind = (svc.auth && svc.auth.kind) || "";
-      if (!on && svc.id === "dnsimple" && (kind === "oauth" || kind === "both")) {
+      // The golden path: authorize on the provider's own site whenever the
+      // broker has an OAuth app for this service (oauthOK, confirmed against
+      // the broker's config) — pasting a token is the fallback below.
+      if (!on && oauthOK[svc.id]) {
         const oauthBtn = document.createElement("button");
         oauthBtn.type = "button";
         oauthBtn.className = "connect-btn";
@@ -287,13 +296,21 @@ export const app = defineApp({
       }
       if (catalog === undefined) catalog = host.catalog ? await host.catalog() : null;
       const connected = await host.list();
-      if (seq !== paintSeq) return; // superseded
       const services = catalog && catalog.length ? catalog : FALLBACK_CATALOG;
-      // Mid-exchange (just came back from consent): the dnsimple row shows a
+      // Resolve which oauth-capable services the broker actually offers (each
+      // answer is cached by the bridge, so repaints are cheap) — and warm the
+      // config so a Connect click can open the consent page directly.
+      await Promise.all(
+        services.filter(oauthCapable).map(async (svc) => {
+          if (oauthOK[svc.id] === undefined && host.oauthReady) oauthOK[svc.id] = await host.oauthReady(svc.id);
+        }),
+      );
+      if (seq !== paintSeq) return; // superseded
+      // Mid-exchange (just came back from consent): that service's row shows a
       // loading state, not a flash of "Not connected".
-      const pending = !!(host.pending && host.pending());
+      const pendingSvc = host.pending ? host.pending() : "";
       list.textContent = "";
-      for (const svc of services) list.appendChild(buildRow(svc, connected.includes(svc.id), pending && svc.id === "dnsimple" && !connected.includes(svc.id)));
+      for (const svc of services) list.appendChild(buildRow(svc, connected.includes(svc.id), pendingSvc === svc.id && !connected.includes(svc.id)));
     }
     paint();
 

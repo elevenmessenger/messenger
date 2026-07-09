@@ -160,22 +160,23 @@ func (c *dnsimpleClient) listDomains(token string) ([]Domain, error) {
 }
 
 // exchangeViaBroker swaps an authorization code for an access token via the
-// connect broker (docs/connected-services.md). DNSimple is confidential-only,
-// so the exchange needs the client_secret, which lives ONLY on the broker; this
-// sidecar authenticates with a per-instance bearer token and gets back just the
+// connect broker (docs/connected-services.md), for any service the broker has
+// an OAuth app for. These providers are confidential clients — the exchange
+// needs the client_secret, which lives ONLY on the broker; this sidecar
+// authenticates with a per-instance bearer token and gets back just the
 // user's access token (which the caller seals to the member and drops).
-func (c *dnsimpleClient) exchangeViaBroker(code, state, brokerURL, brokerToken string) (string, error) {
+func exchangeViaBroker(service, code, state, brokerURL, brokerToken string) (string, error) {
 	if brokerURL == "" || brokerToken == "" {
 		return "", fmt.Errorf("connect broker not configured on this sidecar (set LCHAT_CONNECT_BROKER_URL/_TOKEN)")
 	}
-	body, _ := json.Marshal(map[string]string{"code": code, "state": state})
+	body, _ := json.Marshal(map[string]string{"service": service, "code": code, "state": state})
 	req, err := http.NewRequest("POST", strings.TrimRight(brokerURL, "/")+"/api/exchange", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+brokerToken)
-	resp, err := c.http.Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return "", err
 	}

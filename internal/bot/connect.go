@@ -151,17 +151,26 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 	reply(map[string]any{"domains": domains})
 }
 
-// handleOAuthExchange finishes the confidential OAuth dance: run the broker
-// exchange (no secret on this host), seal the token to the MEMBER's public key
-// so only they can open it, hand it straight back, and keep no copy.
+// handleOAuthExchange finishes the confidential OAuth dance for any service
+// the broker has an app for: run the broker exchange (no secret on this
+// host), seal the token to the MEMBER's public key so only they can open it,
+// hand it straight back, and keep no copy. The service must be a registry
+// service (or legacy dnsimple) — the broker refuses anything it has no app
+// for regardless.
 func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPayload) {
-	if p.Service != "dnsimple" {
+	if p.Service == "" {
 		return
 	}
-	token, err := r.connect.dnsimple.exchangeViaBroker(p.Code, p.State, r.connect.brokerURL, r.connect.brokerToken)
+	name := p.Service
+	if m := integrations.MustRegistry().Get(p.Service); m != nil {
+		name = m.Name
+	} else if p.Service != "dnsimple" {
+		return // not a service we know — stay silent (it isn't ours)
+	}
+	token, err := exchangeViaBroker(p.Service, p.Code, p.State, r.connect.brokerURL, r.connect.brokerToken)
 	if err != nil {
-		r.logf("connect: dnsimple exchange failed: %v", err)
-		r.postReply(threadID, key, Reply{Text: "Couldn't finish connecting DNSimple: " + err.Error()})
+		r.logf("connect: %s exchange failed: %v", p.Service, err)
+		r.postReply(threadID, key, Reply{Text: "Couldn't finish connecting " + name + ": " + err.Error()})
 		return
 	}
 	pub := r.senderPublicKey(p.UID)
@@ -175,7 +184,7 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 		return
 	}
 	if err := r.sendPayload(threadID, key, map[string]any{
-		"type": "connect.token", "service": "dnsimple", "sealed": sealed, "name": r.Session.Name, "ts": time.Now().UnixMilli(),
+		"type": "connect.token", "service": p.Service, "sealed": sealed, "name": r.Session.Name, "ts": time.Now().UnixMilli(),
 	}); err != nil {
 		r.logf("connect.token: %v", err)
 	}
