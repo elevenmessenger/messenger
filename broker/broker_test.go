@@ -347,3 +347,23 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("registry = schema %d, %d services (want 1, 4)", out.Schema, len(out.Services))
 	}
 }
+
+// A state-less arrival at the callback is a human GitHub bounced here after an
+// on-github.com app install ("request OAuth during installation") — they get a
+// humane "all set" page, never a bare "bad state" error.
+func TestCallbackWithoutStateIsFriendly(t *testing.T) {
+	ts := newTestBroker(t, "http://unused")
+	resp, err := http.Get(ts.URL + "/oauth/github/callback?code=XYZ&setup_action=install&installation_id=1")
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("got %d, want a 200 page", resp.StatusCode)
+	}
+	body := make([]byte, 512)
+	n, _ := resp.Body.Read(body)
+	if !strings.Contains(string(body[:n]), "All set") {
+		t.Fatalf("page: %q", body[:n])
+	}
+}
