@@ -139,7 +139,7 @@ func TestElevenClientGroupChat(t *testing.T) {
 	}
 	select {
 	case m := <-got:
-		if m.Text != "hello from the terminal" || !m.Mine {
+		if m.Text != "hello from the terminal" || !m.Mine || !m.Echo {
 			t.Errorf("own echo: %+v", m)
 		}
 	case <-time.After(5 * time.Second):

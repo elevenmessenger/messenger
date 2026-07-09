@@ -45,6 +45,9 @@ type Client struct {
 
 	wmu  sync.Mutex // coder/websocket allows one concurrent writer
 	conn *websocket.Conn
+
+	sentMu  sync.Mutex // guards sentIDs
+	sentIDs map[int64]bool
 }
 
 type keyEntry struct {
@@ -59,7 +62,8 @@ type Message struct {
 	Name     string // sender's payload name
 	Text     string
 	Ts       int64 // sender-stamped, ms epoch (0 when the payload carries none)
-	Mine     bool  // authored by this session (by payload name)
+	Mine     bool  // authored by this member (by payload name — any of their devices)
+	Echo     bool  // sent by THIS process, echoed back (already on the caller's screen)
 	Action   bool  // a /me-style action line, not a bubble
 	Actions  int   // action chips the message carries (tappable only in the app)
 }
@@ -235,9 +239,12 @@ func (c *Client) deliver(threadID string, id int64, blob string) {
 		return // a typed payload (mini-app event, connect traffic), not chat text
 	}
 	if c.OnMessage != nil {
+		c.sentMu.Lock()
+		echo := c.sentIDs[id]
+		c.sentMu.Unlock()
 		c.OnMessage(Message{
 			ThreadID: threadID, ID: id, Name: p.Name, Text: p.Text, Ts: p.Ts,
-			Mine: p.Name == c.Session.Name, Action: p.Action, Actions: len(p.Actions),
+			Mine: p.Name == c.Session.Name, Echo: echo, Action: p.Action, Actions: len(p.Actions),
 		})
 	}
 }
@@ -489,7 +496,23 @@ func (c *Client) Send(threadID, text string) error {
 	if err != nil {
 		return err
 	}
-	return c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, nil)
+	var stored struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.postJSON("/api/messages?token="+url.QueryEscape(c.Session.Token), body, &stored); err != nil {
+		return err
+	}
+	// Remember what this process sent, so its own echo is distinguishable from
+	// the same member's sends on another device (Message.Echo vs Mine).
+	if stored.ID != 0 {
+		c.sentMu.Lock()
+		if c.sentIDs == nil {
+			c.sentIDs = map[int64]bool{}
+		}
+		c.sentIDs[stored.ID] = true
+		c.sentMu.Unlock()
+	}
+	return nil
 }
 
 // threadKey returns the unwrapped key for a thread, loading threads once if it

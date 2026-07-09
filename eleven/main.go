@@ -214,10 +214,10 @@ func runChat(c *client.Client, needle string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c.OnMessage = func(m client.Message) {
-		if m.ThreadID != t.ID || m.Mine {
-			return // own sends are already on screen as the typed line
+		if m.ThreadID != t.ID || m.Echo {
+			return // this terminal's own sends are already on screen as the typed line
 		}
-		printMessage(m)
+		printMessage(m) // Mine-but-not-Echo = sent from another of your devices → "you"
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- c.Run(ctx) }()
