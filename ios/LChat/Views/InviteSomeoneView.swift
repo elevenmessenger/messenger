@@ -62,31 +62,35 @@ struct InviteSomeoneView: View {
         .background(Color(.systemGroupedBackground))
     }
 
-    // Step 2: the link itself, Copy, and the system share sheet.
+    // Step 2: the link itself, Copy, and the system share sheet. The content
+    // scrolls (large Dynamic Type / small screens); the buttons pin below it.
     private func ready(link: String) -> some View {
-        VStack(spacing: 18) {
-            Spacer(minLength: 8)
-            Image(systemName: "person.badge.plus")
-                .font(.system(size: 40))
-                .foregroundStyle(Color.accentColor)
-            Text("Invite ready")
-                .font(.title3.weight(.semibold))
-            Text("Send this link to \(name.trimmingCharacters(in: .whitespaces)) — it's their one-time key into your chat. A new one can be minted later if it's lost.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            Text(link)
-                .font(.footnote.monospaced())
-                .lineLimit(3)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity)
-                .background(Color(.secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 10))
-                .padding(.horizontal, 20)
-            Spacer()
+        ScrollView {
+            VStack(spacing: 18) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: 40))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.top, 24)
+                Text("Invite ready")
+                    .font(.title3.weight(.semibold))
+                Text("Send this link to \(name.trimmingCharacters(in: .whitespaces)) — it's their one-time key into your chat. A new one can be minted later if it's lost.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                Text(link)
+                    .font(.footnote.monospaced())
+                    .lineLimit(3)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 20)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
                 if let url = URL(string: link) {
                     ShareLink(item: url) {
@@ -109,7 +113,9 @@ struct InviteSomeoneView: View {
                 .buttonStyle(.bordered)
             }
             .padding(.horizontal, 20)
+            .padding(.top, 10)
             .padding(.bottom, 16)
+            .background(Color(.systemGroupedBackground))
         }
         .background(Color(.systemGroupedBackground))
     }

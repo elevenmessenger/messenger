@@ -22,6 +22,10 @@ struct NewChatPopover: View {
     @State private var inviteName = ""
     @State private var inviteLink: String?
     @State private var copied = false
+    // Bumped by Back/close: an in-flight createInvite completion only applies
+    // when its generation still matches, so a stale result can't leak into a
+    // reset (or re-opened) pane.
+    @State private var inviteGen = 0
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
@@ -30,11 +34,16 @@ struct NewChatPopover: View {
     }
 
     var body: some View {
-        if inviteMode {
-            invitePane
-        } else {
-            pickerPane
+        Group {
+            if inviteMode {
+                invitePane
+            } else {
+                pickerPane
+            }
         }
+        // A closed popover forgets the invite pane — reopening always starts
+        // at the picker, never a stale link (or someone else's name).
+        .onDisappear { resetInvitePane() }
     }
 
     private var pickerPane: some View {
@@ -135,15 +144,10 @@ struct NewChatPopover: View {
                 Text("Invite someone")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Button("Back") {
-                    inviteMode = false
-                    inviteLink = nil
-                    inviteName = ""
-                    copied = false
-                    error = nil
-                }
-                .buttonStyle(.link)
-                .font(.system(size: 12))
+                Button("Back") { resetInvitePane() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12))
+                    .disabled(busy) // mid-mint, Back would strand a live invite
             }
             Divider()
             if let link = inviteLink {
@@ -201,13 +205,25 @@ struct NewChatPopover: View {
         .tint(accent)
     }
 
+    private func resetInvitePane() {
+        inviteGen += 1 // orphan any in-flight mint's completion
+        inviteMode = false
+        inviteLink = nil
+        inviteName = ""
+        copied = false
+        error = nil
+        busy = false
+    }
+
     private func createInvite() {
         let trimmed = inviteName.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, !busy else { return }
         busy = true
         error = nil
+        let gen = inviteGen
         Task {
             let r = await store.inviteSomeone(name: trimmed)
+            guard gen == inviteGen else { return } // pane was reset meanwhile
             busy = false
             if let l = r.link {
                 inviteLink = l
