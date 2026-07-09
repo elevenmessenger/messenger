@@ -158,6 +158,15 @@ targets:
         # Skips Sparkle's own first-run "should Eleven check for updates
         # automatically?" prompt — background checking is the default we want.
         SUEnableAutomaticChecks: true
+        # The app is sandboxed (LChatMac.entitlements), so Sparkle installs
+        # updates through its bundled InstallerLauncher XPC service instead of
+        # spawning the installer directly. Its Downloader service stays off —
+        # the app has com.apple.security.network.client, which Sparkle prefers.
+        SUEnableInstallerLauncherService: true
+        # Communication notifications (sender's photo/monogram on banners):
+        # declared alongside the entitlement, matching the iOS target.
+        NSUserActivityTypes:
+          - INSendMessageIntent
   # Notification service extension: decrypts pushed ciphertext on-device (the
   # E2EE half of APNs). Shares the crypto/keychain code with the app via LChatCore.
   LChatNSE:
