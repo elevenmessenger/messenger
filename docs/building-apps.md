@@ -86,10 +86,19 @@ finished file against each rule:
 
 Before writing any code, ask the person who wants the app:
 
-1. **Personal or shared?** Is this *their own private tool* (a to-do list,
-   bookmarks — `scope: "personal"`, its own thread in the sidebar, full-pane)
-   or a *group tool everyone in a chat uses together* (a poll, a scoreboard —
-   `scope: "shared"`, a panel above the chat)?
+1. **Personal, ambient panel, or group-shareable?** Three different things,
+   easy to conflate:
+   - *Personal* (`scope: "personal"`) — their own private tool (a to-do list,
+     bookmarks), its own thread in the sidebar, full-pane.
+   - *Ambient panel* (`scope: "shared"`) — always present above every chat, no
+     install (a poll, a scoreboard for that one conversation).
+   - *Group-shareable* — a `scope: "personal"` app with `groupCapable: true`
+     ALSO added to a specific group chat, where one shared instance runs for
+     that group (see "Group-scoped apps" below). 🤖 **The trap**: someone
+     asking for "a group tool everyone in the chat uses together" usually
+     means THIS, not `scope: "shared"` — `"shared"` is the always-on panel
+     model (Poll), not a "shareable" one. If the ask sounds like "a to-do list
+     / tracker / list the group manages together," reach for `groupCapable`.
 2. **Takeover or companion?** For a personal app: should its surface *be* the
    whole thread (takeover — the default; right for boards, games, dashboards),
    or should the thread also offer a Chat view where the app's actions read as
@@ -126,11 +135,13 @@ export const app = defineApp({ /* fields below */ });
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `scope`        | ✓ | `"personal"` or `"shared"` — see the interview above. |
+| `groupCapable` |   | `true` — this `"personal"` app can ALSO be added to a group chat, where one shared instance runs for everyone. See "Group-scoped apps" below. |
+| `groupChatOnly`|   | `true` — pairs with `chatMessage`: the app still projects into a GROUP's chat feed when added there, but your OWN personal thread never grows a Chat view from it. See "Group-scoped apps" below. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
 | `commands`     |   | `{ "/cmd": (args, ctx) => void }` or `{ "/cmd": { run, desc, args } }` — `desc`/`args` feed the `/` typeahead. |
 | `render`       |   | `(state, el, ctx) => void`. Draws the surface. |
-| `chatMessage`  |   | `(event) => { text, action? } \| null`. Opting in makes the app a **companion**: projects each event into a Chat view (a bot bubble, or a `/me`-style action line via `{ text, action: true }`). No `chatMessage` → the app **takes over** the thread's full surface. |
+| `chatMessage`  |   | `(event, opts?) => { text, action? } \| null`. Opting in makes the app a **companion**: projects each event into a Chat view (a bot bubble, or a `/me`-style action line via `{ text, action: true }`). No `chatMessage` → the app **takes over** the thread's full surface. `opts.group` is `true` when called for a GROUP's own chat feed — see "Group-scoped apps" below. |
 | `chatIntro`    |   | The empty-state intro line shown the first time the companion Chat view opens. |
 | `messageAction`|   | `(msg) => { label, glyph, run(ctx) } \| null`. Adds an item to the chat message menu. |
 | `renderEvent`  |   | `(event, meta) => Node \| null`. An inline line in the message feed. |
@@ -457,6 +468,11 @@ Both views fold from the same event log — one source of truth — so an action
 in one shows in the other. No `chatMessage` → the app takes over the whole
 thread surface (the default).
 
+🤖 If your app is `groupCapable` and gets added to a GROUP, `chatMessage` is
+also how its events show up in THAT group's own chat feed — see "Group-scoped
+apps" below for what changes (attribution, the `opts.group` argument, and
+`groupChatOnly`).
+
 ### `preview(event)` / `unread(event)`
 
 How your events appear in the chat list: `preview` returns the sidebar
@@ -475,6 +491,55 @@ preview(e) {
   return `${who} added “${e.text}”`;
 }
 ```
+
+## Group-scoped apps: personal AND shared with a group
+
+🤖 A `scope: "personal"` app with `groupCapable: true` can, IN ADDITION to
+everyone's own private instance, be **added to a specific group chat**
+(members do this from that chat's ⋮ menu → "Add apps" — no code of yours makes
+that happen, it's host UI). Once added, **one shared instance runs for that
+whole group**: every member's `ctx.emit` posts into the GROUP's own encrypted
+event log instead of their personal thread, and every member folds the same
+state. Nothing about your `render`, `events`, or `commands` changes — `ctx` is
+just bound to whichever thread it's acting in, so the exact same code renders
+a to-do list whether it's yours alone or the group's shared one.
+
+This is a different mechanism from `scope: "shared"` (the ambient panel, e.g.
+Poll — always present, no install). Don't reach for `groupCapable` AND
+`scope: "shared"` together; pick one shape (see the interview above).
+
+What changes once your app can be group-instanced:
+
+- **Any group member's event is now a first-class input**, not just yours.
+  Hard constraint #11 ("validate in the reducer, never trust the emitter") is
+  no longer a defensive nicety — a malformed or adversarial event from ANY
+  member of the group must fold to a no-op, because it can now come from
+  someone other than you.
+- **`chatMessage` action lines get attributed automatically.** When a group
+  has your app added, an `{ text, action: true }` projection is shown prefixed
+  with the actor's name, or **“You”** when the reader is the one who acted —
+  both entirely automatic. Write `text` as if it always follows a name
+  (`added “buy milk”`, never `Ciara added “buy milk”`) — the host supplies
+  the name/“You”, so baking one in yourself produces a doubled-up line.
+- **`chatMessage` receives a second argument in a group: `chatMessage(event,
+  { group: true })`.** Use it only if wording needs to change for many
+  simultaneous readers (e.g. a reminder's `"you asked me"` phrasing only makes
+  sense one-to-one, so a group projection drops it). Ignore the second
+  argument if your wording doesn't depend on it.
+- **`groupChatOnly: true` splits "projects into a group's feed" from "wants
+  its own Chat view."** By default, implementing `chatMessage` makes ANY
+  instance of your app — personal or group — a companion (Chat view + toggle).
+  Set `groupChatOnly: true` alongside `chatMessage` to keep your app's own
+  personal thread a pure takeover (no Chat view, ever), while STILL projecting
+  an attributed line into a group's feed when the app is added there. Reach
+  for this when your personal surface shouldn't grow a second (redundant, or
+  privacy-sensitive) view of its own events, but a group that shares an
+  instance should still notice activity without opening the app — e.g. a
+  shared secrets vault that announces "Ciara added a secret" to the group
+  without ever listing secret names in anyone's Chat view.
+- **`preview`/`unread` work exactly the same** for a group instance as a
+  personal one — no group-specific argument, just whatever `event.name` /
+  `event.uid` the event already carries.
 
 ## Allowed imports
 
