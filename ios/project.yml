@@ -69,6 +69,11 @@ targets:
         CFBundleDisplayName: Eleven
         NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
         UILaunchScreen: {}
+        # Communication notifications (sender's photo on message banners): the
+        # system requires the intent to be declared here, alongside the
+        # com.apple.developer.usernotifications.communication entitlement.
+        NSUserActivityTypes:
+          - INSendMessageIntent
         # The welcome page's "Open the app" button fires
         # elevenmessenger://add?url=<invite link> (see web/pages/join.html).
         CFBundleURLTypes:
@@ -117,6 +122,9 @@ targets:
         # ios/release-mac.sh). Sparkle's bundled XPC helpers need no entitlement
         # exceptions on top of this for a non-sandboxed app.
         ENABLE_HARDENED_RUNTIME: YES
+        # The "Embed eleven CLI" phase runs `go build` (GOCACHE lives outside
+        # the build dir), which Xcode's script sandbox would refuse.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         # Debug carries the webcredentials association for Mac "Sign in with
         # Eleven" (?mode=developer — never ships; Release keeps the plain
@@ -124,6 +132,38 @@ targets:
         # registered in the team (device 8VWU966HQ3, 2026-07-08).
         Debug:
           CODE_SIGN_ENTITLEMENTS: LChatMac/LChatMac-Dev.entitlements
+    # Bundle the eleven CLI (../eleven, docs/eleven-cli.md) at
+    # Contents/Helpers/eleven so Settings can offer "install the command-line
+    # tool" — the app and the CLI ship as one artifact. Built universal
+    # (arm64+x86_64, CGO off) and signed here because Xcode only auto-signs
+    # nested code in Frameworks/PlugIns; hardened runtime + (release) a secure
+    # timestamp keep notarization happy. Runs before the product's own CodeSign
+    # step, so the app seal covers it.
+    postBuildScripts:
+      - name: Embed eleven CLI
+        shell: /bin/bash
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/eleven
+        script: |
+          set -euo pipefail
+          GO="$(command -v go || true)"
+          # Xcode's PATH is minimal — look where Go installs actually live.
+          for g in /usr/local/go/bin/go /opt/homebrew/bin/go /usr/local/bin/go; do
+            [ -n "$GO" ] && break
+            [ -x "$g" ] && GO="$g"
+          done
+          [ -n "$GO" ] || { echo "error: embedding the eleven CLI needs Go on this machine (brew install go)" >&2; exit 1; }
+          HELPERS="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+          mkdir -p "$HELPERS"
+          TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
+          cd "$SRCROOT/.."
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "$GO" build -trimpath -o "$TMPD/eleven-arm64" ./eleven
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 "$GO" build -trimpath -o "$TMPD/eleven-amd64" ./eleven
+          lipo -create -output "$HELPERS/eleven" "$TMPD/eleven-arm64" "$TMPD/eleven-amd64"
+          TS=()
+          [ "$CONFIGURATION" = "Release" ] && TS=(--timestamp)
+          codesign --force --options runtime ${TS[@]+"${TS[@]}"} \
+            --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$HELPERS/eleven"
     info:
       path: LChatMac/Info.plist
       properties:
@@ -153,6 +193,15 @@ targets:
         # Skips Sparkle's own first-run "should Eleven check for updates
         # automatically?" prompt — background checking is the default we want.
         SUEnableAutomaticChecks: true
+        # The app is sandboxed (LChatMac.entitlements), so Sparkle installs
+        # updates through its bundled InstallerLauncher XPC service instead of
+        # spawning the installer directly. Its Downloader service stays off —
+        # the app has com.apple.security.network.client, which Sparkle prefers.
+        SUEnableInstallerLauncherService: true
+        # Communication notifications (sender's photo/monogram on banners):
+        # declared alongside the entitlement, matching the iOS target.
+        NSUserActivityTypes:
+          - INSendMessageIntent
   # Notification service extension: decrypts pushed ciphertext on-device (the
   # E2EE half of APNs). Shares the crypto/keychain code with the app via LChatCore.
   LChatNSE:

@@ -62,7 +62,7 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
       s +=
         `\n\nOther helper bots are members of this server alongside you: ${others.join(", ")}. ` +
         `They are legitimate, separately-run assistants (Eleven guides people around the app; ` +
-        `Announcer posts release notes; Claude is a general companion). You may see their messages ` +
+        `Claude is a general companion). You may see their messages ` +
         `in shared groups; you never reply to them, and there's no need to question their presence.`;
     // Context is rebuilt from message TEXT only, so the model sees its own past
     // chip replies as bare "tap to switch" texts and starts imitating them
@@ -95,6 +95,10 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
 
   const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
   const cursors = new Map(); // threadId -> last message id we've processed
+  // Threads where a client-run scripted flow has the floor (flow.state events
+  // — the one-Eleven welcome): the brain stays quiet there until the script
+  // ends or the entry expires (the fail-safe for a client that dies mid-flow).
+  const muted = new Map(); // threadId -> expiry epoch ms
   let agentNames = new Set(); // roster labels of ALL agents — never reply to one
 
   const get = (path) =>
@@ -103,8 +107,8 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     );
 
   // Bots never talk to bots: a bot's mention trigger matches its bare name, and
-  // bot-authored text naturally names other bots (Eleven recommends Claude, the
-  // Announcer's notes mention Eleven) — without this, two bots in one group
+  // bot-authored text naturally names other bots (Eleven recommends Claude) —
+  // without this, two bots in one group
   // ping-pong forever. Name-based (payloads aren't sender-signed yet), refreshed
   // on every (re)connect so newly added bots are picked up within a cycle.
   async function loadAgents() {
@@ -511,6 +515,23 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     if (p.type === "connect.oauth") {
       await handleOAuthExchange(threadId, entry, p);
       return;
+    }
+    if (p.type === "flow.state") {
+      // A client-run scripted flow (the one-Eleven welcome, running in this
+      // bot's own DM) taking or ceding the floor — the member's typed answers
+      // belong to the script, not the brain. DMs only; hard expiry so a dead
+      // client can't mute the bot forever. Mirrors the Go runtime's handleTyped.
+      if (entry.kind === "dm") {
+        if (p.active) muted.set(threadId, Date.now() + 15 * 60 * 1000);
+        else muted.delete(threadId);
+      }
+      return;
+    }
+    if (p.type) return; // any other typed payload (a mini-app event), not chat text
+    const exp = muted.get(threadId);
+    if (exp) {
+      if (Date.now() < exp) return; // the script has the floor
+      muted.delete(threadId);
     }
     const trigger = replyTrigger(entry.kind, p.text);
     if (!trigger) return;

@@ -94,6 +94,7 @@
           <div class="menu-wrap">
             <button class="icon-btn" id="menu-btn" aria-label="Menu" aria-haspopup="true">⋮</button>
             <div class="menu hidden" id="menu" role="menu">
+              <button class="menu-item" id="menu-about" role="menuitem">About this space</button>
               <button class="menu-item" id="menu-notif" role="menuitem">Notifications</button>
               <button class="menu-item" id="menu-theme" role="menuitem">Theme</button>
               <button class="menu-item" id="menu-add-device" role="menuitem">Add a device / back up</button>
@@ -269,4 +270,10 @@
   </div>
 </template>
 
+<!-- bootscene.js is loaded DIRECTLY (not just via shell.js's import graph) so
+     the cover's chrome — avatar, name, spinner, quote, footer — appears the
+     moment this one small file lands; the smoke and lights fade in later,
+     when the shell has booted. Module caching makes this the same instance
+     shell.js imports. -->
+<script type="module" src="/static/bootscene.js"></script>
 <script type="module" src="/static/shell.js"></script>

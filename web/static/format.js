@@ -67,12 +67,13 @@ export function tokenizeText(text) {
   return tokens;
 }
 
-// Inline formatting markers (single level, no nesting):
-//   `code`   **bold**   *italic*   _italic_   ~strike~
+// Inline formatting markers (single level, no nesting — except the one
+// combined form, ***bold italic***, which is its own marker, not nesting):
+//   `code`   ***bold italic***   **bold**   *italic*   _italic_   ~strike~
 // Underscore italics require word boundaries so file_names don't italicize.
 // (Hyphens are deliberately NOT a marker — they appear too often in normal text,
 // e.g. dates and "well-known", to be a safe delimiter.)
-const FORMAT_RE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])|~([^~\n]+)~/g;
+const FORMAT_RE = /`([^`\n]+)`|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])|~([^~\n]+)~/g;
 
 function formatSegment(text, out) {
   let last = 0;
@@ -80,10 +81,11 @@ function formatSegment(text, out) {
     if (m.index > last) out.push({ text: text.slice(last, m.index) });
     let mark, content;
     if (m[1] != null) [mark, content] = ["code", m[1]];
-    else if (m[2] != null) [mark, content] = ["b", m[2]];
-    else if (m[3] != null) [mark, content] = ["i", m[3]];
+    else if (m[2] != null) [mark, content] = ["bi", m[2]];
+    else if (m[3] != null) [mark, content] = ["b", m[3]];
     else if (m[4] != null) [mark, content] = ["i", m[4]];
-    else [mark, content] = ["s", m[5]];
+    else if (m[5] != null) [mark, content] = ["i", m[5]];
+    else [mark, content] = ["s", m[6]];
     out.push({ text: content, mark });
     last = m.index + m[0].length;
   }
@@ -94,7 +96,7 @@ function formatSegment(text, out) {
 // inline formatting:
 //   { text }              → plain text
 //   { text, href }        → a link (http(s):// only) — never formatted inside
-//   { text, mark }        → formatted run; mark ∈ b | i | s | code
+//   { text, mark }        → formatted run; mark ∈ b | i | bi | s | code
 // Links take precedence (we don't format inside a URL). Pure + flat (no nesting)
 // so shell.js builds DOM with text nodes + a single wrapper element each — no
 // innerHTML, so it stays XSS-safe.
@@ -328,4 +330,20 @@ export function formatBytes(n) {
     i++;
   }
   return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
+}
+
+// Release notes ship inside the binary as prose that (a) opens with an
+// authorship marker (🤖 / 👨 …) meant for the repo, not readers, and (b) is
+// hard-wrapped at ~72 columns. changelogParagraphs cleans both for display —
+// the Admin app posts each note into its update stream through this: it drops
+// a leading marker, then returns display paragraphs — blank lines split
+// paragraphs, and the single newlines inside one (the hard wraps) collapse
+// back to spaces. Pure, so it's unit-tested.
+export function changelogParagraphs(text) {
+  if (typeof text !== "string") return [];
+  const clean = text.replace(/^\s*(?:🤖|👨|👤|🧑|👩)\s+/u, "");
+  return clean
+    .split(/\n[ \t]*\n/)
+    .map((p) => p.replace(/[ \t]*\n[ \t]*/g, " ").trim())
+    .filter(Boolean);
 }

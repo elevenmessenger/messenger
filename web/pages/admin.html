@@ -42,10 +42,12 @@
 
     <section>
       <h2>This space</h2>
-      <p class="sub" style="margin:0 0 8px">The name is shown as the app name on a Home Screen and as the chat's title. The administrator name &amp; contact email are optional — they're shown to members (e.g. by Eleven's welcome tour) so people know who runs the space and how to reach you.</p>
+      <p class="sub" style="margin:0 0 8px">The name is shown as the app name on a Home Screen and as the chat's title. The description greets people on their invite's welcome card and lives under ⋮ → About this space. The administrator name &amp; contact email are optional — they're shown to members (e.g. by Eleven's welcome tour) so people know who runs the space and how to reach you.</p>
       <form id="nameForm" autocomplete="off">
         <label class="field-label" for="groupName">Group name</label>
         <input id="groupName" placeholder="e.g. Family Chat" maxlength="60" style="display:block;width:100%;margin:0 0 8px" />
+        <label class="field-label" for="groupDesc">Description (optional)</label>
+        <textarea id="groupDesc" placeholder="What is this space? Members and the people they invite can read this." maxlength="500" rows="3" style="display:block;width:100%;margin:0 0 8px"></textarea>
         <label class="field-label" for="adminName">Administrator (optional)</label>
         <input id="adminName" placeholder="e.g. Paul Campbell" maxlength="60" style="display:block;width:100%;margin:0 0 8px" />
         <label class="field-label" for="adminEmail">Contact email (optional)</label>

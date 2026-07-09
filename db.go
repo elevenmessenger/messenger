@@ -52,6 +52,19 @@ func (db *DB) getAdminEmail() string { v, _, _ := db.getConfig("admin_email"); r
 func (db *DB) setAdminName(v string) error  { return db.setConfig("admin_name", v) }
 func (db *DB) setAdminEmail(v string) error { return db.setConfig("admin_email", v) }
 
+// getGroupDescription / setGroupDescription hold the space's free-text
+// description. Plaintext like the admin name/email above — admin-authored
+// operator metadata, never user content — so the keyless admin console can
+// edit it and the join card can show an invitee what they're joining. Served
+// to members and to valid invite holders, not on the public onboarding read.
+func (db *DB) getGroupDescription() string {
+	v, _, _ := db.getConfig("group_description")
+	return v
+}
+func (db *DB) setGroupDescription(v string) error {
+	return db.setConfig("group_description", v)
+}
+
 // setupComplete gates the first-run Eleven setup conversation: false until the
 // admin finishes (or dismisses) it. See docs/conversational-onboarding.md.
 func (db *DB) setupComplete() bool {
@@ -410,6 +423,19 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
   created_at INTEGER NOT NULL,
   based_on   INTEGER,   -- the version this one was reverted from ("based on vN"), or NULL
   PRIMARY KEY (app_id, version)
+);
+-- Member bots (docs/member-bots.md): a member's autonomous bot as an opaque
+-- charter blob — persona + schedule + task, sealed under the instance key
+-- before it reaches us, exactly like a member app's { source, manifest }.
+-- The sidecar (an ordinary E2EE member) decrypts charters and runs them; the
+-- server learns only (random id, author, owner, size, times).
+CREATE TABLE IF NOT EXISTS member_bots (
+  id         TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,
+  owner_id   TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -502,6 +528,9 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
 		// Away, so activity doesn't flip them back online). Connection metadata
 		// like role — the server already holds the sockets — never content.
 		"ALTER TABLE users ADD COLUMN presence TEXT NOT NULL DEFAULT ''",
+		// A person's free-text "about me", encrypted under the instance key like
+		// their name and photo alt — user content, never readable by the server.
+		"ALTER TABLE users ADD COLUMN description_blob TEXT",
 	} {
 		if _, err := db.sql.Exec(c); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return err
@@ -793,6 +822,14 @@ func (db *DB) setUserLabelBlob(userID, blob string) error {
 	return err
 }
 
+// setUserDescriptionBlob stores a person's "about me" text encrypted under the
+// instance key ("" clears it). Like the label, it's set by the member themselves;
+// an agent's blurb is the plaintext bot_configs.description instead.
+func (db *DB) setUserDescriptionBlob(userID, blob string) error {
+	_, err := db.sql.Exec("UPDATE users SET description_blob = ? WHERE id = ? AND COALESCE(is_agent, 0) = 0", blob, userID)
+	return err
+}
+
 func (db *DB) userExists(id string) bool {
 	var x int
 	return db.sql.QueryRow("SELECT 1 FROM users WHERE id = ?", id).Scan(&x) == nil
@@ -1019,6 +1056,34 @@ func (db *DB) userRole(id string) string {
 	return r
 }
 
+// adminUserIDs returns the ids of every role-admin — the recipients of
+// changelog announcements (announce.go).
+func (db *DB) adminUserIDs() ([]string, error) {
+	rows, err := db.sql.Query("SELECT id FROM users WHERE COALESCE(role, 'member') = 'admin'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// adminCount reports how many members hold the admin role. Removed users are
+// hard-deleted rows, so this is the live count — 1 means the caller (if admin)
+// holds the only admin key on the instance.
+func (db *DB) adminCount() int {
+	var n int
+	db.sql.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin'").Scan(&n)
+	return n
+}
+
 func (db *DB) setUserRole(id, role string) error {
 	_, err := db.sql.Exec("UPDATE users SET role = ? WHERE id = ?", role, id)
 	return err
@@ -1081,6 +1146,9 @@ type RosterEntry struct {
 	Avatar    string `json:"avatar,omitempty"`
 	// The photo's alt text, encrypted under the instance key (client decrypts).
 	AvatarAltBlob string `json:"avatar_alt_blob,omitempty"`
+	// A person's free-text "about me", encrypted under the instance key (client
+	// decrypts). Served only to their connections, like the rest of the entry.
+	DescriptionBlob string `json:"description_blob,omitempty"`
 	// admin | moderator | member — lets clients say who runs the space (the
 	// welcome conversation's "run by <admin>"). Server-known metadata, not
 	// content; it already gates the admin API.
@@ -1385,7 +1453,7 @@ func (db *DB) setAvatar(userID, blobID, altBlob string) error {
 // they share a thread with). Kept for admin/back-end use and tests.
 func (db *DB) roster() ([]RosterEntry, error) {
 	rows, err := db.sql.Query(
-		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
+		`SELECT u.id, u.label, COALESCE(u.label_blob, ''), u.public_key, COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
 		 FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		 WHERE u.public_key IS NOT NULL AND u.public_key <> '' ORDER BY u.label`,
 	)
@@ -1408,7 +1476,7 @@ func (db *DB) roster() ([]RosterEntry, error) {
 // connections-only; only vetted, clearly-badged helpers are instance-visible.
 func (db *DB) connections(userID string) ([]RosterEntry, error) {
 	rows, err := db.sql.Query(`
-		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
+		SELECT u.id, u.label, COALESCE(u.label_blob, ''), COALESCE(u.public_key, ''), COALESCE(u.avatar_blob, ''), COALESCE(u.avatar_alt_blob, ''), COALESCE(u.description_blob, ''), COALESCE(u.role, 'member'), COALESCE(u.is_agent, 0), COALESCE(b.description, ''), COALESCE(b.kind, 'ai'), COALESCE(u.presence, '')
 		FROM users u LEFT JOIN bot_configs b ON b.user_id = u.id
 		WHERE u.id = ?
 		   OR u.id IN (
@@ -1432,7 +1500,7 @@ func scanRoster(rows *sql.Rows) ([]RosterEntry, error) {
 		var e RosterEntry
 		var isAgent int
 		var kind string
-		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.Role, &isAgent, &e.Description, &kind, &e.Presence); err != nil {
+		if err := rows.Scan(&e.UserID, &e.Label, &e.LabelBlob, &e.PublicKey, &e.Avatar, &e.AvatarAltBlob, &e.DescriptionBlob, &e.Role, &isAgent, &e.Description, &kind, &e.Presence); err != nil {
 			return nil, err
 		}
 		e.IsAgent = isAgent != 0
@@ -2733,6 +2801,113 @@ func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// ---- member bots ---------------------------------------------------------
+//
+// The charter store mirrors member_apps (same trust model, same ownership
+// gate) minus version history: a charter is small and editable in
+// conversation, so "ask the bot to change it back" is the history.
+
+// MemberBot is one stored charter as the member API returns it — the blob
+// rides along because only clients (and the sidecar) can decrypt it.
+type MemberBot struct {
+	ID        string `json:"id"`
+	Blob      string `json:"blob,omitempty"`
+	AuthorID  string `json:"author_id"`
+	OwnerID   string `json:"owner_id"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// ErrMemberBotLimit / ErrMemberBotOwnerLimit are the sentinel results of an
+// over-cap createMemberBot — distinct so the handler can word each.
+var (
+	ErrMemberBotLimit      = errors.New("member bot limit reached")
+	ErrMemberBotOwnerLimit = errors.New("per-owner member bot limit reached")
+)
+
+// createMemberBot inserts a NEW charter, enforcing the global and per-owner
+// caps inside one transaction (the same TOCTOU-proof shape as createMemberApp).
+func (db *DB) createMemberBot(id, blob, authorID, ownerID string, globalCap, ownerCap int) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var total, mine int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots").Scan(&total); err != nil {
+		return err
+	}
+	if total >= globalCap {
+		return ErrMemberBotLimit
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots WHERE owner_id = ?", ownerID).Scan(&mine); err != nil {
+		return err
+	}
+	if mine >= ownerCap {
+		return ErrMemberBotOwnerLimit
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO member_bots(id, blob, author_id, owner_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, blob, authorID, ownerID, now, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// putMemberBot overwrites an existing charter's blob. Author and owner stay
+// as created (ownership never transfers via an overwrite).
+func (db *DB) putMemberBot(id, blob string) error {
+	_, err := db.sql.Exec(
+		"UPDATE member_bots SET blob = ?, updated_at = ? WHERE id = ?",
+		blob, time.Now().Unix(), id)
+	return err
+}
+
+// getMemberBot returns one stored charter (ok=false if none).
+func (db *DB) getMemberBot(id string) (MemberBot, bool, error) {
+	var b MemberBot
+	err := db.sql.QueryRow(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots WHERE id = ?", id,
+	).Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return MemberBot{}, false, nil
+	}
+	if err != nil {
+		return MemberBot{}, false, err
+	}
+	return b, true, nil
+}
+
+// listMemberBots returns every stored charter, blobs included, oldest first.
+func (db *DB) listMemberBots() ([]MemberBot, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MemberBot{}
+	for rows.Next() {
+		var b MemberBot
+		if err := rows.Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// deleteMemberBot removes a charter; reports whether it existed.
+func (db *DB) deleteMemberBot(id string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM member_bots WHERE id = ?", id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ---- reactions ----------------------------------------------------------

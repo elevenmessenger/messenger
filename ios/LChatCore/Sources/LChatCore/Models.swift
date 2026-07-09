@@ -21,6 +21,13 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     // Archived spaces hide from the rail AND the overflow list (reachable only
     // via the "…" menu's Archived group). Same optional/sync shape as starred.
     public var archived: Bool?
+    // When this device gained the space (epoch ms) — compared against the home
+    // vault's removal tombstones: a tombstone newer than addedAt means the space
+    // was deleted on the home page after we got it, so sync drops it here and
+    // never re-pushes it; an instance added AFTER the tombstone wins instead.
+    // Optional so pre-tombstone lists decode; missing reads as 0 (older than
+    // any tombstone) — exactly right for entries that predate the feature.
+    public var addedAt: Double?
 
     public var isStarred: Bool { starred ?? false }
     public var isArchived: Bool { archived ?? false }
@@ -28,7 +35,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
     public init(origin: String, deviceToken: String, screenName: String,
                 userPub: String, userPriv: String,
                 myUserId: String = "", groupName: String = "", starred: Bool? = nil,
-                archived: Bool? = nil) {
+                archived: Bool? = nil, addedAt: Double? = nil) {
         self.origin = origin
         self.deviceToken = deviceToken
         self.screenName = screenName
@@ -38,6 +45,7 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
         self.groupName = groupName
         self.starred = starred
         self.archived = archived
+        self.addedAt = addedAt
     }
 
     // One identity per instance per device (v1). The origin is the stable handle.
@@ -45,8 +53,11 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
 
     public var baseURL: URL? { URL(string: origin) }
 
-    /// A human label for the switcher until the real group name loads.
-    public var displayName: String { groupName.isEmpty ? (baseURL?.host ?? "lchat") : groupName }
+    /// A human label for the switcher until the real group name loads. An
+    /// unnamed server shows as its host — the API layer already maps the
+    /// never-named default to "" (LChatAPI.chosenName), so a non-empty
+    /// groupName here is always admin-chosen.
+    public var displayName: String { groupName.isEmpty ? hostLabel : groupName }
 
     /// The server's host (dropping a leading www.), for the switcher subtitle.
     public var hostLabel: String {
@@ -129,6 +140,10 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var action: Bool?    // a /me-style app action line, not a bubble
     public var attachments: [Attachment]?
     public var replyTo: ReplyRef?
+    // A bot-authored card (Card.swift; web twin cards.js). Held as raw JSON
+    // and validated at render time, so an unknown future card never fails the
+    // payload decode — `text` stays its mandatory plain fallback.
+    public var card: JSONValue?
     // Reaction event fields (type == "reaction"):
     public var targetSid: Int64?  // message id being reacted to
     public var targetUid: String? // the reacted-to message's AUTHOR — stamped by the
@@ -211,6 +226,16 @@ public struct AvatarSource: Equatable {
     public var keyB64: String
     public var baseURL: URL
     public var token: String
+
+    /// The token-gated ciphertext fetch URL — /api/blob/<id>?token=… . Blob ids
+    /// are base64url (URL-safe), so the path component needs no extra escaping.
+    public var url: URL? {
+        var comps = URLComponents(
+            url: baseURL.appending(path: "api/blob").appending(path: blobID),
+            resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "token", value: token)]
+        return comps?.url
+    }
 }
 
 // One row in the native thread sidebar — fully decrypted, ready to render.

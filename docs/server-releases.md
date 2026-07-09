@@ -112,10 +112,20 @@ export LCHAT_RELEASE_KEY_FILE=~/secrets/lchat-release-key.b64
 # cut a release from clean main and point edge at it
 ./deploy/release-server.sh publish "what changed, one line"
 
+# make the fleet catch up NOW instead of on the hourly timer (the manual
+# "deploy" button; LCHAT_BOX names the box, e.g. root@<ip>):
+./deploy/release-server.sh ship
+
 # promote when it's proven
 ./deploy/release-server.sh promote a1b2c3d beta
 ./deploy/release-server.sh promote a1b2c3d stable
 ```
+
+`ship` loops the box's `lchat update run` until every un-pinned instance is
+current on its channel — absorbing GitHub's stale-CDN window on a fresh
+manifest — and each pass restarts updated instances' bot sidecars in
+lock-step. Pinned instances (canaries) are reported and left alone. With the
+whole fleet riding `edge`, `publish … && ship` is a complete manual deploy.
 
 Same rule as deploys and TestFlight: **publish from landed `main`**, never a
 feature branch (the script refuses a dirty tree). Publishing is manual for now;

@@ -1,14 +1,10 @@
 import Foundation
 
-// The Mac app's webview-plumbing record: the invite URL the rail was seeded with
-// (plus legacy claimed fields). This is no longer the identity model — the Mac
-// now also holds the iOS-style native identity (`SavedInstance` in the Keychain
-// via LChatCore's InstancesStore), extracted from each webview's session as its
-// feed loads (ChatFeedWebView.extractIdentity; docs/native-chat.md commit 3).
-// SavedChat stays because the feed is still the full web page: it needs the
-// original invite URL for the one-shot join fallback and drives the rail order.
-// Retiring it in favour of SavedInstance is deliberately deferred to the native
-// feed work (commit 4+), when native data starts driving the UI.
+// The Mac app's RAIL record: which spaces show, in what order, plus legacy
+// fields from the webview era (the full-frame webview and its join are gone —
+// identity is `SavedInstance` in the Keychain, arriving via the vault).
+// Retiring SavedChat entirely in favour of SavedInstance is deliberate future
+// work; today it only drives rail order and carries legacy tokens.
 
 // The persisted session for one chat. The key never leaves the device — it lives in
 // the webview's own storage, not here; this just carries what the webview needs.

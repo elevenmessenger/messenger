@@ -87,6 +87,69 @@ final class ReplyThreadVectorTests: XCTestCase {
     XCTAssertEqual(target.snippet, "long ago")
   }
 
+  // threadItems — the thread view's selector; web twin: test/apps.test.mjs
+  // "threadItems selects a root's whole thread — legacy chains resolve into it".
+  private func threadItemsFixture() -> [Message] {
+    [
+      Message(id: 1, name: "Al", text: "root", mine: false, at: 1, edited: false),
+      Message(id: 2, name: "Bo", text: "aside", mine: false, at: 2, edited: false),
+      Message(id: 3, name: "Cy", text: "re", mine: false, at: 3, edited: false,
+              reply: ReplyRef(id: 1, name: "Al", snippet: "root")),
+      // A legacy chain: this reply quotes the REPLY (3), not the root — it
+      // must still resolve transitively into 1's thread.
+      Message(id: 4, name: "Al", text: "re-re", mine: false, at: 4, edited: false,
+              reply: ReplyRef(id: 3, name: "Cy", snippet: "re")),
+      Message(id: 5, name: "Bo", text: "other thread", mine: false, at: 5, edited: false,
+              reply: ReplyRef(id: 2, name: "Bo", snippet: "aside")),
+    ]
+  }
+
+  func testThreadItemsSelectsWholeThread() {
+    let msgs = threadItemsFixture()
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [1, 3, 4],
+                   "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out")
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 2).map(\.id), [2, 5],
+                   "the other thread folds on its own root")
+  }
+
+  func testThreadItemsWithUnloadedRoot() {
+    // Root scrolled out of the loaded window: the thread still folds from the
+    // replies we can see (the view renders the quoted snapshot as its header).
+    let msgs = Array(threadItemsFixture().dropFirst(2))
+    XCTAssertEqual(ChatFeedModel.threadItems(in: msgs, root: 1).map(\.id), [3, 4],
+                   "unloaded root — replies only, chain intact")
+    XCTAssertEqual(ChatFeedModel.threadItems(in: threadItemsFixture(), root: 99).map(\.id), [],
+                   "an unknown root has no thread")
+  }
+
+  func testThreadReplyRefSnapshotsLoadedRootAndFallsBack() {
+    let msgs = threadItemsFixture()
+    // Loaded root: a fresh snapshot of its name/text (what the composer stages
+    // while the thread view is open).
+    var raw = MessagePayload()
+    raw.name = "Al"
+    raw.text = "root"
+    var withRaw = msgs
+    withRaw[0].raw = raw
+    let staged = ChatFeedModel.threadReplyRef(in: withRaw, root: 1)
+    XCTAssertEqual(staged.id, 1)
+    XCTAssertEqual(staged.name, "Al")
+    XCTAssertEqual(staged.snippet, "root")
+
+    // Unloaded root: the deepest quoted ref a loaded thread member carries
+    // stands in (the web's threadFallback via replyTarget).
+    let partial = Array(msgs.dropFirst(2))
+    let fallback = ChatFeedModel.threadReplyRef(in: partial, root: 1)
+    XCTAssertEqual(fallback.id, 1)
+    XCTAssertEqual(fallback.name, "Al")
+    XCTAssertEqual(fallback.snippet, "root")
+
+    // Nothing of the thread loaded at all: keep at least the root id, so the
+    // staged reply still continues the thread.
+    let bare = ChatFeedModel.threadReplyRef(in: [], root: 7)
+    XCTAssertEqual(bare.id, 7)
+  }
+
   func testReplyCycleIsHopCapped() {
     // A hostile payload could quote in a cycle — the walk must terminate.
     var list = [

@@ -12,32 +12,29 @@ struct ServerDrawer: View {
     /// joined by invite link can start syncing its server list any time.
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
-    var onAdd: () -> Void
-    // The dev reset, owned by RootView (it must also fold nav/session state).
-    var onReset: () -> Void = {}
+    // Sign out = full local reset, owned by RootView (final sync push, wipe,
+    // fold nav/session back to first-run).
+    var onSignOut: () -> Void = {}
+    // "Create a new space" (the goes-to-eleven flow, owned by RootView). Shown
+    // only when home offers provisioning AND the member already has a space —
+    // mirroring the web's canCreateSpace() gate (and the server's 403).
+    var spacesOffered = false
+    var onCreate: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
-    @State private var showArchived = false
-    @State private var confirmReset = false
+    @State private var confirmSignOut = false
 
     private var active: [SavedInstance] { app.instances.filter { !$0.isArchived } }
     private var starred: [SavedInstance] { active.filter(\.isStarred) }
     private var others: [SavedInstance] { active.filter { !$0.isStarred } }
-    private var archived: [SavedInstance] { app.instances.filter(\.isArchived) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Servers")
-                .font(.title2.weight(.semibold))
-                .accessibilityIdentifier("server-drawer-title") // disambiguates from the toolbar button's label in UI tests
-                .padding(.horizontal, 20)
-                .padding(.top, 18)
-                .padding(.bottom, 10)
-
             // Once anything is starred, the rail shows only the stars and folds
             // the rest under "More" (matching the home page); with nothing starred
-            // it's the flat, drag-reorderable list.
+            // it's the flat, drag-reorderable list. No title — the list IS the
+            // drawer (Paul's call), so it starts at the top.
             List {
                 if starred.isEmpty {
                     ForEach(active) { inst in serverRow(inst) }
@@ -61,53 +58,70 @@ struct ServerDrawer: View {
                         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                     }
                 }
-                // Archived spaces fold at the bottom — out of the way, never
-                // gone (context menu: Unarchive). Synced to home like starring.
-                if !archived.isEmpty {
-                    DisclosureGroup(isExpanded: $showArchived) {
-                        ForEach(archived) { inst in serverRow(inst) }
-                    } label: {
-                        Text("Archived")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
+                // Archived spaces don't show here at all — they live in the
+                // account (unarchive on the home page); the drawer stays the
+                // active list. "Create a new space" closes the list, where a
+                // new entry would land.
+                if #available(iOS 18.0, *), signIn.sessionExists,
+                   spacesOffered, !app.instances.isEmpty {
+                    Button(action: onCreate) {
+                        // On the server rows' grid: the + sits in the avatar
+                        // column, centered with its label.
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus.circle")
+                                .font(.title2)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 36, height: 36)
+                            Text("Create a new space")
+                                .font(.headline)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            // Headroom under the Dynamic Island — the first row shouldn't
+            // graze the status bar.
+            .contentMargins(.top, 26, for: .scrollContent)
             .onAppear { showMore = others.contains { $0.id == activeID } }
 
             Divider()
 
-            Button(action: onAdd) {
-                Label("Add a chat", systemImage: "plus")
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
             if #unavailable(iOS 18.0) {
                 // The passkey ceremony (PRF) is iOS 18-only — no sign-in
                 // affordances below that; the drawer is just the server list.
                 EmptyView()
             } else if signIn.sessionExists {
+                // Sign out clears the DEVICE — there's no half-signed-out
+                // state with a passkey; the spaces live in the account and
+                // come back on the next sign-in. Hence the confirmation.
                 Button {
-                    signIn.signOut()
+                    confirmSignOut = true
                 } label: {
                     Label("Sign out", systemImage: "person.badge.key")
                         .font(.body.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
+                        .padding(.top, 14) // breathing room under the divider
                         .padding(.bottom, 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .confirmationDialog(
+                    "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+                    isPresented: $confirmSignOut, titleVisibility: .visible
+                ) {
+                    Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
+                }
             } else {
                 Button {
                     Task { await signIn.signIn(into: app) }
@@ -157,26 +171,6 @@ struct ServerDrawer: View {
                         .padding(.bottom, 12)
                 }
             }
-            #if DEBUG
-            // Dev builds only: a true first-run needs the Keychain wiped —
-            // identities survive an app uninstall, so reinstalling isn't a reset.
-            Button {
-                confirmReset = true
-            } label: {
-                Text("Reset app (dev)")
-                    .font(.footnote)
-                    .foregroundStyle(.red.opacity(0.8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .confirmationDialog("Erase every server, key, and message from this device?",
-                                isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Erase Everything", role: .destructive, action: onReset)
-            }
-            #endif
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)
@@ -218,12 +212,8 @@ struct ServerDrawer: View {
                     }
                 }
                 Spacer()
-                if inst.isStarred {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                        .accessibilityLabel("Starred")
-                }
+                // No star glyph: starred spaces already read as starred by
+                // being the rail (the fold under More is the tell).
                 if inst.id == activeID {
                     Image(systemName: "checkmark")
                         .font(.subheadline.weight(.semibold))

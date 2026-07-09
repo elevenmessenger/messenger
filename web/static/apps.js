@@ -330,6 +330,27 @@ export function appWantsChatView(name) {
   return !!(app && typeof app.chatMessage === "function");
 }
 
+// appDefaultView is the view a companion app-thread opens in when the user
+// hasn't picked one this session: "split" unless the app says otherwise. An
+// interface-first companion (the Admin app — a settings panel whose chat is a
+// read-only notice stream) declares `defaultView: "interface"` so it opens as
+// the app, with the conversation one toggle away.
+export function appDefaultView(name) {
+  const app = appByName(name);
+  const v = app && app.defaultView;
+  return v === "chat" || v === "interface" ? v : "split";
+}
+
+// appChatReadOnly: the owning app declares its Chat view is a read-only stream
+// (`chatReadOnly: true`) — the app posts into it, the user doesn't. The chat
+// app hides its composer for these threads (like the native embed, where the
+// shell owns the composer). Keyed by thread so chat.js can ask about the one
+// it's rendering.
+export function appChatReadOnly(threadId) {
+  const app = threadOwnerApp(threadId);
+  return !!(app && app.chatReadOnly);
+}
+
 // appChatOnly is the third presentation: a companion that is ONLY its chat view
 // (chatMessage projections, no Interface, no view toggle). For app-threads that
 // are purely a conversation — the setup thread, whose old progress card the
@@ -1282,6 +1303,13 @@ function renderNoticeBody(text, el) {
       a.rel = "noopener noreferrer";
       a.textContent = tok.text;
       el.appendChild(a);
+    } else if (tok.mark === "bi") {
+      // ***bold italic*** — the one combined mark: em nested inside strong.
+      const b = document.createElement("strong");
+      const i = document.createElement("em");
+      i.textContent = tok.text;
+      b.appendChild(i);
+      el.appendChild(b);
     } else if (tok.mark) {
       const w = document.createElement(NOTICE_MARK_TAG[tok.mark]);
       w.textContent = tok.text;

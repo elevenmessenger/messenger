@@ -82,13 +82,9 @@ final class HomeSignInModel: ObservableObject {
         phase = .idle
     }
 
-    /// Forget the home session — the device keeps its servers, it just stops
-    /// syncing them until the next sign-in. (The passkey itself is untouched.)
-    func signOut() {
-        HomeSessionStore.clear()
-        sessionExists = false
-        phase = .idle
-    }
+    // (No partial sign-out exists: with a passkey there's nothing to be half
+    // signed-out OF — Sign out is the full local reset, owned by RootView's
+    // onSignOut so nav state folds with it. The passkey itself is untouched.)
 
     /// Mint a NEW Eleven passkey and seal this device's servers into a fresh
     /// backup. Deliberately a separate act from Sign in (home has no account
@@ -173,6 +169,9 @@ final class HomeSignInModel: ObservableObject {
         HomeSessionStore.save(HomeSession(token: result.token,
                                           credentialID: result.credentialID,
                                           dek: opened.dek))
+        // Removals made on the home page win over stale device copies — apply
+        // their tombstones before anything flows back up.
+        app.dropTombstoned(opened.contents.removed)
         var added = 0
         for server in opened.contents.servers {   // array order is the master order
             // A credential-less entry (a space saved by URL alone on the home
@@ -238,7 +237,6 @@ struct SignInFirstRun: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: HomeSignInModel
     /// Opens the existing invite-link / QR add sheet.
-    var onAddLink: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -297,10 +295,6 @@ struct SignInFirstRun: View {
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
 
-                    Button("Add with an invite link", action: onAddLink)
-                        .font(.callout)
-                        .padding(.top, 2)
-                        .disabled(model.phase.busy)
                 }
                 .padding(.horizontal, 32)
                 .padding(.bottom, 8)
@@ -315,7 +309,7 @@ struct SignInFirstRun: View {
             Label("\(n) space\(n == 1 ? "" : "s") restored.", systemImage: "checkmark.circle.fill")
                 .font(.callout).foregroundStyle(.green)
         case .emptyBackup:
-            Text("Signed in — no spaces saved yet. Add one with an invite link.")
+            Text("Signed in — nothing saved on this account yet. Join a space in your browser first.")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         case .backedUp(let n):
             Label("Saved \(n) space\(n == 1 ? "" : "s") to Eleven.", systemImage: "checkmark.circle.fill")

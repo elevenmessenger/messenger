@@ -27,7 +27,8 @@ type Recipe struct {
 // rule whose trigger matches acts, and the rest are skipped.
 type Rule struct {
 	// On is the trigger: "message" (an incoming chat message) or "changelog"
-	// (new entries in the instance's embedded changelog — the Announcer).
+	// (new entries in the instance's embedded changelog — a custom deploy
+	// watcher; the retired default Announcer used this).
 	On string `json:"on"`
 
 	// Message-trigger refinements. Match is who the rule listens to:
@@ -69,24 +70,9 @@ func DefaultRecipe() *Recipe {
 	}}
 }
 
-// DefaultRecipeFor is the built-in recipe for a named identity when no recipe
-// file is present, so the standard trio deploys with zero config (mirroring
-// how the Node sidecar hard-wires these three). The Announcer is write-only —
-// it polls the changelog and never answers messages — so it gets an announce
-// recipe (and badges BOT, since it uses no model); everyone else gets the
-// conversational default. An explicit <session>.recipe.json always overrides.
-func DefaultRecipeFor(name string) *Recipe {
-	if name == "Announcer" {
-		r := &Recipe{Rules: []Rule{{On: "changelog", Action: "announce"}}}
-		_ = r.validate() // populates the default poll interval
-		return r
-	}
-	return DefaultRecipe()
-}
-
 // usesModel reports whether any rule can produce a model-generated reply — the
-// signal for the AI badge (a bot with a key but no model rule, like the
-// Announcer or a template-only watcher, is deterministic and badges BOT).
+// signal for the AI badge (a bot with a key but no model rule, like a
+// changelog watcher or a template-only bot, is deterministic and badges BOT).
 func (r *Recipe) usesModel() bool {
 	for _, rule := range r.Rules {
 		if rule.On == "message" && rule.Action == "model" {
@@ -250,6 +236,10 @@ type Engine struct {
 	// AIKey is the ANTHROPIC_API_KEY (empty = deterministic-only: model rules
 	// fall through, the bot badges BOT, and nothing ever leaves the box).
 	AIKey string
+	// Charters marks this identity as the sidecar's charter host — it runs
+	// member bots and offers the create_bot tool (docs/member-bots.md; elected
+	// in botcmd's runBotRun, exactly one per sidecar).
+	Charters bool
 	// Ready, if set, is forwarded to the Runtime (called once the bot is live).
 	Ready func()
 	Logf  func(format string, args ...any)
@@ -271,12 +261,13 @@ func (e *Engine) Run(ctx context.Context) error {
 		aiKey = e.AIKey
 	}
 	rt := &Runtime{
-		Base:    e.Base,
-		Session: e.Session,
-		Handler: e.Recipe.handler(e.Session.Name, aiKey != ""),
-		AIKey:   aiKey,
-		Ready:   e.Ready,
-		Logf:    e.Logf,
+		Base:     e.Base,
+		Session:  e.Session,
+		Handler:  e.Recipe.handler(e.Session.Name, aiKey != ""),
+		AIKey:    aiKey,
+		Charters: e.Charters,
+		Ready:    e.Ready,
+		Logf:     e.Logf,
 	}
 	return rt.Run(ctx)
 }

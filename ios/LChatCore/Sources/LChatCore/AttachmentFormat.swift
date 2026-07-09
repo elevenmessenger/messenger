@@ -23,10 +23,13 @@ private func fileExt(_ name: String?) -> String {
     (name ?? "").split(separator: ".").last.map { $0.lowercased() } ?? ""
 }
 
-/// ui.js fileAllowed: a non-image file may be attached only when its extension
-/// is on the allowlist (the safety guard — executables/scripts have no entry).
+/// ui.js fileAllowed: any file may be attached (2026-07-09 — the extension
+/// allowlist bit real files, e.g. extensionless text; the server only stores
+/// an encrypted blob, so the gate bought nothing). The icon map above is the
+/// only per-type behaviour left. Kept so call sites stay in lockstep with
+/// the web's fileAllowed.
 public func fileAllowed(_ name: String?) -> Bool {
-    fileIcons[fileExt(name)] != nil
+    true
 }
 
 /// "742 B" / "1.4 KB" / "12 MB" — format.js formatBytes.

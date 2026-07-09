@@ -36,6 +36,7 @@ import {
   keyedList,
   appWantsChatView,
   appChatOnly,
+  appDefaultView,
   noticeParts,
   noticeIsCompact,
   noticeCalmsDown,
@@ -60,7 +61,7 @@ import { app as dnsimpleApp } from "../web/static/apps/dnsimple.js"; // register
 import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run setup conversation's app
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
-import { app as chatApp, viewItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1004,6 +1005,29 @@ await test("chat: viewItems derives time separators and sender runs (original fe
   assert.notEqual(v[1].vrev, v[2].vrev);
 });
 
+await test("chat: threadItems selects a root's whole thread — legacy chains resolve into it", () => {
+  const msgs = [
+    { id: "m1", sid: 1, name: "Al", text: "root", ts: 1, reply: null, rev: 0 },
+    { id: "m2", sid: 2, name: "Bo", text: "aside", ts: 2, reply: null, rev: 0 },
+    { id: "m3", sid: 3, name: "Cy", text: "re", ts: 3, reply: { id: 1, name: "Al", snippet: "root" }, rev: 0 },
+    // A legacy chain: this reply quotes the REPLY (m3), not the root — it must
+    // still resolve transitively into m1's thread.
+    { id: "m4", sid: 4, name: "Al", text: "re-re", ts: 4, reply: { id: 3, name: "Cy", snippet: "re" }, rev: 0 },
+    { id: "m5", sid: 5, name: "Bo", text: "other thread", ts: 5, reply: { id: 2, name: "Bo", snippet: "aside" }, rev: 0 },
+  ];
+  assert.deepEqual(
+    threadItems(msgs, 1).map((m) => m.sid),
+    [1, 3, 4],
+    "root first, then its thread in server order; the reply-to-a-reply resolves in; asides and other threads stay out",
+  );
+  assert.deepEqual(threadItems(msgs, 2).map((m) => m.sid), [2, 5], "the other thread folds on its own root");
+  // Root scrolled out of the loaded window: the thread still folds from the
+  // replies we can see (the view renders the quoted snapshot as its header —
+  // the chain resolves to the same unloaded sid either way).
+  assert.deepEqual(threadItems(msgs.slice(2), 1).map((m) => m.sid), [3, 4], "unloaded root — replies only, chain intact");
+  assert.deepEqual(threadItems(msgs, 99), [], "an unknown root has no thread");
+});
+
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
   const reduce = chatApp.reduce;
   let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1, uid: "alice" }, { id: 20 });
@@ -1333,11 +1357,36 @@ await test("setup: chat-only projection — completed steps become action lines"
   assert.equal(setupApp.scope, "system", "never offered in the Apps menu");
 });
 
-await test("admin: system-scope takeover, badged as an app-persona's opposite", () => {
+await test("admin: interface-first companion with a read-only update stream", () => {
   assert.equal(adminApp.scope, "system", "never offered in the Apps menu");
-  assert.equal(appWantsChatView("admin"), false, "no chatMessage → takeover (the panel IS the thread)");
+  // The panel leads: a companion (chatMessage → Chat view exists) that opens in
+  // its Interface, with the update stream one toggle away — and read-only there.
+  assert.equal(appWantsChatView("admin"), true, "chatMessage → companion (the update stream is the Chat view)");
+  assert.equal(appChatOnly("admin"), false, "the Interface (settings panel) is a real view");
+  assert.equal(appDefaultView("admin"), "interface", "opens as the app, not the split");
+  assert.equal(appDefaultView("todo"), "split", "companions without a preference keep the split default");
+  assert.equal(adminApp.chatReadOnly, true, "the app posts into the stream; the admin doesn't");
   assert.equal(adminApp.senderKind, undefined, "Admin reads as an APP; only setup overrides to BOT");
   assert.equal(setupApp.senderKind, "bot", "the setup thread presents as Eleven (BOT), not APP");
+});
+
+await test("admin: release notes fold as a seen-watermark and project as Admin bubbles", () => {
+  const r = adminApp.reduce;
+  // A posted note records its id; re-folding the same id is a no-op (two devices
+  // may race the same entry).
+  let s = r(undefined, { type: "admin.note", id: "2026-07-08-read-sync", text: "Unread dots now sync." });
+  assert.deepEqual(s.seen, ["2026-07-08-read-sync"]);
+  assert.equal(r(s, { type: "admin.note", id: "2026-07-08-read-sync", text: "dup" }), s, "duplicate id → unchanged");
+  assert.equal(r(s, { type: "admin.note", text: "no id" }), s, "id-less note → unchanged");
+  // First-run baseline: everything current marked seen, and merges are a union.
+  s = r(undefined, { type: "admin.baseline", ids: ["a", "b"] });
+  assert.deepEqual(s.seen, ["a", "b"]);
+  assert.deepEqual(r(s, { type: "admin.baseline", ids: ["b", "c"] }).seen, ["a", "b", "c"], "second baseline merges");
+  // Projections: a note is a bubble from Admin (a string, not an action line);
+  // the baseline is silent housekeeping.
+  assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x", text: "Shipped a thing." }), "Shipped a thing.");
+  assert.equal(adminApp.chatMessage({ type: "admin.note", id: "x" }), null, "text-less note → silent");
+  assert.equal(adminApp.chatMessage({ type: "admin.baseline", ids: ["a"] }), null);
 });
 
 await test("welcome: the joiner conversation mirrors setup's shape", () => {

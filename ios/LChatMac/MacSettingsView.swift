@@ -29,7 +29,6 @@ struct MacSettingsView: View {
     }
 
     @StateObject private var homeSignIn = MacHomeSignIn()
-    @State private var confirmReset = false
 
     var body: some View {
         Form {
@@ -55,6 +54,7 @@ struct MacSettingsView: View {
             } header: {
                 Text("Text size")
             }
+            CLIToolSection()
             Section("Profile") {
                 Picker("Server", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in
@@ -86,31 +86,6 @@ struct MacSettingsView: View {
                     Text(awayNote).font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            #if DEBUG
-            // Dev builds only: a true first-run needs the Keychain wiped —
-            // identities survive reinstalls, so trashing the app isn't a reset.
-            Section("Development") {
-                Button("Reset app…", role: .destructive) { confirmReset = true }
-                    .confirmationDialog(
-                        "Erase every server, key, and message from this Mac?",
-                        isPresented: $confirmReset, titleVisibility: .visible
-                    ) {
-                        Button("Erase Everything", role: .destructive) {
-                            DevReset.wipeAll()
-                            // Relaunch fresh rather than bare-terminate — a
-                            // sudden quit reads as a crash. The new instance
-                            // boots against the wiped stores (first-run).
-                            let cfg = NSWorkspace.OpenConfiguration()
-                            cfg.createsNewApplicationInstance = true
-                            NSWorkspace.shared.openApplication(
-                                at: Bundle.main.bundleURL, configuration: cfg
-                            ) { _, _ in
-                                DispatchQueue.main.async { NSApp.terminate(nil) }
-                            }
-                        }
-                    }
-            }
-            #endif
         }
         .formStyle(.grouped)
         // No frame here — the Settings window's single fixed size lives on the

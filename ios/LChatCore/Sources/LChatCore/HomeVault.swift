@@ -51,14 +51,41 @@ public struct HomeVault {
         }
     }
 
+    // A removal made on the home page — { url, ts } (epoch ms, newest wins per
+    // url), the blob's top-level `removed` list. Sync never deletes, so without
+    // these every signed-in device re-upserts a deleted server on its next
+    // push; a tombstone newer than the device copy's addedAt makes the removal
+    // stick (drop locally, never re-push), while a space deliberately re-added
+    // AFTER the removal clears its tombstone and wins. serverlist.js is the
+    // shared contract — keep the two in lockstep.
+    public struct Tombstone: Codable, Equatable {
+        public var url: String
+        public var ts: Double
+
+        public init(url: String, ts: Double) {
+            self.url = url
+            self.ts = ts
+        }
+    }
+
     public struct Contents: Codable {
         public var v: Int
         public var servers: [Server]
+        // Optional so pre-tombstone blobs decode; nil and [] read the same.
+        public var removed: [Tombstone]?
 
-        public init(v: Int = 1, servers: [Server]) {
+        public init(v: Int = 1, servers: [Server], removed: [Tombstone]? = nil) {
             self.v = v
             self.servers = servers
+            self.removed = removed
         }
+    }
+
+    /// When `url` was removed on the home page (epoch ms), or 0 if it wasn't —
+    /// mirrors serverlist.js tombstonedAt. Callers compare against a device
+    /// copy's addedAt (missing → 0, so pre-feature entries always lose).
+    public static func tombstonedAt(_ removed: [Tombstone]?, url: String) -> Double {
+        removed?.first(where: { $0.url == url })?.ts ?? 0
     }
 
     // ---- pure list helpers (mirror serverlist.js — keep in lockstep) --------
@@ -81,6 +108,33 @@ public struct HomeVault {
         let starred = servers.filter { $0.url != url && $0.isStarred }
         let others = servers.filter { $0.url != url && !$0.isStarred }
         return starred + [updated] + others
+    }
+
+    /// Split into (active, archived), each preserving its own array order — the
+    /// first cut rendering makes, before active splits into starred/others.
+    public static func partitionArchived(_ servers: [Server]) -> (active: [Server], archived: [Server]) {
+        var active: [Server] = [], archived: [Server] = []
+        for s in servers { if s.isArchived { archived.append(s) } else { active.append(s) } }
+        return (active, archived)
+    }
+
+    /// Set a server's archived flag AND reposition it, keeping the master order
+    /// active-first-then-archived (mirrors serverlist.js setArchived):
+    /// archiving drops `starred` (an archived space leaves the rail) and lands
+    /// at the TOP of the archived group; unarchiving lands at the BOTTOM of the
+    /// active list — a returning space rejoins at the back, not ahead of the
+    /// spaces you kept. Both are the boundary between the two groups, so the
+    /// move is a single insert there. Returns a NEW array; an unknown url
+    /// passes through unchanged.
+    public static func setArchived(_ servers: [Server], url: String, _ on: Bool) -> [Server] {
+        guard let target = servers.first(where: { $0.url == url }) else { return servers }
+        var updated = target
+        updated.archived = on ? true : nil   // nil ⇒ omitted, like the web's drop
+        if on { updated.starred = nil }      // leaving the rail
+        let starred = servers.filter { $0.url != url && $0.isStarred && !$0.isArchived }
+        let others = servers.filter { $0.url != url && !$0.isStarred && !$0.isArchived }
+        let archived = servers.filter { $0.url != url && $0.isArchived }
+        return starred + others + [updated] + archived
     }
 
     /// Swap the entry at `url` with its nearest SAME-GROUP neighbour in `dir`

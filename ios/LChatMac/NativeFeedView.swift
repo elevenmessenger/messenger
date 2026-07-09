@@ -111,6 +111,11 @@ struct NativeFeedView: View {
     // Staged reply target / message being edited (the composer banners).
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
+    // The open reply-thread view's root id (nil = closed) and the header
+    // stand-in while that root isn't loaded — frozen at open, like the web's
+    // threadFallback (chat.js openThread's ref argument).
+    @State private var threadRootID: Int64?
+    @State private var threadFallback: ReplyRef?
     // Messages' "Show Times": how far the time gutter is revealed (0…44).
     // Driven continuously by two-finger horizontal swipes over the feed and
     // snapped open/closed on release, or toggled whole from the context menu.
@@ -349,6 +354,15 @@ struct NativeFeedView: View {
             }
             .animation(.easeOut(duration: 0.12), value: model.ready && settled)
         }
+        // The thread view lifts over the FEED pane only (the web's
+        // .chatapp-feedwrap overlay) — applied before the composer inset, so
+        // the real composer below stays live, staged to the thread's root.
+        .overlay {
+            if let rootID = threadRootID {
+                threadOverlay(rootID)
+                    .transition(.opacity.combined(with: .offset(y: 12)))
+            }
+        }
         // Staged previews FLOAT over the feed, hugging the composer's top edge
         // (this overlay is applied BEFORE the inset, so its bottom IS the
         // composer's top) — in the inset they grew it and shoved the feed up.
@@ -429,7 +443,18 @@ struct NativeFeedView: View {
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
     // the last message changes underneath (the chat moved on).
-    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12) {
+    //
+    // The WEDGE needs more than retries: after a send, the composer-inset
+    // shrink can clamp the scroll offset past the content's end with ZERO rows
+    // materialised — and against a fully dematerialised lazy stack, the same
+    // scrollTo(bottom) computes against nothing every round (the blank-feed
+    // bug's stubborn form). When a verify round finds that state, jolt the
+    // offset back into range by scrolling to the FIRST message (top) — which
+    // forces materialisation — then resume pinning to the bottom. And never
+    // give up while genuinely wedged: park and retry on a slower cadence
+    // (bounded) instead of leaving a blank pane until the next arrival.
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
+                                 rescues: Int = 4) {
         guard model.ready else { return } // the ready flip re-enters
         guard let id = model.messages.last?.id else {
             settled = true // nothing to pin (empty chat)
@@ -437,7 +462,16 @@ struct NativeFeedView: View {
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         guard attempts > 0 else {
-            settled = true // give up gracefully rather than hide forever
+            // Out of fast retries. A scrolled-back reader has materialised
+            // rows — reveal and stop. A true wedge (nothing rendered at all)
+            // gets a slower bounded retry instead of a permanent blank.
+            if rescues > 0, frames.rows.isEmpty, !model.messages.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1)
+                }
+            } else {
+                settled = true // give up gracefully rather than hide forever
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -449,7 +483,11 @@ struct NativeFeedView: View {
                 settled = true // flush — reveal
                 return
             }
-            pinUntilSettled(proxy, attempts: attempts - 1)
+            if frames.rows.isEmpty, let first = model.messages.first?.id {
+                // Wedged: un-clamp by landing somewhere valid first.
+                proxy.scrollTo(first, anchor: .top)
+            }
+            pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
         }
     }
 
@@ -543,6 +581,7 @@ struct NativeFeedView: View {
             MessageBubble(message: m, showSender: isGroup && startsRun,
                           theme: theme,
                           onJump: { target in jump(to: target, proxy: proxy) },
+                          onOpenThread: { root in openThread(root) },
                           blobSource: { att in model.blobSource(att) },
                           onImageTap: { att, image, frame in
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
@@ -665,11 +704,12 @@ struct NativeFeedView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            // iMessage-style: the input row rides ONE translucent band, so the
-            // feed shows through it as material blur instead of fully-legible
-            // text (worst in dark mode). Only the row — the typeahead/banners
-            // above stay transparent floaters.
-            .background(.bar)
+            // iMessage-style: a within-window frost (FrostedBand) — matches the
+            // chat stream's surface exactly at rest (blurring the same window
+            // background it sits on) while messages scrolling underneath ghost
+            // through the glass. Only the input row wears it — the typeahead/
+            // banners above stay transparent floaters.
+            .background(FrostedBand())
         }
         .onChange(of: draft) { _, text in
             // Caret-at-end is the common case while typing; caret tracking for
@@ -793,7 +833,12 @@ struct NativeFeedView: View {
                 Button(action: pickFiles) {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 28)) // same weight as the send button
-                        .foregroundStyle(.tertiary)
+                        // Messages.app: a real glyph on the disc — white in
+                        // dark mode, dark grey in light — not the knocked-out
+                        // transparent plus the monochrome fill gave.
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(scheme == .dark ? Color.white : Color(white: 0.3),
+                                         .tertiary)
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 4)
@@ -911,7 +956,9 @@ struct NativeFeedView: View {
             .disabled(!hasContent)
             .padding(.bottom, 4)
         }
-        .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
+        // Messages.app gives the input pill real breathing room below — the
+        // old 6pt read as cramped against the window edge.
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10))
     }
 
     private var hasContent: Bool {
@@ -937,11 +984,10 @@ struct NativeFeedView: View {
 
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
+        // cancelEdit (not inline clears) so an edit inside an open thread view
+        // hands the composer back to the thread's staged reply.
         if let id = editingID {
-            if model.edit(id, text: draft) {
-                draft = ""
-                editingID = nil
-            }
+            if model.edit(id, text: draft) { cancelEdit() }
             return
         }
         guard hasContent else { return }
@@ -1009,7 +1055,10 @@ struct NativeFeedView: View {
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
-            replyTo = nil
+            // Sending from an open thread view keeps it open and re-stages the
+            // reply to its root — the new reply folds in live and the next
+            // send continues the same thread, like iMessage (web parity).
+            if threadRootID != nil { stageThreadReply() } else { replyTo = nil }
             sendQueued = false
         }
     }
@@ -1025,6 +1074,87 @@ struct NativeFeedView: View {
         }
     }
 
+    // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
+
+    // The lifted thread panel over the dimmed feed pane. Rows reuse the exact
+    // MessageBubble wiring the feed uses (right-click menu, lightboxes,
+    // drag-out), so everything keeps working inside the view; reply actions in
+    // here resolve to the thread's ROOT via the same startReply path. Escape
+    // closes it through the reply banner's ✕ (.cancelAction → cancelReply).
+    private func threadOverlay(_ rootID: Int64) -> some View {
+        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
+                        theme: theme, isGroup: isGroup,
+                        onClose: closeThread,
+                        onRootPaged: {
+                            // The root just paged in — refresh the banner to its
+                            // live snapshot, unless an edit borrowed the composer.
+                            if editingID == nil, replyTo?.id == rootID { stageThreadReply() }
+                        },
+                        row: { m, showSender in threadBubble(m, showSender: showSender) })
+    }
+
+    private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        MessageBubble(message: m, showSender: showSender,
+                      theme: theme,
+                      blobSource: { att in model.blobSource(att) },
+                      onImageTap: { att, image, frame in
+                          app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                                      image: image, sourceFrame: frame)
+                      },
+                      onFileTap: { att in download(att) },
+                      onVideoTap: { att, frame in playVideo(att, from: frame) },
+                      downloading: videoDownload,
+                      actions: MessageActions(
+                          canEdit: model.canEdit(m),
+                          onReply: { startReply(m) },
+                          onEdit: { startEdit(m) },
+                          onDelete: { model.deleteMessage(m.id) },
+                          onCopy: {
+                              NSPasteboard.general.clearContents()
+                              NSPasteboard.general.setString(m.text, forType: .string)
+                          },
+                          onReact: { emoji in model.toggleReaction(m.id, emoji: emoji) }),
+                      dragItem: { att in
+                          guard att.isImage || att.isVideo else { return nil }
+                          return AttachmentDragItem(filename: att.name ?? (att.isImage ? "photo.jpg" : "video.mp4"),
+                                                    mimeType: att.type, isImage: att.isImage,
+                                                    fetch: { await model.blobData(att) })
+                      },
+                      unfurl: { url in await model.unfurl(url) },
+                      onYouTube: { videoID, start, frame in
+                          app.youtubeLightbox = YouTubeLightboxItem(videoID: videoID, start: start,
+                                                                    sourceFrame: frame)
+                      })
+    }
+
+    private func openThread(_ rootID: Int64) {
+        guard rootID > 0, threadRootID != rootID else { return }
+        // Freeze the header stand-in NOW (web threadFallback) — the deepest
+        // quoted snapshot in loaded state, in case the root never pages in.
+        threadFallback = model.threadReplyRef(root: rootID)
+        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        stageThreadReply()
+    }
+
+    // Stage the composer's reply on the thread's root — the view's composer
+    // contract ("Replying to <root author>"). A reply displaces an in-flight
+    // edit; desktop focuses the composer, like the web.
+    private func stageThreadReply() {
+        guard let rootID = threadRootID else { return }
+        editingID = nil
+        replyTo = model.threadReplyRef(root: rootID)
+        composerFocused = true
+    }
+
+    private func closeThread() {
+        guard let rootID = threadRootID else { return }
+        withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
+        threadFallback = nil
+        // Leaving the thread drops its staged reply — never an unrelated one
+        // staged since (an edit clears replyTo itself, so that survives).
+        if replyTo?.id == rootID { replyTo = nil }
+    }
+
     // ---- reply / edit staging (the composer banners) ----------------------
 
     private func startReply(_ m: ChatFeedModel.Message) {
@@ -1034,7 +1164,12 @@ struct NativeFeedView: View {
         composerFocused = true
     }
 
-    private func cancelReply() { replyTo = nil }
+    // While the thread view is open its staged reply IS the view's composer
+    // state — cancelling it (the banner's ✕, or Escape via .cancelAction)
+    // means leaving the thread, web parity.
+    private func cancelReply() {
+        if threadRootID != nil { closeThread() } else { replyTo = nil }
+    }
 
     private func startEdit(_ m: ChatFeedModel.Message) {
         replyTo = nil
@@ -1046,6 +1181,10 @@ struct NativeFeedView: View {
     private func cancelEdit() {
         editingID = nil
         draft = ""
+        // An edit inside an open thread view borrowed the composer (startEdit
+        // clears replyTo); hand it back so the next send still continues the
+        // thread (web cancelEdit).
+        if threadRootID != nil { stageThreadReply() }
     }
 
     private func composerBanner(_ title: String, detail: String?,
@@ -1141,11 +1280,7 @@ struct NativeFeedView: View {
     private func stage(data: Data, name: String, type: UTType?) {
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
-        guard isImage || isVideo || fileAllowed(name) else {
-            busyText = "\(name): that file type isn't supported"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
-            return
-        }
+        // Any file type stages — size is the only gate (matching the web).
         if isVideo, data.count > maxVideoUploadBytes {
             busyText = "\(name): videos are capped at 50 MB"
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }

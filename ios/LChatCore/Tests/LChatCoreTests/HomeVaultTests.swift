@@ -6,8 +6,9 @@ import XCTest
 // the native rail sorts a member's spaces exactly like the home page (same star
 // + independent-sort contract).
 final class HomeVaultTests: XCTestCase {
-    private func srv(_ url: String, starred: Bool? = nil, name: String? = nil) -> HomeVault.Server {
-        HomeVault.Server(url: url, name: name, starred: starred,
+    private func srv(_ url: String, starred: Bool? = nil, archived: Bool? = nil,
+                     name: String? = nil) -> HomeVault.Server {
+        HomeVault.Server(url: url, name: name, starred: starred, archived: archived,
                          credentials: .init(token: "t", userPub: "p", userPriv: "k", name: nil))
     }
     private func urls(_ list: [HomeVault.Server]) -> [String] { list.map(\.url) }
@@ -73,6 +74,45 @@ final class HomeVaultTests: XCTestCase {
         XCTAssertEqual(out.first(where: { $0.url == "a" })?.starred, true, "flag preserved")
     }
 
+    func testPartitionArchivedKeepsArrayOrder() {
+        let servers = [srv("a", starred: true), srv("b", archived: true), srv("c"), srv("d", archived: true)]
+        let (active, archived) = HomeVault.partitionArchived(servers)
+        XCTAssertEqual(urls(active), ["a", "c"])
+        XCTAssertEqual(urls(archived), ["b", "d"])
+    }
+
+    func testSetArchivedDropsStarWithoutMutating() {
+        let servers = [srv("a", starred: true), srv("b")]
+        let next = HomeVault.setArchived(servers, url: "a", true)
+        let entry = next.first { $0.url == "a" }
+        XCTAssertEqual(entry?.archived, true)
+        XCTAssertNil(entry?.starred, "an archived space leaves the rail")
+        XCTAssertEqual(servers[0].starred, true, "input must be untouched")
+        XCTAssertNil(servers[0].archived, "input must be untouched")
+    }
+
+    func testArchivingSendsToTopOfArchive() {
+        // x active, y already archived; archive 'x' → it lands above y.
+        let servers = [srv("s", starred: true), srv("x"), srv("z"), srv("y", archived: true)]
+        let (active, archived) = HomeVault.partitionArchived(HomeVault.setArchived(servers, url: "x", true))
+        XCTAssertEqual(urls(active), ["s", "z"], "active keeps order minus x")
+        XCTAssertEqual(urls(archived), ["x", "y"], "x is the top of the archive")
+    }
+
+    func testUnarchivingSendsToBottomOfActive() {
+        let servers = [srv("s", starred: true), srv("a"), srv("z", archived: true), srv("y", archived: true)]
+        let next = HomeVault.setArchived(servers, url: "z", false)
+        XCTAssertNil(next.first { $0.url == "z" }?.archived, "unarchived entry carries no flag")
+        let (active, archived) = HomeVault.partitionArchived(next)
+        XCTAssertEqual(urls(active), ["s", "a", "z"], "z rejoins at the bottom, after kept spaces")
+        XCTAssertEqual(urls(archived), ["y"], "y stays archived")
+    }
+
+    func testSetArchivedUnknownUrlUnchanged() {
+        let servers = [srv("a", name: "A")]
+        XCTAssertEqual(HomeVault.setArchived(servers, url: "zzz", true), servers)
+    }
+
     // `starred: nil` must serialise as an ABSENT key (like the web's drop), not
     // `"starred": null` — otherwise the two impls' blobs would diverge.
     func testNilStarredOmittedFromJSON() throws {
@@ -81,6 +121,23 @@ final class HomeVaultTests: XCTestCase {
         XCTAssertFalse(s.contains("starred"), "nil starred must not appear in JSON")
         let jsonOn = try JSONEncoder().encode(srv("a", starred: true))
         XCTAssertTrue(String(data: jsonOn, encoding: .utf8)!.contains("\"starred\":true"))
+    }
+
+    // ---- removal tombstones (mirrors serverlist.test.mjs) -------------------
+
+    func testTombstonedAtReadsTsAndToleratesAbsence() {
+        let removed = [HomeVault.Tombstone(url: "a", ts: 42)]
+        XCTAssertEqual(HomeVault.tombstonedAt(removed, url: "a"), 42)
+        XCTAssertEqual(HomeVault.tombstonedAt(removed, url: "b"), 0)
+        XCTAssertEqual(HomeVault.tombstonedAt(nil, url: "a"), 0)
+    }
+
+    func testContentsDecodesWithAndWithoutRemoved() throws {
+        let legacy = #"{"v":1,"servers":[]}"#.data(using: .utf8)!
+        XCTAssertNil(try JSONDecoder().decode(HomeVault.Contents.self, from: legacy).removed)
+        let modern = #"{"v":1,"servers":[],"removed":[{"url":"a","ts":100}]}"#.data(using: .utf8)!
+        let contents = try JSONDecoder().decode(HomeVault.Contents.self, from: modern)
+        XCTAssertEqual(contents.removed, [HomeVault.Tombstone(url: "a", ts: 100)])
     }
 }
 
@@ -121,5 +178,65 @@ extension HomeVaultTests {
         XCTAssertEqual((outServers[0]["credentials"] as? [String: Any])?["futureCred"] as? Int, 7)
         XCTAssertEqual(outServers[1]["name"] as? String, "Bookmark only",
                        "credential-less entry must ride through untouched")
+    }
+}
+
+// 🤖 HomeSync.patchedVault — the pure merge step of push. The tombstone rules
+// are the load-bearing part: a server deleted on the home page must not be
+// resurrected by a device that still holds a copy (the original bug), while a
+// deliberate re-add (addedAt newer than the tombstone) wins and clears it.
+extension HomeVaultTests {
+    private func inst(_ origin: String, addedAt: Double? = nil) -> SavedInstance {
+        SavedInstance(origin: origin, deviceToken: "tok", screenName: "Me",
+                      userPub: "pub", userPriv: "priv", addedAt: addedAt)
+    }
+    private func serverUrls(_ obj: [String: Any]) -> [String] {
+        ((obj["servers"] as? [[String: Any]]) ?? []).compactMap { $0["url"] as? String }
+    }
+
+    func testPushSkipsTombstonedServerOlderThanRemoval() {
+        // Device copy predates the removal (no addedAt = 0) → never re-pushed,
+        // and the tombstone survives for other devices to see.
+        let vault: [String: Any] = [
+            "v": 1, "servers": [],
+            "removed": [["url": "https://gone.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://gone.example")])
+        XCTAssertEqual(serverUrls(out), [], "deleted server must not come back")
+        XCTAssertEqual((out["removed"] as? [[String: Any]])?.count, 1, "tombstone kept")
+    }
+
+    func testPushReAddAfterRemovalWinsAndClearsTombstone() {
+        let vault: [String: Any] = [
+            "v": 1, "servers": [],
+            "removed": [["url": "https://back.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://back.example", addedAt: 2000)])
+        XCTAssertEqual(serverUrls(out), ["https://back.example"], "deliberate re-add wins")
+        XCTAssertNil(out["removed"], "its tombstone is cleared (and the empty list dropped)")
+    }
+
+    func testPushHealsTombstonedVaultOnlyEntry() {
+        // A stale client re-pushed a removed server this device doesn't hold:
+        // the tail must not preserve it verbatim.
+        let vault: [String: Any] = [
+            "v": 1,
+            "servers": [["url": "https://zombie.example", "name": "Zombie"]],
+            "removed": [["url": "https://zombie.example", "ts": 1000.0]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://kept.example", addedAt: 500)])
+        XCTAssertEqual(serverUrls(out), ["https://kept.example"])
+        XCTAssertEqual((out["removed"] as? [[String: Any]])?.count, 1, "tombstone kept for others")
+    }
+
+    func testPushWithoutTombstonesKeepsUpsertBehaviour() {
+        let vault: [String: Any] = [
+            "v": 1,
+            "servers": [["url": "https://other.example", "name": "Elsewhere"]],
+        ]
+        let out = HomeSync.patchedVault(vault, instances: [inst("https://mine.example", addedAt: 1)])
+        XCTAssertEqual(serverUrls(out), ["https://mine.example", "https://other.example"],
+                       "device order first, vault-only entries tail")
+        XCTAssertNil(out["removed"])
     }
 }

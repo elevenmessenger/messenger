@@ -82,6 +82,7 @@ import {
   appByName,
   appForType,
   appWantsChatView,
+  appDefaultView,
   appChatOnly,
   personalApps,
   groupCapableApps,
@@ -89,6 +90,7 @@ import {
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
+  appStateFor,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -101,6 +103,7 @@ import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
+import "/static/apps/github.js";
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -224,7 +227,35 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  open_thread: (a) => (openThreadById(a.thread), null),
+  // Connected-service op: the tap IS the consent (a write chip's label carries
+  // the manifest's confirm line). Lock the chip immediately so a double-tap
+  // can't run the op twice; the run is async and its outcome lands as a private
+  // notice in the thread the chip was tapped in.
+  service_op: (a) => {
+    const threadId = activeId;
+    requestOp(a.service, a.op, a.args, a.access).then((res) =>
+      appendNotice(threadId, { text: res.ok ? summarizeOpResult(a, res) : `Couldn't run that: ${res.error}` })
+    );
+    return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
+  },
 };
+
+// A small, safe line for a completed service op. res.data can be a large JSON
+// string from the provider — surface at most a name/id from it, never dump it.
+function summarizeOpResult(a, res) {
+  let text = `Done — ${a.op} on ${a.service} succeeded.`;
+  if (typeof res.data === "string" && res.data) {
+    try {
+      const parsed = JSON.parse(res.data);
+      const d = parsed && parsed.data ? parsed.data : parsed;
+      const v = d && !Array.isArray(d) && (d.name || d.title || d.id);
+      if (typeof v === "string" || typeof v === "number") text += ` (${String(v).slice(0, 200)})`;
+      if (Array.isArray(d)) text = `Done — ${a.op} on ${a.service} returned ${d.length} item${d.length === 1 ? "" : "s"}.`;
+    } catch {}
+  }
+  return text;
+}
 const chipLabel = (a) =>
   a.label ||
   {
@@ -233,6 +264,8 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    open_thread: "Open the chat",
+    service_op: `Run ${a.op} on ${a.service}`,
   }[a.type];
 
 function buildActionChips(actions) {
@@ -911,6 +944,11 @@ async function decryptRosterLabels() {
           e.avatarAlt = await decrypt(instanceKey, e.avatar_alt_blob);
         } catch {}
       }
+      if (e.description_blob) {
+        try {
+          e.about = await decrypt(instanceKey, e.description_blob);
+        } catch {}
+      }
     }),
   );
 }
@@ -932,6 +970,26 @@ async function publishMyLabel() {
     if (me) {
       me.label = session.name;
       me.label_blob = blob;
+    }
+  } catch {}
+}
+
+// Publish our "about me" text, encrypted under the instance key ("" clears it).
+// The server stores only the blob and serves it to our connections, who decrypt
+// it like the display name.
+async function publishMyDescription(text) {
+  if (!instanceKey || !myUserId) return;
+  try {
+    const blob = text ? await encrypt(instanceKey, text) : "";
+    await fetch("/api/description", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, description_blob: blob }),
+    });
+    const me = roster.find((e) => e.user_id === myUserId);
+    if (me) {
+      me.about = text;
+      me.description_blob = blob;
     }
   } catch {}
 }
@@ -986,7 +1044,8 @@ function agentTag(muted, kind) {
 }
 
 // A picker row's name: the label, plus for agents the BOT tag and the admin's
-// one-line description (the Helpers catalog blurb — the "what am I adding?" hint).
+// one-line description (the Helpers catalog blurb — the "what am I adding?"
+// hint), or for a person their own "about me" line (decrypted from the roster).
 function pickerName(e) {
   const nm = document.createElement("span");
   // Name + badge on a centered flex line; the description (if any) sits below.
@@ -997,10 +1056,11 @@ function pickerName(e) {
   line.appendChild(txt);
   if (e.is_agent) line.appendChild(agentTag(false, e.kind));
   nm.appendChild(line);
-  if (e.is_agent && e.description) {
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
     const d = document.createElement("span");
     d.className = "helper-desc";
-    d.textContent = e.description;
+    d.textContent = blurb;
     nm.appendChild(d);
   }
   return nm;
@@ -1092,6 +1152,14 @@ function refreshProfilePhotoBtn() {
     b.disabled = false;
     b.textContent = "Change photo";
   }
+  // The "About you" field in the same sheet waits on the key too.
+  const a = document.getElementById("me-about");
+  if (a && instanceKey && a.disabled) {
+    a.disabled = false;
+    a.placeholder = "A line or two about yourself";
+    const e = roster.find((x) => x.user_id === myUserId);
+    if (!a.value) a.value = (e && e.about) || "";
+  }
 }
 
 // Wrap the instance key to every roster member not already in `have`.
@@ -1122,6 +1190,10 @@ async function grantInstanceKeyTo(have) {
 async function avatarFor(userId) {
   if (avatarURLs[userId]) return avatarURLs[userId];
   const e = roster.find((x) => x.user_id === userId);
+  // The live agent Eleven is the UPGRADED built-in helper, not a stranger:
+  // until someone gives it a custom photo it wears the app icon — the same
+  // face as the scripted welcome/setup conversations (one Eleven).
+  if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
   if (!e || !e.avatar || !instanceKey) return null;
   try {
     const buf = new Uint8Array(
@@ -1562,6 +1634,7 @@ function renderApp() {
       closeMenu();
       fn();
     });
+  wireItem("menu-about", showSpaceInfo);
   wireItem("menu-theme", showThemePicker);
   wireItem("menu-add-device", addDevice);
   wireItem("menu-rename", editProfile);
@@ -2078,7 +2151,13 @@ function stashAppPane(id) {
 function paintThreadHeader(id) {
   const t = threads.find((x) => x.id === id);
   const isGroup = t && t.kind === "group";
-  document.getElementById("thread-title").textContent = threadName[id] || "Chat";
+  const title = document.getElementById("thread-title");
+  title.textContent = threadName[id] || "Chat";
+  // In a DM, the name in the header opens the other person's profile card
+  // (photo + "about me") — the counterpart of a group's tappable member count.
+  const other = !isGroup && t ? (t.members || []).find((uid) => uid !== myUserId) : null;
+  title.onclick = other ? () => viewProfile(other) : null;
+  title.style.cursor = other ? "pointer" : "";
   const sub = document.getElementById("thread-sub");
   // Count people, deterministic bots, and AI agents separately (roster is_agent
   // + kind), so the subtitle reads "2 members, 2 bots, 1 AI agent" — mirroring
@@ -2155,7 +2234,7 @@ function paintViewToggle(id) {
     toggle.setAttribute("aria-label", "View");
     head.insertBefore(toggle, menuWrap);
   }
-  const view = appThreadView[id] || (companion ? "split" : "chat");
+  const view = appThreadView[id] || (companion ? appDefaultView(owner) : "chat");
   // On a narrow layout there's no split — it collapses to Chat, so Chat reads as
   // active and the (desktop-only) Split button is hidden.
   const narrow = matchMedia("(max-width: 720px)").matches;
@@ -2210,7 +2289,7 @@ function paintViewToggle(id) {
 // instant, no re-render or re-fetch (a group's app pane re-renders from
 // already-folded state).
 function setAppThreadView(id, view) {
-  const cur = appThreadView[id] || (threadApp[id] ? "split" : "chat");
+  const cur = appThreadView[id] || (threadApp[id] ? appDefaultView(threadApp[id]) : "chat");
   if (cur === view) return;
   if (!threadApp[id] && !groupAppsFor(id).length) return;
   appThreadView[id] = view;
@@ -2550,13 +2629,83 @@ async function completeOAuth(pend, code) {
   const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
   if (!sealed) throw new Error("the bot didn't hand back a token — is it running?");
   const opened = await openSealed(sealed, session.userPriv);
+  // Expiring-token providers hand back {secret, refresh, expires_at}; store
+  // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
+  await storeCredential(pend.service, opened);
+}
+
+// Seal a credential object to the member's OWN key and store the opaque blob —
+// the storage half of connecting, shared by the OAuth completion and the
+// renewed-pair path (a bot rotating an expired token mid-op).
+async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const r = await fetch(`/api/connected/${encodeURIComponent(pend.service)}`, {
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at });
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob: await sealForPub(me.public_key, { secret: opened.secret }) }),
+    body: JSON.stringify({ token: session.token, blob }),
   });
   if (!r.ok) throw new Error(`couldn't save the connection (${r.status})`);
+}
+
+// The shared preamble of every connected-service op: locate the bot channel and
+// reopen the member's stored credential. Returns { target, key, opened } on
+// success, { error } otherwise. The reopened secret never leaves this module —
+// callers reseal it into a short-lived grant addressed to the bot's own key.
+async function openOpChannel(service) {
+  if (!session.userPriv) return { error: "connecting services isn't supported in the native app yet" };
+  const target = findBotThread();
+  if (!target) return { error: "start a chat with a bot first — it does the work" };
+  const key = threadKeys[target.thread.id];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { error: "not connected right now" };
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+  const got = r.ok ? await r.json() : {};
+  if (!got.connected || !got.blob) return { error: `you haven't connected ${service} yet` };
+  let opened;
+  try {
+    opened = await openSealed(got.blob, session.userPriv);
+  } catch {
+    return { error: "couldn't reopen your stored credential" };
+  }
+  return { target, key, opened };
+}
+
+// Run one registry op through the bot (the generalized sibling of the legacy
+// dnsimple-shaped requestData below): seal a short-lived, ACCESS-SCOPED grant
+// to the bot's key — a "read" grant cannot run a write op — send `connect.op`
+// with the manifest's named args, and await the structured `connect.result`
+// matched by rid. Used by the service_op consent chip and exposed to apps as
+// ctx.host.connected.requestOp.
+async function requestOp(service, op, args, access, ttlMs = 120000) {
+  const ch = await openOpChannel(service);
+  if (ch.error) return { ok: false, error: ch.error };
+  const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+  const grant = await sealForPub(ch.target.bot.public_key, {
+    service,
+    token: ch.opened.secret,
+    exp: Date.now() + ttlMs,
+    access: access || "read",
+    // Expiring-token providers: the refresh token + expiry ride in the grant
+    // so the bot can rotate a stale pair mid-op (absent fields drop out).
+    refresh: ch.opened.refresh,
+    token_expires_at: ch.opened.expires_at,
+  });
+  const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
+  if (myUserId) payload.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+  const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
+  if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
+  if (res.error) return { ok: false, error: res.error };
+  // The bot rotated the pair mid-op and sealed the fresh one to us: re-store
+  // it (best-effort — the op itself already succeeded) so the next op starts
+  // from the live pair. Providers' refresh tokens are single-use, so this
+  // device (the one that triggered the rotation) is the one that persists it.
+  if (res.renewed) {
+    try {
+      await storeCredential(service, await openSealed(res.renewed, session.userPriv));
+    } catch {}
+  }
+  return { ok: true, ...res };
 }
 
 setHostBridge({
@@ -2578,15 +2727,16 @@ setHostBridge({
       const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
       return r.ok ? (await r.json()).services || [] : [];
     },
-    // True while a returned OAuth code is being exchanged (or waiting to be) — so
-    // the surface can show "Connecting…" instead of flashing "Not connected".
+    // The service whose returned OAuth code is being exchanged (or waiting to
+    // be), else "" — so the surface can show that row as "Connecting…" instead
+    // of flashing "Not connected". Truthy/falsy for old callers.
     pending() {
-      if (oauthCompleting) return true;
       try {
         const p = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
-        return !!(p && p.code);
+        if (oauthCompleting) return (p && p.service) || "dnsimple";
+        return p && p.code ? p.service || "dnsimple" : "";
       } catch {
-        return false;
+        return "";
       }
     },
     async disconnect(service) {
@@ -2597,6 +2747,13 @@ setHostBridge({
     // Warm the OAuth config so the Connect click can open the popup directly.
     prepare(service) {
       loadOAuthCfg(service);
+    },
+    // Whether the broker has an OAuth app for this service — the catalog only
+    // renders a "Connect with X" button when the flow can actually start
+    // (otherwise the row offers paste-a-token alone).
+    async oauthReady(service) {
+      const cfg = await loadOAuthCfg(service);
+      return !!(cfg && cfg.client_id && cfg.authorize_url && cfg.redirect_uri);
     },
     // Open the authorize popup. If config is already warm (the surface prefetched
     // it), open synchronously so the click's user-gesture is kept and the popup
@@ -2609,25 +2766,13 @@ setHostBridge({
     },
     request(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        return { ok: true, bot: target.bot.label || "the bot" };
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        return { ok: true, bot: ch.target.bot.label || "the bot" };
       })();
     },
     // Like request(), but a request/response round-trip: the bot answers with a
@@ -2637,30 +2782,48 @@ setHostBridge({
     // token is sealed to the bot for one op, opened only in its trust domain.
     requestData(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
+        // Legacy dnsimple wire shape (`domain: arg`, un-scoped grant) — kept
+        // byte-identical for the existing DNSimple companion; new callers use
+        // requestOp with named args + an access-scoped grant.
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
         const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, rid, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        const res = await awaitConnectResult(target.thread.id, key, rid);
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
         if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
         if (res.error) return { ok: false, error: res.error };
         return { ok: true, ...res };
       })();
+    },
+    // The registry-driven op runner: manifest-named args + an access-scoped
+    // grant. Same request/response round-trip as requestData.
+    requestOp,
+    // The integrations catalog the instance serves (the manifest registry):
+    // [{ id, name, category, auth, ops }, …]. null when the fetch fails, so the
+    // surface can fall back rather than render an empty catalog.
+    async catalog() {
+      try {
+        const r = await fetch(`/api/integrations?token=${encodeURIComponent(session.token)}`);
+        if (!r.ok) return null;
+        const j = await r.json();
+        return Array.isArray(j.services) ? j.services : null;
+      } catch {
+        return null;
+      }
+    },
+    // Whether one service has a stored credential (the {connected} bit only —
+    // never the blob).
+    async status(service) {
+      try {
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        return { connected: !!got.connected };
+      } catch {
+        return { connected: false };
+      }
     },
   },
 });
@@ -2895,7 +3058,8 @@ async function chatAppUpload(threadId, file, onProgress) {
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
   const isVideo = !!(file.type && file.type.startsWith("video/"));
-  if (!isImage && !isVideo && !fileAllowed(file.name)) return "type";
+  // Any file type uploads — it's an opaque encrypted blob to the server, and
+  // the name/MIME ride inside the payload. Size stays the only gate.
   try {
     // Every blob is tagged with its thread so the server can GC it with the
     // thread / when the referencing message is deleted — it never sees the blob
@@ -3159,8 +3323,24 @@ setSetupBridge({
   },
   setGroupName: (name) => saveGroupSettings({ name }),
   setContactEmail: (email) => saveGroupSettings({ admin_email: email }),
-  // The admin panel saves name + contact together (one Save for the section).
-  saveSpace: ({ name, email }) => saveGroupSettings({ name, admin_email: email }),
+  // The admin panel saves name + contact together (one Save for the section);
+  // the description rides along to its own endpoint (also fed by the /admin
+  // console and the About-this-space sheet). Omitting it leaves it unchanged.
+  saveSpace: async ({ name, email, description }) => {
+    const r = await saveGroupSettings({ name, admin_email: email });
+    if (description === undefined) return r;
+    try {
+      const d = await fetch("/api/group-description", {
+        method: "POST",
+        headers: adminAuth(),
+        body: JSON.stringify({ description }),
+      });
+      if (r !== "ok") return r; // the trio's failure is the headline
+      return d.ok ? "ok" : d.status === 400 ? "invalid" : "error";
+    } catch {
+      return "error";
+    }
+  },
   // Adopt a photo the admin just SENT in the chat as the server photo: fetch +
   // decrypt the attachment (it's an ordinary E2E blob) straight to bytes — NOT
   // via an object URL; the page CSP's connect-src 'self' blocks fetch(blob:) —
@@ -3265,6 +3445,21 @@ setSetupBridge({
       return false;
     }
   },
+  // The embedded release notes (changelog), oldest-first as the server stores
+  // them — the Admin app posts new ones into its update stream (admin.note).
+  // Non-secret, non-user-content (ships in the binary, announced publicly —
+  // branding-class), so it reads in the clear; the app just needs the session
+  // token to fetch it (it holds none of its own). Returns [] on any failure.
+  changelog: async () => {
+    try {
+      const r = await fetch(`/api/changelog?token=${encodeURIComponent(session.token)}`);
+      if (!r.ok) return [];
+      const j = await r.json();
+      return Array.isArray(j.entries) ? j.entries : [];
+    } catch {
+      return [];
+    }
+  },
   groupInfo: async () => {
     try {
       const [g, s] = await Promise.all([
@@ -3275,6 +3470,7 @@ setSetupBridge({
         name: g.name || "",
         nameSet: !!g.name_set,
         email: g.admin_email || "",
+        description: g.description || "",
         avatar: !!g.avatar,
         avatarAlt: g.avatar_alt || "",
         userInvites: !!s.user_invites,
@@ -3358,10 +3554,30 @@ async function maybeStartSetup(mePromise) {
   initBackupBanner(session, { suppress: setupActive || !!welcomePending() });
   if (!setupActive) return;
   try {
-    const id = await resolveAppThread("setup");
-    if (!id) return;
-    appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
-    await openThread(id);
+    // One Eleven: an admin arriving where a live agent Eleven already exists
+    // (a space with its sidecar up before setup) gets the setup conversation
+    // in ITS DM, exactly like the joiner welcome. The keyless app-thread
+    // fallback stays the norm for fresh instances (no sidecar at setup time).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // setup.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("setup");
+      if (!id) return;
+      appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
+      await openThread(id);
+    }
     // Notices pin the feed themselves (addLocalNotice arms pinNext); the typing
     // row needs the same nudge so the beat is visible before the reply lands.
     const pinFeed = () =>
@@ -3371,6 +3587,7 @@ async function maybeStartSetup(mePromise) {
       });
     startSetup({
       threadId: id,
+      live,
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -3394,15 +3611,75 @@ function welcomePending() {
 // A freshly-joined member's first load: open Eleven's welcome conversation
 // before the reveal (the joiner mirror of maybeStartSetup). Runs until the
 // conversation completes; each load resumes past the answered steps.
+// ---- one Eleven: the scripted flows and the live agent share a thread -------
+
+// sendScriptedBubble posts a scripted line as an ORDINARY chat message
+// authored "Eleven" — uid-less, so every client (native included) renders it
+// as the bot's bubble, and the sidecar's agent-name rule keeps the real
+// Eleven from replying to its own scripted half. `key` rides inside the
+// payload for resume dedup (scriptedSaid). Returns whether the frame sent.
+async function sendScriptedBubble(threadId, text, key) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { name: "Eleven", text, ts: Date.now(), key });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// sendTypedPayload posts a typed (non-chat) protocol payload into a thread —
+// the flow.state mute handshake rides this.
+async function sendTypedPayload(threadId, payload) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { ...payload, ts: Date.now() });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// scriptedSaid: is a scripted line (by dedup key) already in the thread's
+// transcript? Reads the chat app's folded state, which the open feed keeps.
+function scriptedSaid(threadId, key) {
+  const st = appStateFor(threadId, "chat");
+  return !!(st && st.msgs && st.msgs.some((m) => m.raw && m.raw.key === key && m.name === "Eleven"));
+}
+
+// liveElevenAgent: the roster's real agent Eleven, if one exists (with a key,
+// so a DM can be wrapped to it). The signal that flows should run in ITS DM.
+function liveElevenAgent() {
+  return roster.find((e) => e.is_agent && e.public_key && /^eleven$/i.test(e.label || "")) || null;
+}
+
 async function maybeStartWelcome() {
   const pending = welcomePending();
   if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
   // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
   // one can't hijack an add-device sign-in (that path never sets it).
   try {
-    const id = await resolveAppThread("welcome");
-    if (!id) return;
-    await openThread(id);
+    // One Eleven: with a real agent Eleven on the roster, the welcome runs in
+    // ITS DM — the scripted floor and the AI ceiling in one thread. The
+    // app-thread fallback below stays for instances with no sidecar (a fresh
+    // space must onboard with no bot and no key — docs/conversation-scripts.md).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // welcome.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        // The mute handshake: the sidecar brain holds its tongue while the
+        // script has the floor (runtime.go handleTyped "flow.state").
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("welcome");
+      if (!id) return;
+      await openThread(id);
+    }
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
@@ -3422,9 +3699,20 @@ async function maybeStartWelcome() {
     let openPendingThread = null;
     // The captured marker survives one load only — on a mid-welcome reload,
     // fall back to the joiner's (sole) person-DM, which is the same thread.
+    const isAgentUid = (uid) => {
+      const e = roster.find((x) => x.user_id === uid);
+      return !!(e && e.is_agent);
+    };
     const dm =
       (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
-      threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
+      threads.find(
+        (t) =>
+          t.kind === "dm" &&
+          !threadApp[t.id] &&
+          // The inviter is a PERSON — the live Eleven DM (one-Eleven mode)
+          // must never be mistaken for the invite's pending thread.
+          (t.members || []).some((uid) => uid !== myUserId && !isAgentUid(uid)),
+      );
     if (dm) {
       const other = (dm.members || []).find((uid) => uid !== myUserId);
       const entry = other && roster.find((x) => x.user_id === other);
@@ -3442,6 +3730,7 @@ async function maybeStartWelcome() {
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({
       threadId: id,
+      live,
       suggested: (pending.suggested || "").slice(0, 32),
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
@@ -3678,7 +3967,7 @@ function renderAppFor(id) {
     // view by default, its interface in the "interface" view.
     if (!appWantsChatView(owner)) return owner;
     if (appChatOnly(owner)) return "chat";
-    return appThreadView[id] === "interface" ? owner : "chat";
+    return (appThreadView[id] || appDefaultView(owner)) === "interface" ? owner : "chat";
   }
   return chatAppFor(id);
 }
@@ -3885,7 +4174,8 @@ function applyAppThreadView(id) {
   // bar is the way in); a normal chat OR a takeover app-thread has NO view
   // attribute (→ the single pane fills, the empty interface pane hides), so
   // neither can inherit a stale one.
-  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id])) tv.dataset.appView = appThreadView[id] || "split";
+  if (threadApp[id] && appWantsChatView(threadApp[id]) && !appChatOnly(threadApp[id]))
+    tv.dataset.appView = appThreadView[id] || appDefaultView(threadApp[id]);
   else if (!threadApp[id] && chatAppFor(id) && groupAppsFor(id).length) tv.dataset.appView = appThreadView[id] || "chat";
   else delete tv.dataset.appView;
 }
@@ -4814,6 +5104,19 @@ function connectWS() {
       }
       return;
     }
+    if (msg.type === "description") {
+      const e = roster.find((x) => x.user_id === msg.user_id);
+      if (e) {
+        e.description_blob = msg.description_blob;
+        e.about = "";
+        if (msg.description_blob && instanceKey) {
+          try {
+            e.about = await decrypt(instanceKey, msg.description_blob);
+          } catch {}
+        }
+      }
+      return;
+    }
     if (msg.type === "avatar") {
       const e = roster.find((x) => x.user_id === msg.user_id);
       if (e) {
@@ -5356,7 +5659,17 @@ function showMembers() {
       setPresenceLine(st, entry.presence);
       lbl.appendChild(st);
     }
-    main.appendChild(lbl);
+    // Name (+badge +presence) with their "about me" line stacked beneath.
+    const idcol = document.createElement("span");
+    idcol.style.minWidth = "0";
+    idcol.appendChild(lbl);
+    if (entry && !entry.is_agent && entry.about) {
+      const d = document.createElement("span");
+      d.className = "helper-desc";
+      d.textContent = entry.about;
+      idcol.appendChild(d);
+    }
+    main.appendChild(idcol);
     if (!me)
       main.onclick = async () => {
         backdrop.remove();
@@ -5388,6 +5701,122 @@ function showMembers() {
     list.appendChild(row);
   }
   card.appendChild(list);
+}
+
+// A member's profile card: photo, name (with the BOT/AI badge for agents), and
+// their "about me" — for agents, the admin's Helpers-catalog blurb. Opened by
+// tapping a DM's header title; groups show the same lines in the member list.
+function viewProfile(uid) {
+  const e = roster.find((x) => x.user_id === uid);
+  if (!e) return;
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const av = avatarEl(e.label || "?", () => avatarFor(uid));
+  av.classList.add("avatar-lg");
+  const avWrap = document.createElement("div");
+  avWrap.style.cssText = "text-align:center;margin:6px 0 12px";
+  avWrap.appendChild(av);
+  card.appendChild(avWrap);
+  const name = document.createElement("h2");
+  name.style.cssText = "display:flex;align-items:center;justify-content:center";
+  const nm = document.createElement("span");
+  nm.textContent = e.label || "Someone";
+  name.appendChild(nm);
+  if (e.is_agent) name.appendChild(agentTag(false, e.kind));
+  card.appendChild(name);
+  const blurb = e.is_agent ? e.description : e.about;
+  if (blurb) {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.cssText = "text-align:center;white-space:pre-wrap;margin:8px 0 4px";
+    p.textContent = blurb;
+    card.appendChild(p);
+  }
+}
+
+// The group info incl. the space description — plaintext branding-adjacent
+// metadata like the admin name/email, member-gated on /api/group.
+async function fetchSpaceInfo() {
+  const g = await (await fetch(`/api/group?token=${encodeURIComponent(session.token)}`)).json();
+  return { g, about: g.description || "" };
+}
+
+// "About this space": the group name, its free-text description, and who runs
+// it. The description is admin-authored, plaintext like the group name — it
+// also greets invitees on the join card. Role-admins edit it here (their
+// device token passes the admin API); it's editable from /admin too.
+async function showSpaceInfo() {
+  const backdrop = modal();
+  const card = backdrop.querySelector(".sheet");
+  const h = document.createElement("h2");
+  h.textContent = document.title; // carries the substituted group name
+  card.appendChild(h);
+
+  let info = { g: {}, about: "" };
+  try {
+    info = await fetchSpaceInfo();
+  } catch {}
+
+  const meEntry = roster.find((x) => x.user_id === myUserId);
+  const canEdit = !!(meEntry && meEntry.role === "admin");
+
+  if (canEdit) {
+    const lbl = document.createElement("label");
+    lbl.className = "field-label";
+    lbl.textContent = "Description";
+    const ta = document.createElement("textarea");
+    ta.rows = 4;
+    ta.maxLength = 500;
+    ta.placeholder = "What is this space? Members and the people they invite can read this.";
+    ta.value = info.about;
+    card.appendChild(lbl);
+    card.appendChild(ta);
+    const note = document.createElement("p");
+    note.className = "sub";
+    card.appendChild(note);
+    const foot = document.createElement("div");
+    foot.className = "sheet-foot";
+    const cancel = document.createElement("button");
+    cancel.className = "secondary";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => backdrop.remove();
+    const save = document.createElement("button");
+    save.textContent = "Save";
+    save.onclick = async () => {
+      save.disabled = true;
+      try {
+        const r = await fetch("/api/group-description", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+          body: JSON.stringify({ description: ta.value.trim().slice(0, 500) }),
+        });
+        if (!r.ok) throw new Error("save failed");
+        backdrop.remove();
+      } catch {
+        note.textContent = "Couldn't save — try again.";
+        save.disabled = false;
+      }
+    };
+    foot.appendChild(cancel);
+    foot.appendChild(save);
+    card.appendChild(foot);
+  } else {
+    const p = document.createElement("p");
+    p.className = "sub";
+    p.style.whiteSpace = "pre-wrap"; // the description keeps its line breaks
+    p.textContent = info.about || "No description yet.";
+    card.appendChild(p);
+  }
+
+  // Who runs the space (member-gated fields; empty until the admin sets them).
+  const who = info.g.admin_name || "";
+  const mail = info.g.admin_email || "";
+  if (who || mail) {
+    const run = document.createElement("p");
+    run.className = "sub";
+    run.textContent = "Run by " + (who || mail) + (who && mail ? ` (${mail})` : "");
+    card.appendChild(run);
+  }
 }
 
 // Remove another member from the current group (any member may; no key rotation —
@@ -6417,6 +6846,25 @@ function editProfile() {
   card.appendChild(label);
   card.appendChild(input);
 
+  // "About you": free text encrypted under the instance key, shown under your
+  // name to the people you chat with. Needs the key to encrypt — until it
+  // arrives the field waits, like the photo button (which already nudges).
+  const meEntry = () => roster.find((x) => x.user_id === myUserId);
+  const aboutLabel = document.createElement("label");
+  aboutLabel.className = "field-label";
+  aboutLabel.style.marginTop = "14px"; // air between the name field and this one
+  aboutLabel.textContent = "About you";
+  const about = document.createElement("textarea");
+  about.id = "me-about"; // so refreshProfilePhotoBtn() can enable it live
+  about.rows = 3;
+  about.maxLength = 280;
+  about.placeholder = instanceKey ? "A line or two about yourself" : "Syncing keys…";
+  about.disabled = !instanceKey;
+  const e = meEntry();
+  about.value = (e && e.about) || "";
+  card.appendChild(aboutLabel);
+  card.appendChild(about);
+
   // Away: pins your presence dot to away, so activity doesn't flip it back to
   // online. Applies immediately (server-stored, follows you across devices) —
   // Save is only for the name.
@@ -6485,6 +6933,9 @@ function editProfile() {
       // republish it. The welcome/setup bridge already does the same.
       publishMyLabel();
     }
+    const nextAbout = about.value.trim().slice(0, 280);
+    const cur = meEntry();
+    if (!about.disabled && nextAbout !== ((cur && cur.about) || "")) publishMyDescription(nextAbout);
     backdrop.remove();
   };
   foot.appendChild(cancel);

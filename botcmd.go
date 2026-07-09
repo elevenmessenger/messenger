@@ -22,72 +22,22 @@ func runBotCmd(args []string) {
 
 commands:
   provision   claim an agent invite and write the bot's session file
-  announce    post new changelog entries to the bot's threads (the Announcer)
   run         run the live sidecar: connect each identity and follow its recipe
-              (command floor + model + connected-services; the standard trio zero-config)`)
+              (command floor + model + connected-services; the standard pair zero-config)`)
 		os.Exit(2)
 	}
 	switch args[0] {
 	case "provision":
 		runBotProvision(args[1:])
 	case "announce":
-		runBotAnnounce(args[1:])
+		// Retired: the server announces its own changelog now (announce.go) —
+		// admins get a push and read the notes in the Admin app's update stream.
+		die("bot announce: retired — the server announces release notes itself; see docs/bots.md")
 	case "run":
 		runBotRun(args[1:])
 	default:
 		die("bot: unknown command %q", args[0])
 	}
-}
-
-// runBotAnnounce is the Announcer (agent/announcer.mjs in Go): one tick by
-// default (cron-friendly), a poll loop with -poll. Env names match the Node
-// sidecar's so a systemd unit can swap implementations without edits; the
-// session, state file, and invite flow are all Node-compatible too, so the Go
-// announcer takes over an existing one's identity and memory in place.
-func runBotAnnounce(args []string) {
-	fs := flag.NewFlagSet("bot announce", flag.ExitOnError)
-	base := fs.String("base", envOr("LCHAT_BASE", ""), "instance URL (env: LCHAT_BASE)")
-	session := fs.String("session", envOr("LCHAT_ANNOUNCER_SESSION", "announcer-session.json"), "session file (env: LCHAT_ANNOUNCER_SESSION)")
-	name := fs.String("name", envOr("LCHAT_ANNOUNCER_NAME", "Announcer"), "bot name (env: LCHAT_ANNOUNCER_NAME)")
-	poll := fs.Duration("poll", 0, "poll interval, e.g. 5m; 0 runs exactly one tick and exits")
-	_ = fs.Parse(reorderFlagsFirst(fs, args))
-
-	if *base == "" {
-		die("bot announce: set -base (or LCHAT_BASE) to your instance URL")
-	}
-	sess, err := bot.LoadSession(*session)
-	if err != nil {
-		die("bot announce: %v", err)
-	}
-	if sess == nil {
-		// First boot: self-provision from the announcer's invite, like the Node
-		// sidecar. Env-only for the same secrecy reason as `bot provision`.
-		fragment := strings.TrimSpace(os.Getenv("LCHAT_ANNOUNCER_INVITE"))
-		if fragment == "" {
-			die("bot announce: no session at %s and no LCHAT_ANNOUNCER_INVITE set", *session)
-		}
-		if sess, err = bot.Provision(*base, fragment, *name); err != nil {
-			die("bot announce: %v", err)
-		}
-		if err := sess.Save(*session); err != nil {
-			die("bot announce: %v", err)
-		}
-		log.Printf("announcer: provisioned %q (session %s)", *name, *session)
-	}
-
-	a := &bot.Announcer{
-		Base:      strings.TrimRight(*base, "/"),
-		Session:   sess,
-		StatePath: bot.StatePathFor(*session),
-		Logf:      log.Printf,
-	}
-	if *poll <= 0 {
-		if err := a.Tick(); err != nil {
-			die("bot announce: %v", err)
-		}
-		return
-	}
-	a.Run(context.Background(), *poll)
 }
 
 // runBotRun is the live runtime (agent/runtime.mjs's core in Go): connect over
@@ -113,9 +63,11 @@ func runBotRun(args []string) {
 	if len(paths) == 0 {
 		// No sessions on the command line: source them from the env the sidecar
 		// unit provides, running whichever identities are set — so the generic
-		// lchat-bot@.service template needs no per-host args, and a full trio or an
+		// lchat-bot@.service template needs no per-host args, and a full pair or an
 		// Eleven-only box both work. Falls back to a lone session.json for a
-		// hand-run bot with nothing set.
+		// hand-run bot with nothing set. (LCHAT_ANNOUNCER_SESSION stays listed so
+		// a pre-retirement EnvironmentFile still resolves; the session is then
+		// skipped by name below.)
 		for _, ev := range []string{"LCHAT_SESSION", "LCHAT_ELEVEN_SESSION", "LCHAT_ANNOUNCER_SESSION"} {
 			if p := strings.TrimSpace(os.Getenv(ev)); p != "" {
 				paths = append(paths, p)
@@ -125,6 +77,7 @@ func runBotRun(args []string) {
 			paths = []string{"session.json"}
 		}
 	}
+	var engines []*bot.Engine
 	for _, path := range paths {
 		sess, err := bot.LoadSession(path)
 		if err != nil {
@@ -133,6 +86,14 @@ func runBotRun(args []string) {
 		if sess == nil {
 			die("bot run: no session at %s — provision it first (lchat bot provision)", path)
 		}
+		if sess.Name == "Announcer" {
+			// The Announcer is retired (the server announces its own changelog —
+			// announce.go). Running this identity under the default message recipe
+			// would turn the old write-only bot into a responder, so skip it; the
+			// operator should remove the member from the roster when convenient.
+			log.Printf("bot run: %s: the Announcer is retired — skipping this identity (remove it from the roster; see docs/bots.md)", path)
+			continue
+		}
 		// A broken recipe stops the bot (fail closed) — silently falling back
 		// to the default would run behaviour the operator didn't write.
 		recipe, err := bot.LoadRecipe(bot.RecipePathFor(path))
@@ -140,9 +101,9 @@ func runBotRun(args []string) {
 			die("bot run: %v", err)
 		}
 		if recipe == nil {
-			// No recipe file → the built-in for this identity, so the standard
-			// trio (Claude / Eleven / Announcer) deploys with zero config.
-			recipe = bot.DefaultRecipeFor(sess.Name)
+			// No recipe file → the built-in default, so the standard pair
+			// (Claude / Eleven) deploys with zero config.
+			recipe = bot.DefaultRecipe()
 		} else {
 			log.Printf("bot run: %s follows %s%s", sess.Name, bot.RecipePathFor(path),
 				map[bool]string{true: " (watches every message)", false: ""}[recipe.Watches()])
@@ -157,13 +118,31 @@ func runBotRun(args []string) {
 			AIKey: strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
 			Logf:  log.Printf,
 		}
-		go func() {
-			if err := eng.Run(context.Background()); err != nil {
-				log.Printf("bot run: %s: %v", sess.Name, err)
-			}
-		}()
+		engines = append(engines, eng)
 	}
-	log.Printf("bot run: %d identity(ies) connecting to %s", len(paths), *base)
+	// Elect the CHARTER HOST — the one identity that runs member bots
+	// (docs/member-bots.md). Exactly one per sidecar, or every charter would
+	// fire once per identity. Eleven when present (she's the builder members
+	// already ask for things); otherwise the first identity.
+	host := 0
+	for i, eng := range engines {
+		if eng.Session.Name == "Eleven" {
+			host = i
+			break
+		}
+	}
+	for i, eng := range engines {
+		eng.Charters = i == host
+		if eng.Charters {
+			log.Printf("bot run: %s hosts member bots", eng.Session.Name)
+		}
+		go func(eng *bot.Engine) {
+			if err := eng.Run(context.Background()); err != nil {
+				log.Printf("bot run: %s: %v", eng.Session.Name, err)
+			}
+		}(eng)
+	}
+	log.Printf("bot run: %d identity(ies) connecting to %s", len(engines), *base)
 	select {} // run until killed; each runtime reconnects on its own
 }
 

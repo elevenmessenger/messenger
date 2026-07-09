@@ -215,14 +215,15 @@ core rule). So a bot is a *member that runs on a server*, not a server feature �
 run wherever the operator wants the keys to live (same box, off-box, a Raspberry
 Pi), since it only ever dials out.
 
-**One process, the whole trio.** `lchat bot run -base https://<host>
-<claude>.session.json <eleven>.session.json <announcer>.session.json` runs all
-three identities as goroutines in one process, each its own connection. The
-standard trio is **zero-config**: with no recipe file, an identity named
-`Announcer` gets the write-only changelog recipe (badges BOT), everyone else
-gets the conversational default (command floor + model; badges AI when
+**One process, the whole pair.** `lchat bot run -base https://<host>
+<claude>.session.json <eleven>.session.json` runs both
+identities as goroutines in one process, each its own connection. The standard
+pair is **zero-config**: with no recipe file an identity gets the
+conversational default (command floor + model; badges AI when
 `ANTHROPIC_API_KEY` is set). A custom bot drops a `<session>.recipe.json`
-alongside its session (`docs/bot-recipes.md`) — behaviour as data, no code.
+alongside its session (`docs/bot-recipes.md`) — behaviour as data, no code. (A
+legacy session named `Announcer` is skipped with a log line — that identity is
+retired; the server announces its own changelog now. See docs/bots.md.)
 
 Supervise it as **one `lchat-bot@<host>.service` per instance**. The unit execs
 the *same* per-instance live symlink as the instance itself
@@ -261,8 +262,8 @@ no re-provisioning and no lost identity:
    `/data/%i-bot.env`. Nothing per-host to write; `add-bot` just enables it.
 2. `systemctl daemon-reload && systemctl restart lchat-bot@<host>`. The bot
    reconnects, re-declares its kind, and backfills — members see no gap.
-3. The Go sidecar keeps the Node sidecar's `.state.json` (announce memory), so
-   the Announcer replays nothing.
+3. The Go sidecar keeps the Node sidecar's `.state.json` (announce memory) for
+   any custom changelog-recipe bot, so nothing replays.
 
 Once **no** unit on the box still `ExecStart`s Node, the Node runtime and the
 `agent/node_modules` install can be removed entirely — the box becomes a pure

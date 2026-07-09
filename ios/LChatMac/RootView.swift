@@ -1,21 +1,50 @@
 import LChatCore
 import SwiftUI
 
-// Native layout: a fixed server rail on the left, the selected instance's web feed
-// on the right. A plain HStack (not NavigationSplitView) keeps the rail always
-// visible — no collapse / "Hide Sidebar" toggle. The title bar is hidden
-// (LChatMacApp); the top of the rail is draggable via the system title-bar region,
-// and the web header is made draggable by an injected script (see ChatFeedWebView).
+// Native layout: a fixed server rail on the left, the selected instance's
+// NATIVE chat surface on the right. A plain HStack (not NavigationSplitView)
+// keeps the rail always visible — no collapse / "Hide Sidebar" toggle. The
+// title bar is hidden (LChatMacApp); the rail's top and the chat headers act
+// as the drag region (NativeChatView's window-drag monitor).
 struct RootView: View {
     @EnvironmentObject var app: MacAppState
 
-    // Chats whose webview has been created. Once opened, a webview stays mounted
-    // (just hidden) so switching back is instant — no reload / loader.
+    // Chats whose pane has been created. Once opened, a pane stays mounted
+    // (just hidden) so switching back is instant — models stay parked, sockets live.
     @State private var activated: Set<SavedChat.ID> = []
 
     // Drives the first-run "Sign in" ceremony (empty rail only). Settings owns
     // its own MacHomeSignIn; both read the same Keychain session.
     @StateObject private var firstRunSignIn = MacHomeSignIn()
+
+    // The create-a-space takeover (the rail's + / File ▸ New Space, via
+    // app.createSpaceTick). Non-nil = the instrument owns the window.
+    @State private var createModel: CreateSpaceModel?
+    // Spaces ▸ Add from link… (via app.addFromLinkTick).
+    @State private var showAddFromLink = false
+    // Esc-to-close for the takeover, installed only while it's up. A local
+    // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
+    // first responder, so .onKeyPress/.onExitCommand never fire here.
+    @State private var createEscMonitor: Any?
+
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                // Carry the name you already go by (your rail's first space).
+                let screenName = await MainActor.run {
+                    app?.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.addInstance(inst) }
+                return inst
+            },
+            finish: { _, _ in createModel = nil },
+            cancel: { createModel = nil })
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -38,7 +67,37 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
         }
-        .sheet(isPresented: $app.showAdd) { AddChatView() }
+        // Create-a-space takes over the WHOLE window (Paul's call — the sheet
+        // read small; the haze and dust want the full stage). Item-based
+        // (model != nil), so there's no present-before-content race.
+        .overlay {
+            if let model = createModel {
+                CreateSpaceView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .transition(.opacity)
+                    // Esc backs out exactly where the Cancel button would
+                    // (model.canCancel — never mid-create). The takeover owns
+                    // the key while it's up: even when cancelling is gated
+                    // off, Esc must not leak to the webview underneath.
+                    .onAppear {
+                        createEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                            guard event.keyCode == 53 else { return event } // Esc
+                            model.requestCancel()
+                            return nil
+                        }
+                    }
+                    .onDisappear {
+                        if let createEscMonitor { NSEvent.removeMonitor(createEscMonitor) }
+                        createEscMonitor = nil
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: createModel == nil)
+        .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
+        // Spaces ▸ Add from link… — the native paste-a-link claim.
+        .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
+        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
@@ -64,6 +123,33 @@ struct RootView: View {
         return app.instances.first { $0.origin == origin }
     }
 
+    // A rail entry with no native identity: signing in again pulls the key
+    // from the member's Eleven account; there is deliberately no web fallback.
+    // Sign-in is the pane's PRIMARY action — the copy tells you to sign in, so
+    // the button must be right here, not hidden in Settings (removal stays as
+    // the destructive escape hatch).
+    private func lockedPane(_ chat: SavedChat) -> some View {
+        ContentUnavailableView {
+            Label(app.serverName(chat), systemImage: "lock")
+        } description: {
+            Text("This space can't be unlocked on this Mac. Sign in with Eleven to bring its key back, or remove it from the rail.")
+        } actions: {
+            if firstRunSignIn.phase.busy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Sign In with Eleven…") {
+                    Task { await firstRunSignIn.signIn(into: app) }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Button("Remove from This Mac", role: .destructive) { app.remove(chat) }
+            if case .failed(let msg) = firstRunSignIn.phase {
+                Text(msg).font(.footnote).foregroundStyle(.red)
+                    .frame(maxWidth: 420)
+            }
+        }
+    }
+
     // Every opened instance stays alive in the ZStack; only the selected one is
     // visible and interactive. A newly-selected instance is added to `activated`,
     // so its webview is created once and then cached (its WebSocket stays live in
@@ -73,15 +159,16 @@ struct RootView: View {
             ForEach(app.chats) { chat in
                 if activated.contains(chat.id) {
                     Group {
-                        // The takeover: native chat is the main surface once an
-                        // instance holds its native identity; the webview runs
-                        // it otherwise (which is also how a fresh join gets its
-                        // identity extracted in the first place).
+                        // Native chat is the ONLY surface — the full-frame
+                        // webview (and its paste-a-link join) is gone: the app
+                        // is entered by signing in with Eleven, identities ride
+                        // the vault. A chat without one is an out-of-sync
+                        // remnant and says so, natively.
                         if let inst = nativeInstance(for: chat) {
                             NativeChatView(instance: inst, isActive: chat.id == app.selection)
                                 .id(inst.id)
                         } else {
-                            ChatFeedWebView(chat: chat, app: app, isActive: chat.id == app.selection)
+                            lockedPane(chat)
                         }
                     }
                     .opacity(chat.id == app.selection ? 1 : 0)
@@ -94,9 +181,9 @@ struct RootView: View {
                 MacFirstRun(model: firstRunSignIn)
             } else if app.selected == nil {
                 ContentUnavailableView(
-                    "No chat selected",
+                    "No space selected",
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Add a chat with the + button.")
+                    description: Text("Pick a space from the rail.")
                 )
             }
         }
@@ -167,29 +254,18 @@ private struct PaletteChat: Decodable, Identifiable {
     let active: Bool
 }
 
-private struct PaletteAction: Decodable, Identifiable {
-    let id: String
-    let label: String
-    var danger: Bool?
-}
-
 private struct PaletteWebItems: Decodable {
     var chats: [PaletteChat]
-    var actions: [PaletteAction]
 }
 
 // One flat, keyboard-navigable list mixing all four row kinds.
 private enum PaletteRow: Identifiable {
     case chat(PaletteChat)
     case server(SavedChat)
-    case action(PaletteAction)
-    case connect
     var id: String {
         switch self {
         case .chat(let c): return "chat:" + c.id
         case .server(let s): return "server:" + s.id
-        case .action(let a): return "action:" + a.id
-        case .connect: return "connect"
         }
     }
 }
@@ -205,7 +281,7 @@ struct CommandPalette: View {
     @EnvironmentObject var app: MacAppState
     @State private var query = ""
     @State private var index = 0
-    @State private var web = PaletteWebItems(chats: [], actions: [])
+    @State private var web = PaletteWebItems(chats: [])
     @FocusState private var focused: Bool
 
     // Recency rank for a server (0 = most recently opened); unopened sort last.
@@ -244,9 +320,9 @@ struct CommandPalette: View {
             .map(\.chat)
     }
 
-    // The full list, in section order: chats on this server (the web layer already
-    // sorted them pinned-then-recent, capped when idle so servers and actions stay
-    // in reach), other servers, actions, and "Connect to a new space…" pinned last.
+    // The full list, in section order: chats on this server (sorted
+    // pinned-then-recent by the publisher, capped when idle so servers stay in
+    // reach), then other servers.
     private var rows: [PaletteRow] {
         let q = query.filter { !$0.isWhitespace }
         var out: [PaletteRow] = []
@@ -259,15 +335,6 @@ struct CommandPalette: View {
                 .map { .chat($0.chat) }
         }
         out += serverMatches(q).map { .server($0) }
-        if q.isEmpty {
-            out += web.actions.map { .action($0) }
-        } else {
-            out += web.actions
-                .compactMap { a in fuzzyScore(q, a.label).map { (action: a, score: $0) } }
-                .sorted { $0.score > $1.score }
-                .map { .action($0.action) }
-        }
-        out.append(.connect)
         return out
     }
 
@@ -378,35 +445,13 @@ struct CommandPalette: View {
     // Ask the selected instance's surface what it can offer. The native
     // takeover publishes its threads on MacAppState (no webview to ask); the
     // webview path asks lchatPaletteItems. Fails soft either way: the palette
-    // still switches servers and connects new ones — just no chat rows.
+    // still switches servers — just no chat rows.
     private func loadWebItems() {
-        if !app.nativeChats.isEmpty {
-            web = PaletteWebItems(chats: app.nativeChats.map {
-                PaletteChat(id: $0.id, name: $0.title, glyph: $0.glyph, active: false)
-            }, actions: [])
-            return
-        }
-        web = PaletteWebItems(chats: [], actions: []) // never show a stale instance's rows
-        guard let webView = app.activeWebView else { return }
-        webView.evaluateJavaScript(
-            "JSON.stringify(window.lchatPaletteItems ? window.lchatPaletteItems() : null)"
-        ) { result, _ in
-            guard let json = result as? String,
-                  let data = json.data(using: .utf8),
-                  let items = try? JSONDecoder().decode(PaletteWebItems.self, from: data) else { return }
-            web = items
-        }
-    }
-
-    // Post an activation back to the web layer, which runs the real handler.
-    private func runWeb(_ kind: String, _ id: String) {
-        guard let webView = app.activeWebView else { return }
-        let safe = id
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-        webView.evaluateJavaScript(
-            "window.lchatPaletteRun && window.lchatPaletteRun('\(kind)', '\(safe)')",
-            completionHandler: nil)
+        // The active NativeChatView publishes its threads on MacAppState —
+        // the sole chat source now the webview bridge is gone.
+        web = PaletteWebItems(chats: app.nativeChats.map {
+            PaletteChat(id: $0.id, name: $0.title, glyph: $0.glyph, active: false)
+        })
     }
 
     private func activate() {
@@ -418,21 +463,11 @@ struct CommandPalette: View {
     private func pick(_ row: PaletteRow) {
         switch row {
         case .chat(let c):
-            if app.nativeChats.isEmpty {
-                runWeb("chat", c.id)
-            } else {
-                app.nativeOpenThread = c.id // consumed by the active NativeChatView
-            }
+            app.nativeOpenThread = c.id // consumed by the active NativeChatView
             close()
         case .server(let s):
             app.selection = s.id
             close()
-        case .action(let a):
-            runWeb("action", a.id)
-            close()
-        case .connect:
-            close()
-            app.showAdd = true
         }
     }
 
@@ -445,10 +480,6 @@ struct CommandPalette: View {
             chatRow(c, highlighted: highlighted)
         case .server(let s):
             serverRow(s, initial: inits[s.id] ?? "?", highlighted: highlighted)
-        case .action(let a):
-            actionRow(a, highlighted: highlighted)
-        case .connect:
-            connectRow(highlighted: highlighted)
         }
     }
 
@@ -500,34 +531,7 @@ struct CommandPalette: View {
     }
 
     @ViewBuilder
-    private func actionRow(_ a: PaletteAction, highlighted: Bool) -> some View {
-        rowShell(highlighted: highlighted, action: { pick(.action(a)) }) {
-            statusDot(current: false)
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.secondary.opacity(0.18))
-                Image(systemName: actionSymbol(a.id))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(a.danger == true ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-            }
-            .frame(width: 38, height: 38)
-            Text(a.label)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(a.danger == true ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-        }
-    }
 
-    @ViewBuilder
-    private func connectRow(highlighted: Bool) -> some View {
-        rowShell(highlighted: highlighted, action: { pick(.connect) }) {
-            statusDot(current: false)
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.secondary.opacity(0.18))
-                Image(systemName: "plus").font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
-            }
-            .frame(width: 38, height: 38)
-            Text("Connect to a new space…").font(.system(size: 16, weight: .semibold)).foregroundStyle(.secondary)
-        }
-    }
 
     // Chat-name initials, mirroring MacAppState.initials(): one letter for a
     // single-word name, first letters of the first two words otherwise.

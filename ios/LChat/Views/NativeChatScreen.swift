@@ -69,6 +69,11 @@ struct NativeChatScreen: View {
     @State private var dcRouting = false
     @State private var replyTo: ReplyRef?
     @State private var editingID: Int64?
+    // The open reply-thread view's root id (nil = closed) and the header
+    // stand-in while that root isn't loaded — frozen at open, like the web's
+    // threadFallback (chat.js openThread's ref argument).
+    @State private var threadRootID: Int64?
+    @State private var threadFallback: ReplyRef?
     @State private var pickerItem: PhotosPickerItem?
     @State private var showFilePicker = false
     @State private var staged: [StagedUpload] = []
@@ -187,6 +192,16 @@ struct NativeChatScreen: View {
 
     var body: some View {
         feed
+            // The thread view lifts over the FEED only (the web's
+            // .chatapp-feedwrap overlay) — applied before the safe-area
+            // insets, so the header pill stays above it and the real composer
+            // below stays live, staged to the thread's root.
+            .overlay {
+                if let rootID = threadRootID {
+                    threadOverlay(rootID)
+                        .transition(.opacity.combined(with: .offset(y: 12)))
+                }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -372,6 +387,10 @@ struct NativeChatScreen: View {
                         HStack(spacing: 0) {
                             TypingBubble(theme: .named(themeName),
                                          label: isGroup ? typingSummary(model.typing) : nil)
+                                // The bubble sizes itself as one MESSAGE line —
+                                // without the feed's size it fell back to the
+                                // default and outgrew small text settings.
+                                .environment(\.chatFontSize, chatFontSize)
                             Spacer(minLength: 40)
                         }
                         .padding(EdgeInsets(top: 8, leading: 12, bottom: 2, trailing: 12))
@@ -516,6 +535,7 @@ struct NativeChatScreen: View {
                     MessageBubble(message: m, showSender: isGroup && startsRun,
                                   theme: .named(themeName),
                                   onJump: { target in jumpAndWave(target, proxy: proxy) },
+                                  onOpenThread: { root in openThread(root) },
                                   blobSource: { model.blobSource($0) },
                                   onImageTap: { att, image, _ in
                                       viewerImage = IdentifiedImage(id: att.id, image: image)
@@ -593,6 +613,73 @@ struct NativeChatScreen: View {
                 .jumpWave(on: m.id == danceID, tick: danceTick)
             }
         }
+    }
+
+    // ---- reply-thread view (chat.js openThread/closeThread/stageThreadReply) --
+
+    // The lifted thread panel over the dimmed feed. Rows reuse the exact
+    // MessageBubble wiring the feed uses, so reactions, attachments and the
+    // long-press menu keep working inside the view; reply actions in here
+    // resolve to the thread's ROOT via the same startReply path.
+    private func threadOverlay(_ rootID: Int64) -> some View {
+        ReplyThreadView(model: model, rootID: rootID, fallback: threadFallback,
+                        theme: .named(themeName), isGroup: isGroup,
+                        swipeDownCloses: true,
+                        onClose: closeThread,
+                        onRootPaged: {
+                            // The root just paged in — refresh the banner to its
+                            // live snapshot, unless an edit borrowed the composer.
+                            if editingID == nil, replyTo?.id == rootID { stageThreadReply() }
+                        },
+                        row: { m, showSender in threadBubble(m, showSender: showSender) })
+    }
+
+    private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
+        MessageBubble(message: m, showSender: showSender,
+                      theme: .named(themeName),
+                      blobSource: { model.blobSource($0) },
+                      onImageTap: { att, image, _ in
+                          viewerImage = IdentifiedImage(id: att.id, image: image)
+                      },
+                      onVideoTap: { att, _ in playVideo(att) },
+                      downloading: videoDownload,
+                      actions: MessageActions(
+                          canEdit: model.canEdit(m),
+                          onReply: { startReply(m) },
+                          onEdit: { startEdit(m) },
+                          onDelete: { model.deleteMessage(m.id) },
+                          onCopy: { UIPasteboard.general.string = m.text },
+                          onReact: { model.toggleReaction(m.id, emoji: $0) }),
+                      unfurl: { await model.unfurl($0) })
+            .environment(\.chatFontSize, chatFontSize)
+    }
+
+    private func openThread(_ rootID: Int64) {
+        guard rootID > 0, threadRootID != rootID else { return }
+        // Freeze the header stand-in NOW (web threadFallback) — the deepest
+        // quoted snapshot in loaded state, in case the root never pages in.
+        threadFallback = model.threadReplyRef(root: rootID)
+        withAnimation(.easeOut(duration: 0.18)) { threadRootID = rootID }
+        stageThreadReply()
+    }
+
+    // Stage the composer's reply on the thread's root — the view's composer
+    // contract ("Replying to <root author>"). A reply displaces an in-flight
+    // edit, but the keyboard is deliberately NOT popped: it would cover the
+    // thread the reader just opened (the web skips focus on touch too).
+    private func stageThreadReply() {
+        guard let rootID = threadRootID else { return }
+        editingID = nil
+        replyTo = model.threadReplyRef(root: rootID)
+    }
+
+    private func closeThread() {
+        guard let rootID = threadRootID else { return }
+        withAnimation(.easeOut(duration: 0.15)) { threadRootID = nil }
+        threadFallback = nil
+        // Leaving the thread drops its staged reply — never an unrelated one
+        // staged since (an edit clears replyTo itself, so that survives).
+        if replyTo?.id == rootID { replyTo = nil }
     }
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
@@ -702,7 +789,13 @@ struct NativeChatScreen: View {
                     .padding(.horizontal, 16)
             }
             if let replyTo {
-                banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) { self.replyTo = nil }
+                banner("Replying to \(replyTo.name ?? "")", detail: replyTo.snippet) {
+                    // While the thread view is open its staged reply IS the
+                    // view's composer state — cancelling it means leaving the
+                    // thread (web parity), not stranding an open thread whose
+                    // sends would land outside it.
+                    if threadRootID != nil { closeThread() } else { self.replyTo = nil }
+                }
             }
             if editingID != nil {
                 banner("Editing message", detail: nil) { cancelEdit() }
@@ -867,7 +960,10 @@ struct NativeChatScreen: View {
         if model.send(draft, attachments: staged.compactMap(\.attachment), replyTo: replyTo) {
             draft = ""
             staged = []
-            replyTo = nil
+            // Sending from an open thread view keeps it open and re-stages the
+            // reply to its root — the new reply folds in live and the next
+            // send continues the same thread, like iMessage (web parity).
+            if threadRootID != nil { stageThreadReply() } else { replyTo = nil }
         }
     }
 
@@ -890,6 +986,10 @@ struct NativeChatScreen: View {
     private func cancelEdit() {
         editingID = nil
         draft = ""
+        // An edit inside an open thread view borrowed the composer (startEdit
+        // clears replyTo); hand it back so the next send still continues the
+        // thread (web cancelEdit).
+        if threadRootID != nil { stageThreadReply() }
     }
 
     private func banner(_ title: String, detail: String?, onCancel: @escaping () -> Void) -> some View {
@@ -1085,7 +1185,6 @@ struct NativeChatScreen: View {
         defer { url.stopAccessingSecurityScopedResource() }
         guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
-        guard fileAllowed(name) else { return }
         let entry = StagedUpload(name: name)
         staged.append(entry)
         let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType

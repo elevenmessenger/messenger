@@ -21,6 +21,11 @@ import Foundation
 // - Nothing is ever deleted from the vault by sync. Removing a space from the
 //   backup is an explicit act on the home page, not a side effect of removing
 //   it from one device.
+// - But a removal made THERE must stick: the home page leaves a tombstone
+//   (HomeVault.Tombstone), which push honours (never re-upsert a copy older
+//   than its tombstone; a deliberate re-add clears it) and pull applies (drop
+//   the local copy). Without this, any signed-in device resurrected deleted
+//   entries on its next sync.
 public struct HomeSession: Codable {
     public var token: String        // home link token — transport auth, NOT a key
     public var credentialID: String // which enrolled passkey wraps our DEK
@@ -67,6 +72,22 @@ public enum HomeSync {
 
     private static var queue: Task<Void, Never>?
 
+    /// Silent vault fetch with the stored session (no ceremony — the DEK is
+    /// all it needs): the foreground pull that carries changes made on the
+    /// home page (or another device) INTO this one. Returns nil when signed
+    /// out, offline, or the blob is gone. Rate-limited so scene-phase churn
+    /// doesn't hammer home.
+    public static func pull(minInterval: TimeInterval = 20) async -> HomeVault.Contents? {
+        guard let session = HomeSessionStore.load(), let dek = session.dek else { return nil }
+        if let last = lastPull, Date().timeIntervalSince(last) < minInterval { return nil }
+        lastPull = Date()
+        guard let fetch = try? await HomeClient().fetchBlob(token: session.token),
+              let contents = try? HomeVault.open(fetch.bytes, dek: dek) else { return nil }
+        return contents
+    }
+
+    private static var lastPull: Date?
+
     /// Upsert the device's list (order + stars + credentials) into the vault.
     /// Works on the RAW JSON object and patches only the fields this build
     /// owns, so anything a newer web/app build stored — unknown top-level
@@ -80,38 +101,10 @@ public enum HomeSync {
         guard let dek = session.dek else { return false }
         for _ in 0..<2 {
             guard let fetch = try? await client.fetchBlob(token: session.token),
-                  var obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return false }
+                  let obj = try? HomeVault.openRawObject(fetch.bytes, dek: dek) else { return false }
 
-            let existing = (obj["servers"] as? [[String: Any]]) ?? []
-            var byUrl: [String: [String: Any]] = [:]
-            for e in existing { if let u = e["url"] as? String { byUrl[u] = e } }
-
-            // Device servers first, in device order — each PATCHED onto its
-            // existing vault entry so unknown fields survive.
-            var servers: [[String: Any]] = []
-            for inst in instances {
-                var e = byUrl.removeValue(forKey: inst.origin) ?? [:]
-                e["url"] = inst.origin
-                // Only write a name we actually know — the device's ignorance
-                // must not delete one another client stored.
-                if !inst.groupName.isEmpty { e["name"] = inst.groupName }
-                if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
-                if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
-                var creds = (e["credentials"] as? [String: Any]) ?? [:]
-                creds["token"] = inst.deviceToken
-                creds["userPub"] = inst.userPub
-                creds["userPriv"] = inst.userPriv
-                creds["name"] = inst.screenName
-                e["credentials"] = creds
-                servers.append(e)
-            }
-            // Vault-only entries survive verbatim, tailed in their relative order.
-            for e in existing {
-                if let u = e["url"] as? String, byUrl[u] != nil { servers.append(e) }
-            }
-            obj["servers"] = servers
-
-            guard let sealed = try? HomeVault.sealRawObject(obj, existingEnvelope: fetch.bytes,
+            let patched = patchedVault(obj, instances: instances)
+            guard let sealed = try? HomeVault.sealRawObject(patched, existingEnvelope: fetch.bytes,
                                                             dek: dek)
             else { return false }
             if let _ = try? await client.putBlob(token: session.token, bytes: sealed,
@@ -121,6 +114,72 @@ public enum HomeSync {
             // nil = 409 (someone else wrote meanwhile) → loop refetches + reapplies.
         }
         return false
+    }
+
+    /// The pure patch step of push — the device's list upserted into the raw
+    /// vault object. Split from the network loop so the merge rules (unknown-
+    /// field round-trip, tombstone skip/clear) are unit-testable.
+    static func patchedVault(_ obj: [String: Any], instances: [SavedInstance]) -> [String: Any] {
+        var obj = obj
+        let existing = (obj["servers"] as? [[String: Any]]) ?? []
+        var byUrl: [String: [String: Any]] = [:]
+        for e in existing { if let u = e["url"] as? String { byUrl[u] = e } }
+
+        // Removal tombstones (written by the home page — see HomeVault
+        // .Tombstone): a server the user deleted there must NOT be
+        // re-upserted just because this device still holds a copy. Only a
+        // copy gained AFTER the removal (a deliberate re-add) wins — and
+        // clears the tombstone so every other client follows.
+        var removed = (obj["removed"] as? [[String: Any]]) ?? []
+        func tombstoneTS(_ url: String) -> Double {
+            for t in removed where (t["url"] as? String) == url {
+                return (t["ts"] as? NSNumber)?.doubleValue ?? 0
+            }
+            return 0
+        }
+
+        // Device servers first, in device order — each PATCHED onto its
+        // existing vault entry so unknown fields survive.
+        var servers: [[String: Any]] = []
+        for inst in instances {
+            let ts = tombstoneTS(inst.origin)
+            if ts > 0 {
+                if (inst.addedAt ?? 0) > ts {
+                    removed.removeAll { ($0["url"] as? String) == inst.origin }
+                } else {
+                    // Deleted on the home page after we got it — skip (the
+                    // next pull drops our local copy too). Consume any
+                    // vault entry so the tail below can't resurrect it.
+                    byUrl.removeValue(forKey: inst.origin)
+                    continue
+                }
+            }
+            var e = byUrl.removeValue(forKey: inst.origin) ?? [:]
+            e["url"] = inst.origin
+            // Only write a name we actually know — the device's ignorance
+            // must not delete one another client stored.
+            if !inst.groupName.isEmpty { e["name"] = inst.groupName }
+            if inst.isStarred { e["starred"] = true } else { e.removeValue(forKey: "starred") }
+            if inst.isArchived { e["archived"] = true } else { e.removeValue(forKey: "archived") }
+            var creds = (e["credentials"] as? [String: Any]) ?? [:]
+            creds["token"] = inst.deviceToken
+            creds["userPub"] = inst.userPub
+            creds["userPriv"] = inst.userPriv
+            creds["name"] = inst.screenName
+            e["credentials"] = creds
+            servers.append(e)
+        }
+        // Vault-only entries survive verbatim, tailed in their relative
+        // order — except tombstoned ones, which an old client re-pushed
+        // after the removal; dropping them here heals the vault.
+        for e in existing {
+            guard let u = e["url"] as? String, byUrl[u] != nil else { continue }
+            if tombstoneTS(u) > 0 { continue }
+            servers.append(e)
+        }
+        obj["servers"] = servers
+        if removed.isEmpty { obj.removeValue(forKey: "removed") } else { obj["removed"] = removed }
+        return obj
     }
 }
 

@@ -78,6 +78,15 @@ public final class ThreadStore: ObservableObject {
         instanceKeyB64 = folded.instanceKeyB64
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        // Park every member's decrypted profile photo (downscaled) in the
+        // shared cache — the way the fold parks thread keys in
+        // SharedThreadKeys — so the notification extension can show a sender's
+        // face on the banner. Off-main; only changed photos actually fetch.
+        let origin = instance.origin
+        let avatars = folded.people.map { ($0.user_id, avatarSource(for: $0)) }
+        Task.detached(priority: .utility) {
+            await SharedAvatarCache.sync(origin: origin, avatars: avatars)
+        }
         for (tid, mark) in folded.readMarks {
             serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
         }
@@ -506,7 +515,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appTitles: [String: String] = [
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
-        "connect": "Integrations", "dnsimple": "DNSimple", "admin": "Admin",
+        "connect": "Integrations", "dnsimple": "DNSimple", "github": "GitHub", "admin": "Admin",
     ]
 
     // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
@@ -515,7 +524,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appGlyphs: [String: String] = [
         "todo": "✓", "remind": "⏰", "poll": "📊",
         "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
-        "connect": "🔌", "dnsimple": "🌐",
+        "connect": "🔌", "dnsimple": "🌐", "github": "🐙",
     ]
 
     // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an

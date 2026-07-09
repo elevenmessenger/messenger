@@ -40,6 +40,33 @@ public struct LChatAPI {
         return (wrapped?.isEmpty ?? true) ? nil : wrapped
     }
 
+    /// Full instance-key state: our wrapped copy (if granted) plus who already
+    /// holds one — the web's setupInstanceKey inputs. `have` empty and no
+    /// wrapped copy means nobody has minted the key yet (a brand-new space).
+    public func instanceKeyStatus() async -> (wrapped: String?, have: [String])? {
+        struct Resp: Codable { let wrapped: String?; let have: [String]? }
+        guard let r = try? await getJSON("/api/instance-key", Resp.self) else { return nil }
+        return ((r.wrapped?.isEmpty ?? true) ? nil : r.wrapped, r.have ?? [])
+    }
+
+    /// Grant the instance key to members: [{user_id, wrapped}] where each
+    /// wrapped blob is the key ECIES-wrapped to that member's pubkey — the
+    /// server stores blobs it can't open (mirrors the web's grantInstanceKeyTo).
+    /// True only on a REAL 200 — callers publish labels under this key, so a
+    /// swallowed 4xx/5xx must not read as success.
+    @discardableResult
+    public func grantInstanceKey(_ grants: [[String: String]]) async -> Bool {
+        guard let url = URL(string: "api/instance-key", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["token": token, "grants": grants]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
     public func messages(thread: String, after: Int64) async -> [ServerMessage] {
@@ -157,18 +184,30 @@ public struct LChatAPI {
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
     }
 
-    /// The instance's display name (public; substituted into pages too).
+    /// The instance's display name, or "" when it was never named, so callers
+    /// fall back to the host instead of parroting the compiled-in default.
+    /// The server's `name_set` flag is the authority (an admin-chosen name —
+    /// even literally "lchat" — always shows); the literal check is only the
+    /// degraded path for older servers that don't send the flag.
     public func groupName() async -> String {
-        struct Resp: Codable { let name: String? }
-        return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
+        struct Resp: Codable { let name: String?; let name_set: Bool? }
+        guard let r = try? await getJSON("/api/group", Resp.self, authed: false) else { return "" }
+        return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
-    /// Public per-instance branding: the display name plus whether a server photo
-    /// is set. Both are public (shown during add-a-chat, before any key exists).
+    /// Public per-instance branding: the display name ("" when never named —
+    /// see groupName) plus whether a server photo is set. Both are public
+    /// (shown during add-a-chat, before any key exists).
     public func serverInfo() async -> (name: String, hasAvatar: Bool) {
-        struct Resp: Codable { let name: String?; let avatar: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
-        return (r?.name ?? "lchat", r?.avatar ?? false)
+        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
+    }
+
+    static func chosenName(_ name: String?, nameSet: Bool?) -> String {
+        let n = name ?? ""
+        if let nameSet { return nameSet ? n : "" }
+        return n == "lchat" ? "" : n // pre-name_set servers: filter the default
     }
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
