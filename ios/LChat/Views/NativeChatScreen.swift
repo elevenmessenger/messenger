@@ -643,16 +643,20 @@ struct NativeChatScreen: View {
                 }
                 // The times peek (Messages): dragging left slides a time in at
                 // the trailing edge — landing INSIDE the viewport with a
-                // margin — springing back on release.
+                // margin — springing back on release. Built only mid-drag:
+                // at rest this was a formatted Text per row per render pass,
+                // all at opacity 0.
                 .overlay(alignment: .trailing) {
-                    Text(chatTime(m.at))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .padding(.trailing, 10)
-                        .offset(x: max(0, Self.timesGutter - timesReveal))
-                        .opacity(timesReveal / Self.timesGutter)
-                        .allowsHitTesting(false)
+                    if timesReveal > 0 {
+                        Text(chatTime(m.at))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                            .padding(.trailing, 10)
+                            .offset(x: max(0, Self.timesGutter - timesReveal))
+                            .opacity(timesReveal / Self.timesGutter)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .simultaneousGesture(rowSwipe(m))
                 .clipped()
