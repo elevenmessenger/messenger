@@ -19,7 +19,6 @@ struct ThreadListCollection: UIViewControllerRepresentable {
     var onClose: (ChatThread) -> Void
     var onPin: (ChatThread) -> Void
     var onToggleUnread: (ChatThread) -> Void
-    var onRefresh: () async -> Void
 
     func makeUIViewController(context: Context) -> ThreadListController { ThreadListController() }
 
@@ -28,7 +27,6 @@ struct ThreadListCollection: UIViewControllerRepresentable {
         vc.onClose = onClose
         vc.onPin = onPin
         vc.onToggleUnread = onToggleUnread
-        vc.onRefresh = onRefresh
         vc.apply(threads)
     }
 }
@@ -40,7 +38,6 @@ final class ThreadListController: UICollectionViewController {
     var onClose: ((ChatThread) -> Void)?
     var onPin: ((ChatThread) -> Void)?
     var onToggleUnread: ((ChatThread) -> Void)?
-    var onRefresh: (() async -> Void)?
 
     private var threadsByID: [String: ChatThread] = [:]
     private var latestThreads: [ChatThread] = []
@@ -114,10 +111,6 @@ final class ThreadListController: UICollectionViewController {
             cv.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: id)
         }
 
-        let refresh = UIRefreshControl()
-        refresh.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
-        collectionView.refreshControl = refresh
-
         apply(latestThreads) // data set before the view loaded
     }
 
@@ -148,13 +141,6 @@ final class ThreadListController: UICollectionViewController {
         var top: UIViewController = self
         while let parent = top.parent, !(parent is UINavigationController) { top = parent }
         top.setContentScrollView(collectionView, for: .top)
-    }
-
-    @objc private func handleRefresh() {
-        Task { @MainActor in
-            await onRefresh?()
-            collectionView.refreshControl?.endRefreshing()
-        }
     }
 
     func apply(_ threads: [ChatThread]) {
