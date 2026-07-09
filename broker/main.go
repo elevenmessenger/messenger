@@ -268,7 +268,18 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	state := q.Get("state")
 	dot := strings.IndexByte(state, '.')
 	if dot <= 0 {
-		http.Error(w, "bad state", http.StatusBadRequest)
+		// No (or malformed) state usually means GitHub sent someone here after
+		// an app INSTALL made on github.com itself ("request OAuth during
+		// installation" bounces to the registered callback with a code but no
+		// state, since our flow never started). The install worked; a human is
+		// looking at this page — say something humane instead of "bad state".
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`<!doctype html><meta charset="utf-8"><title>All set</title>` +
+			`<body style="font:16px/1.5 system-ui;max-width:34em;margin:4rem auto;color:#333">` +
+			`<h2>All set ✓</h2><p>If you were installing or updating an app on the provider's site, ` +
+			`that worked. You can close this tab and head back to your chat — reconnect or refresh there if needed.</p>`))
 		return
 	}
 	originBytes, err := base64.RawURLEncoding.DecodeString(state[:dot])

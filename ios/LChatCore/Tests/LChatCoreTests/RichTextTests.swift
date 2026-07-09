@@ -156,4 +156,19 @@ final class RichTextTests: XCTestCase {
         XCTAssertEqual(emojiOnlyCount("plain text"), 0)
         XCTAssertEqual(emojiOnlyCount(""), 0)
     }
+
+    // The web twin's regression (format.test.mjs): emphasis markers around a
+    // URL must never ride into the href — "**github.com/apps/x**" gets a
+    // clean link, stars left as literal text.
+    func testEmphasisMarkersStayOutOfHrefs() {
+        let toks = tokenizeText("go to **github.com/apps/eleven-messenger** and install")
+        let link = toks.first(where: { $0.href != nil })
+        XCTAssertEqual(link?.text, "github.com/apps/eleven-messenger")
+        XCTAssertEqual(link?.href?.absoluteString.contains("*"), false)
+        XCTAssertEqual(toks.map(\.text).joined(), "go to **github.com/apps/eleven-messenger** and install")
+
+        let toks2 = tokenizeText("see https://docs.github.com/rest/issues#list**")
+        let link2 = toks2.first(where: { $0.href != nil })
+        XCTAssertEqual(link2?.text, "https://docs.github.com/rest/issues#list")
+    }
 }
