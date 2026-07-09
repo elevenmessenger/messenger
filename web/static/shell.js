@@ -1410,7 +1410,7 @@ function syncThreadKeysToSW() {
   idbSet("threadKeys", map).catch(() => {});
   // The SW also needs to know who "me" is: reaction pushes are shown only to
   // the reacted-to message's author (see sw.js), decided after decryption.
-  if (session && session.uid) idbSet("myUid", session.uid).catch(() => {});
+  if (myUserId) idbSet("myUid", myUserId).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -3111,9 +3111,13 @@ setChatAppHost({
       emoji,
       on,
       name: session.name || "",
-      uid: session.uid,
+      uid: myUserId,
       ts: Date.now(),
     };
+    // The fold (chat.js "chat.reaction") keys reactions by (emoji, uid) and
+    // drops uid-less events — without an identity the reaction can't render
+    // or be un-reacted, so don't send one.
+    if (!myUserId) return false;
     // The reacted-to message's author, riding inside the ciphertext: push
     // handlers (sw.js, the iOS NSE) use it to show the reaction only to the
     // author — the server never learns whose message it was. Absent for
