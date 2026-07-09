@@ -17,6 +17,10 @@ struct Sidebar: View {
     // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
+    // Create-a-space: the rail's "+" (shown when home offers provisioning and
+    // this Mac is signed in with at least one space — the web's gate). The
+    // takeover itself is RootView's (app.requestCreateSpace bumps the tick).
+    @State private var spacesOffered = false
 
     // The rail shows favourites ONLY when any exist; otherwise up to nine
     // spaces. Everything else lives in the "…" menu — archived spaces at its
@@ -40,10 +44,14 @@ struct Sidebar: View {
                 ForEach(railChats) { chat in
                     icon(chat)
                 }
-                // Always present: besides the overflow it carries Add a Chat
-                // and the home link (the big "+" it replaces looked heavy under
-                // the ellipsis).
+                // Always present: besides the overflow it carries the home link
+                // and Sign Out.
                 moreMenu
+                // The "+" means exactly one thing: create a new space (the
+                // goes-to-eleven flow) — joining stays on the web/sign-in.
+                if spacesOffered && signOut.sessionExists && !app.instances.isEmpty {
+                    createButton
+                }
             }
             // Top inset clears the floating traffic-light controls (title bar hidden).
             .padding(.top, 34)
@@ -62,6 +70,19 @@ struct Sidebar: View {
         // Sign-ins happen on other surfaces (first-run, Settings, the browser
         // handoff) — re-check whenever the rail shows so the item isn't stale.
         .onAppear { signOut.refreshSession() }
+        // Whether home offers space creation (a paired provisioner) — checked
+        // once per instance-set change; false hides the "+" entirely.
+        .task(id: "\(app.instances.isEmpty)-\(signOut.sessionExists)") {
+            guard signOut.sessionExists, !app.instances.isEmpty else { return }
+            spacesOffered = await HomeClient().features()
+        }
+        // Re-check the features gate whenever the app comes forward, so one
+        // flaky fetch can't hide the "+" for the whole session.
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !spacesOffered, signOut.sessionExists, !app.instances.isEmpty else { return }
+            Task { spacesOffered = await HomeClient().features() }
+        }
         .confirmationDialog(
             "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
@@ -97,6 +118,23 @@ struct Sidebar: View {
         .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
     }
 
+    // The rail's "+": create a new space. Same quiet-circle chrome as the "…".
+    private var createButton: some View {
+        Button {
+            app.requestCreateSpace()
+        } label: {
+            Image(systemName: "plus")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                .frame(maxWidth: .infinity)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .railTooltip("Create a New Space")
+    }
+
     // Everything not on the rail, behind a quiet ellipsis circle (Discord's
     // "more servers" idiom) — as a MENU, not an inline fold: click a space to
     // open it, or use its submenu to star/archive; archived spaces group at
@@ -118,8 +156,11 @@ struct Sidebar: View {
             Button("Manage Spaces on Eleven…") {
                 NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
             }
-            if signOut.sessionExists {
-                Divider()
+            // Gated on a LIVE Keychain check, not the published flag: menu
+            // content evaluates at open, and the flag went stale when sign-in
+            // happened on another surface (the browser handoff) after the
+            // rail's one onAppear refresh — hiding Sign Out entirely.
+            if HomeSessionStore.load() != nil {
                 Button("Sign Out…") { confirmSignOut = true }
             }
         } label: {

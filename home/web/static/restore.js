@@ -15,6 +15,7 @@ import {
   b64urlToBytes, bytesToB64url, kekFromPRF, unwrapDEK, exportDEK, unpackBlob, openBlob, wrapToPublicKey,
 } from "/static/crypto.js";
 import { beginLogin, runLogin, fetchBlob } from "/static/backup-core.js";
+import { validRestorePayload, cliReturnURL } from "/static/restore-payload.js";
 
 const $ = (id) => document.getElementById(id);
 function setStatus(msg, kind) {
@@ -23,19 +24,34 @@ function setStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
+// The tab's final resting state after an app handoff: the user's next glance
+// at this window should read "finished", not a stuck spinner. Headline and sub
+// flip to done-tense and the busy status clears (the sealed badge keeps the
+// green check as the visual full stop).
+function allDone() {
+  document.title = "Signed in";
+  for (const [id, text] of [
+    ["headline", "You’re all done"],
+    ["sub", "You’re signed in to the Eleven app. You can close this window now."],
+  ]) {
+    const el = $(id);
+    el.textContent = text;
+    el.classList.add("swap-in");
+  }
+  setStatus("");
+}
+
 function readPayload() {
   const raw = location.hash.slice(1);
   if (!raw) return null;
   try {
-    const p = JSON.parse(new TextDecoder().decode(b64urlToBytes(raw)));
-    // Native-app handoff: the app generated {nonce, ephPub} and opened this
-    // page because its own passkey provider can't do PRF (e.g. 1Password's
-    // native macOS provider). No ret URL — the return target is the FIXED
-    // custom scheme in restore(), never caller-supplied.
-    if (p && p.app === 1 && typeof p.nonce === "string" && typeof p.ephPub === "string") return p;
-    if (!p || typeof p.ret !== "string" || typeof p.nonce !== "string" || typeof p.ephPub !== "string") return null;
-    new URL(p.ret); // must parse — it's the redirect target
-    return p;
+    // Shape rules live in restore-payload.js (pure, Node-tested). App handoff:
+    // the native app generated {nonce, ephPub} and opened this page because its
+    // own passkey provider can't do PRF (e.g. 1Password's native macOS
+    // provider) — its return target is the FIXED custom scheme in restore(),
+    // never caller-supplied. CLI handoff: the same idea from a terminal,
+    // returned to a loopback port (or shown as a paste code for SSH sessions).
+    return validRestorePayload(JSON.parse(new TextDecoder().decode(b64urlToBytes(raw))));
   } catch {
     return null;
   }
@@ -91,8 +107,48 @@ async function restore() {
     setStatus("Unlocked. Handing over to the Eleven app…", "ok");
     $("actions").classList.add("hidden");
     $("badge").classList.add("sealed");
-    setTimeout(() => location.replace("elevenmessenger://home-session#" +
-      bytesToB64url(new TextEncoder().encode(back))), 600);
+    setTimeout(() => {
+      location.replace("elevenmessenger://home-session#" +
+        bytesToB64url(new TextEncoder().encode(back)));
+      // A custom-scheme redirect switches to the app but never navigates this
+      // tab, so it would sit on "Signing in…" forever. Settle on a final state
+      // a beat later — long enough that the handover line registers first.
+      setTimeout(allDone, 700);
+    }, 600);
+    return;
+  }
+
+  // CLI handoff: same session hand-over as the app path, different last hop —
+  // a redirect to the loopback listener `eleven signin` opened (127.0.0.1 is
+  // hardcoded in cliReturnURL, so a crafted payload can only pick the port),
+  // or, when the payload carries no port (a terminal SSH'd into another
+  // machine can't receive a local redirect), a code the user copies back into
+  // the terminal. Either way the session is ciphertext to everything but the
+  // process holding the ephemeral private key.
+  if (payload.cli === 1) {
+    const dekB64 = await exportDEK(dek);
+    const session = JSON.stringify({ v: 1, token, credId, dek: dekB64 });
+    const sealed = await wrapToPublicKey(bytesToB64url(new TextEncoder().encode(session)), payload.ephPub);
+    const back = bytesToB64url(new TextEncoder().encode(
+      JSON.stringify({ nonce: payload.nonce, wrapped: sealed })));
+    $("actions").classList.add("hidden");
+    $("badge").classList.add("sealed");
+    if (payload.port) {
+      setStatus("Unlocked. Handing back to your terminal…", "ok");
+      setTimeout(() => location.replace(cliReturnURL(payload.port, back)), 600);
+      return;
+    }
+    setStatus("Unlocked. Paste this code into your terminal:", "ok");
+    $("code").value = back;
+    $("code-wrap").classList.remove("hidden");
+    $("copy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(back);
+        $("copy").textContent = "Copied";
+      } catch {
+        $("code").select(); // clipboard blocked — leave the text selected to copy by hand
+      }
+    });
     return;
   }
   const { obj } = await openBlob(got.bytes, dek);
@@ -138,9 +194,10 @@ const onError = (err) => {
 // ---- boot ---------------------------------------------------------------------
 
 // The tile names what's being signed in: the requesting chat's host, or the
-// native app for an app handoff (which carries no ret URL — reading .ret
+// native app / terminal for a handoff (those carry no ret URL — reading .ret
 // unguarded here threw before the ceremony could start).
-const entryName = payload && payload.ret ? new URL(payload.ret).host : "the Eleven app";
+const entryName = payload && payload.ret ? new URL(payload.ret).host
+  : payload && payload.cli === 1 ? "your terminal" : "the Eleven app";
 
 if (!payload) {
   setStatus("This page was opened without a valid request. Go back to your chat and tap Sign in.", "error");

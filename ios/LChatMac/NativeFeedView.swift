@@ -680,11 +680,12 @@ struct NativeFeedView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            // iMessage-style: the input row rides ONE translucent band, so the
-            // feed shows through it as material blur instead of fully-legible
-            // text (worst in dark mode). Only the row — the typeahead/banners
-            // above stay transparent floaters.
-            .background(.bar)
+            // iMessage-style: a within-window frost (FrostedBand) — matches the
+            // chat stream's surface exactly at rest (blurring the same window
+            // background it sits on) while messages scrolling underneath ghost
+            // through the glass. Only the input row wears it — the typeahead/
+            // banners above stay transparent floaters.
+            .background(FrostedBand())
         }
         .onChange(of: draft) { _, text in
             // Caret-at-end is the common case while typing; caret tracking for
@@ -808,7 +809,12 @@ struct NativeFeedView: View {
                 Button(action: pickFiles) {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 28)) // same weight as the send button
-                        .foregroundStyle(.tertiary)
+                        // Messages.app: a real glyph on the disc — white in
+                        // dark mode, dark grey in light — not the knocked-out
+                        // transparent plus the monochrome fill gave.
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(scheme == .dark ? Color.white : Color(white: 0.3),
+                                         .tertiary)
                 }
                 .buttonStyle(.plain)
                 .padding(.bottom, 4)
@@ -926,7 +932,9 @@ struct NativeFeedView: View {
             .disabled(!hasContent)
             .padding(.bottom, 4)
         }
-        .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
+        // Messages.app gives the input pill real breathing room below — the
+        // old 6pt read as cramped against the window edge.
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 12, trailing: 10))
     }
 
     private var hasContent: Bool {

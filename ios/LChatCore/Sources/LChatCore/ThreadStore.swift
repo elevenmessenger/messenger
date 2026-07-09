@@ -514,7 +514,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appTitles: [String: String] = [
         "todo": "To-do", "remind": "Reminders", "poll": "Poll",
         "bookmarks": "Bookmarks", "board": "Whiteboard", "chat": "Chat",
-        "connect": "Integrations", "dnsimple": "DNSimple", "admin": "Admin",
+        "connect": "Integrations", "dnsimple": "DNSimple", "github": "GitHub", "admin": "Admin",
     ]
 
     // Each app's emoji face — the sidebar/list avatar, mirroring the `glyph`
@@ -523,7 +523,7 @@ public final class ThreadStore: ObservableObject {
     nonisolated private static let appGlyphs: [String: String] = [
         "todo": "✓", "remind": "⏰", "poll": "📊",
         "bookmarks": "🔖", "board": "🎨", "chat": "💬", "admin": "🛠️",
-        "connect": "🔌", "dnsimple": "🌐",
+        "connect": "🔌", "dnsimple": "🌐", "github": "🐙",
     ]
 
     // A one-line "what you'd do here" blurb, shown as the sidebar subtitle for an

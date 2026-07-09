@@ -64,6 +64,14 @@ struct LChatMacApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1160, height: 820)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                // File → New Space: the goes-to-eleven create flow (the rail's
+                // "+"). ⇧⌘N, the new-container idiom. The Sidebar owns the
+                // sheet; it opens on the tick.
+                Button("New Space") { app.requestCreateSpace() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(app.instances.isEmpty)
+            }
             CommandGroup(after: .newItem) {
                 // A MENU shortcut, deliberately: a view-level hidden button
                 // lost ⌘F whenever a greedy first responder (a mini-app's
@@ -214,6 +222,11 @@ final class MacAppState: ObservableObject {
     // counter moves ±1), and any change is one step — the active NativeChatView
     // observes it.
     @Published var cycleChatTick = 0
+    // File → New Space (and anything else app-level) asks for the create flow
+    // by bumping this; the Sidebar owns the sheet and opens on the tick.
+    @Published var createSpaceTick = 0
+
+    func requestCreateSpace() { createSpaceTick += 1 }
     // A "open this thread AND land on this message" request (search hits):
     // the matching feed consumes it once its history contains the target.
     @Published var nativeJump: NativeJumpTarget?
@@ -422,6 +435,24 @@ final class MacAppState: ObservableObject {
         MacChatsStore.save(chats)
         if selection == nil { selection = chats.first?.id }
         return added
+    }
+
+    /// A single natively-created identity (the create-a-space claim): upsert
+    /// the SavedInstance, ensure a rail entry, select it, and push the vault —
+    /// applyVault's one-server sibling for a space born on this Mac.
+    func addInstance(_ inst: SavedInstance) {
+        if let i = instances.firstIndex(where: { $0.origin == inst.origin }) {
+            instances[i] = inst
+        } else {
+            instances.append(inst)
+        }
+        InstancesStore.save(instances)
+        if !chats.contains(where: { $0.origin?.absoluteString == inst.origin }) {
+            chats.append(SavedChat(url: inst.origin, name: inst.screenName))
+            MacChatsStore.save(chats)
+        }
+        selection = chats.first(where: { $0.origin?.absoluteString == inst.origin })?.id
+        syncHome()
     }
 
     // ---- starring (rail = stars only; the rest fold under "More") ----------
