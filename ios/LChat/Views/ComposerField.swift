@@ -130,7 +130,24 @@ final class GrowingTextView: UITextView {
             }
             if !pb.hasStrings { return } // image-only paste fully consumed
         }
+        if let pasted = pb.string, continueBlockquote(pasting: pasted) { return }
         super.paste(sender)
+    }
+
+    // Continues a blockquote: if the caret sits on a bare "> " line and the
+    // pasted text is multi-line, prefixes every line after the first with
+    // "> " so the whole paste stays part of the same quote — matches the web
+    // composer's paste behaviour (web/static/apps/chat.js).
+    private func continueBlockquote(pasting pastedText: String) -> Bool {
+        guard pastedText.contains("\n"), let selectedTextRange else { return false }
+        let beforeCaret = (text as NSString).substring(to: selectedRange.location)
+        let currentLine = beforeCaret.components(separatedBy: "\n").last ?? beforeCaret
+        guard currentLine.range(of: "^>\\s*$", options: .regularExpression) != nil else { return false }
+        let blockquoted = pastedText.components(separatedBy: "\n").enumerated()
+            .map { i, line in i == 0 ? line : "> " + line }
+            .joined(separator: "\n")
+        replace(selectedTextRange, withText: blockquoted)
+        return true
     }
 
     private var lineHeight: CGFloat { (font ?? .preferredFont(forTextStyle: .body)).lineHeight }
