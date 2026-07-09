@@ -14,6 +14,7 @@ import SwiftUI
 public struct SchemaAppView: View {
     @ObservedObject var store: SchemaAppStore
     @State private var input = ""
+    @FocusState private var inputFocused: Bool
     @State private var query = ""
     @State private var collapsed: [String: Bool] = [:]
     @State private var detail: DetailTarget?
@@ -141,6 +142,7 @@ public struct SchemaAppView: View {
                 HStack(spacing: 10) {
                     TextField(view["composer"]["placeholder"].stringValue ?? "", text: $input)
                         .textFieldStyle(.plain)
+                        .focused($inputFocused)
                         .onSubmit(submit)
                         .onChange(of: input) { store.hintText = nil }
                     // Emits fold optimistically, so `sending` is normally too
@@ -197,6 +199,10 @@ public struct SchemaAppView: View {
             // Keep unparseable text in place for correction; clear on success.
             if store.hintText == nil { input = "" }
             sending = false
+            // Adding is a burst activity — keep the caret in the field so the
+            // next one types straight in (Return submits without a re-click;
+            // the web composer refocuses the same way).
+            inputFocused = true
         }
     }
 
