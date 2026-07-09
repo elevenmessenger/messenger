@@ -73,7 +73,7 @@ struct Sidebar: View {
         .onAppear { signOut.refreshSession() }
         // Whether home offers space creation (a paired provisioner) — checked
         // once per instance-set change; false hides the "+" entirely.
-        .task(id: app.instances.isEmpty) {
+        .task(id: "\(app.instances.isEmpty)-\(signOut.sessionExists)") {
             guard signOut.sessionExists, !app.instances.isEmpty else { return }
             spacesOffered = await HomeClient().features()
         }

@@ -31,6 +31,10 @@ public final class CreateSpaceModel: ObservableObject {
     @Published public private(set) var stage: Stage = .slide
     @Published public var status: String?     // inline error line, never a toast
     @Published public var spaceName = ""
+    // Published (unlike the fader phase, which mutates per-frame inside view
+    // evaluation) so interactiveDismissDisabled re-evaluates: from the snap
+    // until the create settles, the sheet must not be escapable.
+    @Published private var creating = false
 
     // The full pipeline run at the snap: provision + claim (SavedInstance ready).
     let create: () async throws -> SavedInstance
@@ -63,7 +67,7 @@ public final class CreateSpaceModel: ObservableObject {
     private var settled: Result<SavedInstance, Error>?
     private(set) var claimed: SavedInstance?
 
-    public var busy: Bool { phase == .snap || phase == .build || stage == .opening }
+    public var busy: Bool { creating || stage == .opening }
 
     func dragChanged(x: CGFloat, trackWidth: CGFloat) {
         guard phase == .slide, trackWidth > 0 else { return }
@@ -115,11 +119,17 @@ public final class CreateSpaceModel: ObservableObject {
                     haptics.success()
                     if !reduceMotion { confetti.spawn(in: size) }
                     let host = URL(string: inst.origin)?.host ?? inst.origin
-                    Task { @MainActor in self.stage = .ready(host: host) }
+                    Task { @MainActor in
+                        self.stage = .ready(host: host)
+                        self.creating = false
+                    }
                 case .failure(let error):
                     resetToSlide()
                     let msg = (error as? LocalizedError)?.errorDescription ?? "Couldn't create a space."
-                    Task { @MainActor in self.status = msg }
+                    Task { @MainActor in
+                        self.status = msg
+                        self.creating = false
+                    }
                 }
             }
         }
@@ -149,6 +159,7 @@ public final class CreateSpaceModel: ObservableObject {
         haptics.snap()
         // Fire the real create NOW — the wild window overlaps the network time.
         Task { @MainActor in
+            self.creating = true
             self.status = nil
             do { self.settled = .success(try await self.create()) }
             catch { self.settled = .failure(error) }

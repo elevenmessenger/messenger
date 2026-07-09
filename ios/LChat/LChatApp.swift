@@ -346,7 +346,7 @@ struct RootView: View {
         // Whether the drawer offers "Create a new space" — home must offer it
         // and the member must already have a space (the web's canCreateSpace
         // gate; the server enforces the same with 403 not_eligible).
-        .task(id: app.instances.isEmpty) {
+        .task(id: "\(app.instances.isEmpty)-\(signIn.sessionExists)") {
             guard signIn.sessionExists, !app.instances.isEmpty else { return }
             spacesOffered = await HomeClient().features()
         }
