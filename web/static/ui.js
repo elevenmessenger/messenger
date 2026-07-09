@@ -221,10 +221,41 @@ export const CHIP_TYPES = {
   open_theme_picker: {},
   open_profile: {},
   open_tutorial: {}, // starts Eleven's guided tour (e.g. the welcome DM's "Take the tour")
+  // Connected-service op (the integrations registry, docs/integrations.md): a
+  // bot proposes running one manifest operation and the tap is the member's
+  // consent — for writes, the chip's label carries the manifest's confirm line
+  // ("Register blip.com? This buys the domain and costs real money."), so the
+  // label may run longer than a normal chip's. This sanitize only bounds the
+  // shape; the bot and the pinned executor re-validate everything against the
+  // manifest, and the grant minted on tap is scoped to `access`, so a tampered
+  // chip can't escalate a read into a write.
+  service_op: {
+    longLabel: true, // a consent sentence must render whole, never cut mid-warning
+    sanitize: (a, chip) => {
+      if (typeof a.service !== "string" || a.service.length > 64 || !/^[a-z0-9-]+$/.test(a.service)) return false;
+      if (typeof a.op !== "string" || a.op.length > 64 || !/^[a-z0-9]+(\.[a-z0-9]+)*$/.test(a.op)) return false;
+      if (a.access !== "read" && a.access !== "write") return false;
+      const args = a.args === undefined || a.args === null ? {} : a.args;
+      if (typeof args !== "object" || Array.isArray(args)) return false;
+      const keys = Object.keys(args);
+      if (keys.length > 16 || keys.some((k) => typeof args[k] !== "string")) return false;
+      try {
+        if (JSON.stringify(args).length > 4096) return false;
+      } catch {
+        return false;
+      }
+      chip.service = a.service;
+      chip.op = a.op;
+      chip.access = a.access;
+      chip.args = args;
+      return true;
+    },
+  },
 };
 
 // sanitizeActions coerces an untrusted payload `actions` array to renderable
-// chips: whitelist the type, validate the param, cap the count and label size.
+// chips: whitelist the type, validate the param (plus the type's own sanitize
+// hook, when it has one), cap the count and label size.
 export function sanitizeActions(actions) {
   if (!Array.isArray(actions)) return [];
   const out = [];
@@ -239,7 +270,8 @@ export function sanitizeActions(actions) {
       if (typeof v !== "string" || !spec.valid(v)) continue;
       chip[spec.param] = v;
     }
-    if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, 40);
+    if (spec.sanitize && !spec.sanitize(a, chip)) continue;
+    if (typeof a.label === "string" && a.label.trim()) chip.label = a.label.trim().slice(0, spec.longLabel ? 160 : 40);
     out.push(chip);
   }
   return out;

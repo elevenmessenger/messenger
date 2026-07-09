@@ -44,6 +44,17 @@ public enum ECIES {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
+    /// A fresh user identity keypair, matching web/static/crypto.js
+    /// generateUserKeypair: pub = base64url raw (uncompressed x963) point,
+    /// priv = base64url PKCS#8 DER — the exact SavedInstance field formats,
+    /// so a natively-claimed identity round-trips through every existing
+    /// wrap/unwrap path (and through the web, via the home vault).
+    public static func generateUserKeypair() -> (pub: String, priv: String) {
+        let priv = P256.KeyAgreement.PrivateKey()
+        return (priv.publicKey.x963Representation.base64urlEncodedString(),
+                priv.derRepresentation.base64urlEncodedString())
+    }
+
     /// Wraps a raw AES key (32 bytes) to a recipient's user public key (base64url
     /// raw/x963), producing the base64url blob `ephPub(65) || iv(12) || ct||tag` —
     /// byte-compatible with web/static/crypto.js `wrapThreadKey`. Used when starting

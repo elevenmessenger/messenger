@@ -40,6 +40,33 @@ public struct LChatAPI {
         return (wrapped?.isEmpty ?? true) ? nil : wrapped
     }
 
+    /// Full instance-key state: our wrapped copy (if granted) plus who already
+    /// holds one — the web's setupInstanceKey inputs. `have` empty and no
+    /// wrapped copy means nobody has minted the key yet (a brand-new space).
+    public func instanceKeyStatus() async -> (wrapped: String?, have: [String])? {
+        struct Resp: Codable { let wrapped: String?; let have: [String]? }
+        guard let r = try? await getJSON("/api/instance-key", Resp.self) else { return nil }
+        return ((r.wrapped?.isEmpty ?? true) ? nil : r.wrapped, r.have ?? [])
+    }
+
+    /// Grant the instance key to members: [{user_id, wrapped}] where each
+    /// wrapped blob is the key ECIES-wrapped to that member's pubkey — the
+    /// server stores blobs it can't open (mirrors the web's grantInstanceKeyTo).
+    /// True only on a REAL 200 — callers publish labels under this key, so a
+    /// swallowed 4xx/5xx must not read as success.
+    @discardableResult
+    public func grantInstanceKey(_ grants: [[String: String]]) async -> Bool {
+        guard let url = URL(string: "api/instance-key", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["token": token, "grants": grants]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
     public func messages(thread: String, after: Int64) async -> [ServerMessage] {
