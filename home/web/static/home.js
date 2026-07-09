@@ -22,6 +22,7 @@ import {
 import {
   partitionServers, partitionArchived, setArchived,
   toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
+  addTombstone, clearTombstone, mergeRemoved,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
 import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
@@ -106,7 +107,18 @@ async function saveVault() {
     const opened = await openBlob(cur.bytes, dekKey);
     const merged = new Map(opened.obj.servers.map((s) => [s.url, s]));
     for (const s of vault.obj.servers) merged.set(s.url, s);
-    vault = { obj: { ...opened.obj, servers: [...merged.values()] }, keys: opened.keys, version: cur.version };
+    // Tombstones union newest-per-url, except where OUR list still holds the
+    // entry — this page's list is the user's current intent, so a removal that
+    // raced in from elsewhere loses to it (and an entry we just deleted here
+    // keeps its tombstone and wins over the other writer's copy).
+    const removed = mergeRemoved(opened.obj.removed, vault.obj.removed)
+      .filter((t) => !vault.obj.servers.some((s) => s.url === t.url));
+    const obj = {
+      ...opened.obj,
+      servers: [...merged.values()].filter((s) => !removed.some((t) => t.url === s.url)),
+    };
+    if (removed.length) obj.removed = removed; else delete obj.removed;
+    vault = { obj, keys: opened.keys, version: cur.version };
   }
   throw new Error("could not save after retry");
 }
@@ -574,6 +586,7 @@ async function requestSpace() {
   const host = new URL(url).host;
   vault.obj.servers = (vault.obj.servers || []).filter((s) => s.url !== url);
   vault.obj.servers.push({ url, name: host });
+  vault.obj.removed = clearTombstone(vault.obj.removed, url); // a deliberate add wins
   try {
     await saveVault();
   } catch {
@@ -867,19 +880,39 @@ function checkSoleAdmin(s) {
 
 // updateSternHold renders what the checks learned: the destroy zone when this
 // account owns the space, and the last-admin hold — "Delete your access" goes
-// (and stays) off, with the note saying why and what to do instead: destroy the
-// space below, or hand admin to someone else first.
+// (and stays) off. When BOTH hold (last admin of a space this account created),
+// destroying is the only real action left, so it isn't offered as a footnote
+// link under a dead button: the whole step flips to the destroy framing —
+// title, copy, and the destroy button promoted to the primary slot. Rendering
+// is declarative from the two flags, so straggling checks re-render cleanly.
 function updateSternHold() {
+  const destroyOnly = sternSoleAdmin && sternDestroyable;
+  $("stern-title").textContent = destroyOnly ? "Destroy this space?" : "Delete your access?";
+  $("stern-intro").classList.toggle("hidden", destroyOnly);
+  $("delete-access").classList.toggle("hidden", destroyOnly);
   $("destroy-zone").classList.toggle("hidden", !sternDestroyable);
+  $("destroy-zone").classList.toggle("primary", destroyOnly);
+  $("destroy-note").classList.toggle("hidden", destroyOnly);
+  const destroy = $("destroy-forever");
+  destroy.className = destroyOnly ? "btn-danger" : "linkish danger-link";
+  destroy.textContent = destroyOnly ? "Destroy the space for everyone" : "Destroy the space for everyone…";
   const note = $("sole-admin-note");
   if (!sternSoleAdmin) { note.classList.add("hidden"); return; }
-  note.textContent = sternDestroyable
-    ? "This is the space's only admin key. Deleting just your access would leave " +
-      "the space running with no admin, forever — to actually shut it down, use " +
-      "“Destroy the space for everyone” below instead."
-    : "This is the space's only admin key. Deleting it would leave the space " +
+  if (destroyOnly) {
+    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
+    note.replaceChildren(
+      "This is the only admin key for ", host, " — deleting just your access would ",
+      "leave the space running with no admin, forever. You created it, so you can ",
+      "destroy the space for everyone instead: every message, photo, and member ",
+      "in it. ", noUndo,
+    );
+  } else {
+    note.textContent =
+      "This is the space's only admin key. Deleting it would leave the space " +
       "running with no admin, forever. Make another member an admin first, then " +
       "come back to delete your access.";
+  }
   note.classList.remove("hidden");
   $("delete-access").disabled = true;
 }
@@ -905,6 +938,9 @@ async function deleteAccess() {
   if (!archiving || sternSoleAdmin) return; // the last-admin hold — see updateSternHold
   const s = archiving;
   vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== s.url);
+  // The tombstone makes the removal STICK: signed-in devices drop their copy
+  // and stop re-pushing it, instead of resurrecting the entry on next sync.
+  vault.obj.removed = addTombstone(vault.obj.removed, s.url, Date.now());
   archiveStatus("Deleting…", "busy");
   try {
     await saveVault();
@@ -946,6 +982,7 @@ async function destroyForEveryone() {
       throw new Error(body.message || body.error || `Couldn't delete (HTTP ${res.status}).`);
     }
     vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== s.url);
+    vault.obj.removed = addTombstone(vault.obj.removed, s.url, Date.now());
     try { await saveVault(); } catch { /* the space is gone; the entry retries next save */ }
     afterDelete("Space destroyed.");
   } catch (e) {

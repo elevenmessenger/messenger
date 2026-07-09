@@ -44,10 +44,39 @@ function testChatMsgFold(state, event, meta) {
   return { msgs };
 }
 
-function testChatReactFold(state, event) {
-  return {
-    msgs: state.msgs.map((m) => (m.sid === event.msgId ? { ...m, reactions: event.reactions || [] } : m)),
-  };
+function testChatReactionFold(state, event, meta, ctx) {
+  if (event.targetSid === undefined || event.emoji === undefined || event.uid === undefined || event.on === undefined) return state;
+  const me = ctx && ctx.me;
+  const msgs = state.msgs.map((m) => {
+    if (m.sid !== event.targetSid) return m;
+    const reactionEvents = m.reactionEvents || [];
+    let found = false;
+    const updated = reactionEvents.map((ev) => {
+      if (ev.emoji === event.emoji && ev.uid === event.uid) {
+        found = true;
+        return { ...ev, on: event.on, ts: event.ts };
+      }
+      return ev;
+    });
+    if (!found && event.on) {
+      updated.push({ emoji: event.emoji, uid: event.uid, on: true, ts: event.ts });
+    }
+    const currentReactions = updated.filter((ev) => ev.on);
+    const derived = [];
+    const emojiMap = new Map();
+    for (const ev of currentReactions) {
+      if (!emojiMap.has(ev.emoji)) {
+        emojiMap.set(ev.emoji, []);
+      }
+      emojiMap.get(ev.emoji).push(ev.uid);
+    }
+    for (const [emoji, uids] of emojiMap) {
+      derived.push({ emoji, count: uids.length, mine: uids.includes(me) });
+    }
+    derived.sort((a, b) => a.emoji.localeCompare(b.emoji));
+    return { ...m, reactions: derived, reactionEvents: updated, rev: m.rev + 1 };
+  });
+  return { msgs };
 }
 
 function testChatEditFold(state, event) {
@@ -215,19 +244,31 @@ allVectors.chat.forEach((vector) => {
     });
   }
 
-  if (vector.expected_fold_event?.type === "chat.react") {
-    test(`chat.react: ${vector.name} — folds reactions correctly and produces expected event shape`, () => {
-      const state = { msgs: [{ sid: vector.server_reaction_frame.message_id, reactions: [] }] };
-      const event = {
-        type: "chat.react",
-        msgId: vector.server_reaction_frame.message_id,
-        reactions: vector.server_reaction_frame.reactions,
-      };
-      const result = testChatReactFold(state, event);
-
+  if (vector.expected_fold_event?.type === "chat.reaction") {
+    test(`chat.reaction: ${vector.name} — folds the encrypted reaction event into the target message`, () => {
+      const p = vector.decrypted_payload;
+      // Seed the target message with the reactor's reaction already on when the
+      // vector removes it, so on=false has something to fold away.
+      const seeded = p.on ? [] : [{ emoji: p.emoji, uid: p.uid, on: true, ts: p.ts - 1 }];
+      const state = { msgs: [{ sid: p.targetSid, uid: p.targetUid || "", reactions: [], reactionEvents: seeded, rev: 0 }] };
+      const event = { type: "chat.reaction", targetSid: p.targetSid, emoji: p.emoji, uid: p.uid, on: p.on, ts: p.ts };
+      assert.deepStrictEqual(
+        { type: event.type, targetSid: event.targetSid, emoji: event.emoji, uid: event.uid, on: event.on },
+        vector.expected_fold_event,
+        "fold event derived from the payload should match the vector"
+      );
+      const result = testChatReactionFold(state, event, {}, { me: "user-someone-else" });
       assert.strictEqual(result.msgs.length, 1, "should have one message");
       const msg = result.msgs[0];
-      assert.deepStrictEqual(msg.reactions, vector.expected_fold_event.reactions, "reactions should match (without mine flag)");
+      if (p.on) {
+        assert.deepStrictEqual(msg.reactions, [{ emoji: p.emoji, count: 1, mine: false }], "add derives a count of 1, not mine");
+      } else {
+        assert.deepStrictEqual(msg.reactions, [], "remove folds the reaction away");
+      }
+      assert.strictEqual(msg.rev, 1, "a reaction bumps the rev");
+      // Folding the same event again is idempotent on the derived reactions.
+      const again = testChatReactionFold(result, event, {}, { me: "user-someone-else" });
+      assert.deepStrictEqual(again.msgs[0].reactions, msg.reactions, "re-fold is idempotent");
     });
   }
 

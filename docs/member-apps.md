@@ -239,3 +239,22 @@ never enter the frame.
   admin can delete any via the API today).
 - In-place update of a running app without a reload (updates currently reload
   to swap code).
+
+## 🤖 Command panels (member apps)
+
+A member app's command may open a command panel (`ctx.panel` — the transient
+surface above the composer). The trust posture is unchanged:
+
+- The panel BODY is a fresh `/app-sandbox` frame — the same opaque-origin,
+  no-network, no-keys cage as the app's own surface. The host never runs the
+  app's panel code in the page.
+- Everything crosses the bridge as validated JSON: the request
+  (`sanitizePanelSpec` — clamped title, 64 KB data cap), emits from the panel
+  frame (the standard sanitize + rate limit), composer inserts (length-capped),
+  and content-height reports (clamped).
+- A panel opens only while one of the app's commands is actually running (the
+  host resolves the opener by the command's sequence number), so a frame can't
+  pop panels spontaneously.
+- The panel HEADER and ✕ are host-drawn, outside the frame — dismissal can't
+  be trapped. A panel frame's `state` reports are ignored; the app-thread's
+  own frame stays the single writer.

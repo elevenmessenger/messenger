@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -78,6 +79,61 @@ func TestConnectedServicesAuth(t *testing.T) {
 	resp = doReq(t, "PUT", ts.URL+"/api/connected/dnsimple", `{"token":"nope","blob":"x"}`)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("PUT bad token: got %d want 403", resp.StatusCode)
+	}
+	resp.Body.Close()
+}
+
+// The instance's /api/oauth/config is a per-service pass-through to the connect
+// broker: a service the broker has an app for comes back with its public
+// params; one it doesn't (or a malformed name) is an empty {} — the catalog
+// then offers paste-a-token alone.
+func TestOAuthConfigPerService(t *testing.T) {
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Query().Get("service") {
+		case "github":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"service":"github","client_id":"gh-cid","authorize_url":"https://github.com/login/oauth/authorize","redirect_uri":"https://broker.example/oauth/github/callback"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer broker.Close()
+	t.Setenv("LCHAT_CONNECT_BROKER_URL", broker.URL)
+
+	ts, srv := newTestServer(t)
+	tok, _, _ := joinedMember(t, srv, "Ann")
+
+	var cfg map[string]string
+	resp := doReq(t, "GET", ts.URL+"/api/oauth/config?service=github&token="+tok, "")
+	decodeJSON(t, resp, &cfg)
+	if cfg["client_id"] != "gh-cid" || cfg["redirect_uri"] == "" {
+		t.Fatalf("github config = %v", cfg)
+	}
+
+	// A service the broker has no app for → empty config (never an error).
+	var none map[string]string
+	resp = doReq(t, "GET", ts.URL+"/api/oauth/config?service=stripe&token="+tok, "")
+	decodeJSON(t, resp, &none)
+	if len(none) != 0 {
+		t.Fatalf("unoffered service config = %v", none)
+	}
+
+	// A malformed service name never reaches the broker.
+	var bad map[string]string
+	resp = doReq(t, "GET", ts.URL+"/api/oauth/config?service=Not%20A%20Slug&token="+tok, "")
+	decodeJSON(t, resp, &bad)
+	if len(bad) != 0 {
+		t.Fatalf("malformed service config = %v", bad)
+	}
+
+	// No token → refused.
+	resp = doReq(t, "GET", ts.URL+"/api/oauth/config?service=github", "")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("tokenless: got %d want 403", resp.StatusCode)
 	}
 	resp.Body.Close()
 }

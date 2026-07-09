@@ -130,6 +130,68 @@ export function moveInGroup(servers, url, dir) {
   return arr;
 }
 
+// ---- removal tombstones ---------------------------------------------------
+//
+// Deleting a space on the home page must STICK. Sync never deletes (by design —
+// see ios HomeSync), so every signed-in device happily re-upserts any server it
+// still holds; a bare removal from `servers` comes back on the next push. A
+// removal therefore also writes a tombstone into the blob's top-level `removed`
+// list — { url, ts } (epoch ms, newest wins per url) — which sync consults:
+// an entry whose device copy predates its tombstone is dropped and never
+// re-pushed, while a space the user deliberately re-added AFTER the removal
+// (device addedAt > ts, or an explicit save/create on the web) clears the
+// tombstone and wins. Old clients spread-merge unknown top-level keys, so
+// tombstones survive their writes even though they don't consult them.
+// HomeVault.swift mirrors these helpers — keep them in lockstep.
+
+const TOMBSTONE_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+const TOMBSTONE_MAX = 200;
+
+// addTombstone returns a NEW removed list with { url, ts } upserted (newest
+// wins per url) and pruned. The input list is never mutated.
+export function addTombstone(removed, url, ts) {
+  return pruneTombstones([
+    ...(removed || []).filter((t) => t && t.url !== url),
+    { url, ts },
+  ], ts);
+}
+
+// clearTombstone returns a NEW removed list without `url` — the deliberate
+// re-add path. Returns undefined when nothing is left, so the key drops out of
+// the blob instead of lingering as [].
+export function clearTombstone(removed, url) {
+  const list = (removed || []).filter((t) => t && t.url !== url);
+  return list.length ? list : undefined;
+}
+
+// tombstonedAt returns when `url` was removed (epoch ms), or 0 if it wasn't.
+export function tombstonedAt(removed, url) {
+  const t = (removed || []).find((t) => t && t.url === url);
+  return t && Number.isFinite(t.ts) ? t.ts : 0;
+}
+
+// mergeRemoved unions two removed lists, newest tombstone per url — the merge
+// rule for version races (two writers, each with its own removals).
+export function mergeRemoved(a, b) {
+  const byUrl = new Map();
+  for (const t of [...(a || []), ...(b || [])]) {
+    if (!t || !t.url) continue;
+    const prev = byUrl.get(t.url);
+    if (!prev || (t.ts || 0) > (prev.ts || 0)) byUrl.set(t.url, t);
+  }
+  return [...byUrl.values()];
+}
+
+// pruneTombstones caps the list so it can't grow unboundedly across years of
+// use: entries older than a year go (any device that hasn't synced in a year
+// re-learns the space at worst), and the newest TOMBSTONE_MAX are kept.
+export function pruneTombstones(removed, now) {
+  return (removed || [])
+    .filter((t) => t && t.url && now - (t.ts || 0) < TOMBSTONE_MAX_AGE_MS)
+    .sort((x, y) => (y.ts || 0) - (x.ts || 0))
+    .slice(0, TOMBSTONE_MAX);
+}
+
 // soleAdminHold decides whether "Delete your access" must be held, given a
 // space's /api/me answer. The hold protects against orphaning: if this key is
 // the space's ONLY admin key, dropping its last saved copy leaves the space

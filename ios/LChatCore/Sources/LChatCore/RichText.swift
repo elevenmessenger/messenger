@@ -21,7 +21,9 @@ public enum RichToken: Equatable {
 private let urlRE = try! NSRegularExpression(
     pattern: "https?://[^\\s<]+|www\\.[^\\s<]+|[a-z0-9][a-z0-9-]*(?:\\.[a-z0-9-]+)+(?:/[^\\s<]*)?",
     options: [.caseInsensitive])
-private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}]+$")
+// Emphasis markers join the strip (format.js twin): "**github.com/apps/x**"
+// must not get the closing ** swallowed into the href.
+private let trailingRE = try! NSRegularExpression(pattern: "[.,!?;:'\")\\]}*_~`]+$")
 private let formatRE = try! NSRegularExpression(
     pattern: "`([^`\\n]+)`|\\*\\*\\*([^*\\n]+)\\*\\*\\*|\\*\\*([^*\\n]+)\\*\\*|\\*([^*\\n]+)\\*|(?<![\\w])_([^_\\n]+)_(?![\\w])|~([^~\\n]+)~")
 

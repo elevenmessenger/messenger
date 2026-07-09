@@ -126,6 +126,19 @@ struct NativeChatView: View {
         )
         .task {
             await store.refresh()
+            // Creators land in Eleven's admin SETUP conversation, fresh
+            // members in the WELCOME one (the web's maybeStartSetup /
+            // maybeStartWelcome, natively) — once per device, and only while
+            // the conversation is unfinished; the thread's webview runs the
+            // same client-local script the web runs.
+            if selectedID == nil,
+               let setup = await SetupLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = setup.id
+            }
+            if selectedID == nil,
+               let welcome = await WelcomeLanding.threadToLand(instance: instance, threads: store.threads) {
+                selectedID = welcome.id
+            }
             if selectedID == nil {
                 selectedID = store.threads.first(where: { !$0.hidden })?.id
             }
@@ -165,6 +178,9 @@ struct NativeChatView: View {
         }
         .sheet(item: $renameSheetThread) { t in
             RenameGroupSheet(store: store, thread: t)
+        }
+        .sheet(item: $appsSheetThread) { t in
+            GroupAppsSheet(model: feedModel(t))
         }
         .sheet(isPresented: $showInvite) {
             InviteSomeoneSheet(store: store)
@@ -271,7 +287,7 @@ struct NativeChatView: View {
                         selectedID = thread.id
                         store.markRead(thread)
                     } label: {
-                        ThreadAvatar(title: thread.title, source: thread.avatar, glyph: thread.glyph)
+                        ThreadAvatar(title: thread.title, source: thread.avatar, photo: thread.isEleven ? ElevenBrand.icon : nil, glyph: thread.glyph)
                             .overlay(alignment: .topTrailing) {
                                 if thread.unread {
                                     Circle().fill(theme.accent.resolved(scheme))
@@ -374,10 +390,32 @@ struct NativeChatView: View {
             SchemaAppView(store: schemaStore)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
         } else {
-            AppThreadWebView(instance: instance, thread: thread,
-                             myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
                 .id(thread.id + "|" + thread.threadKeyB64 + "|app")
         }
+    }
+
+    // A GROUP with shared apps (web: Chat | Split | <one slot per app>): same
+    // split shape as a companion app-thread, but the pane shows whichever
+    // added app the header dropdown picked. Folded reactively — the surface
+    // observes the thread's model, so an app added/removed by any member (or
+    // the New-group seeding) reshapes it live; a group with no apps is just
+    // the plain feed.
+    @ViewBuilder private func groupSurface(_ thread: ChatThread) -> some View {
+        GroupThreadSurface(model: feedModel(thread),
+                           mode: groupModeBinding(thread),
+                           selection: groupAppSelBinding(thread),
+                           paneWidth: appPaneWidth,
+                           feed: { AnyView(nativeFeed(thread)) },
+                           handle: { AnyView(appPaneResizeHandle) },
+                           pane: { appID in
+                               AnyView(AppWebSurface(instance: instance, thread: thread,
+                                                     myUserId: store.myUserId,
+                                                     instanceKeyB64: store.instanceKey(),
+                                                     app: appID)
+                                   .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane"))
+                           })
     }
 
     // Chat = a bubble, Both = a split pane, View = the app's own face.
@@ -449,6 +487,7 @@ struct NativeChatView: View {
                               isGroup: thread.kind == "group" || thread.members.count > 2,
                               isActive: isActive,
                               roster: store.roster,
+                              instance: instance, instanceKeyB64: store.instanceKey(),
                               mentionAvatar: { [weak store] uid in
                                   store.flatMap { s in
                                       s.roster.first { $0.user_id == uid }.flatMap(s.avatarSource(for:))
@@ -463,7 +502,7 @@ struct NativeChatView: View {
 
     private func feedHeader(_ t: ChatThread) -> some View {
         HStack(spacing: 10) {
-            ThreadAvatar(title: t.title, source: t.avatar, size: 34, glyph: t.glyph,
+            ThreadAvatar(title: t.title, source: t.avatar, size: 34, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph,
                          onTap: t.glyph == nil ? openAvatarLightbox(named: t.title) : nil)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 5) {
@@ -492,6 +531,14 @@ struct NativeChatView: View {
             // avatar (a stock segmented control only takes text/images).
             if isCompanion(t) {
                 appModeSwitch(t)
+            } else if t.kind == "group" {
+                // A group with shared apps gets the same bar, its third
+                // segment a dropdown of the added apps. Observes the thread's
+                // model so the bar appears/disappears as apps are added or
+                // removed (by anyone).
+                GroupAppsHeaderControls(model: feedModel(t)) { apps in
+                    AnyView(groupModeSwitch(t, apps: apps))
+                }
             }
             Menu {
                 threadMenu(t)
@@ -522,6 +569,7 @@ struct NativeChatView: View {
         if t.kind == "group" {
             Button("View Members…") { membersSheetThread = t }
             Button("Rename Group…") { renameSheetThread = t }
+            Button("Manage Apps…") { appsSheetThread = t }
             Divider()
         }
         Button(t.pinned ? "Unpin" : "Pin") { store.setPinned(t, !t.pinned) }
@@ -564,14 +612,103 @@ struct NativeChatView: View {
                 set: { appModes[t.id] = $0 })
     }
 
+    // ---- group apps: the shared widgets a group added (web's groupapps) ----
+
+    // Which added app a group's pane shows, per thread, session-only — the
+    // web's groupAppView.
+    @State private var groupAppSel: [String: String] = [:]
+    // The manage-apps sheet's thread (⋮ → Manage Apps…).
+    @State private var appsSheetThread: ChatThread?
+
+    private func feedModel(_ t: ChatThread) -> ChatFeedModel {
+        NativeFeedModelCache.shared.model(for: instance, thread: t, myUserId: store.myUserId)
+    }
+
+    // Groups default to the conversation ("a group is first a chat", the web's
+    // rule) — the companion binding above defaults to .split instead.
+    private func groupModeBinding(_ t: ChatThread) -> Binding<AppViewMode> {
+        Binding(get: { appModes[t.id] ?? .chat },
+                set: { appModes[t.id] = $0 })
+    }
+
+    private func groupAppSelBinding(_ t: ChatThread) -> Binding<String?> {
+        Binding(get: { groupAppSel[t.id] },
+                set: { groupAppSel[t.id] = $0 })
+    }
+
+    // The group header's controls: the SAME Chat | Both | View segments a
+    // companion app-thread gets (the third segment wears the shown app's
+    // glyph and zooms it full-pane), plus a separate menu button OUTSIDE the
+    // group — the view selector: pick which added app the pane shows, and
+    // Manage Apps….
+    private func groupModeSwitch(_ t: ChatThread, apps: [GroupApps.Item]) -> some View {
+        let binding = groupModeBinding(t)
+        let sel = groupAppSelBinding(t)
+        let active = apps.first { $0.id == sel.wrappedValue }?.id ?? apps.first?.id
+        return HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                appModeButton(.chat, binding) {
+                    Image(systemName: "bubble.left")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                appModeButton(.split, binding) {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                appModeButton(.interface, binding) {
+                    Text(GroupApps.glyph(active ?? ""))
+                        .font(.system(size: 11))
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.primary.opacity(0.06)))
+            // The view selector, its own affordance beside the segments:
+            // glyph + name per added app (picking one shows it — beside the
+            // chat first, like tapping its web widget button), then the
+            // management door.
+            Menu {
+                ForEach(apps) { app in
+                    Button {
+                        sel.wrappedValue = app.id
+                        if binding.wrappedValue == .chat { binding.wrappedValue = .split }
+                    } label: {
+                        Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
+                    }
+                }
+                Divider()
+                Button("Manage Apps…") { appsSheetThread = t }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 28, height: 28, alignment: .center)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .hoverCircle()
+            .help("Apps")
+        }
+    }
+
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
+        } else if let thread = selectedThread,
+                  thread.appId == "setup" || thread.appId == "welcome" {
+            // Eleven's onboarding conversations run FULLY native — the
+            // bundled flow interpreter + a SwiftUI chat, no webview.
+            ElevenConversationPane(instance: instance, thread: thread, store: store,
+                                   selectedID: $selectedID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
         } else if let thread = selectedThread, thread.isApp {
             // Takeover mini-apps get the app's own interface, full pane —
             // never the raw native event-log feed. Schema-described apps
             // render it native; the rest keep their webview.
             appInterfacePane(thread)
+        } else if let thread = selectedThread, thread.kind == "group" {
+            groupSurface(thread)
         } else if let thread = selectedThread {
             nativeFeed(thread)
         } else {
@@ -762,7 +899,7 @@ struct NativeChatView: View {
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                 ForEach(Array(convoMatches.enumerated()), id: \.element.id) { i, t in
                     searchRow(index: i) {
-                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, glyph: t.glyph)
+                        ThreadAvatar(title: t.title, source: t.avatar, size: 24, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                         Text(t.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
                     }
                 }
@@ -921,7 +1058,7 @@ struct NativeChatView: View {
             store.reopenIfHidden(t) // opening a closed chat from search reopens it
         } label: {
             HStack(spacing: 10) {
-                ThreadAvatar(title: t.title, source: t.avatar, glyph: t.glyph)
+                ThreadAvatar(title: t.title, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(t.title)
@@ -975,6 +1112,8 @@ struct NativeChatView: View {
         let title: String
         let source: AvatarSource?
         var size: CGFloat = 40
+        /// A ready image that wins over everything (Eleven's brand icon).
+        var photo: PlatformImage? = nil
         /// A mini-app's emoji face — overrides photo/initials (apps have no
         /// member photo; a self-thread would show YOUR face otherwise).
         var glyph: String? = nil
@@ -987,7 +1126,9 @@ struct NativeChatView: View {
 
         var body: some View {
             ZStack {
-                if let glyph {
+                if let photo {
+                    Image(platform: photo).resizable().scaledToFill()
+                } else if let glyph {
                     Circle().fill(.primary.opacity(0.08))
                     Text(glyph).font(.system(size: size * 0.45))
                 } else if let image {
@@ -1083,7 +1224,20 @@ struct NativeChatView: View {
             else { return }
             let content = UNMutableNotificationContent()
             content.title = thread.title
-            content.body = previewText(kind: thread.kind, payload: p)
+            if p.isReactionEvent {
+                // Reactions notify only the reacted-to message's author — and
+                // the Mac posts local notifications, so unlike the iOS NSE it
+                // can drop the rest outright. Un-reacts and reactions to
+                // legacy uid-less messages notify no one.
+                guard p.on == true, let target = p.targetUid, target == myUserId else { return }
+                let sender = p.name ?? "Someone"
+                let emoji = p.emoji ?? ""
+                content.body = thread.kind == "group"
+                    ? "\(sender) reacted \(emoji) to your message"
+                    : "Reacted \(emoji) to your message"
+            } else {
+                content.body = previewText(kind: thread.kind, payload: p)
+            }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the
@@ -1134,4 +1288,57 @@ private struct HoverSquircle: ViewModifier {
 
 extension View {
     func hoverCircle() -> some View { modifier(HoverSquircle()) }
+}
+
+// 🤖 The reactive shells around a group's shared apps. Both observe the
+// thread's ChatFeedModel (its groupapps fold), so NativeChatView itself —
+// which can't @ObservedObject a per-selection model — stays put while the
+// bar and the split reshape live as apps are added and removed.
+
+// Renders the header's group view switch only while the group has apps.
+private struct GroupAppsHeaderControls: View {
+    @ObservedObject var model: ChatFeedModel
+    let content: ([GroupApps.Item]) -> AnyView
+
+    var body: some View {
+        if !model.groupApps.isEmpty {
+            content(model.groupApps)
+        }
+    }
+}
+
+// The group feed surface: the plain native feed until an app view is picked,
+// then the same split shape a companion app-thread uses — feed | handle |
+// pane — with the pane showing the dropdown's selected app. Falls back to
+// the conversation whenever the picked app (or every app) is removed.
+private struct GroupThreadSurface: View {
+    @ObservedObject var model: ChatFeedModel
+    @Binding var mode: NativeChatView.AppViewMode
+    @Binding var selection: String?
+    let paneWidth: Double
+    let feed: () -> AnyView
+    let handle: () -> AnyView
+    let pane: (String) -> AnyView
+
+    // The app the pane shows: the sticky pick while it's still added, else
+    // the first added app (the web's groupAppSelection).
+    private var activeApp: String? {
+        let apps = model.groupApps
+        guard !apps.isEmpty else { return nil }
+        if let sel = selection, apps.contains(where: { $0.id == sel }) { return sel }
+        return apps.first?.id
+    }
+
+    var body: some View {
+        if let app = activeApp, mode != .chat {
+            HStack(spacing: 0) {
+                if mode != .interface { feed() }
+                if mode == .split { handle() }
+                pane(app)
+                    .frame(width: mode == .split ? paneWidth : nil)
+            }
+        } else {
+            feed()
+        }
+    }
 }

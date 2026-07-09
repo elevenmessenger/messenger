@@ -20,6 +20,10 @@ struct ThreadListView: View {
     // Files waiting in the share-extension inbox (app-group container).
     @State private var shareFiles: [URL] = []
 
+    // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
+    // makes it once per device+instance across launches).
+    @State private var welcomeChecked = false
+
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
     @State private var filterPeople = true
@@ -76,6 +80,26 @@ struct ThreadListView: View {
             }
         }
         .searchable(text: $search, prompt: "Search chats")
+        // A fresh member lands straight in Eleven's welcome conversation (the
+        // web's maybeStartWelcome, natively): open the welcome app-thread on
+        // first entry while its conversation is unfinished — the thread's
+        // webview runs the same client-local script the web runs.
+        .onReceive(store.$threads) { list in
+            guard !welcomeChecked, !list.isEmpty else { return }
+            welcomeChecked = true
+            Task {
+                // Creators land in the admin SETUP conversation, joiners in
+                // the WELCOME one — mutually exclusive by construction (a
+                // creator has no welcome thread, a joiner no pending setup).
+                if let setup = await SetupLanding.threadToLand(instance: store.instance, threads: list),
+                   path.isEmpty {
+                    path.append(setup.id)
+                } else if let welcome = await WelcomeLanding.threadToLand(instance: store.instance, threads: list),
+                          path.isEmpty {
+                    path.append(welcome.id)
+                }
+            }
+        }
         .overlay { if store.loading && store.threads.isEmpty { ProgressView() } }
         .overlay { if !store.loading && store.threads.isEmpty { empty } }
         .navigationTitle(serverTitle) // backs the chat screen's back button
@@ -139,7 +163,7 @@ struct ThreadListView: View {
                         path.append(t.id)
                     } label: {
                         HStack(spacing: 10) {
-                            Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                            Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                             Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                             if let badge = t.badge { AgentBadge(badge) }
                         }
@@ -163,7 +187,7 @@ struct ThreadListView: View {
         }
         .onAppear { shareFiles = ShareInbox.pending() }
         .navigationDestination(for: String.self) { id in
-            ThreadDestination(store: store, id: id)
+            ThreadDestination(store: store, id: id, path: $path)
         }
         // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
         // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
@@ -192,7 +216,7 @@ struct ThreadListView: View {
                             path.append(t.id)
                         } label: {
                             HStack(spacing: 10) {
-                                Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                                Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                                 Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                                 if let badge = t.badge { AgentBadge(badge) }
                             }
@@ -315,6 +339,9 @@ struct ThreadListView: View {
 struct ThreadDestination: View {
     @ObservedObject var store: ThreadStore
     let id: String
+    // The navigation path, for surfaces that hop threads (the Eleven
+    // conversation's "Say hi to {inviter}" chip).
+    @Binding var path: [String]
     // iOS adoption of the native feed (docs/native-chat.md), behind the server
     // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
     // default until parity.
@@ -340,11 +367,16 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Schema-described mini-apps (To-do, Reminders) render NATIVE — the
-        // schema-driven Interface plus the companion Chat view; every other
-        // mini-app keeps the webview surface, whatever the native-feed flag says.
+        // Mini-app threads take the webview surface — with two native
+        // exceptions: Eleven's onboarding conversations (setup, welcome) run
+        // on the bundled flow interpreter, and schema-described mini-apps
+        // (To-do, Reminders) render the schema-driven Interface plus the
+        // companion Chat view. Everything else keeps the webview, whatever
+        // the native-feed flag says.
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else if t.appId == "setup" || t.appId == "welcome" {
+            ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
         } else if AppSchemaRegistry.hasSchema(for: t.appId), !t.threadKeyB64.isEmpty,
                   let screen = SchemaAppScreen(instance: store.instance, thread: t, store: store) {
             screen

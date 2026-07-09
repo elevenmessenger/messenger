@@ -184,7 +184,13 @@ Once you've picked a shape, copy the closest working app rather than starting co
 
 A shape decision worth making deliberately: **a takeover secrets/notes tool should
 usually NOT implement `chatMessage`**, so its events don't spill names into the
-chat feed, previews, and push notifications (a secrets vault is best built this way).
+chat feed, previews, and push notifications. 🤖 When a group still needs to *see
+that something happened* (without becoming a companion itself), pair
+`chatMessage` with **`groupChatOnly: true`**: the personal thread stays a pure
+takeover (no Chat view ever grows on it — `appWantsChatView` ignores it), while
+a group that's added the app still gets an attributed action line via
+`foldGroupAppEventBubble`. `vault.js` uses this for add/remove, deliberately
+without naming the secret in the line.
 
 ## `defineApp(spec)` — the fields
 
@@ -195,6 +201,7 @@ chat feed, previews, and push notifications (a secrets vault is best built this 
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
 | `personal`     |   | `true` if the app may have a personal, self-thread instance (Apps menu, personal-command routing, `defaultCommand`). Defaults to `true`. |
 | `groupCapable` |   | `true` if the app can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. Orthogonal to `personal`. See "Group-scoped apps". |
+| `groupChatOnly`|   | 🤖 Pairs with a `chatMessage` hook: the app still projects into a GROUP chat's feed, but its own personal thread stays a takeover (never grows a Chat view). See "Companion projection" above; `vault.js` is the example. |
 | `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `true`. |
 | `scope`        |   | **Deprecated** — being dissolved into the flags above (#405). Still accepted: `"personal"`/`"shared"`/`"system"` derive the flags, and vice-versa. See "Instance & discovery flags". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
@@ -282,6 +289,13 @@ model; it's the existing one pointed at a different thread:
   host adds the prefix. In a group it's called with `{ group: true }` as a
   second argument, for wording that must differ when many people read it
   (Reminders drops "you asked me" there) — apps that don't care ignore it.
+  🤖 The host also substitutes **“You”** for the reader's own action
+  (`foldGroupAppEventBubble` in `shell.js`, matching `membershipLine`'s
+  join/leave convention) — this is automatic and free; write your `text` as if
+  it always follows a name (`added “buy milk”`), never bake in “You” yourself,
+  or a bystander reading someone else's event will see “You added “buy milk””.
+  This attribution is unique to `chatMessage` — a `preview` hook (below) gets
+  no such help and must do its own “You” check.
 - **@-mention runs the default command.** "@To-do buy milk" typed in the
   conversation runs the app's `defaultCommand` with the rest of the text — the
   event is what lands, shown as an action line, and the app joins the `@`
@@ -352,6 +366,127 @@ render.) Three rules keep this honest:
 
 A default-command thread is text-only: the composer hides its attach affordances
 (there's no one to read a file), and they return if a bot joins.
+
+### Command panels — a transient results surface
+
+A command can answer with more than a private reply: `ctx.panel(spec)` opens a
+**panel** — a temporary, interactive surface in the chat you *typed* in, sitting
+just above the composer (or pinned above the feed with `position: "top"`). It's
+still the "answer in place" doctrine: nothing navigates, nothing overlays what
+you're reading (the panel takes layout space), and leaving is always the user's
+tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
+tap drops the emoji into your message via `panel.insertText`) and
+`apps/gif.js` (`/gif high five` shows Giphy results — it asks for the member's
+own free Giphy key on first launch, stored device-side; a tap posts the GIF
+into the chat as an ordinary encrypted attachment and closes the panel — its
+network + upload go through the host's scoped `ctx.host.gif` doorway, because
+apps never fetch).
+
+```js
+"/emoji": {
+  run(args, ctx) {
+    const results = searchEmoji(args);
+    if (!results.length) return ctx.reply({ text: "No matches." });
+    const opened = ctx.panel({
+      title: `Emoji matching “${args}”`,   // header line, next to the app's glyph
+      // position: "top",                  // pin above the feed instead (default: above the composer)
+      // animate: false,                   // appear/vanish instantly (default: ease up on open, roll down on dismiss)
+      render(el, panel) {                  // build DOM into el — textContent for anything user-typed
+        for (const r of results) {
+          const b = document.createElement("button");
+          b.textContent = r.ch;
+          b.onclick = () => { panel.insertText(r.ch); panel.close(); };
+          el.appendChild(b);
+        }
+      },
+      onClose() {},                        // optional: told when the panel is replaced or dismissed
+    });
+    if (!opened) ctx.reply({ text: "…" }); // no chat surface here → answer with a reply
+  },
+},
+```
+
+The `panel` handle a render gets:
+
+| member | what it does |
+| ------ | ------------ |
+| `panel.close()` | Dismiss the panel (the app deciding it's done). |
+| `panel.refresh()` | Re-run `render` (e.g. async results arrived — render a spinner first, refresh when ready). |
+| `panel.insertText(t)` | Insert `t` at the caret of the composer the panel sits above (forwarded to the native composer in the embedded shell). |
+| `panel.attachFiles(files)` | Stage files on that composer — the same encrypt-and-upload path the attach button uses. |
+| `panel.threadId` | The thread the panel is showing in (where you typed). |
+
+**A panel is generic UI, not a picker widget.** `render` gets a bare container
+and full control: build any DOM you like, own its clicks, and — because the
+handler's `ctx` is your app's real context — a button can dispatch a typed
+event straight into the thread's encrypted log, where it folds like any other
+app event:
+
+```js
+"/lunch": (args, ctx) => {
+  ctx.panel({
+    title: "Start the lunch poll?",
+    render(el, panel) {
+      for (const q of ["Pizza or noodles?", "Eat out or order in?"]) {
+        const b = document.createElement("button");
+        b.textContent = q;
+        b.onclick = async () => {
+          // An ordinary app event — encrypted, attributed, folded by every
+          // member. The panel was just the UI that chose it.
+          await ctx.emit({ type: "poll.create", id: ctx.id(), q, options: ["👍", "👎"] });
+          panel.close();
+        };
+        el.appendChild(b);
+      }
+    },
+  });
+},
+```
+
+`/gif` composes the same pieces the other way round: its tiles call a
+privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
+`ctx.emit` a chat message with the uploaded attachment. If your panel needs
+the network or another privileged capability, don't reach for `fetch` (apps
+never fetch — Invariants #7): add a narrow, named doorway to `setHostBridge`
+in `shell.js`, the way `gif` and the connected services do, and route any new
+external host through the server's CSP deliberately (CLAUDE.md documents the
+Giphy exception).
+
+**The declarative form (and member apps).** Instead of a `render` closure you
+may declare a top-level **`panel(data, el, panelCtx)`** hook on the app and
+call `ctx.panel({ title, data })` — the host synthesizes the render, handing
+your hook the JSON `data` plus a panelCtx of `{ close, insertText, emit, id,
+me, getState }`. This is the ONLY form the member-app sandbox supports (a
+closure can't cross its bridge — the hook runs in a fresh sandboxed frame
+mounted inside the panel), and it works identically compiled-in, so one file
+runs in both worlds: see `apps-disabled/mood.js` and
+`docs/building-member-apps.md § Command panels`.
+
+**On the native apps.** The Mac app runs panel commands through a hidden
+per-thread *command-host* webview — your panel code runs there unchanged
+(`insertText` reaches the native composer; `ctx.emit` posts for real). One
+extra step: add your command to `WebPanelCommands.catalog`
+(`ios/LChatCore/Sources/LChatCore/SlashCommands.swift`) so the native composer
+forwards it and lists it in the typeahead. Only commands that act in the
+CURRENT thread (or need no thread) belong there — the native page holds a
+single thread's key, so a command that routes elsewhere (/todo) can't resolve
+in it.
+
+Rules that keep panels honest:
+
+- **A panel is client-only chrome.** Never sent, never folded, gone on dismissal
+  or when the pane closes — state that matters goes through events, as ever.
+- **One per thread.** Opening another replaces it (the outgoing one's `onClose`
+  fires). The user can always dismiss it — its ✕, or Escape.
+- **It's a response, not an ambush.** Only open one from a command the user just
+  ran (`ctx.panel` exists only in command/mention handlers) — never spontaneously.
+- **`ctx.panel` returns `false`** when the thread has no mounted chat surface to
+  draw in — fall back to `ctx.reply`.
+- **It eases open and shut by default** (and honours reduce-motion); pass
+  `animate: false` for an instant panel. On the Mac the native shell drives the
+  one animation, from the same flag.
+- The usual surface rules apply: build DOM nodes, `textContent` for user
+  content, theme variables for styling (ship the CSS in your app's `styles`).
 
 ## The events map & the reducer
 
@@ -436,6 +571,8 @@ server.
 | `ctx.threadId`               | anywhere      | The thread the app is acting in. |
 | `ctx.interval(fn,ms)`        | render only   | A ticker the framework stops for you on redraw / reset. |
 | `ctx.onCleanup(fn)`          | render only   | Run `fn` before the next redraw or on thread reset. |
+| `ctx.panel(spec)`            | commands only | Open a transient results panel where the command was typed (see "Command panels"). Returns `false` when the thread can't draw one. |
+| `ctx.closePanel()`           | commands only | Dismiss that thread's open command panel. |
 
 `ctx.interval` is how `remind.js` keeps its relative labels live without leaking
 a timer — never call `setInterval` directly in a render, or you'll leak one per
@@ -709,6 +846,34 @@ lights the thread's unread dot. Both default to silent (the old behaviour);
 poll opts in — a new poll previews as `📊 <question>` and marks unread, while
 votes stay quiet. Push wording for app events is the `notice` field (Voice).
 
+🤖 `preview` gets no `{ group }`-style hint and no ctx — it's a pure
+`event => string`, called for BOTH your personal thread's row and a group's.
+Two things worth knowing before you write one (learned adding vault.js's):
+
+- **It runs your event through, not a generic formatter.** Before `preview`
+  existed for a given type, the host fell back to treating the raw typed event
+  as if it were a plain chat message (reading `.text`) — which a typed event
+  doesn't have, so a group row read as the sender's name, a colon, and nothing
+  (`"Ciara: "`). This is fixed at the host level (both the live path and the
+  cold-load path in `shell.js`'s `loadThreads` now call `preview()` for any
+  typed event, updating the row only when it returns non-null) — but it means
+  **any event type your reducer owns should either have a `preview` line or
+  stay silent on purpose**; there's no longer a "raw" fallback to fall into by
+  accident, so don't leave a type unhandled by assuming something reasonable
+  will show.
+- **"You" is on you.** Unlike `chatMessage` (attributed by the host, see
+  above), `preview` has to do its own "your own event" check — import
+  `currentUserId` from `../apps.js` and compare it to `event.uid`:
+  ```js
+  import { defineApp, currentUserId } from "../apps.js";
+  preview(e) {
+    const who = e.uid && e.uid === currentUserId() ? "You" : e.name || "Someone";
+    return `${who} did the thing`;
+  }
+  ```
+  `currentUserId()` exists for exactly this — a narrow door to "who's reading"
+  for the pure hooks (`preview`, and any future one) that don't get a `ctx`.
+
 ### Embedded (native shell) mode
 
 The iOS/macOS shell renders one thread per webview and draws its own composer,
@@ -780,5 +945,7 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
 - [ ] `import "/static/apps/<name>.js";` added in `web/static/shell.js`.
 - [ ] `node --check web/static/apps/<name>.js` passes.
 - [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
+- [ ] A panel-opening command? Add it to `WebPanelCommands.catalog`
+      (`ios/LChatCore/.../SlashCommands.swift`) so the native apps forward it.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
 - [ ] No trailing whitespace; user content rendered with `textContent`.

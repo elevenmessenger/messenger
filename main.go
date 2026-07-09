@@ -326,6 +326,9 @@ func (s *Server) handler() http.Handler {
 	// same imports as a compiled-in app. See customapps.go for the trust model.
 	mux.Handle("GET /static/apps-custom/{name}", noCache(http.HandlerFunc(s.serveCustomApp)))
 	mux.HandleFunc("GET /api/apps", s.getCustomApps)
+	// The integrations registry (public, like /api/apps): which services can
+	// be connected and exactly what each op may do. See integrations_api.go.
+	mux.HandleFunc("GET /api/integrations", s.getIntegrations)
 	// Installing/removing custom apps is admin-only, like the rest of /api/admin.
 	mux.HandleFunc("GET /api/admin/apps", s.listCustomAppsHandler)
 	mux.HandleFunc("PUT /api/admin/apps/{name}", s.putCustomAppHandler)
@@ -336,6 +339,11 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/member-apps/{id}/versions", s.memberAppVersionsHandler)
 	mux.HandleFunc("PUT /api/member-apps/{id}", s.putMemberAppHandler)
 	mux.HandleFunc("DELETE /api/member-apps/{id}", s.deleteMemberAppHandler)
+	// Member bots (memberbots.go): opaque charter blobs, stored like member
+	// apps; the sidecar decrypts and runs them (docs/member-bots.md).
+	mux.HandleFunc("GET /api/member-bots", s.listMemberBotsHandler)
+	mux.HandleFunc("PUT /api/member-bots/{id}", s.putMemberBotHandler)
+	mux.HandleFunc("DELETE /api/member-bots/{id}", s.deleteMemberBotHandler)
 	// The sandbox frame document: an opaque-origin cage for member-app code.
 	mux.HandleFunc("GET /app-sandbox", s.serveAppSandbox)
 
@@ -539,7 +547,11 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// only holds ciphertext), so media-src must allow blob: or the
 				// <video> is refused. Without this it falls back to default-src 'self'.
 				"media-src 'self' blob:; "+
-				"connect-src 'self'; "+
+				// *.giphy.com is the /gif app's CLIENT-side doorway (hostBridge.gif in
+				// shell.js): search + GIF download happen in the browser, so the server
+				// never sees the query or the pick — the deliberate, disclosed sibling
+				// of the unfurl trade-off. Keep connect-src pinned to named hosts.
+				"connect-src 'self' https://*.giphy.com; "+
 				// 'self' admits exactly one same-origin frame: /app-sandbox, the
 				// opaque-origin cage member apps run in (memberapps.go).
 				"frame-src 'self' https://www.youtube-nocookie.com; "+
@@ -733,18 +745,6 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
-	}
-	// Attach reactions (with a "mine" flag for this caller's token).
-	ids := make([]int64, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID
-	}
-	if reMap, err := s.db.reactionsForMessages(ids, userID); err == nil {
-		for i := range msgs {
-			if rs := reMap[msgs[i].ID]; len(rs) > 0 {
-				msgs[i].Reactions = rs
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
 }

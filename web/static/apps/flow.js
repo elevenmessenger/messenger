@@ -247,6 +247,13 @@ export function runFlow(flow, env, io) {
     }
     if ((step.skipIf || []).some((c) => evalCond(env, c))) return enter(step.skipTo || stepCtx.next);
 
+    // A step may persist itself on arrival (welcome's finish records its
+    // completion marker) — once only, so a host can tell a FINISHED
+    // conversation from a half-done one purely from recorded state.
+    if (step.record && !io.done(step.id)) {
+      await io.record(step.id, renderText(env, step.record.label), step.record.value != null ? step.record.value : "");
+    }
+
     stepCtx.go = onceStep();
     // Effects fire before the step speaks (markSetupComplete lands before the
     // "you're all set" bubble, as the hand-written flow did).

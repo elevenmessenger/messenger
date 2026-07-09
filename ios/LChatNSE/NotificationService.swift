@@ -47,6 +47,37 @@ final class NotificationService: UNNotificationServiceExtension {
             return
         }
 
+        // Reaction events notify only the reacted-to message's author. The
+        // author's uid (targetUid) rides inside the ciphertext — stamped by the
+        // reacting client, invisible to the server — so the decision can only
+        // happen here, after decryption. Without Apple's notification-filtering
+        // entitlement (com.apple.developer.usernotifications.filtering) the
+        // extension must ship *something*, so non-authors (and un-reacts, and
+        // reactions to legacy uid-less messages) get a passive, silent entry —
+        // no sound, no banner, no lit screen; it only lands in the notification
+        // list. The author gets the real banner.
+        if payload.isReactionEvent {
+            let sender = payload.name ?? "Someone"
+            let emoji = payload.emoji ?? ""
+            content.title = entry.title
+            content.threadIdentifier = thread
+            let toMine = payload.on == true && payload.targetUid != nil && payload.targetUid == entry.myUid
+            if toMine {
+                // In a DM the title already names the reactor; groups prefix them.
+                content.body = entry.group
+                    ? "\(sender) reacted \(emoji) to your message"
+                    : "Reacted \(emoji) to your message"
+            } else {
+                content.body = payload.on == true
+                    ? (entry.group ? "\(sender) reacted \(emoji)" : "Reacted \(emoji)")
+                    : (entry.group ? "\(sender) removed a reaction" : "Removed a reaction")
+                content.sound = nil
+                content.interruptionLevel = .passive
+            }
+            ship(content)
+            return
+        }
+
         let sender = payload.name ?? "Someone"
         var text = payload.text ?? ""
         if text.isEmpty {
@@ -80,7 +111,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // the feed folds (renderable), so app events land as their chat lines.
         guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
               let at = (info["at"] as? NSNumber)?.int64Value,
-              let stored = ChatFeedModel.renderable(blob, key: key)
+              let stored = ChatFeedModel.renderable(blob, key: key, group: entry.group)
         else {
             ship(deliver)
             return

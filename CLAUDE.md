@@ -29,10 +29,16 @@ nothing."** Every change must preserve that:
   and MIME type ride *inside* the encrypted message payload, never as server
   metadata.
 
-The single deliberate exception: **link previews** (`unfurl.go`) — the server
-fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
-message text). This was an explicit, accepted trade-off and is easy to gate
-behind a setting later.
+Two deliberate exceptions, both easy to gate behind a setting later:
+
+- **Link previews** (`unfurl.go`) — the *server* fetches a posted URL to build
+  an OpenGraph card, so it briefly sees URLs (not message text).
+- **GIF search** (`apps/gif.js` + `hostBridge.gif` in `shell.js`) — the
+  *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
+  so Giphy sees the member's search terms and IP; the lchat server sees
+  nothing — the chosen GIF is downloaded client-side, encrypted to the thread
+  key, and posted as an ordinary opaque attachment. The Giphy API key in
+  `shell.js` is a public client identifier, not a secret.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`
@@ -95,6 +101,13 @@ in, so deploy is one file (no cgo).
   `web/static/sandbox.js`/`sandbox-frame.js`) — no network, no keys, no parent
   DOM. The bot's builder is `internal/bot/appbuild.go`; authoring rules
   `docs/building-member-apps.md`; design + trust model `docs/member-apps.md`.
+- `memberbots.go` — **member bots**: the other axis from member apps —
+  autonomous, scheduled agents members create by asking ("send me a news
+  summary every morning"). A bot is a **charter** (persona + schedule + task),
+  stored as an instance-key-encrypted blob exactly like a member app and run
+  unattended by the sidecar's charter host (`internal/bot/charter.go`,
+  `botbuild.go`, `task.go`, `chartersched.go`). Design + trust model
+  `docs/member-bots.md`.
 - `push.go` — Web Push (self-hosted VAPID, `SherClockHolmes/webpush-go`).
 - The **bot sidecar** (Claude / Eleven): a separate headless process
   that is just another E2EE member; holds bot private keys + the
@@ -150,7 +163,11 @@ mode is being too clever.
   needs to move you or change the UI, offer that as an **action chip** on the
   response, so leaving the current context is always the user's tap, never the
   command's side effect. (Personal commands that navigate in the app are a
-  possible *later* addition — never the default.)
+  possible *later* addition — never the default.) A response may also be a
+  **command panel** — a temporary, interactive results surface in the same chat
+  (above the composer, or pinned above the feed) that the user or the app
+  dismisses: still in place, still transient, never a navigation (`ctx.panel`;
+  see `web/static/apps/README.md § Command panels`).
 - **Apps can live *alongside* the chat — but never must.** A mini-app may present
   as a second view onto the same thread (a Chat conversation *and* an Interface,
   toggled in the header), or it may take over the thread's full surface. The
@@ -240,6 +257,12 @@ open with the note itself) carry the 🤖 on their first line.
 - **Images** are downscaled in the browser before upload (`processImage`, max
   2048px long edge) — there is no server-side image proxy (it only has
   ciphertext). Re-encoding also strips EXIF/GPS.
+- 🤖 **Eleven is not gendered.** Eleven — the built-in helper persona — is the
+  product's voice, not a character with a gender: never "she/her" (or
+  "he/him") in any copy, changelog entry, doc, prompt, or commit message.
+  Refer to Eleven by name, or as "it" where a pronoun is unavoidable (recast
+  the sentence when "it" reads awkwardly). Audit Eleven-adjacent prose for
+  stray pronouns before shipping.
 - 🤖 **The Eleven app icon already exists — use it, don't invent a mark.** The
   logo is a purple rounded tile with the white double-slash "11". Canonical PNGs:
   `web/static/icon-{180,192,512}.png` (the PWA/web icons) and the native icon

@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+
+	"lchat/integrations"
 )
 
 // The model brain: the Claude-backed reply path of agent/runtime.mjs in Go.
@@ -122,6 +125,13 @@ func (r *Runtime) systemPrompt() string {
 		"Never tell someone a button is attached without calling the tool in that same reply. " +
 		"\"[note to self: …]\" lines in the history are added automatically where you called tools " +
 		"before — never write them yourself."
+	s += "\n\nYou can also propose operations on services a member has connected via Integrations " +
+		"(domains, code, payments) with the service_op tool — its description is the complete list of " +
+		"what each service can do. Writes always go through the member's confirmation tap; nothing runs " +
+		"from your proposal alone. If they haven't connected the service, the tap will tell them so — " +
+		"proposing is still fine, or point them at Integrations (＋ New chat → Integrations) to connect. " +
+		"You cannot fetch, pull up, check, or list anything from a service yourself — NEVER say you will; " +
+		"the only way data moves is the member tapping a service_op chip you attach in that same reply."
 	if r.appGuide != "" {
 		s += "\n\nYou CAN build small personal mini-apps for members — private tools like trackers, " +
 			"lists, counters, tiny games — via the create_app tool. When someone asks for an app (or " +
@@ -135,6 +145,18 @@ func (r *Runtime) systemPrompt() string {
 			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +
 			"its activity reads as a conversation — include those in the spec when they fit."
 	}
+	if r.Charters && r.ai != nil {
+		s += "\n\nYou CAN also create personal BOTS for members — autonomous agents that run on a " +
+			"schedule and message them, via the create_bot tool: a morning news digest, a weekly " +
+			"round-up, a daily poem. Apps are surfaces they open; bots act when nobody's looking — " +
+			"when someone asks for something scheduled, unattended, or fed by websites, that's a bot. " +
+			"Before building, make sure you know what it should do, when (ask their timezone if a " +
+			"clock time is involved), and which publications/sites to read — their words are enough; " +
+			"never ask for an RSS or feed URL. The setup runs a real first edition as a test and posts " +
+			"the outcome when done, so your reply alongside the call should only say you've started. " +
+			"To change or stop a bot you made, they just ask you here (create_bot with its bot_id to " +
+			"change it; remove_bot to retire it)."
+	}
 	if r.docs != "" {
 		s += "\n\nAlways keep this reference in mind:\n" + r.docs
 	}
@@ -142,13 +164,69 @@ func (r *Runtime) systemPrompt() string {
 }
 
 // replyTools is what the conversational path may call: the chip whitelist,
-// plus the app-builder when the instance serves the authoring guide.
+// plus the app-builder when the instance serves the authoring guide, plus the
+// bot-builder on the charter host (docs/member-bots.md).
+// connected-service op proposals (service_op — always offered; the tap tells
+// the member to connect first if they haven't), plus the app-builder when the
+// instance serves the authoring guide. Everything except create_app becomes a
+// CONSENT CHIP — the client whitelists, and nothing runs until a tap.
 func (r *Runtime) replyTools() []anthTool {
-	tools := chipTools()
+	tools := retryTools()
 	if r.appGuide != "" {
 		tools = append(tools, createAppTool())
 	}
+	if r.Charters {
+		tools = append(tools, createBotTool(), removeBotTool())
+	}
 	return tools
+}
+
+// retryTools is the promised-button forced retry's palette: every CONSENT
+// CHIP the model may attach — the basic chips AND service_op (the live stall
+// this fixes: "let me pull up the open issues" retried into a palette that
+// couldn't propose the op). Never the builders: a forced retry must not be
+// able to trigger a build or mint a bot, but forcing a chip is safe — nothing
+// runs without the member's tap.
+func retryTools() []anthTool {
+	return append(chipTools(), serviceOpTool())
+}
+
+// serviceOpTool is the connected-services proposal tool. Its description IS
+// the embedded registry — the closed list of ops the manifests declare is the
+// closed list the model can propose, and actionsFromToolUse re-checks every
+// proposal against the same registry before a chip ever renders.
+func serviceOpTool() anthTool {
+	var b strings.Builder
+	b.WriteString("Propose one operation on a service the member has connected (Integrations). This attaches " +
+		"a chip; READ ops run when tapped, WRITE ops render their confirmation line and NOTHING runs until " +
+		"the member taps it. Only propose ops listed here, with exactly their args:\n")
+	for _, m := range integrations.MustRegistry().List() {
+		for _, op := range m.Ops {
+			names := make([]string, 0, len(op.Args))
+			for name := range op.Args {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			b.WriteString(m.ID + " " + op.ID + " (" + op.Access)
+			if len(names) > 0 {
+				b.WriteString("; args: " + strings.Join(names, ", "))
+			}
+			b.WriteString(") — " + op.Label + "\n")
+		}
+	}
+	return anthTool{
+		Name:        "service_op",
+		Description: b.String(),
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"service": map[string]any{"type": "string"},
+				"op":      map[string]any{"type": "string"},
+				"args":    map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+			},
+			"required": []any{"service", "op"},
+		},
+	}
 }
 
 // systemBlocks marks the (stable, potentially large) system prompt cacheable —
@@ -192,7 +270,13 @@ func (r *Runtime) buildContext(tc *ThreadCtx) ([]anthMessage, error) {
 	return out, nil
 }
 
-var promisedButton = regexp.MustCompile(`(?i)\b(tap|button|chip)\b`)
+// promisedButton catches a reply that PROMISES an action instead of attaching
+// one: the classic "tap the button" with no tool call, and the fetch-promise
+// family ("Great! Let me pull up the open issues for you." — the live stall
+// that shipped) — the model cannot fetch anything itself, so a promise with
+// no tool call is always wrong. Matching generously is cheap insurance: the
+// forced retry only ATTACHES a consent chip; nothing runs without the tap.
+var promisedButton = regexp.MustCompile(`(?i)(\b(tap|button|chip)\b|\b(let me|i'?ll|i will|one moment while i|one sec while i)\s+(just\s+)?(pull|fetch|grab|check|look|get|list|query)\b)`)
 
 // modelReply is the conversational path: build context, ask Claude (adaptive
 // thinking, chip tools), self-heal the promised-button case, return the reply.
@@ -246,29 +330,54 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		return Reply{}, false
 	}
 	text := strings.TrimSpace(resp.text())
-	// create_app is an EXECUTOR, not a chip: the sidecar itself runs the build
-	// (appbuild.go) on its own goroutine so other threads keep getting replies,
-	// and posts the outcome when done. The reply here is just the ack.
+	// create_app / create_bot are EXECUTORS, not chips: the sidecar itself runs
+	// the build (appbuild.go / botbuild.go) on its own goroutine so other
+	// threads keep getting replies, and posts the outcome when done. The reply
+	// here is just the ack. remove_bot is quick enough to answer inline.
 	for _, b := range resp.Content {
-		if b.Type != "tool_use" || b.Name != "create_app" {
+		if b.Type != "tool_use" {
 			continue
 		}
-		req, err := parseAppBuildReq(b.Input)
-		if err != nil {
-			return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
+		switch b.Name {
+		case "create_app":
+			req, err := parseAppBuildReq(b.Input)
+			if err != nil {
+				return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
+			}
+			// One build at a time per requester in a thread: if they re-ask while the
+			// last one is still running (the ~minute reads as a hang), don't kick off
+			// a second — that's how a single request becomes two deployed apps.
+			if !r.beginBuild(tc.ID, tc.SenderUID) {
+				return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
+			}
+			// runAppBuild posts a live status line and updates it in place (appbuild.go)
+			// — its start, progress, and result — so we don't add a separate "on it"
+			// bubble here (that would double up with it). Keep only the model's own
+			// conversational text, if it wrote any.
+			go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
+			return Reply{Text: text}, true
+		case "create_bot":
+			if !r.Charters {
+				continue
+			}
+			req, err := parseBotBuildReq(b.Input)
+			if err != nil {
+				return Reply{Text: "I couldn't start on that bot — " + err.Error() + "."}, true
+			}
+			// Same one-build-at-a-time guard as apps (shared slot: one long
+			// setup per requester per thread, whatever kind).
+			if !r.beginBuild(tc.ID, tc.SenderUID) {
+				return Reply{Text: "I'm still working on your last request — the status line will update the moment it's done. No need to ask again 🙂"}, true
+			}
+			go r.runBotBuild(tc, req, tc.Sender, tc.SenderUID)
+			return Reply{Text: text}, true
+		case "remove_bot":
+			if !r.Charters {
+				continue
+			}
+			botID, _ := b.Input["bot_id"].(string)
+			return r.runBotRemove(tc, strings.TrimSpace(botID), tc.SenderUID), true
 		}
-		// One build at a time per requester in a thread: if they re-ask while the
-		// last one is still running (the ~minute reads as a hang), don't kick off
-		// a second — that's how a single request becomes two deployed apps.
-		if !r.beginBuild(tc.ID, tc.SenderUID) {
-			return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
-		}
-		// runAppBuild posts a live status line and updates it in place (appbuild.go)
-		// — its start, progress, and result — so we don't add a separate "on it"
-		// bubble here (that would double up with it). Keep only the model's own
-		// conversational text, if it wrote any.
-		go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
-		return Reply{Text: text}, true
 	}
 	actions := actionsFromToolUse(resp.Content)
 	// Self-heal the promised-button case: threads full of pre-annotation chip
@@ -284,8 +393,7 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 			// Forced tool_choice requires thinking off; omitting the field is
 			// "off" and every model accepts it (an explicit thinking type here
 			// would 400 on Haiku, which is exactly the bug this path must avoid).
-			// Chip tools only: a forced retry must never trigger a build.
-			Tools:      chipTools(),
+			Tools:      retryTools(),
 			ToolChoice: map[string]any{"type": "any"},
 			Messages:   context,
 		})
@@ -404,6 +512,46 @@ func actionsFromToolUse(content []anthBlock) []map[string]any {
 			out = append(out, map[string]any{"type": "open_theme_picker"})
 		case "open_profile":
 			out = append(out, map[string]any{"type": "open_profile"})
+		case "service_op":
+			// Fail at proposal, not at tap: a chip that would bounce at
+			// execution is worse than no chip, so the registry is re-consulted
+			// here and anything off-manifest is dropped.
+			service, _ := b.Input["service"].(string)
+			opID, _ := b.Input["op"].(string)
+			m := integrations.MustRegistry().Get(service)
+			if m == nil {
+				continue
+			}
+			op := m.Op(opID)
+			if op == nil {
+				continue
+			}
+			args := map[string]string{}
+			if in, _ := b.Input["args"].(map[string]any); in != nil {
+				for k, v := range in {
+					if s, ok := v.(string); ok { // only strings ride the wire
+						args[k] = s
+					}
+				}
+			}
+			valid := true
+			for k, v := range args {
+				if _, declared := op.Args[k]; !declared || len(v) > 2048 {
+					valid = false
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
+			// A write chip's label is the manifest's rendered confirm line —
+			// the exact sentence the member consents to; reads use the op label.
+			label := op.Label
+			if op.Access == "write" {
+				label = op.RenderConfirm(args)
+			}
+			out = append(out, map[string]any{"type": "service_op", "service": service, "op": opID,
+				"args": args, "access": op.Access, "label": label})
 		}
 	}
 	return out

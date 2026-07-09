@@ -46,6 +46,7 @@ struct NativeFeedView: View {
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
+         instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
@@ -61,16 +62,25 @@ struct NativeFeedView: View {
         // The app-thread's default command (To-do: plain text adds a to-do) —
         // the web's defaultCommandFor, so every composer routes identically.
         self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
-        // The thread's app-local verbs for the "/" typeahead (/add in To-do) —
-        // shown bot or no bot, like the web's commandCatalog(threadId).
-        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId)
+        // The thread's app-local verbs for the "/" typeahead (/add in To-do),
+        // then the command-host verbs (/emoji) — every native composer offers
+        // what the per-thread command webview can answer (see sendDraft).
+        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId) + WebPanelCommands.catalog
         self.threadID = thread.id
+        // The command host needs the full thread (key) + instance to seed its
+        // webview; nil (a mount without an instance) just disables forwarding.
+        self.thread = thread
+        self.instance = instance
+        self.instanceKeyB64 = instanceKeyB64
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
     private let appCommands: [(name: String, desc: String)]
 
     private let threadID: String
+    private let thread: ChatThread
+    private let instance: SavedInstance?
+    private let instanceKeyB64: String?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -90,6 +100,13 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The thread's COMMAND HOST — the hidden per-thread webview that runs
+    // mini-app slash commands (/emoji) and shows their panels; the panel
+    // reveals the webview above the composer (see CommandPanelWebView.swift).
+    @State private var commandHost: CommandHost?
+    @State private var panelVisible = false
+    @State private var panelHeight: CGFloat = 240
+    @State private var panelAnimates = true // the open post's animate flag, reused on close
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -443,7 +460,18 @@ struct NativeFeedView: View {
     // where the last row actually is, so re-pin (a few frames apart) until its
     // bottom sits at the viewport's bottom or the attempts run out. Bails if
     // the last message changes underneath (the chat moved on).
-    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12) {
+    //
+    // The WEDGE needs more than retries: after a send, the composer-inset
+    // shrink can clamp the scroll offset past the content's end with ZERO rows
+    // materialised — and against a fully dematerialised lazy stack, the same
+    // scrollTo(bottom) computes against nothing every round (the blank-feed
+    // bug's stubborn form). When a verify round finds that state, jolt the
+    // offset back into range by scrolling to the FIRST message (top) — which
+    // forces materialisation — then resume pinning to the bottom. And never
+    // give up while genuinely wedged: park and retry on a slower cadence
+    // (bounded) instead of leaving a blank pane until the next arrival.
+    private func pinUntilSettled(_ proxy: ScrollViewProxy, attempts: Int = 12,
+                                 rescues: Int = 4) {
         guard model.ready else { return } // the ready flip re-enters
         guard let id = model.messages.last?.id else {
             settled = true // nothing to pin (empty chat)
@@ -451,7 +479,16 @@ struct NativeFeedView: View {
         }
         proxy.scrollTo(Self.bottomSentinel, anchor: .bottom)
         guard attempts > 0 else {
-            settled = true // give up gracefully rather than hide forever
+            // Out of fast retries. A scrolled-back reader has materialised
+            // rows — reveal and stop. A true wedge (nothing rendered at all)
+            // gets a slower bounded retry instead of a permanent blank.
+            if rescues > 0, frames.rows.isEmpty, !model.messages.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    pinUntilSettled(proxy, attempts: 6, rescues: rescues - 1)
+                }
+            } else {
+                settled = true // give up gracefully rather than hide forever
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -463,7 +500,11 @@ struct NativeFeedView: View {
                 settled = true // flush — reveal
                 return
             }
-            pinUntilSettled(proxy, attempts: attempts - 1)
+            if frames.rows.isEmpty, let first = model.messages.first?.id {
+                // Wedged: un-clamp by landing somewhere valid first.
+                proxy.scrollTo(first, anchor: .top)
+            }
+            pinUntilSettled(proxy, attempts: attempts - 1, rescues: rescues)
         }
     }
 
@@ -650,6 +691,33 @@ struct NativeFeedView: View {
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
             }
+            // A command's results panel (the command-host webview — the page
+            // draws its own header + ✕): in-flow above the banners, occupying
+            // layout like the web's .cmd-panel, sized by the page's measure.
+            // Mounted PERMANENTLY at height 0 once the host exists, for three
+            // reasons: revealing by height (not insertion) animates as a real
+            // ease-up instead of SwiftUI's insertion fade; the page always has
+            // the pane's true width, so its height measure is right the first
+            // time (no post-reveal jump); and an attached webview keeps its
+            // rendering callbacks live.
+            if let host = commandHost {
+                // The command-host page suppresses its own border/shadow (the
+                // webview is edge-to-edge there) — this frame is the panel's
+                // chrome: a hairline and a subtle lift, matching the web's
+                // .cmd-panel. Both fade with visibility so the parked 0-height
+                // frame leaves no ghost line above the composer.
+                CommandPanelWebView(host: host)
+                    .frame(height: panelVisible ? panelHeight : 0)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(.primary.opacity(panelVisible ? 0.08 : 0), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(panelVisible ? 0.10 : 0), radius: 7, y: 2)
+                    .padding(.horizontal, 8)
+                    .allowsHitTesting(panelVisible)
+                    .accessibilityHidden(!panelVisible)
+            }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
                                detail: replyTo.snippet) { cancelReply() }
@@ -700,6 +768,9 @@ struct NativeFeedView: View {
             // The typing beats: alive while there's a draft, an immediate
             // clear when it empties (edits don't announce themselves).
             model.typingBeat(active: !text.isEmpty && editingID == nil)
+            // A "/" draft pre-warms the command host, so the page has booted
+            // by the time Enter runs the command (a cold page queues it).
+            if text.first == "/", commandHost == nil { ensureCommandHost() }
         }
     }
 
@@ -884,10 +955,20 @@ struct NativeFeedView: View {
                     return .ignored
                 }
                 .onKeyPress(.escape) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taToken = nil
-                    taItems = []
-                    return .handled
+                    if !taItems.isEmpty {
+                        taToken = nil
+                        taItems = []
+                        return .handled
+                    }
+                    // An open command panel is the most recently summoned
+                    // layer — Escape peels it before reply/edit below (the
+                    // page posts {panel: null} back, which collapses the
+                    // frame, so the panel's onClose hook always runs).
+                    if panelVisible {
+                        commandHost?.dismissPanel()
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
@@ -958,6 +1039,54 @@ struct NativeFeedView: View {
         }
     }
 
+    // The thread's command host, created on first use (and pre-warmed the
+    // moment a draft turns into a "/" — see onChange(of: draft)). Re-points
+    // `sink` at THIS mount every call, like the model-cache re-point pattern,
+    // so a revisited thread's cached host talks to the pane on screen.
+    @discardableResult
+    private func ensureCommandHost() -> CommandHost? {
+        guard let instance else { return nil }
+        let host = commandHost ?? CommandHostCache.shared.host(
+            for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        if commandHost == nil { commandHost = host }
+        host.sink = { event in
+            switch event {
+            case .panel(_, let height, let animate): // the web panel draws its own header
+                // The app's call (spec.animate): ease the reveal, or appear
+                // instantly. The web panel skips its in-page ease in command-
+                // host mode, so this is the ONE animation either way.
+                panelAnimates = animate
+                withAnimation(animate ? .easeOut(duration: 0.22) : nil) {
+                    panelHeight = min(height, 340)
+                    panelVisible = true
+                }
+            case .panelClosed:
+                withAnimation(panelAnimates ? .easeIn(duration: 0.2) : nil) {
+                    panelVisible = false
+                }
+            case .panelHeight(let h):
+                // Late re-measures (fonts, images) ease too — an abrupt snap
+                // here read as a "jump" after the reveal.
+                if panelVisible {
+                    withAnimation(panelAnimates ? .easeInOut(duration: 0.18) : nil) {
+                        panelHeight = min(h, 340)
+                    }
+                }
+            case .composerInsert(let text):
+                // A panel acting on the composer (an /emoji tap). Caret-aware
+                // splicing needs the NSTextView-backed field (the typeahead's
+                // known limitation) — append, the common caret-at-end case.
+                draft += text
+                composerFocused = true
+            case .notice(let from, let text):
+                // A command's private "only visible to you" reply — the same
+                // inline slot the default-command push-back uses.
+                setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            }
+        }
+        return host
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         // cancelEdit (not inline clears) so an edit inside an open thread view
@@ -972,6 +1101,21 @@ struct NativeFeedView: View {
         // theme, everything else falls through to a normal send so a bot
         // answers it (matching the web).
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            // A command the web engine owns (/emoji — WebPanelCommands) runs in
+            // the thread's command-host webview: its reply posts back as an
+            // inline notice, a panel reveals the webview above the composer.
+            // Cleared immediately, like the web composer — runCommand consumes
+            // a command attempt synchronously (a booting page queues it).
+            if WebPanelCommands.owns(draft) {
+                if let host = ensureCommandHost() {
+                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
+                    host.run(draft)
+                    draft = "" // onChange(of: draft) ends the typing beat
+                } else {
+                    cmdLog.error("no command host (no instance for this pane) — command dropped")
+                }
+                return
+            }
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
@@ -1256,11 +1400,7 @@ struct NativeFeedView: View {
     private func stage(data: Data, name: String, type: UTType?) {
         let isImage = type?.conforms(to: .image) ?? false
         let isVideo = type?.conforms(to: .movie) ?? false
-        guard isImage || isVideo || fileAllowed(name) else {
-            busyText = "\(name): that file type isn't supported"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }
-            return
-        }
+        // Any file type stages — size is the only gate (matching the web).
         if isVideo, data.count > maxVideoUploadBytes {
             busyText = "\(name): videos are capped at 50 MB"
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { busyText = nil }

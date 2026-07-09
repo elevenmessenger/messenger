@@ -101,7 +101,18 @@ async function handlePush(event) {
       const t = data.thread && threads[data.thread];
       if (data.blob && t && t.key) {
         const msg = await decryptBlob(data.blob, t.key);
-        if (msg.notice && msg.notice.title) {
+        if (msg.type === "reaction") {
+          // A reaction event: only the reacted-to message's author is shown a
+          // notification. The author's uid (targetUid) rides inside the
+          // ciphertext — stamped by the reacting client, invisible to the
+          // server — so the filter can only run here, after decryption.
+          // Un-reacts (on=false) and reactions to legacy messages without an
+          // author uid notify no one.
+          const me = await idbGet("myUid");
+          if (!msg.on || !msg.targetUid || !me || msg.targetUid !== me) return;
+          title = t.name || msg.name || "New message";
+          body = `${msg.name || "Someone"} reacted ${msg.emoji || ""} to your message`;
+        } else if (msg.notice && msg.notice.title) {
           // A mini-app event carrying its own (encrypted) notification — e.g. a
           // reminder the server just delivered. The app wrote the words.
           title = String(msg.notice.title);

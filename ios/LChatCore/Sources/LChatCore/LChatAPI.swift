@@ -40,6 +40,33 @@ public struct LChatAPI {
         return (wrapped?.isEmpty ?? true) ? nil : wrapped
     }
 
+    /// Full instance-key state: our wrapped copy (if granted) plus who already
+    /// holds one — the web's setupInstanceKey inputs. `have` empty and no
+    /// wrapped copy means nobody has minted the key yet (a brand-new space).
+    public func instanceKeyStatus() async -> (wrapped: String?, have: [String])? {
+        struct Resp: Codable { let wrapped: String?; let have: [String]? }
+        guard let r = try? await getJSON("/api/instance-key", Resp.self) else { return nil }
+        return ((r.wrapped?.isEmpty ?? true) ? nil : r.wrapped, r.have ?? [])
+    }
+
+    /// Grant the instance key to members: [{user_id, wrapped}] where each
+    /// wrapped blob is the key ECIES-wrapped to that member's pubkey — the
+    /// server stores blobs it can't open (mirrors the web's grantInstanceKeyTo).
+    /// True only on a REAL 200 — callers publish labels under this key, so a
+    /// swallowed 4xx/5xx must not read as success.
+    @discardableResult
+    public func grantInstanceKey(_ grants: [[String: String]]) async -> Bool {
+        guard let url = URL(string: "api/instance-key", relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["token": token, "grants": grants]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
     /// Messages in a thread after a cursor id — used to count unread (the feed
     /// itself is rendered by the webview).
     public func messages(thread: String, after: Int64) async -> [ServerMessage] {
@@ -102,6 +129,41 @@ public struct LChatAPI {
         return r.id
     }
 
+    /// One thread's encrypted mini-app state snapshot (GET
+    /// /api/threads/{id}/state) — the slot-"apps" blob the web saves so a
+    /// client can seed its fold without re-reading the whole log. version 0 +
+    /// empty blob = nothing saved yet.
+    public func threadState(thread: String, slot: String) async -> (blob: String, version: Int64)? {
+        struct Resp: Codable { let blob: String?; let version: Int64? }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "slot", value: slot),
+        ]
+        guard let r = try? await getJSON("/api/threads/\(thread)/state", Resp.self, query: items)
+        else { return nil }
+        return (r.blob ?? "", r.version ?? 0)
+    }
+
+    /// Post one encrypted message over REST — the socketless path (the share
+    /// extension, and thread-creation flows that write before any feed is
+    /// open). The hub still broadcasts to every member. Token in the query,
+    /// like sendViaREST — postMessage reads it there, not from the body.
+    @discardableResult
+    public func postMessage(thread: String, blob: String) async -> Bool {
+        var comps = URLComponents(url: baseURL.appending(path: "/api/messages"),
+                                  resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url,
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["thread_id": thread, "blob": blob]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 500) < 300
+    }
+
     /// Cancel a pending schedule by the id schedule() returned (the web's
     /// ctx.unschedule wire: DELETE /api/schedule/{id}).
     @discardableResult
@@ -133,6 +195,46 @@ public struct LChatAPI {
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
         return (r.blob ?? "", r.version ?? 0)
+    }
+
+    /// Update the admin group settings, merging over the current trio (the
+    /// server's setGroup clears any field it isn't sent — the web's
+    /// saveGroupSettings does the same GET+merge). Admin: the device token's
+    /// user holds the role.
+    public func setGroupSettings(name: String? = nil, adminEmail: String? = nil) async -> Bool {
+        var current: [String: Any] = [:]
+        if let url = URL(string: "/api/admin/group", relativeTo: baseURL) {
+            var req = URLRequest(url: url)
+            req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await session.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                current = obj
+            }
+        }
+        let body: [String: Any] = [
+            "name": name ?? (current["name"] as? String ?? ""),
+            "admin_name": current["admin_name"] as? String ?? "",
+            "admin_email": adminEmail ?? (current["admin_email"] as? String ?? ""),
+        ]
+        return await postAdmin("/api/admin/group", body)
+    }
+
+    /// POST /api/admin/settings (user_invites, setup_complete, …).
+    public func setAdminSettings(_ fields: [String: Any]) async -> Bool {
+        await postAdmin("/api/admin/settings", fields)
+    }
+
+    private func postAdmin(_ path: String, _ body: [String: Any]) async -> Bool {
+        guard let url = URL(string: path, relativeTo: baseURL),
+              let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
     /// Pin/unpin a chat for this user — a per-user marker the server syncs across
@@ -176,18 +278,30 @@ public struct LChatAPI {
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
     }
 
-    /// The instance's display name (public; substituted into pages too).
+    /// The instance's display name, or "" when it was never named, so callers
+    /// fall back to the host instead of parroting the compiled-in default.
+    /// The server's `name_set` flag is the authority (an admin-chosen name —
+    /// even literally "lchat" — always shows); the literal check is only the
+    /// degraded path for older servers that don't send the flag.
     public func groupName() async -> String {
-        struct Resp: Codable { let name: String? }
-        return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
+        struct Resp: Codable { let name: String?; let name_set: Bool? }
+        guard let r = try? await getJSON("/api/group", Resp.self, authed: false) else { return "" }
+        return Self.chosenName(r.name, nameSet: r.name_set)
     }
 
-    /// Public per-instance branding: the display name plus whether a server photo
-    /// is set. Both are public (shown during add-a-chat, before any key exists).
+    /// Public per-instance branding: the display name ("" when never named —
+    /// see groupName) plus whether a server photo is set. Both are public
+    /// (shown during add-a-chat, before any key exists).
     public func serverInfo() async -> (name: String, hasAvatar: Bool) {
-        struct Resp: Codable { let name: String?; let avatar: Bool? }
+        struct Resp: Codable { let name: String?; let name_set: Bool?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
-        return (r?.name ?? "lchat", r?.avatar ?? false)
+        return (Self.chosenName(r?.name, nameSet: r?.name_set), r?.avatar ?? false)
+    }
+
+    static func chosenName(_ name: String?, nameSet: Bool?) -> String {
+        let n = name ?? ""
+        if let nameSet { return nameSet ? n : "" }
+        return n == "lchat" ? "" : n // pre-name_set servers: filter the default
     }
 
     /// The instance's public branding photo bytes, or nil if none is set. Served

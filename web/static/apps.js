@@ -73,6 +73,29 @@ injectStyles(
   display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
   overflow-y: auto; padding: 16px; gap: 10px;
 }
+/* A command's transient results panel (see openCommandPanel): in-flow chrome
+   above the composer (default) or above the feed (.cmd-panel--top), occupying
+   layout space — never floating over content (CLAUDE.md). */
+.cmd-panel {
+  flex: 0 0 auto; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 18px var(--shadow); /* a subtle lift off the feed above */
+}
+.cmd-panel--top {
+  border-top: none; border-bottom: 1px solid var(--border);
+  box-shadow: 0 6px 18px var(--shadow); /* pinned at the top — cast downward */
+}
+.cmd-panel-head {
+  display: flex; align-items: center; gap: 6px; padding: 8px 14px 0;
+  font-size: 12px; color: var(--muted);
+}
+.cmd-panel-title { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-panel-x {
+  flex: 0 0 auto; border: none; background: none; color: var(--muted);
+  font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 6px;
+}
+.cmd-panel-x:hover { color: var(--ink); background: var(--bubble-them); }
+.cmd-panel-body { padding: 8px 14px 10px; max-height: 34vh; overflow-y: auto; }
 /* An app's glyph avatar (sidebar + header) and the "app" badge on its row. */
 .app-avatar { display: flex; align-items: center; justify-content: center; background: var(--bubble-them); font-size: 18px; }
 .app-badge {
@@ -205,7 +228,10 @@ function makeReducer(events, initialState) {
   return (state, event, meta) => {
     const s = state === undefined ? seed() : state;
     const handler = events[event.type];
-    return handler ? handler(s, event, meta || {}) : s;
+    // The 4th arg is a minimal identity ctx: some folds derive per-user state
+    // (chat.reaction's mine flag is uid === ctx.me). Only identity — a reducer
+    // must stay pure, so no emit/schedule/getState here.
+    return handler ? handler(s, event, meta || {}, { me: currentUser, meName: currentUserName }) : s;
   };
 }
 
@@ -325,9 +351,15 @@ export function personalApps() {
 // its render() is the whole thread, no chat view and no toggle (the original
 // full-pane model). "Wants a chat view" and "knows how to project into chat" are
 // the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+//
+// 🤖 `groupChatOnly: true` splits that fact in two: the app still implements
+// chatMessage (so foldGroupAppEventBubble can project its events into a GROUP
+// chat that has it added — see shell.js), but its personal thread stays a pure
+// takeover. For a personal-instance secrets/notes tool that wants group activity
+// visible without ever growing a Chat view of its own private thread (the Vault).
 export function appWantsChatView(name) {
   const app = appByName(name);
-  return !!(app && typeof app.chatMessage === "function");
+  return !!(app && typeof app.chatMessage === "function" && !app.groupChatOnly);
 }
 
 // appDefaultView is the view a companion app-thread opens in when the user
@@ -729,6 +761,12 @@ export function setCurrentUser(uid, name) {
   currentUser = uid;
   currentUserName = name || null;
 }
+// 🤖 currentUserId lets a `preview(event)` hook say "You" for the reader's own
+// event — preview hooks take no ctx (they're pure `event => string`), so this
+// is the one narrow door to "who's reading" outside a full ctx (see vault.js).
+export function currentUserId() {
+  return currentUser;
+}
 let resolveAppThread = null; // (appName) → Promise<threadId>
 export function setAppThreadResolver(fn) {
   resolveAppThread = fn;
@@ -1050,6 +1088,10 @@ export function runAppMention(text, threadId, respond) {
     if (noticeCalmsDown(r)) return; // the action line in the feed is the record
     reply(r);
   };
+  // Mentions get the same transient-panel doorway a slash command does — the
+  // mention is typed in this thread, so the panel opens right here.
+  ctx.panel = (s) => openCommandPanel(threadId, panelSpecFor(m.app, ctx, sender, s));
+  ctx.closePanel = () => closeCommandPanel(threadId);
   Promise.resolve(spec.run(m.args, ctx)).catch((e) => console.error(e));
   return true;
 }
@@ -1063,6 +1105,66 @@ export function runAppMention(text, threadId, respond) {
 export function parseHere(args) {
   const m = /^@here(?:\s+([\s\S]*))?$/.exec((args || "").trim());
   return m ? { rest: (m[1] || "").trim() } : null;
+}
+
+// ---- command panels: a transient surface a command opens ------------------
+//
+// A command can answer with more than a private reply: it can open a PANEL — a
+// temporary, interactive surface in the chat you TYPED in (just above the
+// composer by default, or pinned above the feed with position: "top"). It's
+// the richer sibling of the reply, still in place: /gif would show a grid of
+// results, tapping one attaches it and dismisses the panel. A panel is
+// client-only chrome — never sent, never folded, gone on dismissal or when the
+// pane unmounts — so it carries no events and no durable state. One panel per
+// thread: opening another replaces it. The USER dismisses it (its ✕, or
+// Escape) or the APP does (panel.close()). The chat app injects the host that
+// actually draws it; openCommandPanel returns false when the thread has no
+// mounted chat surface, so a command can fall back to a plain reply.
+let panelHost = null; // (threadId, spec|null) => boolean — the chat app injects it
+export function setCommandPanelHost(fn) {
+  panelHost = fn;
+}
+export function openCommandPanel(threadId, spec) {
+  if (!panelHost || !spec || typeof spec.render !== "function") return false;
+  return !!panelHost(threadId, spec);
+}
+export function closeCommandPanel(threadId) {
+  if (panelHost) panelHost(threadId, null);
+}
+// A host-side observer of panel visibility, fired by the HOST's controller for
+// every show and dismiss — command open, replacement, the ✕, Escape, and the
+// app's own panel.close() all land here, so it's the one reliable signal that
+// the panel's box appeared or went away. The command-host embed (the native
+// Mac shell's panel webview) uses it to tell the shell to reveal or collapse
+// the webview around the panel.
+let panelObserver = null; // (threadId, spec|null) => void
+export function setCommandPanelObserver(fn) {
+  panelObserver = fn;
+}
+export function notifyCommandPanel(threadId, spec) {
+  if (!panelObserver) return;
+  try {
+    panelObserver(threadId, spec || null);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// panelSpecFor resolves a command's panel request to the host spec. Two forms:
+// a `render` closure (the trusted-world original), or the DECLARATIVE form —
+// ctx.panel({ title, data }) plus a top-level `panel(data, el, panelCtx)` hook
+// on the app. The declarative form is the one the member-app sandbox supports
+// (a closure can't cross its bridge), and it works identically here, so one
+// app file runs compiled-in or uploaded. panelCtx = the host handle (close /
+// insertText / …) plus the app ctx's emit/id/me/getState.
+function panelSpecFor(app, ctx, sender, spec) {
+  const s = { sender, ...spec };
+  if (typeof s.render !== "function" && app && typeof app.panel === "function") {
+    const data = s.data === undefined ? null : s.data;
+    s.render = (el, handle) =>
+      app.panel(data, el, { ...handle, emit: ctx.emit, id: ctx.id, me: ctx.me, getState: ctx.getState });
+  }
+  return s;
 }
 
 // /me is unlike every other command: it BROADCASTS a real message (an
@@ -1173,6 +1275,12 @@ export function runCommand(text, activeThreadId, respond) {
       if (target === activeThreadId && r && r.short) return;
       reply({ sender, ...r });
     };
+    // ctx.panel opens a transient results surface where you TYPED (like
+    // ctx.reply, it's bound to the active thread, not the routed target) —
+    // see the command-panels section above. Returns false when this thread
+    // can't draw one, so the command can answer with a reply instead.
+    ctx.panel = (spec) => openCommandPanel(activeThreadId, panelSpecFor(app, ctx, sender, spec));
+    ctx.closePanel = () => closeCommandPanel(activeThreadId);
     await app.commands[cmd.name].run(args, ctx);
   })();
   return true;
@@ -1274,7 +1382,8 @@ function runNoticeAction(a) {
 }
 
 // Whether animations are allowed (honours the OS "reduce motion" setting).
-function motionOK() {
+// Exported for surface hosts (the chat app's command panel eases open/shut).
+export function motionOK() {
   try {
     return !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   } catch {
@@ -1357,13 +1466,22 @@ function fillFullNotice(row, spec = {}, opts = {}) {
 
   // A chips-only notice (a persisted bubble's live actions) has no bubble of
   // its own — the text it belongs to is already in the feed as real history.
-  if (text || spec.img) {
+  if (text || spec.img || spec.quote) {
     const bubble = document.createElement("div");
     bubble.className = "local-notice-bubble";
     const body = document.createElement("div");
     body.className = "local-notice-body";
     renderNoticeBody(text || "", body);
     bubble.appendChild(body);
+    // Quoted machine output (a provider's error line): set off visually as a
+    // quotation under the prose — never dumped into the body where it reads as
+    // the notice's own words. Plain textContent: it's evidence, not content.
+    if (spec.quote) {
+      const q = document.createElement("div");
+      q.className = "local-notice-quote";
+      q.textContent = String(spec.quote).slice(0, 600);
+      bubble.appendChild(q);
+    }
     // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
     // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
     if (spec.img) {

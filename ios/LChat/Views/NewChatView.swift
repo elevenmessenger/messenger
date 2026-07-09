@@ -113,6 +113,7 @@ struct NewGroupView: View {
     let onCreated: (String) -> Void
 
     @State private var selected: Set<String> = []
+    @State private var selectedApps: Set<String> = []
     @State private var groupName = ""
     @State private var busy = false
     @State private var error: String?
@@ -147,6 +148,34 @@ struct NewGroupView: View {
                     .buttonStyle(.plain)
                 }
             }
+            // Shared apps, picked at birth — each one lands as a groupapps.add
+            // in the fresh log, so every member folds the same list (the same
+            // apps you could add later from ⋯ → Manage Apps).
+            Section {
+                ForEach(GroupApps.catalog, id: \.id) { app in
+                    Button { toggleApp(app.id) } label: {
+                        HStack(spacing: 12) {
+                            Text(app.glyph)
+                                .font(.system(size: 15))
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(.primary.opacity(0.06)))
+                            Text(app.title).foregroundStyle(.primary)
+                            Spacer()
+                            if selectedApps.contains(app.id) {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint)
+                            } else {
+                                Image(systemName: "circle").foregroundStyle(.tertiary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Apps")
+            } footer: {
+                Text("Apps are shared with everyone in the group — one list, one set of data.")
+            }
             if let error {
                 Section { Text(error).foregroundStyle(.red) }
             }
@@ -168,11 +197,16 @@ struct NewGroupView: View {
         if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
     }
 
+    private func toggleApp(_ id: String) {
+        if selectedApps.contains(id) { selectedApps.remove(id) } else { selectedApps.insert(id) }
+    }
+
     private func create() {
         busy = true
         error = nil
         Task {
-            let id = await store.createChat(memberIDs: Array(selected), groupName: groupName)
+            let id = await store.createChat(memberIDs: Array(selected), groupName: groupName,
+                                            group: true, apps: Array(selectedApps).sorted())
             busy = false
             if let id { onCreated(id) } else { error = store.loadError ?? "Couldn't create the group." }
         }

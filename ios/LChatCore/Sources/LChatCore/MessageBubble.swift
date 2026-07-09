@@ -184,17 +184,25 @@ public struct MessageBubble: View {
                              onTap: onFileTap)
                 }
             }
-            if !message.text.isEmpty {
-                bubble
-            }
-            // The web's precedence (chat.js): a YouTube link gets the
-            // click-to-play card; any other link gets the unfurl preview.
-            if let link = firstLink(message.text) {
-                if let yt = youtubeId(link) {
-                    YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
-                } else if let unfurl {
-                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
-                                    cached: peekUnfurl?(link) ?? nil)
+            // Web parity (chat.js): a message with a VALID card renders the
+            // card as its body — the text is that card's plain fallback and
+            // would be duplication beside it. An invalid/unknown card fails
+            // closed (Card.normalize → nil) and the text bubble shows instead.
+            if let card = Card.normalize(message.raw.card) {
+                CardView(card: card)
+            } else {
+                if !message.text.isEmpty {
+                    bubble
+                }
+                // The web's precedence (chat.js): a YouTube link gets the
+                // click-to-play card; any other link gets the unfurl preview.
+                if let link = firstLink(message.text) {
+                    if let yt = youtubeId(link) {
+                        YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
+                    } else if let unfurl {
+                        LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
+                                        cached: peekUnfurl?(link) ?? nil)
+                    }
                 }
             }
             if !message.reactions.isEmpty {
@@ -768,6 +776,8 @@ public struct MessageBubble: View {
         @State private var image: PlatformImage?
         // The thumbnail's live window frame — the lightbox zooms out from here.
         @State private var globalFrame = CGRect.zero
+        // Animated GIFs only: reduced-motion users get them paused at first.
+        @State private var playing = !gifsStartPaused()
 
         var body: some View {
             let box = displaySize()
@@ -775,11 +785,17 @@ public struct MessageBubble: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(theme.bubbleThem.resolved(scheme))
                 if let image {
-                    Image(platform: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: box.width, height: box.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                    if isAnimatedGIF(image) {
+                        AnimatedGIFView(image: image, playing: playing)
+                            .frame(width: box.width, height: box.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else {
+                        still(image, box: box)
+                    }
+                    #else
+                    still(image, box: box)
+                    #endif
                 }
             }
             .frame(width: box.width, height: box.height)
@@ -790,7 +806,11 @@ public struct MessageBubble: View {
             })
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture {
-                if let image { onTap?(attachment, image, globalFrame) } // the web's zoom-in click
+                guard let image else { return }
+                // An animated GIF claims the click for play/pause (as on the
+                // web); everything else keeps the zoom-in lightbox click.
+                if isAnimatedGIF(image) { playing.toggle() }
+                else { onTap?(attachment, image, globalFrame) }
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
@@ -801,6 +821,24 @@ public struct MessageBubble: View {
                 image = await BlobImageLoader.shared.image(source)
             }
             .help(attachment.name ?? "photo")
+        }
+
+        private func still(_ image: PlatformImage, box: CGSize) -> some View {
+            Image(platform: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: box.width, height: box.height)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+
+        // A GIF that actually has frames to play — a single-frame "GIF" is
+        // just a photo and keeps photo behaviour (SwiftUI still + lightbox).
+        private func isAnimatedGIF(_ image: PlatformImage) -> Bool {
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            return attachment.isGIF && image.gifFrameCount > 1
+            #else
+            return false // iOS native beta renders GIFs as stills for now
+            #endif
         }
 
         // chat.js: scale = min(260/w, 320/h, 1). Unknown dimensions (very old

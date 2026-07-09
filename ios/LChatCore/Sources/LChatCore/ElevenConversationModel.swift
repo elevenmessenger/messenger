@@ -1,0 +1,364 @@
+import Foundation
+import SwiftUI
+
+// 🤖 The native host for Eleven's onboarding conversations (setup, welcome):
+// binds FlowEngine to the real thread — folds the persisted transcript
+// (`<app>.say` / `<app>.step` events plus the member's own chat messages,
+// wire-identical to the web's, so a conversation started on one surface
+// resumes on the other), runs the flow with native verbs (plain admin POSTs;
+// the passkey ceremony is skipped by env.native), and persists each line as
+// it's said. Everything sent is encrypted under the thread key first.
+@MainActor
+public final class ElevenConversationModel: ObservableObject {
+    public struct Row: Identifiable {
+        public let id = UUID()
+        /// A stable message-shaped identity + timestamp so the transcript can
+        /// render through the canonical MessageBubble.
+        public var seq: Int64 = 0
+        public var at: Int64 = 0
+        public var kind: Kind
+        public var chips: [FlowChip]?
+        public enum Kind {
+            case eleven(String)      // Eleven's bubble
+            case action(String)      // a ✓ step line ("noted: you're Paul")
+            case mine(String)        // the member's own message/answer
+        }
+    }
+
+    private var nextSeq: Int64 = 0
+    private func append(_ kind: Row.Kind, chips: [FlowChip]? = nil) {
+        nextSeq += 1
+        rows.append(Row(seq: nextSeq, at: Int64(Date().timeIntervalSince1970), kind: kind, chips: chips))
+    }
+
+    @Published public private(set) var rows: [Row] = []
+    @Published public private(set) var typing = false
+    @Published public var composerHint: String?
+    @Published public private(set) var ready = false
+
+    public let instance: SavedInstance
+    public let thread: ChatThread
+    let appId: String
+    let sayType: String
+    let stepType: String
+    private let api: LChatAPI?
+    private let key: GroupKey?
+    private var socket: ChatSocket?
+    private var engine: FlowEngine?
+    private var env = FlowEnv()
+    private var said: [String: Bool] = [:]
+    private var steps: [String: (done: Bool, value: String)] = [:]
+    private var foldedIds = Set<Int64>()
+    private var answerHandler: ((FlowAnswer) -> Void)?
+    /// Native navigation for the finish chips ("Say hi to {inviter}").
+    public var openThread: ((String) -> Void)?
+    /// The finish chip's Admin hop: open (creating if needed) the Admin app
+    /// thread — the host owns thread creation and navigation.
+    public var openAdmin: (() -> Void)?
+
+    public init?(instance: SavedInstance, thread: ChatThread, myUserId: String) {
+        guard let appId = thread.appId, appId == "setup" || appId == "welcome",
+              !thread.threadKeyB64.isEmpty else { return nil }
+        self.instance = instance
+        self.thread = thread
+        self.appId = appId
+        self.sayType = appId + ".say"
+        self.stepType = appId + ".step"
+        self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
+        self.key = try? GroupKey(base64url: thread.threadKeyB64)
+        self.myUserId = myUserId
+    }
+
+    let myUserId: String
+
+    public func start(roster: [RosterEntry], threads: [ChatThread]) {
+        guard engine == nil else { return }
+        Task { await load(roster: roster, threads: threads) }
+    }
+
+    public func stop() {
+        socket?.stop()
+        socket = nil
+    }
+
+    // MARK: history fold + engine start
+
+    private func load(roster: [RosterEntry], threads: [ChatThread]) async {
+        guard let api, let key else { return }
+        let messages = await api.messages(thread: thread.id, after: 0)
+        for m in messages { fold(id: m.id, blob: m.blob, key: key) }
+        startSocket()
+        ready = true
+
+        guard let flow = AppFlows.flow(appId) else { return }
+        env = FlowEnv()
+        env.flags["native"] = .bool(true)
+        env.flags["suggested"] = .string("")
+        // The roster carries no role natively — the greeting falls back to
+        // "run by one of its members" (setup's creator IS the admin anyway).
+        env.flags["adminName"] = .string("")
+        // The inviter: the other member of the joiner's first person-DM.
+        var inviter = ""
+        var pendingThreadId: String?
+        if let dm = threads.first(where: { $0.kind == "dm" && $0.appId == nil }) {
+            if let other = dm.members.first(where: { $0 != myUserId }),
+               let entry = roster.first(where: { $0.user_id == other }) {
+                inviter = entry.label
+                pendingThreadId = dm.id
+            }
+        }
+        env.flags["inviterName"] = .string(inviter)
+        env.flags["hasPendingThread"] = .bool(pendingThreadId != nil)
+        let name = await api.groupName()
+        env.space = ["name": .string(name), "nameSet": .bool(!name.isEmpty)]
+        env.live["bridge.myName"] = { [instance] in .string(instance.screenName) }
+        env.live["bridge.enrolled"] = { .bool(false) }
+        env.live["bridge.fromHome"] = { .bool(false) }
+        env.live["accessBackedUp"] = { .bool(true) } // native: secured by the sign-in
+        let hop = pendingThreadId
+        pendingHop = hop
+        let engine = FlowEngine(flow: flow, env: env, io: self)
+        self.engine = engine
+        engine.start()
+    }
+
+    private var pendingHop: String?
+
+    // Folds dedupe on CONVERSATION state (said keys, recorded steps, pending
+    // own sends), not just message ids — our own optimistic rows race the
+    // socket echo of the same event, and the REST response's id can lose that
+    // race (the live-duplicates bug).
+    private func fold(id: Int64, blob: String, key: GroupKey) {
+        guard !foldedIds.contains(id), let data = try? key.decryptData(blob: blob),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        foldedIds.insert(id)
+        let type = obj["type"] as? String
+        if type == sayType {
+            let k = obj["key"] as? String ?? (obj["text"] as? String ?? "")
+            if said[k] == true { return } // already shown (our own echo)
+            said[k] = true
+            if let text = obj["text"] as? String, !text.isEmpty {
+                append(.eleven(text))
+            }
+        } else if type == stepType {
+            guard let step = obj["step"] as? String else { return }
+            if steps[step]?.done == true { return } // already shown
+            steps[step] = (true, obj["value"] as? String ?? "")
+            if let label = obj["label"] as? String, !label.isEmpty {
+                append(.action(label))
+            }
+        } else if type == nil || type == "chat" {
+            guard let text = obj["text"] as? String, !text.isEmpty else { return }
+            if let i = pendingMine.firstIndex(of: text) {
+                pendingMine.remove(at: i) // our own send's echo
+                return
+            }
+            append(.mine(text))
+        }
+    }
+
+    // Texts we've optimistically shown, awaiting their echo.
+    private var pendingMine: [String] = []
+
+    private func startSocket() {
+        guard let base = instance.baseURL else { return }
+        let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
+        socket?.onFrame = { [weak self] frame in
+            guard let self, frame.thread_id == self.thread.id, frame.type == "msg",
+                  frame.ephemeral != true, let id = frame.id, let blob = frame.blob,
+                  let key = self.key else { return }
+            self.fold(id: id, blob: blob, key: key)
+        }
+        socket?.start()
+        self.socket = socket
+    }
+
+    // MARK: composer
+
+    /// The member typed into the conversation: persist it as a normal chat
+    /// message (the web transcript shows the real answers) and hand it to the
+    /// flow's waiter if one is armed.
+    public func send(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        append(.mine(trimmed))
+        pendingMine.append(trimmed)
+        await postEvent(["text": trimmed])
+        if let handler = answerHandler {
+            answerHandler = nil
+            composerHint = nil
+            handler(FlowAnswer(text: trimmed))
+        }
+    }
+
+    // Stamp the transport fields and POST the encrypted payload as a message
+    // (the same wire the web's emit rides; REST so a pre-socket line lands).
+    @discardableResult
+    private func postEvent(_ fields: [String: Any]) async -> Bool {
+        guard let key, let base = instance.baseURL else { return false }
+        var obj = fields
+        obj["name"] = instance.screenName
+        obj["ts"] = Int64(Date().timeIntervalSince1970 * 1000)
+        if !myUserId.isEmpty { obj["uid"] = myUserId }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let blob = try? key.encryptData(data) else { return false }
+        var comps = URLComponents(url: base.appending(path: "api/messages"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "token", value: instance.deviceToken)]
+        guard let url = comps.url,
+              let body = try? JSONSerialization.data(withJSONObject: ["thread_id": thread.id, "blob": blob]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        guard let (respData, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        // Mark the echo folded so the socket doesn't duplicate the row.
+        struct Resp: Decodable { let id: Int64? }
+        if let r = try? JSONDecoder().decode(Resp.self, from: respData), let id = r.id {
+            foldedIds.insert(id)
+        }
+        return true
+    }
+}
+
+// MARK: - the flow io
+
+extension ElevenConversationModel: FlowIO {
+    public func say(_ text: String, chips: [FlowChip]?, extra: FlowSayExtra) async {
+        let sayKey = extra.key ?? text
+        // The typing beat: on, held a readable moment scaled to length, off
+        // once the bubble is in the transcript (eleven.js's pacing, simplified).
+        let alreadySaid = !extra.local && said[sayKey] == true
+        if !text.isEmpty && !alreadySaid {
+            typing = true
+            let ms = min(2000.0, 500.0 + Double(text.count) * 4)
+            try? await Task.sleep(nanoseconds: UInt64(ms * 1_000_000))
+            typing = false
+        }
+        if !text.isEmpty {
+            if extra.local {
+                append(.eleven(text), chips: chips)
+            } else if !alreadySaid {
+                said[sayKey] = true
+                append(.eleven(text), chips: chips)
+                await postEvent(["type": sayType, "key": sayKey, "text": text])
+            } else if let chips {
+                // Re-run over a said line: attach the chips to a fresh row's
+                // stead — the last transcript row carries them.
+                attachChips(chips)
+            }
+        } else if let chips {
+            attachChips(chips)
+        }
+        // Each fresh persisted line RESETS the hint unless it carries its own —
+        // a question's placeholder ("Type a contact email") must not outlive
+        // the step that asked it. Local lines (resume greetings) leave it be.
+        if extra.hint != nil || extra.attachHint != nil {
+            composerHint = extra.hint ?? extra.attachHint
+        } else if !extra.local {
+            composerHint = nil
+        }
+    }
+
+    private func attachChips(_ chips: [FlowChip]) {
+        if var last = rows.last {
+            last.chips = chips
+            rows[rows.count - 1] = last
+        }
+    }
+
+    public func ask(_ handler: @escaping (FlowAnswer) -> Void) {
+        answerHandler = handler
+    }
+
+    public func cancelAnswer() {
+        answerHandler = nil
+        composerHint = nil
+    }
+
+    public func record(step: String, label: String, value: String) async {
+        steps[step] = (true, value)
+        if !label.isEmpty { append(.action(label)) }
+        await postEvent(["type": stepType, "step": step, "label": label, "value": value])
+    }
+
+    public func done(_ step: String) -> Bool { steps[step]?.done ?? false }
+
+    public func delay(ms: Double, _ fn: @escaping () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(ms * 1_000_000))
+            fn()
+        }
+    }
+
+    public func verb(_ name: String, args: [FlowJSON]) async -> FlowJSON {
+        guard let api else { return .bool(false) }
+        switch name {
+        case "setMyName":
+            let raw = args.first?.stringValue ?? ""
+            let capped = String(raw.prefix(32))
+            guard !capped.isEmpty else { return .bool(false) }
+            await publishLabel(capped)
+            return .null
+        case "setGroupName":
+            let name = (args.first?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
+            guard (1...60).contains(name.count) else { return .string("invalid") }
+            let ok = await api.setGroupSettings(name: name)
+            if ok { env.space["name"] = .string(name); env.space["nameSet"] = .bool(true) }
+            return .string(ok ? "ok" : "error")
+        case "setContactEmail":
+            let email = (args.first?.stringValue ?? "").trimmingCharacters(in: .whitespaces)
+            guard email.contains("@"), email.contains(".") else { return .string("invalid") }
+            return .string(await api.setGroupSettings(adminEmail: email) ? "ok" : "error")
+        case "setUserInvites":
+            let on = args.first.map { $0.truthy } ?? true
+            _ = await api.setAdminSettings(["user_invites": on])
+            return .null
+        case "markSetupComplete":
+            _ = await api.setAdminSettings(["setup_complete": true])
+            return .null
+        case "deferBackupReminders":
+            return .null // native access is the sign-in; nothing to nag about
+        case "openPendingThread":
+            if let hop = pendingHop { openThread?(hop) }
+            return .null
+        case "openAdmin":
+            openAdmin?()
+            return .null
+        default:
+            return .null // unknown/web-only verbs are quiet no-ops natively
+        }
+    }
+
+    // The member's screen name, encrypted under the instance key (the web's
+    // publishMyLabel): the server holds only the blob.
+    private func publishLabel(_ name: String) async {
+        guard let api else { return }
+        // The instance key comes wrapped to us on the roster path; SpaceClaim
+        // minted it for creators. Fetch + unwrap via the instance keypair.
+        guard let wrapped = await api.instanceKeyWrapped(),
+              let raw = try? ECIES.unwrap(wrappedB64: wrapped, privPkcs8B64: instance.userPriv),
+              let ik = try? GroupKey(rawKey: raw),
+              let blob = try? ik.encryptJSON(name) else { return }
+        _ = await api.postLabel(labelBlob: blob)
+    }
+}
+
+// MARK: - cache: one live conversation per thread (leaving and returning
+// resumes the same run; the flow also resumes from recorded state cold).
+
+@MainActor
+public final class ElevenConversationCache {
+    public static let shared = ElevenConversationCache()
+    private var models: [String: ElevenConversationModel] = [:]
+
+    public func model(for instance: SavedInstance, thread: ChatThread,
+                      myUserId: String) -> ElevenConversationModel? {
+        let key = instance.id + "|" + thread.id
+        if let existing = models[key] { return existing }
+        guard let model = ElevenConversationModel(instance: instance, thread: thread,
+                                                  myUserId: myUserId) else { return nil }
+        models[key] = model
+        return model
+    }
+}

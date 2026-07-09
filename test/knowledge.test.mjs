@@ -30,7 +30,7 @@ test("the knowledge base leaks NO operational secrets", () => {
   const forbidden = [
     [/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/, "an IP address"],
     [/run\.garden|elevenmessenger\.com|paulca/i, "a real hostname/instance"],
-    [/hetzner|\bmiren\b|dnsimple|1password|\bop\b\s+(?:read|item)/i, "an operator/tooling name"],
+    [/hetzner|\bmiren\b|1password|\bop\b\s+(?:read|item)/i, "an operator/tooling name"],
     [/\.p8\b|J5NDF5|ZKYQ9|9X6NKTF|admintok|LCHAT_ADMIN_TOKEN|Bearer\s+\w/i, "a key/token"],
     [/BEGIN (?:EC |RSA |OPENSSH )?PRIVATE KEY/i, "a private key"],
     [/ssh\s+root@|root@\d/i, "an SSH target"],

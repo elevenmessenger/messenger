@@ -423,6 +423,19 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
   created_at INTEGER NOT NULL,
   based_on   INTEGER,   -- the version this one was reverted from ("based on vN"), or NULL
   PRIMARY KEY (app_id, version)
+);
+-- Member bots (docs/member-bots.md): a member's autonomous bot as an opaque
+-- charter blob — persona + schedule + task, sealed under the instance key
+-- before it reaches us, exactly like a member app's { source, manifest }.
+-- The sidecar (an ordinary E2EE member) decrypts charters and runs them; the
+-- server learns only (random id, author, owner, size, times).
+CREATE TABLE IF NOT EXISTS member_bots (
+  id         TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,
+  owner_id   TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -2016,11 +2029,10 @@ func (db *DB) cancelUserInvite(threadID, inviterID string) (bool, error) {
 // ---- messages -----------------------------------------------------------
 
 type Message struct {
-	ID        int64          `json:"id"`
-	CreatedAt int64          `json:"created_at"`
-	Blob      string         `json:"blob"`
-	EditedAt  int64          `json:"edited_at,omitempty"`
-	Reactions []ReactionView `json:"reactions,omitempty"`
+	ID        int64  `json:"id"`
+	CreatedAt int64  `json:"created_at"`
+	Blob      string `json:"blob"`
+	EditedAt  int64  `json:"edited_at,omitempty"`
 }
 
 func (db *DB) insertMessage(threadID, blob, authorHash string) (Message, error) {
@@ -2791,97 +2803,116 @@ func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 	return out, rows.Err()
 }
 
+// ---- member bots ---------------------------------------------------------
+//
+// The charter store mirrors member_apps (same trust model, same ownership
+// gate) minus version history: a charter is small and editable in
+// conversation, so "ask the bot to change it back" is the history.
+
+// MemberBot is one stored charter as the member API returns it — the blob
+// rides along because only clients (and the sidecar) can decrypt it.
+type MemberBot struct {
+	ID        string `json:"id"`
+	Blob      string `json:"blob,omitempty"`
+	AuthorID  string `json:"author_id"`
+	OwnerID   string `json:"owner_id"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// ErrMemberBotLimit / ErrMemberBotOwnerLimit are the sentinel results of an
+// over-cap createMemberBot — distinct so the handler can word each.
+var (
+	ErrMemberBotLimit      = errors.New("member bot limit reached")
+	ErrMemberBotOwnerLimit = errors.New("per-owner member bot limit reached")
+)
+
+// createMemberBot inserts a NEW charter, enforcing the global and per-owner
+// caps inside one transaction (the same TOCTOU-proof shape as createMemberApp).
+func (db *DB) createMemberBot(id, blob, authorID, ownerID string, globalCap, ownerCap int) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var total, mine int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots").Scan(&total); err != nil {
+		return err
+	}
+	if total >= globalCap {
+		return ErrMemberBotLimit
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots WHERE owner_id = ?", ownerID).Scan(&mine); err != nil {
+		return err
+	}
+	if mine >= ownerCap {
+		return ErrMemberBotOwnerLimit
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO member_bots(id, blob, author_id, owner_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, blob, authorID, ownerID, now, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// putMemberBot overwrites an existing charter's blob. Author and owner stay
+// as created (ownership never transfers via an overwrite).
+func (db *DB) putMemberBot(id, blob string) error {
+	_, err := db.sql.Exec(
+		"UPDATE member_bots SET blob = ?, updated_at = ? WHERE id = ?",
+		blob, time.Now().Unix(), id)
+	return err
+}
+
+// getMemberBot returns one stored charter (ok=false if none).
+func (db *DB) getMemberBot(id string) (MemberBot, bool, error) {
+	var b MemberBot
+	err := db.sql.QueryRow(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots WHERE id = ?", id,
+	).Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return MemberBot{}, false, nil
+	}
+	if err != nil {
+		return MemberBot{}, false, err
+	}
+	return b, true, nil
+}
+
+// listMemberBots returns every stored charter, blobs included, oldest first.
+func (db *DB) listMemberBots() ([]MemberBot, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MemberBot{}
+	for rows.Next() {
+		var b MemberBot
+		if err := rows.Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// deleteMemberBot removes a charter; reports whether it existed.
+func (db *DB) deleteMemberBot(id string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM member_bots WHERE id = ?", id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // ---- reactions ----------------------------------------------------------
 //
 // A reaction is (message_id, token, emoji). The emoji is stored in the clear so
 // the server can count and de-duplicate them; message content stays encrypted.
 // The token identifies the reactor for toggling, never their screen name.
 
-// ReactionCount is an emoji and how many people used it (for live broadcast).
-type ReactionCount struct {
-	Emoji string `json:"emoji"`
-	Count int    `json:"count"`
-}
-
-// ReactionView adds whether the requesting token is one of the reactors.
-type ReactionView struct {
-	Emoji string `json:"emoji"`
-	Count int    `json:"count"`
-	Mine  bool   `json:"mine"`
-}
-
-// Reactions are keyed by `actor` — a stable per-user id, so all a person's
-// devices share one reaction (and can't double-count). Stored in the legacy
-// `token` column.
-func (db *DB) addReaction(messageID int64, actor, emoji string) error {
-	_, err := db.sql.Exec(
-		"INSERT OR IGNORE INTO reactions(message_id, token, emoji, created_at) VALUES(?, ?, ?, ?)",
-		messageID, actor, emoji, time.Now().Unix(),
-	)
-	return err
-}
-
-func (db *DB) removeReaction(messageID int64, actor, emoji string) error {
-	_, err := db.sql.Exec(
-		"DELETE FROM reactions WHERE message_id = ? AND token = ? AND emoji = ?",
-		messageID, actor, emoji,
-	)
-	return err
-}
-
-// reactionCounts returns the per-emoji totals for one message, oldest emoji first.
-func (db *DB) reactionCounts(messageID int64) ([]ReactionCount, error) {
-	rows, err := db.sql.Query(
-		"SELECT emoji, COUNT(*) FROM reactions WHERE message_id = ? GROUP BY emoji ORDER BY MIN(created_at)",
-		messageID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ReactionCount{}
-	for rows.Next() {
-		var rc ReactionCount
-		if err := rows.Scan(&rc.Emoji, &rc.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, rc)
-	}
-	return out, rows.Err()
-}
-
-// reactionsForMessages returns per-message reaction views for the given message
-// ids, flagging which emojis the supplied token reacted with (for the toggle UI).
-func (db *DB) reactionsForMessages(ids []int64, actor string) (map[int64][]ReactionView, error) {
-	out := map[int64][]ReactionView{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	ph := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, actor) // first ? in the CASE expression (mine = this user)
-	for i, id := range ids {
-		ph[i] = "?"
-		args = append(args, id)
-	}
-	q := "SELECT message_id, emoji, COUNT(*), " +
-		"SUM(CASE WHEN token = ? THEN 1 ELSE 0 END) " +
-		"FROM reactions WHERE message_id IN (" + strings.Join(ph, ",") + ") " +
-		"GROUP BY message_id, emoji ORDER BY MIN(created_at)"
-	rows, err := db.sql.Query(q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var mid int64
-		var rv ReactionView
-		var mine int
-		if err := rows.Scan(&mid, &rv.Emoji, &rv.Count, &mine); err != nil {
-			return nil, err
-		}
-		rv.Mine = mine > 0
-		out[mid] = append(out[mid], rv)
-	}
-	return out, rows.Err()
-}

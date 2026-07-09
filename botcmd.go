@@ -77,6 +77,7 @@ func runBotRun(args []string) {
 			paths = []string{"session.json"}
 		}
 	}
+	var engines []*bot.Engine
 	for _, path := range paths {
 		sess, err := bot.LoadSession(path)
 		if err != nil {
@@ -117,13 +118,31 @@ func runBotRun(args []string) {
 			AIKey: strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
 			Logf:  log.Printf,
 		}
-		go func() {
-			if err := eng.Run(context.Background()); err != nil {
-				log.Printf("bot run: %s: %v", sess.Name, err)
-			}
-		}()
+		engines = append(engines, eng)
 	}
-	log.Printf("bot run: %d identity(ies) connecting to %s", len(paths), *base)
+	// Elect the CHARTER HOST — the one identity that runs member bots
+	// (docs/member-bots.md). Exactly one per sidecar, or every charter would
+	// fire once per identity. Eleven when present (the builder members
+	// already ask for things); otherwise the first identity.
+	host := 0
+	for i, eng := range engines {
+		if eng.Session.Name == "Eleven" {
+			host = i
+			break
+		}
+	}
+	for i, eng := range engines {
+		eng.Charters = i == host
+		if eng.Charters {
+			log.Printf("bot run: %s hosts member bots", eng.Session.Name)
+		}
+		go func(eng *bot.Engine) {
+			if err := eng.Run(context.Background()); err != nil {
+				log.Printf("bot run: %s: %v", eng.Session.Name, err)
+			}
+		}(eng)
+	}
+	log.Printf("bot run: %d identity(ies) connecting to %s", len(engines), *base)
 	select {} // run until killed; each runtime reconnects on its own
 }
 

@@ -12,6 +12,7 @@ public enum AppChatProjection {
     public struct AppEvent: Codable {
         public var type: String?
         public var text: String?
+        public var app: String?     // groupapps.add / groupapps.remove
         public var when: Double?    // ms since epoch (remind.add)
         public var notice: Notice?
         public struct Notice: Codable { public var body: String? }
@@ -32,19 +33,36 @@ public enum AppChatProjection {
 
     /// Project one event into a chat line; nil = this event doesn't render
     /// (state-only events like todo.toggle, mirroring chatMessage's nulls).
-    public static func project(_ e: AppEvent) -> (text: String, action: Bool, appID: String)? {
+    /// `group` = the event lives in a GROUP thread (chatMessage's opts.group):
+    /// a shared Reminders' fire speaks to everyone — the reminder may have
+    /// been set by another member, so "you asked me" would be wrong there.
+    public static func project(_ e: AppEvent, group: Bool = false)
+        -> (text: String, action: Bool, appID: String)? {
         switch e.type {
         case "remind.fire":
-            return ("You asked me to remind you: “\(e.notice?.body ?? "")”", false, "remind")
+            let body = e.notice?.body ?? ""
+            return (group ? "Reminder: “\(body)”" : "You asked me to remind you: “\(body)”",
+                    false, "remind")
         case "remind.add":
             let at = e.when.map(absTime) ?? ""
             return ("set a reminder: “\(e.text ?? "")”" + (at.isEmpty ? "" : " — " + at),
                     true, "remind")
         case "todo.add":
             return ("added “\(e.text ?? "")”", true, "todo")
+        // Adding/removing an app on a group is a visible act, like a rename —
+        // apps.js groupAppsApp.chatMessage, word for word.
+        case "groupapps.add":
+            return ("added \(groupAppTitle(e.app)) to this chat", true, "groupapps")
+        case "groupapps.remove":
+            return ("removed \(groupAppTitle(e.app)) from this chat", true, "groupapps")
         default:
             return nil
         }
+    }
+
+    private static func groupAppTitle(_ app: String?) -> String {
+        guard let app, !app.isEmpty else { return "an app" }
+        return GroupApps.title(app)
     }
 
     // remind.js absTime: "Sat 4 Jul at 23:16".

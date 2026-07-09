@@ -17,6 +17,35 @@ struct RootView: View {
     // its own MacHomeSignIn; both read the same Keychain session.
     @StateObject private var firstRunSignIn = MacHomeSignIn()
 
+    // The create-a-space takeover (the rail's + / File ▸ New Space, via
+    // app.createSpaceTick). Non-nil = the instrument owns the window.
+    @State private var createModel: CreateSpaceModel?
+    // Spaces ▸ Add from link… (via app.addFromLinkTick).
+    @State private var showAddFromLink = false
+    // Esc-to-close for the takeover, installed only while it's up. A local
+    // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
+    // first responder, so .onKeyPress/.onExitCommand never fire here.
+    @State private var createEscMonitor: Any?
+
+    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
+    // setup_complete) runs inside `create`, under "Building your space" — the
+    // instance is persisted (and vault-pushed) before success is ever shown.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                // Carry the name you already go by (your rail's first space).
+                let screenName = await MainActor.run {
+                    app?.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
+                        ?? app?.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceCreationFlow.run(screenName: screenName)
+                await MainActor.run { app?.addInstance(inst) }
+                return inst
+            },
+            finish: { _, _ in createModel = nil },
+            cancel: { createModel = nil })
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Sidebar()
@@ -38,6 +67,37 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .allowsHitTesting(false)
         }
+        // Create-a-space takes over the WHOLE window (Paul's call — the sheet
+        // read small; the haze and dust want the full stage). Item-based
+        // (model != nil), so there's no present-before-content race.
+        .overlay {
+            if let model = createModel {
+                CreateSpaceView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .transition(.opacity)
+                    // Esc backs out exactly where the Cancel button would
+                    // (model.canCancel — never mid-create). The takeover owns
+                    // the key while it's up: even when cancelling is gated
+                    // off, Esc must not leak to the webview underneath.
+                    .onAppear {
+                        createEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                            guard event.keyCode == 53 else { return event } // Esc
+                            model.requestCancel()
+                            return nil
+                        }
+                    }
+                    .onDisappear {
+                        if let createEscMonitor { NSEvent.removeMonitor(createEscMonitor) }
+                        createEscMonitor = nil
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: createModel == nil)
+        .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
+        // Spaces ▸ Add from link… — the native paste-a-link claim.
+        .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
+        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.

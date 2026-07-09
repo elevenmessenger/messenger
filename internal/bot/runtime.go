@@ -44,6 +44,12 @@ type Runtime struct {
 	// the bot is live and will receive broadcasts.
 	Ready func()
 	Logf  func(format string, args ...any)
+	// Charters marks this identity as the CHARTER HOST: the one runtime in a
+	// sidecar that runs member bots (docs/member-bots.md) — it arms their
+	// schedules in its self-thread, executes due tasks, and offers the
+	// create_bot tool. Exactly one identity per instance must host, or every
+	// charter would run once per host (botcmd elects it).
+	Charters bool
 
 	client  *http.Client
 	ai      *anthropicClient
@@ -72,6 +78,19 @@ type Runtime struct {
 	// get the app built twice. Keyed by thread + requester uid (appbuild.go).
 	buildMu  sync.Mutex
 	building map[string]bool
+
+	// The charter host's self-thread (id + key), snapshotted at connect so the
+	// builder goroutine and the reconcile ticker can read it without touching
+	// r.keys (which stays single-goroutine, owned by the frame loop).
+	selfMu  sync.Mutex
+	selfID  string
+	selfKey []byte
+
+	// muted holds threads where a client-run scripted flow has the floor
+	// (flow.state events — the one-Eleven welcome): the brain stays quiet
+	// there until the script ends or the entry expires — the fail-safe for a
+	// client that dies mid-flow. Frame goroutine only.
+	muted map[string]time.Time
 }
 
 // ThreadCtx hands a Handler the thread's services: decrypted history, the
@@ -182,12 +201,30 @@ func (r *Runtime) Run(ctx context.Context) error {
 	r.keys = map[string]threadEntry{}
 	r.cursors = map[string]int64{}
 	r.agents = map[string]bool{}
+	r.muted = map[string]time.Time{}
 	r.mention = regexp.MustCompile(`(?i)(^|[^a-z0-9])@` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	r.bare = regexp.MustCompile(`(?i)(^|[^a-z0-9])` + regexp.QuoteMeta(r.Session.Name) + `\b`)
 	if r.AIKey != "" {
 		r.ai = newAnthropicClient(r.AIKey)
 	}
 	r.connect = loadConnectConfig()
+	if r.Charters {
+		// The slow reconcile loop: heals lost ticks, drops alarms for deleted
+		// charters, and arms charters that appeared while we were connected.
+		// It never touches r.keys — only the self-thread snapshot + REST.
+		go func() {
+			t := time.NewTicker(5 * time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					r.charterReconcile(false)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	backoff := time.Second
 	for {
 		start := time.Now()
@@ -232,6 +269,12 @@ func (r *Runtime) connectOnce(ctx context.Context) error {
 	r.loadThreads()
 	r.declareKind()
 	r.catchUp()
+	// The charter host reconciles member-bot alarms on every connect (and
+	// keeps reconciling on a slow tick — see Run) so a tick lost to a crash
+	// between delivery and re-arm heals itself.
+	if r.Charters {
+		r.charterReconcile(true)
+	}
 	r.logf("connected to %s", r.Base)
 
 	// Keepalive: the server closes idle sockets and ignores "ping" frames.
@@ -325,32 +368,33 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 	if e2ee.DecryptJSON(entry.key, blob, &p) != nil {
 		return // e.g. a message from before we held the key
 	}
+	// Typed payloads are protocol traffic, not chat lines — route them ahead of
+	// the chat-path drops. A scheduled bot.tick is authored by this bot by
+	// design (the own-echo skip below would swallow it), and capability ops
+	// must work whoever posted them. The anti-ping-pong property survives
+	// because handleTyped never produces chat: typed traffic is answered with
+	// typed traffic or not at all.
+	if p.Type != "" {
+		r.handleTyped(threadID, entry, p.Type, blob)
+		return
+	}
 	if p.Name == r.Session.Name {
 		return // our own message, echoed back
 	}
 	if r.agents[p.Name] {
 		return // bots never talk to bots (see loadAgents)
 	}
-	// A direct capability invocation (a sealed connected-services grant), not a
-	// chat trigger — handled here whether or not the bot has a recipe/brain,
-	// exactly as the Node runtime does (connect.go).
-	if p.Type == "connect.op" || p.Type == "connect.oauth" {
-		var cp connectPayload
-		if e2ee.DecryptJSON(entry.key, blob, &cp) != nil {
-			return
-		}
-		if cp.Type == "connect.op" {
-			r.handleConnect(threadID, entry.key, &cp)
-		} else {
-			r.handleOAuthExchange(threadID, entry.key, &cp)
-		}
-		return
-	}
-	if p.Type != "" {
-		return // any other typed payload (a mini-app event), not chat text
-	}
 	if r.Handler == nil {
 		return
+	}
+	// A scripted flow has the floor here (flow.state): the client is walking
+	// the member through a conversation AS this bot, and their typed answers
+	// are the script's, not the brain's. One voice at a time.
+	if exp, ok := r.muted[threadID]; ok {
+		if time.Now().Before(exp) {
+			return
+		}
+		delete(r.muted, threadID)
 	}
 	tc := &ThreadCtx{rt: r, ID: threadID, Kind: entry.kind, key: entry.key, Sender: p.Name, SenderUID: p.UID}
 	rep, ok := r.Handler(tc, Incoming{
@@ -364,6 +408,56 @@ func (r *Runtime) processMsg(threadID string, id int64, blob string) {
 		return
 	}
 	r.postReply(threadID, entry.key, rep)
+}
+
+// handleTyped routes one typed (non-chat) payload. Unknown types — mini-app
+// events, our own echoed connect.result — are silently ignored, exactly as
+// the old `p.Type != "" → return` chokepoint did.
+func (r *Runtime) handleTyped(threadID string, entry threadEntry, typ, blob string) {
+	switch typ {
+	case "bot.tick":
+		// A charter alarm (chartersched.go). Only honoured from this bot's own
+		// self-thread: nobody else is a member there, so nobody else can ring
+		// the bot's alarms early or repeatedly.
+		if !r.Charters || entry.kind != "self" {
+			return
+		}
+		var tp tickPayload
+		if e2ee.DecryptJSON(entry.key, blob, &tp) != nil {
+			return
+		}
+		r.charterTick(threadID, entry.key, &tp)
+	case "connect.op", "connect.oauth":
+		// A direct capability invocation (a sealed connected-services grant) —
+		// handled whether or not the bot has a recipe/brain (connect.go).
+		var cp connectPayload
+		if e2ee.DecryptJSON(entry.key, blob, &cp) != nil {
+			return
+		}
+		if cp.Type == "connect.op" {
+			r.handleConnect(threadID, entry.key, &cp)
+		} else {
+			r.handleOAuthExchange(threadID, entry.key, &cp)
+		}
+	case "flow.state":
+		// A client-run scripted flow (the one-Eleven welcome, running in this
+		// bot's own DM) taking or ceding the floor. DMs only, with a hard
+		// expiry so a client that dies mid-flow can't mute the bot forever.
+		if entry.kind != "dm" {
+			return
+		}
+		var fs struct {
+			Active bool `json:"active"`
+		}
+		if e2ee.DecryptJSON(entry.key, blob, &fs) != nil {
+			return
+		}
+		if fs.Active {
+			r.muted[threadID] = time.Now().Add(15 * time.Minute)
+		} else {
+			delete(r.muted, threadID)
+		}
+	}
 }
 
 // triggered decides whether the bot was addressed. DMs always; groups on an
@@ -623,6 +717,235 @@ func (r *Runtime) declareKind() {
 		return
 	}
 	resp.Body.Close()
+}
+
+// ---- member-endpoint helpers (schedules, threads) ---------------------------
+//
+// Everything below rides the same ordinary member endpoints a browser uses —
+// the server has no bot-specific surface, and only ever sees ciphertext.
+
+// ScheduleEntry is one pending server-side schedule ({id, deliver_at, blob}).
+type ScheduleEntry struct {
+	ID        string `json:"id"`
+	DeliverAt int64  `json:"deliver_at"`
+	Blob      string `json:"blob"`
+}
+
+// schedule encrypts payload under the thread key NOW and asks the server to
+// deliver it into the thread at deliverAt — the mini-app "future message"
+// primitive (miniapps.go). The server learns only (thread, time).
+func (r *Runtime) schedule(threadID string, key []byte, payload map[string]any, deliverAt time.Time) (string, error) {
+	blob, err := e2ee.EncryptJSON(key, payload)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	err = r.post("/api/schedule", map[string]any{
+		"token": r.Session.Token, "thread_id": threadID,
+		"deliver_at": deliverAt.Unix(), "blob": blob,
+	}, &out)
+	return out.ID, err
+}
+
+// unschedule cancels a pending schedule. Cancelling one that already fired
+// succeeds quietly (races are by design, matching the server's semantics).
+func (r *Runtime) unschedule(id string) error {
+	return r.del("/api/schedule/" + url.PathEscape(id) + "?token=" + url.QueryEscape(r.Session.Token))
+}
+
+// listSchedules returns a thread's pending schedules.
+func (r *Runtime) listSchedules(threadID string) ([]ScheduleEntry, error) {
+	var out struct {
+		Schedules []ScheduleEntry `json:"schedules"`
+	}
+	err := r.get("/api/schedule?thread="+url.QueryEscape(threadID), &out)
+	return out.Schedules, err
+}
+
+// ensureSelfThread finds — or creates — the bot's private workspace: a self
+// thread only this bot is a member of. Charter alarms live here, so no human
+// thread carries tick traffic and nobody else can post into it. Frame
+// goroutine only (it touches r.keys); everyone else reads the selfThread
+// snapshot it leaves behind.
+func (r *Runtime) ensureSelfThread() (string, []byte, error) {
+	snapshot := func(id string, key []byte) (string, []byte, error) {
+		r.selfMu.Lock()
+		r.selfID, r.selfKey = id, key
+		r.selfMu.Unlock()
+		return id, key, nil
+	}
+	for id, e := range r.keys {
+		if e.kind == "self" {
+			return snapshot(id, e.key)
+		}
+	}
+	var me struct {
+		UserID string `json:"user_id"`
+	}
+	if err := r.get("/api/me", &me); err != nil {
+		return "", nil, err
+	}
+	key, err := e2ee.GenerateKey()
+	if err != nil {
+		return "", nil, err
+	}
+	wrapped, err := e2ee.WrapThreadKey(e2ee.B64uEncode(key), r.Session.UserPub)
+	if err != nil {
+		return "", nil, err
+	}
+	var out struct {
+		ThreadID string `json:"thread_id"`
+	}
+	err = r.post("/api/threads", map[string]any{
+		"token": r.Session.Token, "kind": "self",
+		"members": []map[string]string{{"user_id": me.UserID, "wrapped": wrapped}},
+	}, &out)
+	if err != nil {
+		return "", nil, err
+	}
+	r.keys[out.ThreadID] = threadEntry{key: key, kind: "self"}
+	return snapshot(out.ThreadID, key)
+}
+
+// selfThread reads the self-thread snapshot ensureSelfThread left — safe from
+// any goroutine; ok=false until the first charter-host connect completes.
+func (r *Runtime) selfThread() (string, []byte, bool) {
+	r.selfMu.Lock()
+	defer r.selfMu.Unlock()
+	return r.selfID, r.selfKey, r.selfID != ""
+}
+
+// rosterPubKey returns a member's public key (for wrapping a new thread key
+// to them) and their display label.
+func (r *Runtime) rosterPubKey(uid string) (pub, label string, err error) {
+	var rl struct {
+		Roster []struct {
+			UserID    string `json:"user_id"`
+			Label     string `json:"label"`
+			PublicKey string `json:"public_key"`
+		} `json:"roster"`
+	}
+	if err := r.get("/api/roster", &rl); err != nil {
+		return "", "", err
+	}
+	for _, e := range rl.Roster {
+		if e.UserID == uid {
+			if e.PublicKey == "" {
+				return "", "", fmt.Errorf("member %s has no public key", uid)
+			}
+			return e.PublicKey, e.Label, nil
+		}
+	}
+	return "", "", fmt.Errorf("member %s not in roster", uid)
+}
+
+// createCharterThread creates a member bot's dedicated thread: a titled group
+// of exactly (owner, host), its key wrapped to both, its name encrypted under
+// the thread key (the same name_blob shape the web client writes). Returns
+// the thread id + key. Deliberately does NOT touch r.keys — the frame
+// goroutine learns the thread via loadThreads when its first frame arrives.
+func (r *Runtime) createCharterThread(ownerUID, title string) (string, []byte, error) {
+	ownerPub, _, err := r.rosterPubKey(ownerUID)
+	if err != nil {
+		return "", nil, err
+	}
+	var me struct {
+		UserID string `json:"user_id"`
+	}
+	if err := r.get("/api/me", &me); err != nil {
+		return "", nil, err
+	}
+	key, err := e2ee.GenerateKey()
+	if err != nil {
+		return "", nil, err
+	}
+	keyB64 := e2ee.B64uEncode(key)
+	mine, err := e2ee.WrapThreadKey(keyB64, r.Session.UserPub)
+	if err != nil {
+		return "", nil, err
+	}
+	theirs, err := e2ee.WrapThreadKey(keyB64, ownerPub)
+	if err != nil {
+		return "", nil, err
+	}
+	nameBlob, err := e2ee.EncryptJSON(key, map[string]any{"name": title})
+	if err != nil {
+		return "", nil, err
+	}
+	var out struct {
+		ThreadID string `json:"thread_id"`
+	}
+	err = r.post("/api/threads", map[string]any{
+		"token": r.Session.Token, "kind": "group", "name_blob": nameBlob,
+		"members": []map[string]string{
+			{"user_id": me.UserID, "wrapped": mine},
+			{"user_id": ownerUID, "wrapped": theirs},
+		},
+	}, &out)
+	if err != nil {
+		return "", nil, err
+	}
+	return out.ThreadID, key, nil
+}
+
+func (r *Runtime) post(path string, body any, out any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	resp, err := r.client.Post(r.Base+path, "application/json", strings.NewReader(string(data)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// put sends a JSON PUT (the member-bots deploy endpoint).
+func (r *Runtime) put(path string, body any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPut, r.Base+path, strings.NewReader(string(data)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	return nil
+}
+
+// del sends a DELETE (the path carries its own ?token=… auth).
+func (r *Runtime) del(path string) error {
+	req, err := http.NewRequest(http.MethodDelete, r.Base+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: server %d", path, resp.StatusCode)
+	}
+	return nil
 }
 
 func (r *Runtime) get(path string, out any) error {

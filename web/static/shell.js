@@ -84,12 +84,15 @@ import {
   appWantsChatView,
   appDefaultView,
   appChatOnly,
+  appStateFor,
   personalApps,
   groupCapableApps,
   groupAppsFor,
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
+  setCommandPanelObserver,
+  closeCommandPanel,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -102,6 +105,9 @@ import "/static/apps/vault.js";
 import "/static/apps/board.js";
 import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
+import "/static/apps/github.js";
+import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
+import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (bring-your-own key; posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)
@@ -225,7 +231,41 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  open_thread: (a) => (openThreadById(a.thread), null),
+  // Connected-service op: the tap IS the consent (a write chip's label carries
+  // the manifest's confirm line). Lock the chip immediately so a double-tap
+  // can't run the op twice; the run is async and its outcome lands as a private
+  // notice in the thread the chip was tapped in.
+  service_op: (a) => {
+    const threadId = activeId;
+    requestOp(a.service, a.op, a.args, a.access, 120000, "chip").then((res) =>
+      // On failure: a plain-words line with the raw error QUOTED under it
+      // (never dumped into the prose), and the bot follows up in-thread with
+      // an explanation (the src:"chip" tag).
+      appendNotice(
+        threadId,
+        res.ok ? { text: summarizeOpResult(a, res) } : { text: "That didn't work.", quote: res.error }
+      )
+    );
+    return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
+  },
 };
+
+// A small, safe line for a completed service op. res.data can be a large JSON
+// string from the provider — surface at most a name/id from it, never dump it.
+function summarizeOpResult(a, res) {
+  let text = `Done — ${a.op} on ${a.service} succeeded.`;
+  if (typeof res.data === "string" && res.data) {
+    try {
+      const parsed = JSON.parse(res.data);
+      const d = parsed && parsed.data ? parsed.data : parsed;
+      const v = d && !Array.isArray(d) && (d.name || d.title || d.id);
+      if (typeof v === "string" || typeof v === "number") text += ` (${String(v).slice(0, 200)})`;
+      if (Array.isArray(d)) text = `Done — ${a.op} on ${a.service} returned ${d.length} item${d.length === 1 ? "" : "s"}.`;
+    } catch {}
+  }
+  return text;
+}
 const chipLabel = (a) =>
   a.label ||
   {
@@ -234,6 +274,8 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    open_thread: "Open the chat",
+    service_op: `Run ${a.op} on ${a.service}`,
   }[a.type];
 
 function buildActionChips(actions) {
@@ -732,6 +774,9 @@ function hideLoading() {
 // that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
 async function bootEmbed() {
   document.body.classList.add("native-embed");
+  // Command-host pages collapse to just the panel (style.css .command-host
+  // rules) — classed before the first render so the feed never flashes.
+  if (embed.mode === "command") document.body.classList.add("command-host");
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -764,13 +809,30 @@ async function bootEmbed() {
     // 🤖 The native shell can ask for a specific view — its companion split
     // renders chat NATIVELY and embeds this page purely as the app's
     // interface, so without this the pane would default to the chat view and
-    // show a second, redundant web chat beside the native one.
-    if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
+    // show a second, redundant web chat beside the native one. Chat-only apps
+    // (the welcome conversation) have no Interface — the chat view stands.
+    if (embed.view && threadApp[tid] && !appChatOnly(threadApp[tid])) appThreadView[tid] = embed.view;
+    // 🤖 A GROUP's shared app pane: the native shell names which added app to
+    // show (its own header switch renders chat natively, so this page is
+    // purely that app's interface). Assigned directly — the groupapps fold
+    // hasn't run yet, so setAppThreadView's guard would reject it here; the
+    // open below folds state and refreshGroupAppsUI applies the view.
+    if (embed.app) {
+      groupAppView[tid] = embed.app;
+      appThreadView[tid] = "interface";
+    }
     renderApp();
     await openThread(tid);
     connectWS();
     installNativeBridge();
+    // Command-host mode (the Mac shell's panel webview): this page exists to
+    // RUN slash commands and show their panels — the native feed renders the
+    // chat itself. See installCommandHost.
+    if (embed.mode === "command") installCommandHost(tid);
     startHeartbeat();
+    // The pane has real content now — the native shell drops its loading
+    // veil on this (didFinish fires long before the app has painted).
+    nativePost({ ready: true });
   } catch (e) {
     console.error(e);
     nativePost({ error: "Couldn't open this chat." });
@@ -837,6 +899,18 @@ function installNativeBridge() {
       if (!tid) return;
       setAppThreadView(tid, view === "interface" ? "interface" : "chat");
     },
+    // Swap which of a GROUP's added apps the Interface pane shows — the native
+    // header's app dropdown drives this without a page reload (the pane
+    // re-renders from already-folded state). Unknown names stay inert:
+    // renderGroupAppPane resolves via groupAppsFor, which filters to the
+    // catalog of group-capable apps.
+    setGroupApp(app) {
+      const tid = embed && embed.threadId;
+      if (!tid || typeof app !== "string" || !app) return;
+      groupAppView[tid] = app;
+      appThreadView[tid] = "interface";
+      refreshGroupAppsUI(tid);
+    },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16
     // offset, matching JS string indexing. Returns {start, items} or null.
@@ -866,6 +940,70 @@ function installNativeBridge() {
       if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
+}
+
+// ---- command host (embed.mode === "command") -------------------------------
+//
+// The native Mac shell renders chat NATIVELY, so it has no JS command engine —
+// this page is that engine, one per thread: the shell keeps it hidden, forwards
+// a typed slash command to window.lchatNative.runCommand, and reveals the
+// webview only while a panel is showing (body.command-host CSS collapses
+// everything except the .cmd-panel, so the webview IS the panel). Private
+// replies post back as {notice} for the shell to render inline; panel
+// visibility and height post as {panel}; a panel's insertText already posts
+// {composerInsert} (chat.js) for the shell's own composer.
+function installCommandHost(tid) {
+  // Content height for the shell's frame. scrollHeight is the content EXTENT,
+  // immune to the max-height clamp and to the webview being 0-tall while
+  // hidden — the one measurement that works before the shell reveals it.
+  const measure = () => {
+    const body = document.querySelector(".cmd-panel-body");
+    const head = document.querySelector(".cmd-panel-head");
+    return Math.min(600, (body ? body.scrollHeight : 200) + (head ? head.offsetHeight : 26) + 12);
+  };
+  const postPanel = (spec) => {
+    if (!spec) return nativePost({ panel: null });
+    // Measure synchronously — scrollHeight forces layout, and this page is
+    // DETACHED from the native view hierarchy until the shell reveals it, so
+    // a requestAnimationFrame here never fires (WebKit suspends rendering
+    // callbacks for unparented webviews) and the panel would deadlock hidden.
+    // Timers still run detached, so the late re-measure (fonts, images, and
+    // the real width once the shell attaches the frame) uses setTimeout.
+    nativePost({
+      panel: {
+        title: spec.title || (spec.sender && spec.sender.name) || "",
+        height: measure(),
+        // The app's animation choice (animate: false = appear instantly) —
+        // in command-host mode the NATIVE shell owns the reveal, so the flag
+        // rides the post instead of easing in-page (see panelEases, chat.js).
+        animate: spec.animate !== false,
+      },
+    });
+    setTimeout(() => nativePost({ panelHeight: measure() }), 350);
+  };
+  setCommandPanelObserver((threadId, spec) => {
+    if (threadId === tid) postPanel(spec);
+  });
+  // The shell can't see this page's console, so surface page-side failures as
+  // {error} posts — they land in the native unified log (CommandHost).
+  window.addEventListener("error", (e) => nativePost({ error: "page: " + (e.message || "error") }));
+  window.addEventListener("unhandledrejection", (e) =>
+    nativePost({ error: "page: " + ((e.reason && (e.reason.message || e.reason)) || "unhandled rejection") }));
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args) => {
+    origConsoleError(...args);
+    try {
+      nativePost({ error: "console: " + args.map((a) => (a && a.message) || String(a)).join(" ").slice(0, 300) });
+    } catch {}
+  };
+  // Returns whether the text was a command this engine answered (panel or
+  // reply) — false lets the shell send it as a normal message (bot commands).
+  window.lchatNative.runCommand = (text) =>
+    runCommand(text, tid, (r) =>
+      nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
+  // Escape in the native composer (and the shell's own chrome) dismisses.
+  window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  nativePost({ commandHostReady: true });
 }
 
 // ---- data ---------------------------------------------------------------
@@ -1158,6 +1296,10 @@ async function grantInstanceKeyTo(have) {
 async function avatarFor(userId) {
   if (avatarURLs[userId]) return avatarURLs[userId];
   const e = roster.find((x) => x.user_id === userId);
+  // The live agent Eleven is the UPGRADED built-in helper, not a stranger:
+  // until someone gives it a custom photo it wears the app icon — the same
+  // face as the scripted welcome/setup conversations (one Eleven).
+  if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
   if (!e || !e.avatar || !instanceKey) return null;
   try {
     const buf = new Uint8Array(
@@ -1212,7 +1354,19 @@ async function loadThreads() {
     if (t.last_blob && threadKeys[t.id]) {
       try {
         const payload = await decrypt(threadKeys[t.id], t.last_blob);
-        threadPreview[t.id] = previewText(t, payload);
+        // A typed app event (e.g. vault.add) has no .text — previewText would
+        // read it as an empty chat message and render "Name: " with nothing
+        // after the colon. Route it through the OWNING APP's preview hook
+        // instead (same as the live path below), leaving the row's stale
+        // preview in place when the app declares none (silent, not blank).
+        if (isAppType(payload.type)) {
+          const pv = appPreview(payload);
+          if (pv) threadPreview[t.id] = pv;
+        } else if (payload.type !== "reaction") {
+          // A trailing reaction event stays silent (like the live path) —
+          // previewText would render it as "Name: " with nothing after.
+          threadPreview[t.id] = previewText(t, payload);
+        }
         // Seed the unread dot from the synced watermark, applying the same
         // gates as a live frame: your own last message never lights it (you
         // sent it, or replying elsewhere means you read it), and app events
@@ -1221,6 +1375,9 @@ async function loadThreads() {
         if (t.id !== activeId) {
           if ((t.last_at || 0) <= readMarks[t.id] || ownMessage(payload, myUserId, session.name)) {
             unread[t.id] = false;
+          } else if (payload.type === "reaction") {
+            // Someone reacting never lights the dot (matching the live path);
+            // an earlier lit dot stays lit.
           } else if (!isAppType(payload.type) || appUnread(payload)) {
             unread[t.id] = true;
           }
@@ -1258,6 +1415,9 @@ function syncThreadKeysToSW() {
     }
   }
   idbSet("threadKeys", map).catch(() => {});
+  // The SW also needs to know who "me" is: reaction pushes are shown only to
+  // the reacted-to message's author (see sw.js), decided after decryption.
+  if (myUserId) idbSet("myUid", myUserId).catch(() => {});
 }
 
 // The frontend build this page loaded with (server-injected into the HTML).
@@ -2590,13 +2750,87 @@ async function completeOAuth(pend, code) {
   const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
   if (!sealed) throw new Error("the bot didn't hand back a token — is it running?");
   const opened = await openSealed(sealed, session.userPriv);
+  // Expiring-token providers hand back {secret, refresh, expires_at}; store
+  // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
+  await storeCredential(pend.service, opened);
+}
+
+// Seal a credential object to the member's OWN key and store the opaque blob —
+// the storage half of connecting, shared by the OAuth completion and the
+// renewed-pair path (a bot rotating an expired token mid-op).
+async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const r = await fetch(`/api/connected/${encodeURIComponent(pend.service)}`, {
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at });
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob: await sealForPub(me.public_key, { secret: opened.secret }) }),
+    body: JSON.stringify({ token: session.token, blob }),
   });
   if (!r.ok) throw new Error(`couldn't save the connection (${r.status})`);
+}
+
+// The shared preamble of every connected-service op: locate the bot channel and
+// reopen the member's stored credential. Returns { target, key, opened } on
+// success, { error } otherwise. The reopened secret never leaves this module —
+// callers reseal it into a short-lived grant addressed to the bot's own key.
+async function openOpChannel(service) {
+  if (!session.userPriv) return { error: "connecting services isn't supported in the native app yet" };
+  const target = findBotThread();
+  if (!target) return { error: "start a chat with a bot first — it does the work" };
+  const key = threadKeys[target.thread.id];
+  if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { error: "not connected right now" };
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+  const got = r.ok ? await r.json() : {};
+  if (!got.connected || !got.blob) return { error: `you haven't connected ${service} yet` };
+  let opened;
+  try {
+    opened = await openSealed(got.blob, session.userPriv);
+  } catch {
+    return { error: "couldn't reopen your stored credential" };
+  }
+  return { target, key, opened };
+}
+
+// Run one registry op through the bot (the generalized sibling of the legacy
+// dnsimple-shaped requestData below): seal a short-lived, ACCESS-SCOPED grant
+// to the bot's key — a "read" grant cannot run a write op — send `connect.op`
+// with the manifest's named args, and await the structured `connect.result`
+// matched by rid. Used by the service_op consent chip and exposed to apps as
+// ctx.host.connected.requestOp.
+async function requestOp(service, op, args, access, ttlMs = 120000, src = "") {
+  const ch = await openOpChannel(service);
+  if (ch.error) return { ok: false, error: ch.error };
+  const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
+  const grant = await sealForPub(ch.target.bot.public_key, {
+    service,
+    token: ch.opened.secret,
+    exp: Date.now() + ttlMs,
+    access: access || "read",
+    // Expiring-token providers: the refresh token + expiry ride in the grant
+    // so the bot can rotate a stale pair mid-op (absent fields drop out).
+    refresh: ch.opened.refresh,
+    token_expires_at: ch.opened.expires_at,
+  });
+  const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
+  // Chip-originated ops are the bot's own proposals: tagging them lets the
+  // sidecar answer a FAILURE in the bot's voice (a plain-language explanation
+  // in-thread) — app-surface fetches stay untagged and render their own errors.
+  if (src) payload.src = src;
+  if (myUserId) payload.uid = myUserId;
+  ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+  const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
+  if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
+  if (res.error) return { ok: false, error: res.error };
+  // The bot rotated the pair mid-op and sealed the fresh one to us: re-store
+  // it (best-effort — the op itself already succeeded) so the next op starts
+  // from the live pair. Providers' refresh tokens are single-use, so this
+  // device (the one that triggered the rotation) is the one that persists it.
+  if (res.renewed) {
+    try {
+      await storeCredential(service, await openSealed(res.renewed, session.userPriv));
+    } catch {}
+  }
+  return { ok: true, ...res };
 }
 
 setHostBridge({
@@ -2618,15 +2852,16 @@ setHostBridge({
       const r = await fetch(`/api/connected?token=${encodeURIComponent(session.token)}`);
       return r.ok ? (await r.json()).services || [] : [];
     },
-    // True while a returned OAuth code is being exchanged (or waiting to be) — so
-    // the surface can show "Connecting…" instead of flashing "Not connected".
+    // The service whose returned OAuth code is being exchanged (or waiting to
+    // be), else "" — so the surface can show that row as "Connecting…" instead
+    // of flashing "Not connected". Truthy/falsy for old callers.
     pending() {
-      if (oauthCompleting) return true;
       try {
         const p = JSON.parse(sessionStorage.getItem("lchat_oauth") || "null");
-        return !!(p && p.code);
+        if (oauthCompleting) return (p && p.service) || "dnsimple";
+        return p && p.code ? p.service || "dnsimple" : "";
       } catch {
-        return false;
+        return "";
       }
     },
     async disconnect(service) {
@@ -2637,6 +2872,13 @@ setHostBridge({
     // Warm the OAuth config so the Connect click can open the popup directly.
     prepare(service) {
       loadOAuthCfg(service);
+    },
+    // Whether the broker has an OAuth app for this service — the catalog only
+    // renders a "Connect with X" button when the flow can actually start
+    // (otherwise the row offers paste-a-token alone).
+    async oauthReady(service) {
+      const cfg = await loadOAuthCfg(service);
+      return !!(cfg && cfg.client_id && cfg.authorize_url && cfg.redirect_uri);
     },
     // Open the authorize popup. If config is already warm (the surface prefetched
     // it), open synchronously so the click's user-gesture is kept and the popup
@@ -2649,25 +2891,13 @@ setHostBridge({
     },
     request(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        return { ok: true, bot: target.bot.label || "the bot" };
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        return { ok: true, bot: ch.target.bot.label || "the bot" };
       })();
     },
     // Like request(), but a request/response round-trip: the bot answers with a
@@ -2677,33 +2907,146 @@ setHostBridge({
     // token is sealed to the bot for one op, opened only in its trust domain.
     requestData(service, op, arg, ttlMs = 120000) {
       return (async () => {
-        if (!session.userPriv) return { ok: false, error: "connecting services isn't supported in the native app yet" };
-        const target = findBotThread();
-        if (!target) return { ok: false, error: "start a chat with a bot first — it does the work" };
-        const key = threadKeys[target.thread.id];
-        if (!key || !ws || ws.readyState !== WebSocket.OPEN) return { ok: false, error: "not connected right now" };
-        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
-        const got = r.ok ? await r.json() : {};
-        if (!got.connected || !got.blob) return { ok: false, error: `you haven't connected ${service} yet` };
-        let opened;
-        try {
-          opened = await openSealed(got.blob, session.userPriv);
-        } catch {
-          return { ok: false, error: "couldn't reopen your stored credential" };
-        }
+        // Legacy dnsimple wire shape (`domain: arg`, un-scoped grant) — kept
+        // byte-identical for the existing DNSimple companion; new callers use
+        // requestOp with named args + an access-scoped grant.
+        const ch = await openOpChannel(service);
+        if (ch.error) return { ok: false, error: ch.error };
         const rid = bytesToB64url(crypto.getRandomValues(new Uint8Array(12)));
-        const grant = await sealForPub(target.bot.public_key, { service, token: opened.secret, exp: Date.now() + ttlMs });
+        const grant = await sealForPub(ch.target.bot.public_key, { service, token: ch.opened.secret, exp: Date.now() + ttlMs });
         const payload = { type: "connect.op", service, op, domain: arg, grant, rid, name: session.name, ts: Date.now() };
         if (myUserId) payload.uid = myUserId;
-        ws.send(JSON.stringify({ type: "msg", thread_id: target.thread.id, blob: await encrypt(key, payload) }));
-        const res = await awaitConnectResult(target.thread.id, key, rid);
+        ws.send(JSON.stringify({ type: "msg", thread_id: ch.target.thread.id, blob: await encrypt(ch.key, payload) }));
+        const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
         if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
         if (res.error) return { ok: false, error: res.error };
         return { ok: true, ...res };
       })();
     },
+    // The registry-driven op runner: manifest-named args + an access-scoped
+    // grant. Same request/response round-trip as requestData.
+    requestOp,
+    // The integrations catalog the instance serves (the manifest registry):
+    // [{ id, name, category, auth, ops }, …]. null when the fetch fails, so the
+    // surface can fall back rather than render an empty catalog.
+    async catalog() {
+      try {
+        const r = await fetch(`/api/integrations?token=${encodeURIComponent(session.token)}`);
+        if (!r.ok) return null;
+        const j = await r.json();
+        return Array.isArray(j.services) ? j.services : null;
+      } catch {
+        return null;
+      }
+    },
+    // Whether one service has a stored credential (the {connected} bit only —
+    // never the blob).
+    async status(service) {
+      try {
+        const r = await fetch(`/api/connected/${encodeURIComponent(service)}?token=${encodeURIComponent(session.token)}`);
+        const got = r.ok ? await r.json() : {};
+        return { connected: !!got.connected };
+      } catch {
+        return { connected: false };
+      }
+    },
+  },
+  // The /gif app's scoped Giphy doorway (apps never fetch — the host does, and
+  // only to *.giphy.com, which the CSP pins). This is the client-side sibling
+  // of the unfurl exception: the SERVER never sees the search, the pick, or
+  // the bytes — Giphy sees the query from the member's own client. The API
+  // key is the member's own (the panel asks on first use — free at
+  // developers.giphy.com) and lives in THIS device's localStorage: it's a
+  // public client identifier, not a secret, and it never touches the server.
+  gif: {
+    hasKey() {
+      try {
+        return !!localStorage.getItem(GIPHY_KEY_STORE);
+      } catch {
+        return false;
+      }
+    },
+    // Store (or clear, with "") the member's key. Returns the trimmed value.
+    setKey(k) {
+      const key = String(k || "").trim();
+      try {
+        if (key) localStorage.setItem(GIPHY_KEY_STORE, key);
+        else localStorage.removeItem(GIPHY_KEY_STORE);
+      } catch {}
+      return key;
+    },
+    // Search returns the raw data[] page — or a reason string: "key" (no key
+    // stored yet), "auth" (Giphy rejected the key), null (network/other), so
+    // the panel can ask for a key exactly when one is the problem.
+    async search(q, limit = 24) {
+      let key = "";
+      try {
+        key = localStorage.getItem(GIPHY_KEY_STORE) || "";
+      } catch {}
+      if (!key) return "key";
+      const base = "https://api.giphy.com/v1/gifs/";
+      const url = q
+        ? `${base}search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(q)}&limit=${limit}&rating=pg-13`
+        : `${base}trending?api_key=${encodeURIComponent(key)}&limit=${limit}&rating=pg-13`;
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (r.status === 401 || r.status === 403) return "auth";
+        if (!r.ok) return null;
+        return (await r.json()).data || [];
+      } catch (e) {
+        console.error("gif search failed:", e);
+        return null;
+      }
+    },
+    // Download one rendition's bytes — Giphy hosts only, size-capped (checked
+    // again after download; Content-Length can be absent). Failures log the
+    // step, so a native shell's unified log shows WHERE a post died.
+    async bytes(url, maxBytes) {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:" || !(u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"))) {
+          console.error("gif bytes refused non-giphy url");
+          return null;
+        }
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000) });
+        if (!r.ok) {
+          console.error("gif bytes fetch not ok:", r.status);
+          return null;
+        }
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (maxBytes && buf.length > maxBytes) {
+          console.error("gif bytes over cap:", buf.length);
+          return null;
+        }
+        return buf;
+      } catch (e) {
+        console.error("gif bytes failed:", e);
+        return null;
+      }
+    },
+    // Encrypt + upload bytes AS-IS to the thread's blob store (no image
+    // re-encode — an animated GIF must survive; the caller already bounded the
+    // size), returning the attachment metadata that rides inside the payload.
+    async upload(threadId, bytes, meta = {}) {
+      const key = threadKeys[threadId];
+      if (!key || !bytes || !bytes.length || bytes.length > MAX_UPLOAD) return null;
+      try {
+        const enc = await encryptBytes(key, bytes);
+        const id = await uploadEncrypted(threadId, enc);
+        const att = { id, name: meta.name || "gif.gif", type: meta.type || "image/gif", size: bytes.length };
+        if (meta.w) att.w = meta.w;
+        if (meta.h) att.h = meta.h;
+        return att;
+      } catch (e) {
+        console.error("gif upload failed:", e);
+        return null;
+      }
+    },
   },
 });
+
+// Where the member's own Giphy key lives (see the hostBridge.gif note above).
+const GIPHY_KEY_STORE = "lchat-giphy-key";
 
 // The OAuth popup lands on /oauth/<service>/callback, which postMessages the
 // one-time code back here; we hold the matching verifier. Complete on receipt.
@@ -2770,10 +3113,34 @@ setChatAppHost({
     const t = threads.find((x) => x.id === threadId);
     return !!t && t.kind === "self";
   },
-  react: (threadId, messageId, emoji, on) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: on ? "react" : "unreact", thread_id: threadId, message_id: messageId, emoji }));
-    return true;
+  react: async (threadId, targetSid, emoji, on, targetUid) => {
+    const key = threadKeys[threadId];
+    if (!key || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    const payload = {
+      type: "reaction",
+      targetSid,
+      emoji,
+      on,
+      name: session.name || "",
+      uid: myUserId,
+      ts: Date.now(),
+    };
+    // The fold (chat.js "chat.reaction") keys reactions by (emoji, uid) and
+    // drops uid-less events — without an identity the reaction can't render
+    // or be un-reacted, so don't send one.
+    if (!myUserId) return false;
+    // The reacted-to message's author, riding inside the ciphertext: push
+    // handlers (sw.js, the iOS NSE) use it to show the reaction only to the
+    // author — the server never learns whose message it was. Absent for
+    // legacy uid-less messages (then no one is notified).
+    if (targetUid) payload.targetUid = targetUid;
+    try {
+      const blob = await encrypt(key, payload);
+      ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+      return true;
+    } catch {
+      return false;
+    }
   },
   del: (threadId, messageId, blobIds) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -2915,7 +3282,8 @@ async function chatAppUpload(threadId, file, onProgress) {
   if (!key || !file) return "generic";
   const isImage = !!(file.type && file.type.startsWith("image/"));
   const isVideo = !!(file.type && file.type.startsWith("video/"));
-  if (!isImage && !isVideo && !fileAllowed(file.name)) return "type";
+  // Any file type uploads — it's an opaque encrypted blob to the server, and
+  // the name/MIME ride inside the payload. Size stays the only gate.
   try {
     // Every blob is tagged with its thread so the server can GC it with the
     // thread / when the referencing message is deleted — it never sees the blob
@@ -3410,10 +3778,30 @@ async function maybeStartSetup(mePromise) {
   initBackupBanner(session, { suppress: setupActive || !!welcomePending() });
   if (!setupActive) return;
   try {
-    const id = await resolveAppThread("setup");
-    if (!id) return;
-    appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
-    await openThread(id);
+    // One Eleven: an admin arriving where a live agent Eleven already exists
+    // (a space with its sidecar up before setup) gets the setup conversation
+    // in ITS DM, exactly like the joiner welcome. The keyless app-thread
+    // fallback stays the norm for fresh instances (no sidecar at setup time).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // setup.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("setup");
+      if (!id) return;
+      appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
+      await openThread(id);
+    }
     // Notices pin the feed themselves (addLocalNotice arms pinNext); the typing
     // row needs the same nudge so the beat is visible before the reply lands.
     const pinFeed = () =>
@@ -3423,6 +3811,7 @@ async function maybeStartSetup(mePromise) {
       });
     startSetup({
       threadId: id,
+      live,
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -3446,15 +3835,75 @@ function welcomePending() {
 // A freshly-joined member's first load: open Eleven's welcome conversation
 // before the reveal (the joiner mirror of maybeStartSetup). Runs until the
 // conversation completes; each load resumes past the answered steps.
+// ---- one Eleven: the scripted flows and the live agent share a thread -------
+
+// sendScriptedBubble posts a scripted line as an ORDINARY chat message
+// authored "Eleven" — uid-less, so every client (native included) renders it
+// as the bot's bubble, and the sidecar's agent-name rule keeps the real
+// Eleven from replying to its own scripted half. `key` rides inside the
+// payload for resume dedup (scriptedSaid). Returns whether the frame sent.
+async function sendScriptedBubble(threadId, text, key) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { name: "Eleven", text, ts: Date.now(), key });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// sendTypedPayload posts a typed (non-chat) protocol payload into a thread —
+// the flow.state mute handshake rides this.
+async function sendTypedPayload(threadId, payload) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { ...payload, ts: Date.now() });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// scriptedSaid: is a scripted line (by dedup key) already in the thread's
+// transcript? Reads the chat app's folded state, which the open feed keeps.
+function scriptedSaid(threadId, key) {
+  const st = appStateFor(threadId, "chat");
+  return !!(st && st.msgs && st.msgs.some((m) => m.raw && m.raw.key === key && m.name === "Eleven"));
+}
+
+// liveElevenAgent: the roster's real agent Eleven, if one exists (with a key,
+// so a DM can be wrapped to it). The signal that flows should run in ITS DM.
+function liveElevenAgent() {
+  return roster.find((e) => e.is_agent && e.public_key && /^eleven$/i.test(e.label || "")) || null;
+}
+
 async function maybeStartWelcome() {
   const pending = welcomePending();
   if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
   // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
   // one can't hijack an add-device sign-in (that path never sets it).
   try {
-    const id = await resolveAppThread("welcome");
-    if (!id) return;
-    await openThread(id);
+    // One Eleven: with a real agent Eleven on the roster, the welcome runs in
+    // ITS DM — the scripted floor and the AI ceiling in one thread. The
+    // app-thread fallback below stays for instances with no sidecar (a fresh
+    // space must onboard with no bot and no key — docs/conversation-scripts.md).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // welcome.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        // The mute handshake: the sidecar brain holds its tongue while the
+        // script has the floor (runtime.go handleTyped "flow.state").
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("welcome");
+      if (!id) return;
+      await openThread(id);
+    }
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
@@ -3474,9 +3923,20 @@ async function maybeStartWelcome() {
     let openPendingThread = null;
     // The captured marker survives one load only — on a mid-welcome reload,
     // fall back to the joiner's (sole) person-DM, which is the same thread.
+    const isAgentUid = (uid) => {
+      const e = roster.find((x) => x.user_id === uid);
+      return !!(e && e.is_agent);
+    };
     const dm =
       (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
-      threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
+      threads.find(
+        (t) =>
+          t.kind === "dm" &&
+          !threadApp[t.id] &&
+          // The inviter is a PERSON — the live Eleven DM (one-Eleven mode)
+          // must never be mistaken for the invite's pending thread.
+          (t.members || []).some((uid) => uid !== myUserId && !isAgentUid(uid)),
+      );
     if (dm) {
       const other = (dm.members || []).find((uid) => uid !== myUserId);
       const entry = other && roster.find((x) => x.user_id === other);
@@ -3494,6 +3954,7 @@ async function maybeStartWelcome() {
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({
       threadId: id,
+      live,
       suggested: (pending.suggested || "").slice(0, 32),
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",
@@ -3680,6 +4141,10 @@ function chatAppFor(id) {
 async function chatAppFoldMessage(threadId, m) {
   try {
     const data = await decrypt(threadKeys[threadId], m.blob);
+    if (data.type === "reaction") {
+      foldHostEvent(threadId, "chat", { type: "chat.reaction", targetSid: data.targetSid, emoji: data.emoji, uid: data.uid, on: data.on, ts: data.ts });
+      return;
+    }
     if (isAppType(data.type)) {
       foldEvent(threadId, data, { id: m.id, ts: data.ts });
       // The event also projects into the conversation — the same one-log-two-
@@ -3695,9 +4160,6 @@ async function chatAppFoldMessage(threadId, m) {
     }
     if (data.type || (!data.text && !data.attachments)) return;
     foldHostEvent(threadId, "chat", chatMsgEvent(data), { id: m.id, ts: data.ts || m.created_at * 1000 });
-    if (m.reactions && m.reactions.length) {
-      foldHostEvent(threadId, "chat", { type: "chat.react", msgId: m.id, reactions: m.reactions });
-    }
     if (m.edited_at) foldHostEvent(threadId, "chat", { type: "chat.edit", msgId: m.id });
   } catch {}
 }
@@ -3764,7 +4226,9 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
 // projection leads with the actor ("Ciara added “buy milk”" — a group has many
 // hands, unlike a personal app-thread where every act is yours); a message
 // projection (a reminder firing) stays a bubble in the app's own voice. Apps
-// with no chatMessage stay silent in the feed, as everywhere.
+// with no chatMessage stay silent in the feed, as everywhere. The actor reads
+// "You" for the reader's own action, same as a membership line (membershipLine
+// in format.js) — an app never needs to know who's reading to get this right.
 function foldGroupAppEventBubble(threadId, app, event, meta) {
   if (!app || typeof app.chatMessage !== "function") return;
   let line = null;
@@ -3778,11 +4242,12 @@ function foldGroupAppEventBubble(threadId, app, event, meta) {
   if (!text) return;
   const ts = event.ts || (meta && meta.ts) || Date.now();
   const action = typeof line === "object" && !!line.action;
+  const actorName = event.uid && event.uid === myUserId ? "You" : event.name || "Someone";
   foldHostEvent(
     threadId,
     "chat",
     action
-      ? { type: "chat.msg", name: event.name || "", text: `${event.name || "Someone"} ${text}`, uid: event.uid || "", ts, action: true }
+      ? { type: "chat.msg", name: event.name || "", text: `${actorName} ${text}`, uid: event.uid || "", ts, action: true }
       : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts },
     meta,
   );
@@ -4934,16 +5399,6 @@ function connectWS() {
       if (!hasUnsentDraft()) offerAppReload();
       return;
     }
-    if (msg.type === "reaction") {
-      // Chat app: reactions fold into the app's state (rev-bumped, so exactly
-      // that bubble re-renders). The frame is server-computed — hostEvents keep
-      // it unspoofable by wire payloads.
-      if (chatAppFor(msg.thread_id)) {
-        foldHostEvent(msg.thread_id, "chat", { type: "chat.react", msgId: msg.message_id, reactions: msg.reactions || [] });
-        if (msg.thread_id === activeId) renderActiveSurfaces();
-      }
-      return;
-    }
     if (msg.type === "edit") {
       // Chat app: an edit (server-verified author) replaces the message text in
       // the fold; the original feed's in-place bubble update follows unchanged.
@@ -5018,6 +5473,20 @@ function connectWS() {
     try {
       payload = await decrypt(threadKeys[tid], msg.blob);
     } catch {}
+    // A reaction event: fold it so the target bubble's chips update live, then
+    // stop — reactions stay silent in the thread list (no preview, no unread
+    // dot, no native notify), like the plaintext reaction frames they replace.
+    // last_at still advances (the server counts the event as the thread's
+    // latest message, so a reload would order the list the same way).
+    if (payload && payload.type === "reaction") {
+      foldHostEvent(tid, "chat", { type: "chat.reaction", targetSid: payload.targetSid, emoji: payload.emoji, uid: payload.uid, on: payload.on, ts: payload.ts });
+      if (tid === activeId) renderActiveSurfaces();
+      const rt = threads.find((x) => x.id === tid);
+      if (rt) rt.last_at = msg.created_at || Math.floor(Date.now() / 1000);
+      if (tid === activeId && document.hasFocus()) markThreadRead(tid);
+      renderThreadList();
+      return;
+    }
     // A mini-app event, not a chat message: fold it (so the app's state stays
     // current), then let the OWNING APP decide its presence — its notify hook
     // may toast/alert (a live event, possibly a scheduled one the server just

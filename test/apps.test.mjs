@@ -51,6 +51,9 @@ import {
   parseHere,
   runAppMention,
   setThreadIsGroup,
+  setCommandPanelHost,
+  openCommandPanel,
+  closeCommandPanel,
 } from "../web/static/apps.js";
 import { app as todoApp } from "../web/static/apps/todo.js"; // registers the /todo app
 import { app as pollApp, pollSummary } from "../web/static/apps/poll.js";
@@ -62,6 +65,9 @@ import { app as setupApp } from "../web/static/apps/setup.js"; // the first-run 
 import { app as welcomeApp } from "../web/static/apps/welcome.js"; // the joiner welcome conversation's app
 import { app as adminApp } from "../web/static/apps/admin.js"; // the admin panel (registers /admin)
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
+import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
+import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
+import { app as gifApp, pickRendition, renditionCandidates, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -365,6 +371,46 @@ await test("appWantsChatView: chatMessage opts into companion; its absence is ta
   defineApp({ name: "takeover-fixture", title: "Fixture", scope: "personal", events: {}, render() {} });
   assert.equal(appWantsChatView("takeover-fixture"), false);
   assert.equal(appWantsChatView("no-such-app"), false); // unknown name → not companion
+});
+
+await test("appWantsChatView: groupChatOnly keeps a chatMessage app a personal takeover", () => {
+  // Vault implements chatMessage (to project add/remove into a GROUP's chat
+  // feed — see below) but is groupChatOnly, so its OWN thread must stay a pure
+  // takeover: no Chat view, no header toggle, ever.
+  assert.equal(typeof vaultApp.chatMessage, "function");
+  assert.equal(vaultApp.groupChatOnly, true);
+  assert.equal(appWantsChatView("vault"), false);
+});
+
+await test("vault: chatMessage projects add/remove only in a GROUP, never names the secret", () => {
+  const add = { type: "vault.add", id: "s1", aid: "a1", label: "GITHUB_TOKEN", value: "hunter2" };
+  const remove = { type: "vault.remove", id: "s1", aid: "a2" };
+  const change = { type: "vault.change", id: "s1", aid: "a3", value: "newvalue" };
+  // No { group: true } — a personal-thread event (or a call with no opts at
+  // all) → silent, exactly like an app with no chatMessage.
+  assert.equal(vaultApp.chatMessage(add), null);
+  assert.equal(vaultApp.chatMessage(add, {}), null);
+  assert.equal(vaultApp.chatMessage(remove), null);
+  // In a group: add/remove get an unnamed action line…
+  const groupAdd = vaultApp.chatMessage(add, { group: true });
+  assert.equal(groupAdd.action, true);
+  assert.equal(groupAdd.text, "added a secret to the Vault");
+  assert.doesNotMatch(groupAdd.text, /GITHUB_TOKEN|hunter2/);
+  const groupRemove = vaultApp.chatMessage(remove, { group: true });
+  assert.equal(groupRemove.action, true);
+  assert.equal(groupRemove.text, "removed a secret from the Vault");
+  // …but a value CHANGE (nothing new to notice, same name) stays silent.
+  assert.equal(vaultApp.chatMessage(change, { group: true }), null);
+});
+
+await test("vault: preview names the actor ('You' for the reader's own event), never the secret", () => {
+  // setCurrentUser("u1") above makes u1 "the reader" for the rest of this file.
+  assert.equal(vaultApp.preview({ type: "vault.add", uid: "u1", name: "James" }), "🔒 You added a secret to the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.remove", uid: "u2", name: "Ciara" }), "🔒 Ciara removed a secret from the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.change", uid: "u1", name: "James" }), "🔒 You updated a secret in the Vault");
+  // No uid (a legacy/malformed event) falls back to the sender's name, not "You".
+  assert.equal(vaultApp.preview({ type: "vault.add", name: "James" }), "🔒 James added a secret to the Vault");
+  assert.equal(vaultApp.preview({ type: "vault.other" }), null);
 });
 
 await test("defineApp reconciles the legacy scope enum with the personal/listed flags (#405)", () => {
@@ -1030,12 +1076,13 @@ await test("chat: threadItems selects a root's whole thread — legacy chains re
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
   const reduce = chatApp.reduce;
-  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1 }, { id: 20 });
+  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1, uid: "alice" }, { id: 20 });
   const rev0 = s.msgs[0].rev;
-  s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
-  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
-  assert.equal(s.msgs[0].rev, rev0, "a reaction does NOT bump the hard rev — the row patches in place, no rebuild");
-  assert.ok(viewItems(s.msgs)[0].srev.startsWith("👍2"), "the reaction rides the soft rev instead");
+  s = reduce(s, { type: "chat.reaction", targetSid: 20, emoji: "👍", uid: "bob", on: true, ts: 2 }, {}, { me: "alice" });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 1, mine: false }]);
+  assert.equal(s.msgs[0].rev, rev0 + 1, "a reaction bumps the soft rev");
+  s = reduce(s, { type: "chat.reaction", targetSid: 20, emoji: "👍", uid: "charlie", on: true, ts: 3 }, {}, { me: "alice" });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: false }]);
   const revBeforeEdit = s.msgs[0].rev;
   s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
   assert.equal(s.msgs[0].text, "hello again");
@@ -1050,12 +1097,14 @@ await test("chat: reactions, edits, deletes fold as host translations of server 
 await test("chat mutations are host-only: wire payloads can't spoof them", () => {
   resetThread("c0");
   // A member posting {type:"chat.delete"} as a message must fold NOTHING — the
-  // type is not wire-owned (deletes are server-verified, author-only).
+  // type is not wire-owned (deletes are server-verified, author-only). Same for
+  // chat.reaction and chat.edit — only the host (shell.js) can emit those.
   assert.equal(foldEvent("c0", { type: "chat.delete", msgId: 1 }, { id: 2 }), null);
-  assert.equal(foldEvent("c0", { type: "chat.react", msgId: 1, reactions: [] }, { id: 3 }), null);
-  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 4 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.reaction", targetSid: 1, emoji: "👍", uid: "x", on: true }, { id: 3 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.edit", msgId: 1, text: "edited" }, { id: 4 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 5 }), null);
   // The host doorway reaches them.
-  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 5 });
+  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 6 });
   assert.equal(app && app.name, "chat");
   assert.equal(appStateFor("c0", "chat").msgs.length, 1);
 });
@@ -1624,6 +1673,170 @@ await test("runAppMention: a bare mention gets the usage reply; plain text never
   assert.equal(runAppMention("who's around for lunch?", "grp4", (r) => replies.push(r)), false);
   assert.equal(runAppMention("@Ana can you look?", "grp4", (r) => replies.push(r)), false);
   resetThread("grp4");
+});
+
+// ---- command panels (ctx.panel) + the /emoji reference app -----------------
+
+await test("searchEmoji filters by name substring and collapses aliases", () => {
+  const cats = searchEmoji("cat");
+  assert.ok(cats.some((r) => r.ch === "🐱"), "cat matches");
+  assert.ok(cats.every((r) => r.name.includes("cat")), "only matching names");
+  // laughing/satisfied are aliases of one glyph — a bare search dedupes them.
+  const all = searchEmoji("");
+  assert.equal(all.filter((r) => r.ch === "😆").length, 1, "aliases collapse to one tile");
+  assert.ok(all.length > 100, "a bare query browses the whole set");
+  assert.deepEqual(searchEmoji("zzzznope"), [], "no match → empty");
+});
+
+await test("ctx.panel opens a command panel in the thread you TYPED in", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => {
+    opened.push({ threadId, spec });
+    return true;
+  });
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX", "the panel opens where you typed, not a routed app-thread");
+  assert.equal(typeof opened[0].spec.render, "function");
+  assert.match(opened[0].spec.title, /cat/);
+  assert.equal(opened[0].spec.sender.name, "Emoji", "runCommand injects the app persona as the panel's sender");
+  assert.equal(replies.length, 0, "the panel IS the answer — no reply too");
+});
+
+await test("a command falls back to a reply when no chat surface can draw a panel", async () => {
+  setCommandPanelHost(() => false); // the thread has no mounted chat pane
+  const replies = [];
+  assert.equal(runCommand("/emoji cat", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1, "ctx.panel returned false → the command replied instead");
+  assert.match(replies[0].text, /🐱/);
+});
+
+await test("openCommandPanel guards: no host / no render → false; close reaches the host", () => {
+  const calls = [];
+  setCommandPanelHost((threadId, spec) => (calls.push({ threadId, spec }), true));
+  assert.equal(openCommandPanel("t1", { title: "no render" }), false, "a panel must have render()");
+  assert.equal(calls.length, 0);
+  assert.equal(openCommandPanel("t1", { render() {} }), true);
+  // The spec passes through verbatim — animate/position are the host's to read.
+  assert.equal(openCommandPanel("t1", { render() {}, animate: false }), true);
+  assert.equal(calls[calls.length - 1].spec.animate, false);
+  closeCommandPanel("t1");
+  assert.equal(calls.length, 3); // two opens + the close
+  assert.equal(calls[2].spec, null, "close is a null spec to the same host");
+  setCommandPanelHost(null);
+  assert.equal(openCommandPanel("t1", { render() {} }), false, "no host → false (caller falls back to a reply)");
+});
+
+await test("gif: pickRendition prefers downsized, skips oversize, tolerates missing sizes", () => {
+  const images = {
+    downsized: { url: "https://media0.giphy.com/a.gif", width: "320", height: "240", size: "900000" },
+    fixed_height: { url: "https://media0.giphy.com/b.gif", width: "356", height: "200", size: "1500000" },
+    original: { url: "https://media0.giphy.com/c.gif", width: "480", height: "360", size: "9000000" },
+  };
+  assert.equal(pickRendition(images).url, "https://media0.giphy.com/a.gif");
+  // downsized too big → the next acceptable rendition wins
+  assert.equal(pickRendition({ ...images, downsized: { ...images.downsized, size: String(GIF_MAX_BYTES + 1) } }).url, "https://media0.giphy.com/b.gif");
+  // unknown size sails through — the byte fetch re-checks the real length
+  assert.equal(pickRendition({ downsized: { url: "https://media0.giphy.com/d.gif", width: "1", height: "1" } }).url, "https://media0.giphy.com/d.gif");
+  // nothing acceptable → null
+  assert.equal(pickRendition({ original: { url: "https://media0.giphy.com/c.gif", size: String(GIF_MAX_BYTES * 2) } }), null);
+  assert.equal(pickRendition(undefined), null);
+  // The post walks ALL acceptable renditions (fallback when one download
+  // fails), deduped by url, best first.
+  const cands = renditionCandidates(images);
+  assert.deepEqual(cands.map((c) => c.url.split("/").pop()), ["a.gif", "b.gif"], "oversize original dropped; order kept");
+  assert.deepEqual(renditionCandidates(undefined), []);
+});
+
+await test("gif: gifItems maps a Giphy page and drops unusable results", () => {
+  const data = [
+    { id: "g1", title: "Cat", images: {
+      fixed_height_small: { url: "https://media0.giphy.com/s.gif", width: "89", height: "100" },
+      downsized: { url: "https://media0.giphy.com/f.gif", width: "320", height: "240", size: "500000" },
+    } },
+    { id: "g2", title: "No preview", images: { downsized: { url: "https://media0.giphy.com/x.gif", size: "1" } } },
+    { id: "g3", title: "No postable rendition", images: { fixed_height_small: { url: "https://media0.giphy.com/y.gif" } } },
+    null,
+  ];
+  const items = gifItems(data);
+  assert.equal(items.length, 1); // g2 has no preview rendition, g3 nothing postable
+  assert.equal(items[0].id, "g1");
+  assert.equal(items[0].preview.url, "https://media0.giphy.com/s.gif");
+  assert.deepEqual(gifItems(null), []);
+});
+
+await test("gif: /gif opens a panel where you typed; no host doorway → a reply", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  setHostBridge({ gif: { search: async () => [], bytes: async () => null, upload: async () => null } });
+  const replies = [];
+  assert.equal(runCommand("/gif office party", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX");
+  assert.match(opened[0].spec.title, /office party/);
+  assert.equal(replies.length, 0);
+  // Without the host doorway (e.g. a stripped-down embed) it explains itself.
+  setHostBridge(null);
+  assert.equal(runCommand("/gif cats", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't available/);
+  assert.equal(opened.length, 1, "no panel without the doorway");
+  setCommandPanelHost(null);
+  assert.equal(gifApp.personal, false);
+});
+
+await test("the declarative panel form: ctx.panel({data}) + a panel() hook synthesizes render", async () => {
+  const seen = [];
+  const fixture = defineApp({
+    name: "paneldemo",
+    title: "Panel Demo",
+    glyph: "▣",
+    personal: false,
+    listed: false,
+    initialState: () => ({}),
+    events: {},
+    commands: { "/paneldemo": (args, ctx) => ctx.panel({ title: "Demo", data: { args } }) },
+    panel(data, el, pctx) {
+      seen.push({ data, el, keys: Object.keys(pctx).sort() });
+    },
+  });
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  assert.equal(runCommand("/paneldemo hello", "chatX"), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  const spec = opened[0].spec;
+  assert.equal(typeof spec.render, "function", "the hook synthesizes the host render");
+  // The host invokes render(el, handle); the hook gets (data, el, panelCtx)
+  // with the handle's members plus the app ctx's emit/id/me/getState.
+  const el = {};
+  spec.render(el, { close() {}, insertText() {}, refresh() {}, attachFiles() {}, threadId: "chatX" });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].data, { args: "hello" });
+  assert.equal(seen[0].el, el);
+  for (const k of ["close", "insertText", "emit", "id", "me", "getState"]) {
+    assert.ok(seen[0].keys.includes(k), `panelCtx offers ${k}`);
+  }
+  assert.ok(fixture.panel, "the hook stays on the app object");
+  setCommandPanelHost(null);
+});
+
+await test("a no-match /emoji answers with a reply, and the app stays command-only", async () => {
+  setCommandPanelHost((threadId, spec) => true);
+  const replies = [];
+  assert.equal(runCommand("/emoji zzzznope", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /No emoji match/);
+  // Command-only shape: no personal thread to route to, nothing to instantiate.
+  assert.equal(emojiApp.personal, false);
+  assert.equal(emojiApp.listed, false);
+  setCommandPanelHost(null);
 });
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);

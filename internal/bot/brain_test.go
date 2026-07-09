@@ -60,3 +60,53 @@ func TestAdaptiveThinking(t *testing.T) {
 		}
 	}
 }
+
+// TestPromisedButtonCatchesFetchPromises pins the self-heal trigger: the
+// classic button-promises AND the fetch-promise family — the exact live stall
+// ("Great! Let me pull up the open issues for you.", no tool call, no chip,
+// nothing happens) must match, ordinary conversation must not.
+func TestPromisedButtonCatchesFetchPromises(t *testing.T) {
+	matches := []string{
+		"Tap the button below.",
+		"Here's a chip for that.",
+		"Great! Let me pull up the open issues for you.",
+		"I'll fetch the list now.",
+		"Sure — let me check the domains on your account.",
+		"One moment while I query the repository.",
+		"I will list them for you.",
+	}
+	for _, s := range matches {
+		if !promisedButton.MatchString(s) {
+			t.Errorf("should match (a promise with no tool call): %q", s)
+		}
+	}
+	misses := []string{
+		"Want help setting up a reminder for yourself instead?",
+		"Here you go — three domains, all healthy.",
+		"You can connect GitHub from Integrations.",
+		"That's a great idea!",
+	}
+	for _, s := range misses {
+		if promisedButton.MatchString(s) {
+			t.Errorf("should NOT match (ordinary conversation): %q", s)
+		}
+	}
+}
+
+// TestRetryToolsIncludeServiceOp pins the forced retry's palette: it must be
+// able to propose the op that was promised (service_op — the live stall) and
+// must never include the builders (a forced retry cannot trigger a build).
+func TestRetryToolsIncludeServiceOp(t *testing.T) {
+	names := map[string]bool{}
+	for _, tool := range retryTools() {
+		names[tool.Name] = true
+	}
+	if !names["service_op"] {
+		t.Fatal("forced retry cannot propose service_op — the promised op stays unfulfillable")
+	}
+	for _, banned := range []string{"create_app", "create_bot", "remove_bot"} {
+		if names[banned] {
+			t.Fatalf("forced retry must never offer %s", banned)
+		}
+	}
+}
