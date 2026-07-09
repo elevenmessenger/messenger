@@ -18,11 +18,12 @@ final class SpaceSwitchModel: ObservableObject {
     // through smoke, not a flash), spinner only past ~2s, and a hard cap so a
     // hung load can never trap anyone in smoke — past it the reveal happens
     // regardless and whatever loading/empty state exists today shows beneath.
-    // Timings tuned on device with Paul: the first cut (0.3/0.35/0.75) read
-    // as sluggish — the switch should feel brisk, the smoke a suggestion.
-    static let cover = 0.18
-    static let reveal = 0.25
-    static let minBeat = 0.4
+    // Timings tuned on device with Paul, twice: the first cut (0.3/0.35/0.75)
+    // read as sluggish, the second (0.18/0.25/0.4) still sat too long — the
+    // switch is a quick BLINK of smoke, not a scene to watch.
+    static let cover = 0.12
+    static let reveal = 0.18
+    static let minBeat = 0.15
     static let spinnerAfter = 2.0
     static let maxWait = 10.0
 

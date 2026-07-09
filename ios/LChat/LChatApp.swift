@@ -309,12 +309,12 @@ struct RootView: View {
                     noServers
                 }
             }
+            // The switch scene covers only the LIST — inside the stack, under
+            // the navigation chrome, so the header, search and toolbar hold
+            // still while the chats crossfade through smoke.
+            .overlay { SpaceSwitchOverlay(model: switchScene) }
         }
         .overlay { drawer }
-        // Above everything (the drawer included): switching spaces crossfades
-        // through smoke, so neither the drawer's close nor the fresh list's
-        // loading state ever flashes mid-switch.
-        .overlay { SpaceSwitchOverlay(model: switchScene) }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar server button and the drawer show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
