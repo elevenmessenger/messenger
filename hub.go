@@ -178,13 +178,6 @@ func (s *Server) isUserActive(uid string) bool {
 	return false
 }
 
-type wsReactionOut struct {
-	Type      string          `json:"type"`
-	ThreadID  string          `json:"thread_id,omitempty"`
-	MessageID int64           `json:"message_id"`
-	Reactions []ReactionCount `json:"reactions"`
-}
-
 // wsTypingOut relays a typing indicator. Like everything else it carries only an
 // opaque blob (the sender's name + expiry ride encrypted inside) — the server
 // never stores it and never pushes it; it's a transient presence hint.
@@ -201,12 +194,6 @@ type wsReadOut struct {
 	Type       string `json:"type"`
 	ThreadID   string `json:"thread_id"`
 	LastReadAt int64  `json:"last_read_at"`
-}
-
-// allowedReactions is the fixed emoji set the UI offers. Restricting it keeps
-// the (plaintext) emoji column to known values — no arbitrary strings.
-var allowedReactions = map[string]bool{
-	"👍": true, "❤️": true, "😂": true, "😮": true, "😢": true, "🎉": true,
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +257,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.markActive(token) // this device is open + focused; mute its siblings' push
 			continue
 		}
-		if in.Type != "msg" && in.Type != "edit" && in.Type != "delete" && in.Type != "react" && in.Type != "unreact" && in.Type != "typing" {
+		if in.Type != "msg" && in.Type != "edit" && in.Type != "delete" && in.Type != "typing" {
 			continue
 		}
 		// Re-check the credential so a revoked invite / removed device can't keep
@@ -364,26 +351,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			out, _ := json.Marshal(wsOut{Type: "delete", ThreadID: in.ThreadID, ID: in.MessageID})
 			s.broadcastToThread(in.ThreadID, out)
 
-		case "react", "unreact":
-			if in.MessageID <= 0 || !allowedReactions[in.Emoji] ||
-				!s.db.messageInThread(in.MessageID, in.ThreadID) {
-				continue
-			}
-			if in.Type == "react" {
-				err = s.db.addReaction(in.MessageID, userID, in.Emoji)
-			} else {
-				err = s.db.removeReaction(in.MessageID, userID, in.Emoji)
-			}
-			if err != nil {
-				log.Println("reaction:", err)
-				continue
-			}
-			counts, err := s.db.reactionCounts(in.MessageID)
-			if err != nil {
-				continue
-			}
-			out, _ := json.Marshal(wsReactionOut{Type: "reaction", ThreadID: in.ThreadID, MessageID: in.MessageID, Reactions: counts})
-			s.broadcastToThread(in.ThreadID, out)
 		}
 	}
 }

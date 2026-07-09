@@ -1188,7 +1188,20 @@ struct NativeChatView: View {
             else { return }
             let content = UNMutableNotificationContent()
             content.title = thread.title
-            content.body = previewText(kind: thread.kind, payload: p)
+            if p.isReactionEvent {
+                // Reactions notify only the reacted-to message's author — and
+                // the Mac posts local notifications, so unlike the iOS NSE it
+                // can drop the rest outright. Un-reacts and reactions to
+                // legacy uid-less messages notify no one.
+                guard p.on == true, let target = p.targetUid, target == myUserId else { return }
+                let sender = p.name ?? "Someone"
+                let emoji = p.emoji ?? ""
+                content.body = thread.kind == "group"
+                    ? "\(sender) reacted \(emoji) to your message"
+                    : "Reacted \(emoji) to your message"
+            } else {
+                content.body = previewText(kind: thread.kind, payload: p)
+            }
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
             // Sender's face on the banner where possible — same restyle the

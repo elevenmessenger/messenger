@@ -18,6 +18,11 @@ public enum SharedThreadKeys {
         public let title: String  // decrypted chat title (never stored server-side)
         public let origin: String // owning instance, for notification → chat routing
         public let group: Bool    // groups prefix the sender name in the banner
+        // This user's uid on the owning instance: the NSE compares it to a
+        // reaction event's targetUid to show "X reacted" only to the reacted-to
+        // message's author. Optional so entries parked by older builds still
+        // decode (they fall back to the quiet non-author path).
+        public var myUid: String?
     }
 
     private static let service = "com.lchat.client.threadkeys"

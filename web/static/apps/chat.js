@@ -467,9 +467,40 @@ export const app = defineApp({
       msgs.sort((a, b) => a.sid - b.sid);
       return { msgs };
     },
-    "chat.react": (s, e) => ({
-      msgs: s.msgs.map((m) => (m.sid === e.msgId ? { ...m, reactions: e.reactions || [] } : m)),
-    }),
+    "chat.reaction": (s, e, meta, ctx) => {
+      if (e.targetSid === undefined || e.emoji === undefined || e.uid === undefined || e.on === undefined) return s;
+      const me = ctx && ctx.me;
+      const msgs = s.msgs.map((m) => {
+        if (m.sid !== e.targetSid) return m;
+        const reactionEvents = m.reactionEvents || [];
+        let found = false;
+        const updated = reactionEvents.map((ev) => {
+          if (ev.emoji === e.emoji && ev.uid === e.uid) {
+            found = true;
+            return { ...ev, on: e.on, ts: e.ts };
+          }
+          return ev;
+        });
+        if (!found && e.on) {
+          updated.push({ emoji: e.emoji, uid: e.uid, on: true, ts: e.ts });
+        }
+        const currentReactions = updated.filter((ev) => ev.on);
+        const derived = [];
+        const emojiMap = new Map();
+        for (const ev of currentReactions) {
+          if (!emojiMap.has(ev.emoji)) {
+            emojiMap.set(ev.emoji, []);
+          }
+          emojiMap.get(ev.emoji).push(ev.uid);
+        }
+        for (const [emoji, uids] of emojiMap) {
+          derived.push({ emoji, count: uids.length, mine: uids.includes(me) });
+        }
+        derived.sort((a, b) => a.emoji.localeCompare(b.emoji));
+        return { ...m, reactions: derived, reactionEvents: updated, rev: m.rev + 1 };
+      });
+      return { msgs };
+    },
     "chat.edit": (s, e) => ({
       msgs: s.msgs.map((m) => {
         if (m.sid !== e.msgId) return m;
@@ -968,7 +999,7 @@ function buildReactionsRow(m, ctx) {
     chip.textContent = r.count > 1 ? `${r.emoji} ${r.count}` : r.emoji;
     chip.onclick = (e) => {
       e.stopPropagation();
-      toggleReaction(m.sid, r.emoji, ctx);
+      toggleReaction(m, r.emoji, ctx);
     };
     row.appendChild(chip);
   }
@@ -1071,14 +1102,22 @@ function scrollToMessage(near, sid) {
   target.classList.add("flash");
 }
 
-function toggleReaction(sid, emoji, ctx) {
+function toggleReaction(m, emoji, ctx) {
   if (!host) return;
+  const sid = m.sid;
   const key = `${sid}|${emoji}`;
   const mine = myReactions.has(key);
-  // Only record the toggle locally once the frame is actually on the wire —
-  // host.react no-ops (returns false) on a closed/reconnecting socket, and a
-  // premature mine-flag flip would drift from the server until the next render.
-  if (!host.react(ctx.threadId, sid, emoji, !mine)) return;
+  // Reactions are now encrypted events. Optimistically update local state, but
+  // if the send fails, revert on the next render. host.react is now async.
+  // m.uid (the reacted-to message's author) rides inside the encrypted payload
+  // so push handlers can show the reaction only to the author.
+  const onVal = !mine;
+  host.react(ctx.threadId, sid, emoji, onVal, m.uid || "").then((sent) => {
+    if (!sent) {
+      if (onVal) myReactions.delete(key);
+      else myReactions.add(key);
+    }
+  });
   if (mine) myReactions.delete(key);
   else myReactions.add(key);
 }
@@ -1095,7 +1134,7 @@ function openMessagePicker(m, ctx, anchor) {
     b.className = "emoji-opt";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       pop.remove();
     };
     pop.appendChild(b);
@@ -1180,7 +1219,7 @@ function openMessagePicker(m, ctx, anchor) {
     if (num >= 1 && num <= REACTIONS.length) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      toggleReaction(m.sid, REACTIONS[num - 1], ctx);
+      toggleReaction(m, REACTIONS[num - 1], ctx);
       teardown();
     }
   };
@@ -1280,7 +1319,7 @@ function openMessageSheet(m, ctx, wrap) {
     b.className = "sheet-emoji";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       close();
     };
     reactions.appendChild(b);
@@ -1378,7 +1417,7 @@ function openReactionBar(m, ctx, anchor) {
     b.className = "emoji-opt";
     b.textContent = emoji;
     b.onclick = () => {
-      toggleReaction(m.sid, emoji, ctx);
+      toggleReaction(m, emoji, ctx);
       pop.remove();
     };
     pop.appendChild(b);

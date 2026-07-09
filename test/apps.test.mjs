@@ -1076,12 +1076,13 @@ await test("chat: threadItems selects a root's whole thread — legacy chains re
 
 await test("chat: reactions, edits, deletes fold as host translations of server frames", () => {
   const reduce = chatApp.reduce;
-  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1 }, { id: 20 });
+  let s = reduce(undefined, { type: "chat.msg", text: "hello", name: "Al", ts: 1, uid: "alice" }, { id: 20 });
   const rev0 = s.msgs[0].rev;
-  s = reduce(s, { type: "chat.react", msgId: 20, reactions: [{ emoji: "👍", count: 2, mine: true }] });
-  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: true }]);
-  assert.equal(s.msgs[0].rev, rev0, "a reaction does NOT bump the hard rev — the row patches in place, no rebuild");
-  assert.ok(viewItems(s.msgs)[0].srev.startsWith("👍2"), "the reaction rides the soft rev instead");
+  s = reduce(s, { type: "chat.reaction", targetSid: 20, emoji: "👍", uid: "bob", on: true, ts: 2 }, {}, { me: "alice" });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 1, mine: false }]);
+  assert.equal(s.msgs[0].rev, rev0 + 1, "a reaction bumps the soft rev");
+  s = reduce(s, { type: "chat.reaction", targetSid: 20, emoji: "👍", uid: "charlie", on: true, ts: 3 }, {}, { me: "alice" });
+  assert.deepEqual(s.msgs[0].reactions, [{ emoji: "👍", count: 2, mine: false }]);
   const revBeforeEdit = s.msgs[0].rev;
   s = reduce(s, { type: "chat.edit", msgId: 20, text: "hello again" });
   assert.equal(s.msgs[0].text, "hello again");
@@ -1096,12 +1097,14 @@ await test("chat: reactions, edits, deletes fold as host translations of server 
 await test("chat mutations are host-only: wire payloads can't spoof them", () => {
   resetThread("c0");
   // A member posting {type:"chat.delete"} as a message must fold NOTHING — the
-  // type is not wire-owned (deletes are server-verified, author-only).
+  // type is not wire-owned (deletes are server-verified, author-only). Same for
+  // chat.reaction and chat.edit — only the host (shell.js) can emit those.
   assert.equal(foldEvent("c0", { type: "chat.delete", msgId: 1 }, { id: 2 }), null);
-  assert.equal(foldEvent("c0", { type: "chat.react", msgId: 1, reactions: [] }, { id: 3 }), null);
-  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 4 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.reaction", targetSid: 1, emoji: "👍", uid: "x", on: true }, { id: 3 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.edit", msgId: 1, text: "edited" }, { id: 4 }), null);
+  assert.equal(foldEvent("c0", { type: "chat.msg", text: "spoof" }, { id: 5 }), null);
   // The host doorway reaches them.
-  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 5 });
+  const app = foldHostEvent("c0", "chat", { type: "chat.msg", text: "real" }, { id: 6 });
   assert.equal(app && app.name, "chat");
   assert.equal(appStateFor("c0", "chat").msgs.length, 1);
 });
