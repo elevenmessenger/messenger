@@ -603,6 +603,7 @@ struct NativeFeedView: View {
                           onImageTap: { att, image, frame in
                               app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                           image: image, sourceFrame: frame)
+                              upgradeLightbox(att, frame: frame)
                           },
                           onFileTap: { att in download(att) },
                           onVideoTap: { att, frame in playVideo(att, from: frame) },
@@ -1213,6 +1214,21 @@ struct NativeFeedView: View {
                         row: { m, showSender in threadBubble(m, showSender: showSender) })
     }
 
+    // The feed hands the lightbox its downsampled thumbnail so the zoom opens
+    // instantly; the full-fidelity decode (off-main, cached under its own size
+    // class) swaps in underneath once it lands — unless the lightbox has
+    // already moved on or closed. (Animated GIFs decode full in the feed, so
+    // the swap is a cache hit and a no-op.)
+    private func upgradeLightbox(_ att: Attachment, frame: CGRect) {
+        guard let source = model.blobSource(att) else { return }
+        Task {
+            guard let full = await BlobImageLoader.shared.image(source),
+                  app.lightbox?.id == att.id else { return }
+            app.lightbox = LightboxItem(id: att.id, name: att.name,
+                                        image: full, sourceFrame: frame)
+        }
+    }
+
     private func threadBubble(_ m: ChatFeedModel.Message, showSender: Bool) -> some View {
         MessageBubble(message: m, showSender: showSender,
                       theme: theme,
@@ -1220,6 +1236,7 @@ struct NativeFeedView: View {
                       onImageTap: { att, image, frame in
                           app.lightbox = LightboxItem(id: att.id, name: att.name,
                                                       image: image, sourceFrame: frame)
+                          upgradeLightbox(att, frame: frame)
                       },
                       onFileTap: { att in download(att) },
                       onVideoTap: { att, frame in playVideo(att, from: frame) },

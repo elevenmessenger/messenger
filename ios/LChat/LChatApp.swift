@@ -30,7 +30,7 @@ final class AppState: ObservableObject {
     @Published var instances: [SavedInstance]
     // Per-instance server photos (id -> image) shown in the server switcher. Public
     // branding served in the clear at /api/server-avatar (not an E2E blob), so it's
-    // fetched directly here rather than through AvatarLoader.
+    // fetched directly here rather than through BlobImageLoader.
     @Published var serverAvatars: [String: UIImage] = [:]
 
     init() { instances = InstancesStore.load() }

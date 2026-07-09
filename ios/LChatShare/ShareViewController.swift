@@ -290,7 +290,7 @@ struct ShareAvatar: View {
         .clipShape(Circle())
         .task(id: (source?.blobID ?? "") + (serverOrigin ?? "")) {
             if let source {
-                image = await BlobImageLoader.shared.image(source)
+                image = await BlobImageLoader.shared.image(source, maxPixel: avatarImageMaxPixel)
             } else if let serverOrigin, let url = URL(string: serverOrigin + "/api/server-avatar") {
                 if let (data, resp) = try? await URLSession.shared.data(from: url),
                    (resp as? HTTPURLResponse)?.statusCode == 200 {

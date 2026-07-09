@@ -196,7 +196,7 @@ public struct MessageBubble: View {
                 }
                 // The web's precedence (chat.js): a YouTube link gets the
                 // click-to-play card; any other link gets the unfurl preview.
-                if let link = firstLink(message.text) {
+                if let link = Self.cachedFirstLink(message.text) {
                     if let yt = youtubeId(link) {
                         YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
                     } else if let unfurl {
@@ -479,9 +479,16 @@ public struct MessageBubble: View {
     }
 
     private var hoverTime: String {
-        Date(timeIntervalSince1970: TimeInterval(message.at))
+        if let hit = Self.hoverTimeMemo[message.at] { return hit }
+        if Self.hoverTimeMemo.count > 600 { Self.hoverTimeMemo.removeAll() }
+        let built = Date(timeIntervalSince1970: TimeInterval(message.at))
             .formatted(date: .abbreviated, time: .shortened)
+        Self.hoverTimeMemo[message.at] = built
+        return built
     }
+    // .formatted goes through ICU — cheap once, real money when every visible
+    // bubble re-evaluates its body on each model publish.
+    @MainActor private static var hoverTimeMemo: [Int64: String] = [:]
 
     // A block's text with the web's inline formatting applied — richTokens
     // (RichText.swift) mirrors format.js exactly, so **bold**, _italics_,
@@ -499,6 +506,19 @@ public struct MessageBubble: View {
         let parsed = blockTokens(text)
         blockMemo[text] = parsed
         return parsed
+    }
+
+    // firstLink re-runs the block + URL regex scan from scratch — memoised for
+    // the same reason as the parses above: it's called from every non-card
+    // bubble's body, on every publish and every row materialisation.
+    @MainActor private static var linkMemo: [String: URL?] = [:]
+
+    @MainActor static func cachedFirstLink(_ text: String) -> URL? {
+        if let hit = linkMemo[text] { return hit }
+        if linkMemo.count > 600 { linkMemo.removeAll() }
+        let link = firstLink(text)
+        linkMemo[text] = link
+        return link
     }
 
     private func richText(_ text: String) -> AttributedString {
@@ -748,7 +768,8 @@ public struct MessageBubble: View {
             .onTapGesture { onTap?(attachment, globalFrame) }
             .task(id: attachment.id) {
                 guard poster == nil, let posterSource else { return }
-                poster = await BlobImageLoader.shared.image(posterSource)
+                poster = await BlobImageLoader.shared.image(posterSource,
+                                                            maxPixel: feedImageMaxPixel)
             }
             .help(attachment.name ?? "video")
         }
@@ -814,11 +835,18 @@ public struct MessageBubble: View {
             }
             .task(id: attachment.id) {
                 guard image == nil, let source else { return }
-                if let hit = BlobImageLoader.shared.cached(source.blobID) {
+                // The feed decodes downsampled to its box class; a Mac
+                // animated GIF keeps the full multi-frame NSImage so it plays.
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                let px: Int? = attachment.isGIF ? nil : feedImageMaxPixel
+                #else
+                let px: Int? = feedImageMaxPixel
+                #endif
+                if let hit = BlobImageLoader.shared.cached(source.blobID, maxPixel: px) {
                     image = hit
                     return
                 }
-                image = await BlobImageLoader.shared.image(source)
+                image = await BlobImageLoader.shared.image(source, maxPixel: px)
             }
             .help(attachment.name ?? "photo")
         }
