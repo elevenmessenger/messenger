@@ -65,7 +65,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground") // blend with the composer chrome
         if let url = instance.baseURL {
-            cmdLog.info("command host loading \(url.absoluteString, privacy: .public) for thread \(thread.id, privacy: .public)")
+            cmdLog.notice("command host loading \(url.absoluteString, privacy: .public) for thread \(thread.id, privacy: .public)")
             web.load(URLRequest(url: url))
         } else {
             cmdLog.error("command host has no base URL (origin \(instance.origin, privacy: .public))")
@@ -77,7 +77,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     // thread never races the load.
     func run(_ text: String) {
         guard ready else {
-            cmdLog.info("command queued until the page is ready: \(text, privacy: .public)")
+            cmdLog.notice("command queued until the page is ready: \(text, privacy: .public)")
             queued.append(text)
             return
         }
@@ -89,7 +89,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             if let error {
                 cmdLog.error("runCommand eval failed: \(error.localizedDescription, privacy: .public)")
             } else {
-                cmdLog.info("runCommand handled=\((result as? Bool) ?? false) for \(text, privacy: .public)")
+                cmdLog.notice("runCommand handled=\((result as? Bool) ?? false) for \(text, privacy: .public)")
             }
         }
     }
@@ -113,7 +113,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let dict = message.body as? [String: Any] else { return }
         if dict["commandHostReady"] as? Bool == true {
-            cmdLog.info("command host ready (\(self.queued.count) queued)")
+            cmdLog.notice("command host ready (\(self.queued.count) queued)")
             ready = true
             let pending = queued
             queued = []
@@ -123,10 +123,10 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
         if dict.keys.contains("panel") {
             if let p = dict["panel"] as? [String: Any] {
                 let h = (p["height"] as? NSNumber).map { CGFloat(truncating: $0) } ?? 240
-                cmdLog.info("panel open: \(p["title"] as? String ?? "", privacy: .public) height \(h)")
+                cmdLog.notice("panel open: \(p["title"] as? String ?? "", privacy: .public) height \(h)")
                 sink?(.panel(title: p["title"] as? String ?? "", height: h))
             } else {
-                cmdLog.info("panel closed")
+                cmdLog.notice("panel closed")
                 sink?(.panelClosed)
             }
             return
@@ -136,12 +136,12 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             return
         }
         if let t = dict["composerInsert"] as? String {
-            cmdLog.info("composerInsert (\(t.count) chars)")
+            cmdLog.notice("composerInsert (\(t.count) chars)")
             sink?(.composerInsert(t))
             return
         }
         if let n = dict["notice"] as? [String: Any] {
-            cmdLog.info("notice from \(n["from"] as? String ?? "", privacy: .public)")
+            cmdLog.notice("notice from \(n["from"] as? String ?? "", privacy: .public)")
             sink?(.notice(from: n["from"] as? String ?? "", text: n["text"] as? String ?? ""))
             return
         }
@@ -156,7 +156,7 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
 // panel better than anything else can.
 extension CommandHost: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        cmdLog.info("command host page loaded")
+        cmdLog.notice("command host page loaded")
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         cmdLog.error("command host page failed: \(error.localizedDescription, privacy: .public)")

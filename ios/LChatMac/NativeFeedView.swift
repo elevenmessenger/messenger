@@ -1075,7 +1075,7 @@ struct NativeFeedView: View {
             // a command attempt synchronously (a booting page queues it).
             if WebPanelCommands.owns(draft) {
                 if let host = ensureCommandHost() {
-                    cmdLog.info("forwarding to the command host: \(draft, privacy: .public)")
+                    cmdLog.notice("forwarding to the command host: \(draft, privacy: .public)")
                     host.run(draft)
                     draft = "" // onChange(of: draft) ends the typing beat
                 } else {
