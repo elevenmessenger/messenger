@@ -1272,7 +1272,17 @@ async function loadThreads() {
     if (t.last_blob && threadKeys[t.id]) {
       try {
         const payload = await decrypt(threadKeys[t.id], t.last_blob);
-        threadPreview[t.id] = previewText(t, payload);
+        // A typed app event (e.g. vault.add) has no .text — previewText would
+        // read it as an empty chat message and render "Name: " with nothing
+        // after the colon. Route it through the OWNING APP's preview hook
+        // instead (same as the live path below), leaving the row's stale
+        // preview in place when the app declares none (silent, not blank).
+        if (isAppType(payload.type)) {
+          const pv = appPreview(payload);
+          if (pv) threadPreview[t.id] = pv;
+        } else {
+          threadPreview[t.id] = previewText(t, payload);
+        }
         // Seed the unread dot from the synced watermark, applying the same
         // gates as a live frame: your own last message never lights it (you
         // sent it, or replying elsewhere means you read it), and app events
@@ -4002,7 +4012,9 @@ function foldAppEventBubble(threadId, ownerApp, event, meta) {
 // projection leads with the actor ("Ciara added “buy milk”" — a group has many
 // hands, unlike a personal app-thread where every act is yours); a message
 // projection (a reminder firing) stays a bubble in the app's own voice. Apps
-// with no chatMessage stay silent in the feed, as everywhere.
+// with no chatMessage stay silent in the feed, as everywhere. The actor reads
+// "You" for the reader's own action, same as a membership line (membershipLine
+// in format.js) — an app never needs to know who's reading to get this right.
 function foldGroupAppEventBubble(threadId, app, event, meta) {
   if (!app || typeof app.chatMessage !== "function") return;
   let line = null;
@@ -4016,11 +4028,12 @@ function foldGroupAppEventBubble(threadId, app, event, meta) {
   if (!text) return;
   const ts = event.ts || (meta && meta.ts) || Date.now();
   const action = typeof line === "object" && !!line.action;
+  const actorName = event.uid && event.uid === myUserId ? "You" : event.name || "Someone";
   foldHostEvent(
     threadId,
     "chat",
     action
-      ? { type: "chat.msg", name: event.name || "", text: `${event.name || "Someone"} ${text}`, uid: event.uid || "", ts, action: true }
+      ? { type: "chat.msg", name: event.name || "", text: `${actorName} ${text}`, uid: event.uid || "", ts, action: true }
       : { type: "chat.msg", name: app.title || app.name, text, uid: "app:" + app.name, ts },
     meta,
   );
