@@ -80,7 +80,7 @@ struct RootView: View {
         // shortcut loses to the webview's first responder — the ⌘F lesson).
         .onChange(of: createModel == nil) { _, isNil in app.createSpaceActive = !isNil }
         .onChange(of: app.cancelCreateSpaceTick) { _, _ in
-            if let model = createModel, !model.busy { model.cancel() }
+            createModel?.requestCancel()
         }
         // Spaces ▸ Add from link… — the native paste-a-link claim.
         .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }

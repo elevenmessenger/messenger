@@ -271,6 +271,13 @@ public final class CreateSpaceModel: ObservableObject, Identifiable {
 
     private var opening = false
 
+    /// The platform's escape hatch (the Mac's Esc, via the key monitor):
+    /// cancel, unless the create is in flight — the space is real by then.
+    public func requestCancel() {
+        guard !busy else { return }
+        cancel()
+    }
+
     func open() {
         guard let inst = claimed, !opening else { return }
         opening = true
