@@ -101,8 +101,6 @@ struct SpaceSwitcherPanel: View {
                 .frame(height: rowHeight)
         }
         .buttonStyle(.plain)
-        .background(inst.id == activeID ? Color(.secondarySystemFill) : .clear,
-                    in: RoundedRectangle(cornerRadius: 10))
         .padding(.horizontal, 6)
         .contextMenu { SpaceMenuItems(instance: inst) }
         .offset(y: offset)
