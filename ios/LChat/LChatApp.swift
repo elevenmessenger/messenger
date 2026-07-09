@@ -140,10 +140,21 @@ final class AppState: ObservableObject {
     }
 
     /// Archive or unarchive a space: hidden from the drawer's main lists,
-    /// grouped under Archived. No reordering — position is kept for unarchive.
+    /// grouped under Archived. Repositions with the home vault's setArchived
+    /// semantics so the array order stays in lockstep: archiving drops the star
+    /// and lands at the TOP of the archived group; unarchiving lands at the
+    /// BOTTOM of the active list. Both are the active/archived boundary — one
+    /// insert.
     func toggleArchive(_ inst: SavedInstance) {
-        guard let i = instances.firstIndex(where: { $0.id == inst.id }) else { return }
-        instances[i].archived = instances[i].isArchived ? nil : true
+        guard let target = instances.first(where: { $0.id == inst.id }) else { return }
+        var updated = target
+        let on = !target.isArchived
+        updated.archived = on ? true : nil
+        if on { updated.starred = nil }   // leaving the rail
+        let starred = instances.filter { $0.id != inst.id && $0.isStarred && !$0.isArchived }
+        let others = instances.filter { $0.id != inst.id && !$0.isStarred && !$0.isArchived }
+        let archived = instances.filter { $0.id != inst.id && $0.isArchived }
+        instances = starred + others + [updated] + archived
         InstancesStore.save(instances)
         HomeSync.pushSoon(instances: instances)
     }
