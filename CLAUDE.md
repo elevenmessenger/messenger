@@ -150,7 +150,11 @@ mode is being too clever.
   needs to move you or change the UI, offer that as an **action chip** on the
   response, so leaving the current context is always the user's tap, never the
   command's side effect. (Personal commands that navigate in the app are a
-  possible *later* addition — never the default.)
+  possible *later* addition — never the default.) A response may also be a
+  **command panel** — a temporary, interactive results surface in the same chat
+  (above the composer, or pinned above the feed) that the user or the app
+  dismisses: still in place, still transient, never a navigation (`ctx.panel`;
+  see `web/static/apps/README.md § Command panels`).
 - **Apps can live *alongside* the chat — but never must.** A mini-app may present
   as a second view onto the same thread (a Chat conversation *and* an Interface,
   toggled in the header), or it may take over the thread's full surface. The
