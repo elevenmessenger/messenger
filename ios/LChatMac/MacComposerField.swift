@@ -56,6 +56,12 @@ struct MacComposerField: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
+        // The classic scroll-view pairing: without an unbounded maxSize the
+        // text view can't grow past its initial frame, and content beyond it
+        // would neither lay out nor scroll.
+        tv.minSize = .zero
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                            height: CGFloat.greatestFiniteMagnitude)
         tv.usesFontPanel = false
         tv.importsGraphics = false
         tv.isAutomaticLinkDetectionEnabled = false // a link attribute we'd never serialize
@@ -105,17 +111,28 @@ struct MacComposerField: NSViewRepresentable {
     }
 
     // Grow with the text up to nine lines (the old field's lineLimit(1...9)),
-    // then scroll within.
+    // then scroll within. ALWAYS returns a finite, capped height — SwiftUI
+    // probes with zero/unspecified/infinite proposals, and returning nil for
+    // any of them marks the view as greedy: the field then swallows the whole
+    // pane (the giant-composer bug).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let tv = nsView.documentView as? ComposerTextView,
               let container = tv.textContainer, let layout = tv.layoutManager else { return nil }
-        let width = proposal.width ?? tv.bounds.width
-        guard width > 0, width.isFinite else { return nil }
+        // Resolve a working width: the proposal when it's a real number, else
+        // whatever the view last had (a probe must still yield a finite height).
+        var width = proposal.width ?? tv.bounds.width
+        if !width.isFinite || width <= 0 { width = max(tv.bounds.width, 100) }
         if tv.frame.width != width { tv.setFrameSize(NSSize(width: width, height: tv.frame.height)) }
         layout.ensureLayout(for: container)
         let line = layout.defaultLineHeight(for: tv.baseFont)
         let used = layout.usedRect(for: container).height
-        return CGSize(width: width, height: ceil(min(max(line, used), ceil(line * 9))))
+        let height = ceil(min(max(line, used), ceil(line * 9)))
+        // Width: honor a finite proposal exactly; for zero/infinite probes
+        // report the working width rather than echoing the probe back.
+        if let w = proposal.width, w.isFinite, w > 0 {
+            return CGSize(width: w, height: height)
+        }
+        return CGSize(width: width, height: height)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -185,9 +202,19 @@ final class ComposerTextView: NSTextView {
         super.init(frame: frameRect, textContainer: container)
         setUpPlaceholder()
     }
-    // NSTextView's convenience init() routes through here with its own stack.
+    // AppKit (unlike UIKit) does NOT build the text system for a nil container
+    // — init(frame:textContainer: nil) yields a view with no textContainer, no
+    // layoutManager, no textStorage: typing is dead and sizeThatFits' guards
+    // bail (which read as "greedy", the composer-swallows-the-pane bug).
+    // Assemble the classic TextKit stack by hand.
     convenience init() {
-        self.init(frame: .zero, textContainer: nil)
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        self.init(frame: .zero, textContainer: container)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
