@@ -21,7 +21,11 @@ import AppKit
 // is building — the phone strains along with the meter.
 
 @MainActor
-public final class CreateSpaceModel: ObservableObject {
+public final class CreateSpaceModel: ObservableObject, Identifiable {
+    // Identifiable so presentation is ITEM-based (sheet(item:)/cover(item:)):
+    // isPresented + an optional model raced — the sheet could present a beat
+    // before the model state landed, showing an empty white square.
+    public let id = UUID()
     public enum Stage: Equatable {
         case slide                      // the instrument (also hosts snap/build)
         case ready(host: String)        // claimed — the confetti beat, then straight in

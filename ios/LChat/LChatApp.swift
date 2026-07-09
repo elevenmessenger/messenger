@@ -256,9 +256,9 @@ struct RootView: View {
     // SwiftUI zero-distance drag would do the same but swallow the list's taps.
     @State private var edgeTouch = false
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
-    // /api/features), and the in-flight model while the instrument is up.
+    // /api/features), and the in-flight model while the instrument is up
+    // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
-    @State private var showCreate = false
     @State private var createModel: CreateSpaceModel?
 
     private let drawerWidth: CGFloat = 300
@@ -350,10 +350,8 @@ struct RootView: View {
             guard signIn.sessionExists, !app.instances.isEmpty else { return }
             spacesOffered = await HomeClient().features()
         }
-        .fullScreenCover(isPresented: $showCreate, onDismiss: { createModel = nil }) {
-            if let model = createModel {
-                CreateSpaceSheet(model: model)
-            }
+        .fullScreenCover(item: $createModel) { model in
+            CreateSpaceSheet(model: model)
         }
         // A features() fetch that failed once must not hide the affordance for
         // the whole session — re-check whenever the drawer opens.
@@ -381,9 +379,9 @@ struct RootView: View {
             },
             finish: { inst, _ in
                 select(inst)
-                showCreate = false
+                createModel = nil
             },
-            cancel: { showCreate = false })
+            cancel: { createModel = nil })
     }
 
     // The space to open when none is selected: the one last open on this
@@ -487,7 +485,6 @@ struct RootView: View {
                 onCreate: {
                     createModel = makeCreateModel()
                     showServers = false
-                    showCreate = true
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

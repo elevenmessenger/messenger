@@ -18,10 +18,9 @@ struct Sidebar: View {
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
     // Create-a-space: the rail's "+" (shown when home offers provisioning and
-    // this Mac is signed in with at least one space — the web's gate).
+    // this Mac is signed in with at least one space — the web's gate). The
+    // takeover itself is RootView's (app.requestCreateSpace bumps the tick).
     @State private var spacesOffered = false
-    @State private var showCreate = false
-    @State private var createModel: CreateSpaceModel?
 
     // The rail shows favourites ONLY when any exist; otherwise up to nine
     // spaces. Everything else lives in the "…" menu — archived spaces at its
@@ -84,17 +83,6 @@ struct Sidebar: View {
             guard !spacesOffered, signOut.sessionExists, !app.instances.isEmpty else { return }
             Task { spacesOffered = await HomeClient().features() }
         }
-        .sheet(isPresented: $showCreate, onDismiss: { createModel = nil }) {
-            if let model = createModel {
-                CreateSpaceSheet(model: model)
-                    .frame(minWidth: 480, minHeight: 540)
-            }
-        }
-        // File → New Space lands here — the Sidebar owns the create sheet.
-        .onChange(of: app.createSpaceTick) { _, _ in
-            createModel = makeCreateModel()
-            showCreate = true
-        }
         .confirmationDialog(
             "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
@@ -133,8 +121,7 @@ struct Sidebar: View {
     // The rail's "+": create a new space. Same quiet-circle chrome as the "…".
     private var createButton: some View {
         Button {
-            createModel = makeCreateModel()
-            showCreate = true
+            app.requestCreateSpace()
         } label: {
             Image(systemName: "plus")
                 .font(.callout.weight(.semibold))
@@ -146,28 +133,6 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .railTooltip("Create a New Space")
-    }
-
-    // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
-    // setup_complete) runs inside `create`, under "Building your space" — the
-    // instance is persisted (and vault-pushed) before success is ever shown,
-    // so an escape at the confetti can't strand a half-born space.
-    private func makeCreateModel() -> CreateSpaceModel {
-        CreateSpaceModel(
-            create: { [weak app] in
-                // Carry the name you already go by (your rail's first space).
-                let screenName = await MainActor.run {
-                    app?.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
-                        ?? app?.instances.first?.screenName ?? ""
-                }
-                let inst = try await SpaceCreationFlow.run(screenName: screenName)
-                await MainActor.run { app?.addInstance(inst) }
-                return inst
-            },
-            finish: { _, _ in
-                showCreate = false
-            },
-            cancel: { showCreate = false })
     }
 
     // Everything not on the rail, behind a quiet ellipsis circle (Discord's
