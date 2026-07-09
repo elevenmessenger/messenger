@@ -65,8 +65,7 @@ struct ThreadListView: View {
                     onSelect: { path.append($0) },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
-                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) },
-                    onRefresh: { await load() }
+                    onToggleUnread: { $0.unread ? store.markRead($0) : store.markUnread($0) }
                 )
                 // Extend under the nav bar (and home indicator) so the list scrolls
                 // *behind* the frosted bar; the collection view's automatic content
@@ -215,8 +214,6 @@ struct ThreadListView: View {
         .navigationDestination(for: String.self) { id in
             ThreadDestination(store: store, id: id, path: $path)
         }
-        // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
-        // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
         // Keyed on the instance: when the store swaps in place (switching server),
         // SwiftUI reuses this view, so an un-keyed .task would not re-fire and the new
         // server's chats would never load.
