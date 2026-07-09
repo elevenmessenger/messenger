@@ -848,7 +848,12 @@ struct NativeFeedView: View {
                 // it stages as an upload, like the web composer's paste. In a
                 // default-command thread the type list is empty, so ⌘V is NOT
                 // claimed here and the field's normal text paste still works.
-                .onPasteCommand(of: defaultCommand == nil ? [.png, .jpeg, .tiff, .image, .fileURL] : []) { providers in
+                // Plain text is only claimed when the draft's last line is a
+                // bare "> " — matching the web's blockquote-continuation paste
+                // — so ⌘V still falls through to the field's own paste the
+                // rest of the time. (Caret-at-end assumed, same limitation as
+                // the typeahead token above — needs the NSTextView-backed field.)
+                .onPasteCommand(of: composerPasteTypes) { providers in
                     handlePaste(providers)
                 }
                 .textFieldStyle(.plain)
@@ -1247,13 +1252,45 @@ struct NativeFeedView: View {
         }
     }
 
+    // Gates plain-text paste interception to just the blockquote-continuation
+    // case (see composerRow) — everywhere else ⌘V must fall through to the
+    // field's own paste, so this only appends .plainText when it applies.
+    private var composerPasteTypes: [UTType] {
+        guard defaultCommand == nil else { return [] }
+        var types: [UTType] = [.png, .jpeg, .tiff, .image, .fileURL]
+        if lastLineIsBareQuote { types.append(.plainText) }
+        return types
+    }
+
+    private var lastLineIsBareQuote: Bool {
+        let line = draft.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+        return line.range(of: "^>\\s*$", options: .regularExpression) != nil
+    }
+
+    // Prefixes every line after the first with "> " so a multi-line paste
+    // onto a bare "> " line stays a single quote — matches the web composer's
+    // paste behaviour (web/static/apps/chat.js).
+    private func blockquoted(_ text: String) -> String {
+        text.components(separatedBy: "\n").enumerated()
+            .map { i, line in i == 0 ? line : "> " + line }
+            .joined(separator: "\n")
+    }
+
     // Pasted content: file URLs route through stage(url); raw image data
-    // stages as a PNG (like the web composer's paste-to-upload).
+    // stages as a PNG (like the web composer's paste-to-upload); plain text
+    // continues a blockquote when the draft's last line is a bare "> ".
     private func handlePaste(_ providers: [NSItemProvider]) {
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     if let url { DispatchQueue.main.async { stage(url) } }
+                }
+                continue
+            }
+            if lastLineIsBareQuote, provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.plainText.identifier) { data, _ in
+                    guard let data, let text = String(data: data, encoding: .utf8) else { return }
+                    DispatchQueue.main.async { draft += blockquoted(text) }
                 }
                 continue
             }
