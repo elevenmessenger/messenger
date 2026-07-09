@@ -18,13 +18,16 @@ final class SpaceSwitchModel: ObservableObject {
     // through smoke, not a flash), spinner only past ~2s, and a hard cap so a
     // hung load can never trap anyone in smoke — past it the reveal happens
     // regardless and whatever loading/empty state exists today shows beneath.
-    // Timings tuned on device with Paul, three passes down from 0.3/0.35/0.75:
-    // the whole switch should read ~250ms — a barely-there blink of smoke —
-    // and a load slower than half a second earns the spinner.
-    static let cover = 0.1
-    static let reveal = 0.15
-    static let minBeat = 0.05
+    // Timings tuned on device with Paul, four passes down from 0.3/0.35/0.75:
+    // the whole switch should read ~200ms — a barely-there blink of smoke —
+    // and a load slower than half a second earns the spinner. A spinner that
+    // DID appear stays a comfortable beat (spinnerHold): flashing one off the
+    // instant the load lands reads as a glitch, not feedback.
+    static let cover = 0.08
+    static let reveal = 0.12
+    static let minBeat = 0.0
     static let spinnerAfter = 0.5
+    static let spinnerHold = 0.7
     static let maxWait = 10.0
 
     private var run: Task<Void, Never>?
@@ -57,6 +60,7 @@ final class SpaceSwitchModel: ObservableObject {
             // rose then fell), errored before it could start, or rows landed —
             // failure settles too, so the empty/error state is reachable.
             var sawLoading = false
+            var spinnerAt: Date?
             while !Task.isCancelled {
                 let elapsed = Date().timeIntervalSince(began)
                 if let store {
@@ -67,9 +71,11 @@ final class SpaceSwitchModel: ObservableObject {
                     || (sawLoading && !store!.loading)
                     || !store!.threads.isEmpty
                 if !self.spinner, !settled, elapsed >= Self.spinnerAfter {
+                    spinnerAt = Date()
                     withAnimation(.easeInOut(duration: 0.25)) { self.spinner = true }
                 }
-                if (settled && elapsed >= Self.minBeat) || elapsed >= Self.maxWait { break }
+                let spinnerDone = spinnerAt.map { Date().timeIntervalSince($0) >= Self.spinnerHold } ?? true
+                if (settled && elapsed >= Self.minBeat && spinnerDone) || elapsed >= Self.maxWait { break }
                 try? await Task.sleep(for: .milliseconds(40))
             }
             guard !Task.isCancelled else { return }
