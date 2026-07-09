@@ -6,8 +6,13 @@
 // and abbreviations (node.js, index.html, e.g., main.go) aren't turned into links.
 const URL_RE = /https?:\/\/[^\s<]+|www\.[^\s<]+|[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+(?:\/[^\s<]*)?/gi;
 
-// Trailing punctuation that's almost certainly sentence punctuation, not URL.
-const TRAILING = /[.,!?;:'")\]}]+$/;
+// Trailing punctuation that's almost certainly sentence punctuation, not URL —
+// including emphasis markers: a bot writing "**github.com/apps/x**" must not
+// get the closing ** swallowed into the href. (The stars still render as
+// literal text rather than bolding across the link — emphasis can't span a
+// link token in this hand-rolled pass; the honest fix is the real Markdown
+// parser, tracked separately.)
+const TRAILING = /[.,!?;:'")\]}*_~`]+$/;
 
 const SCHEME_RE = /^https?:\/\//i;
 const WWW_RE = /^www\./i;

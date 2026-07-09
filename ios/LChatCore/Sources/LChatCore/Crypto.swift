@@ -176,6 +176,13 @@ public struct GroupKey {
         return s
     }
 
+    /// Decrypts a base64url blob to its raw plaintext bytes — for callers that
+    /// parse tolerantly with JSONSerialization (mini-app state snapshots hold
+    /// several apps' shapes at once) rather than a typed decode.
+    public func decryptData(blob: String) throws -> Data {
+        try decrypt(base64urlBlob: blob)
+    }
+
     // MARK: Binary payloads (attachments)
 
     /// Decrypts raw `iv||ct||tag` bytes (attachment downloads are octet-stream,

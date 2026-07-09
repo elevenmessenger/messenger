@@ -1,5 +1,5 @@
 {
-  "description": "Chat message event vectors: ensures chat.js (web) and native (iOS/Mac) fold message/reaction/edit/delete events identically. Used by test/event-vectors.test.mjs and ios/.../EventVectorTests.swift.",
+  "description": "Chat event vectors: ensures chat.js (web) and native (iOS/Mac) fold message/reaction/edit/delete events identically. Reactions are now encrypted events (type='reaction' stored like messages). Used by test/event-vectors.test.mjs and ios/.../EventVectorTests.swift.",
   "app": "chat",
   "source": "web/static/apps/chat.js",
   "vectors": [
@@ -258,46 +258,74 @@
       }
     },
     {
-      "name": "reaction_single",
-      "description": "One member reacting with a single emoji.",
-      "server_reaction_frame": {
+      "name": "reaction_add",
+      "description": "A member reacting to a message with a single emoji. Reactions are encrypted events (type='reaction') that fold into the target message's reactions array.",
+      "decrypted_payload": {
         "type": "reaction",
-        "message_id": 12345,
-        "reactions": [
-          { "emoji": "👍", "count": 1, "mine": false }
-        ]
+        "targetSid": 12345,
+        "targetUid": "user-eve-1",
+        "emoji": "👍",
+        "name": "Alice",
+        "uid": "user-alice-1",
+        "ts": 1700000010000,
+        "on": true
+      },
+      "server_message": {
+        "id": 12353,
+        "created_at": 1700000010,
+        "blob": "encrypted(decrypted_payload)"
       },
       "expected_fold_event": {
-        "type": "chat.react",
-        "msgId": 12345,
-        "reactions": [
-          { "emoji": "👍", "count": 1, "mine": false }
-        ]
+        "type": "chat.reaction",
+        "targetSid": 12345,
+        "emoji": "👍",
+        "uid": "user-alice-1",
+        "on": true
       },
-      "note": "Live reaction broadcasts (via websocket) include mine:false from the server; history load includes mine:true for actual mine reactions. The fold handler preserves whatever the server sends."
+      "expected_native_fields": {
+        "type": "reaction",
+        "targetSid": 12345,
+        "targetUid": "user-eve-1",
+        "emoji": "👍",
+        "uid": "user-alice-1",
+        "on": true
+      },
+      "note": "Reactions are encrypted events stored as messages. Clients decrypt and fold them into the target message's reactions array. Count and mine-flag are derived client-side from the accumulated reaction events. on=true adds the reaction; on=false removes it. The mine-flag is true if uid===me, false otherwise. targetUid is the reacted-to message's author, stamped by the reacting client so push handlers (sw.js, the iOS NSE) can show the notification only to the author; the fold ignores it. Omitted when the target is a legacy uid-less message — then no one is notified."
     },
     {
-      "name": "reaction_multiple_emoji",
-      "description": "Multiple people reacting with different emoji.",
-      "server_reaction_frame": {
+      "name": "reaction_remove",
+      "description": "A member removing their reaction from a message.",
+      "decrypted_payload": {
         "type": "reaction",
-        "message_id": 12346,
-        "reactions": [
-          { "emoji": "❤️", "count": 2, "mine": true },
-          { "emoji": "😂", "count": 1, "mine": false },
-          { "emoji": "🎉", "count": 3, "mine": false }
-        ]
+        "targetSid": 12346,
+        "targetUid": "user-eve-1",
+        "emoji": "❤️",
+        "name": "Bob",
+        "uid": "user-bob-1",
+        "ts": 1700000015000,
+        "on": false
+      },
+      "server_message": {
+        "id": 12354,
+        "created_at": 1700000015,
+        "blob": "encrypted(decrypted_payload)"
       },
       "expected_fold_event": {
-        "type": "chat.react",
-        "msgId": 12346,
-        "reactions": [
-          { "emoji": "❤️", "count": 2, "mine": true },
-          { "emoji": "😂", "count": 1, "mine": false },
-          { "emoji": "🎉", "count": 3, "mine": false }
-        ]
+        "type": "chat.reaction",
+        "targetSid": 12346,
+        "emoji": "❤️",
+        "uid": "user-bob-1",
+        "on": false
       },
-      "note": "Like reaction_single, the fold handler preserves the mine flags from the server frame (including the true value for the current user's reactions on a live broadcast)."
+      "expected_native_fields": {
+        "type": "reaction",
+        "targetSid": 12346,
+        "targetUid": "user-eve-1",
+        "emoji": "❤️",
+        "uid": "user-bob-1",
+        "on": false
+      },
+      "note": "Removal is signaled by on=false. Clients fold both add and remove into the target message's reaction array; the current state is derived by filtering for on=true and counting. Removals never notify anyone (push handlers suppress on=false)."
     },
     {
       "name": "edit",

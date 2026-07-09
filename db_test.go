@@ -205,47 +205,6 @@ func TestSelectRecipientsExcludesAllSenderDevices(t *testing.T) {
 	}
 }
 
-func TestReactions(t *testing.T) {
-	db := newTestDB(t)
-	m, _ := db.insertMessage("t1", "blob", "author-a")
-
-	// Two people add 👍; one adds ❤️.
-	db.addReaction(m.ID, "tokA", "👍")
-	db.addReaction(m.ID, "tokB", "👍")
-	db.addReaction(m.ID, "tokA", "❤️")
-
-	// Duplicate add is a no-op (composite PK).
-	db.addReaction(m.ID, "tokA", "👍")
-
-	counts, _ := db.reactionCounts(m.ID)
-	got := map[string]int{}
-	for _, c := range counts {
-		got[c.Emoji] = c.Count
-	}
-	if got["👍"] != 2 || got["❤️"] != 1 {
-		t.Fatalf("counts = %+v", got)
-	}
-
-	// "mine" is computed per-token.
-	views, _ := db.reactionsForMessages([]int64{m.ID}, "tokB")
-	for _, v := range views[m.ID] {
-		if v.Emoji == "👍" && !v.Mine {
-			t.Fatal("tokB should own 👍")
-		}
-		if v.Emoji == "❤️" && v.Mine {
-			t.Fatal("tokB should NOT own ❤️")
-		}
-	}
-
-	// Removing toggles it off.
-	db.removeReaction(m.ID, "tokB", "👍")
-	counts, _ = db.reactionCounts(m.ID)
-	for _, c := range counts {
-		if c.Emoji == "👍" && c.Count != 1 {
-			t.Fatalf("after remove, 👍 count = %d", c.Count)
-		}
-	}
-}
 
 func TestGroupName(t *testing.T) {
 	db := newTestDB(t)

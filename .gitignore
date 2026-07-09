@@ -13,6 +13,8 @@
 # the dev bot's keys/device token. (The db they point at is covered by *.db.)
 .lchat-dev.json
 .lchat-dev-bot.json
+.lchat-dev.db*
+.lchat-dev-blobs/
 
 # macOS
 .DS_Store

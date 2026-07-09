@@ -122,7 +122,7 @@ func runBotRun(args []string) {
 	}
 	// Elect the CHARTER HOST — the one identity that runs member bots
 	// (docs/member-bots.md). Exactly one per sidecar, or every charter would
-	// fire once per identity. Eleven when present (she's the builder members
+	// fire once per identity. Eleven when present (the builder members
 	// already ask for things); otherwise the first identity.
 	host := 0
 	for i, eng := range engines {

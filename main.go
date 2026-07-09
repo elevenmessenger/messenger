@@ -547,7 +547,11 @@ func (s *Server) servePage(name string) http.HandlerFunc {
 				// only holds ciphertext), so media-src must allow blob: or the
 				// <video> is refused. Without this it falls back to default-src 'self'.
 				"media-src 'self' blob:; "+
-				"connect-src 'self'; "+
+				// *.giphy.com is the /gif app's CLIENT-side doorway (hostBridge.gif in
+				// shell.js): search + GIF download happen in the browser, so the server
+				// never sees the query or the pick — the deliberate, disclosed sibling
+				// of the unfurl trade-off. Keep connect-src pinned to named hosts.
+				"connect-src 'self' https://*.giphy.com; "+
 				// 'self' admits exactly one same-origin frame: /app-sandbox, the
 				// opaque-origin cage member apps run in (memberapps.go).
 				"frame-src 'self' https://www.youtube-nocookie.com; "+
@@ -741,18 +745,6 @@ func (s *Server) getMessages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "db error")
 		return
-	}
-	// Attach reactions (with a "mine" flag for this caller's token).
-	ids := make([]int64, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID
-	}
-	if reMap, err := s.db.reactionsForMessages(ids, userID); err == nil {
-		for i := range msgs {
-			if rs := reMap[msgs[i].ID]; len(rs) > 0 {
-				msgs[i].Reactions = rs
-			}
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
 }

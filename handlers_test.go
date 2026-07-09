@@ -113,53 +113,6 @@ func TestMessagesThreadScoping(t *testing.T) {
 	}
 }
 
-func TestMessagesIncludeReactions(t *testing.T) {
-	ts, srv := newTestServer(t)
-	tok, uid, tid := joinedMember(t, srv, "x")
-
-	// Seed a message + reactions directly (they normally arrive over the WS).
-	// Reactions are keyed by user id; uid's ❤️ should come back as "mine".
-	m, _ := srv.db.insertMessage(tid, "ciphertext-blob", "author-x")
-	srv.db.addReaction(m.ID, "someoneElse", "👍")
-	srv.db.addReaction(m.ID, uid, "❤️")
-
-	resp, _ := http.Get(ts.URL + "/api/messages?token=" + tok + "&thread=" + tid)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("messages: %d", resp.StatusCode)
-	}
-	var out struct {
-		Messages []struct {
-			ID        int64 `json:"id"`
-			Reactions []struct {
-				Emoji string `json:"emoji"`
-				Count int    `json:"count"`
-				Mine  bool   `json:"mine"`
-			} `json:"reactions"`
-		} `json:"messages"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(out.Messages) != 1 {
-		t.Fatalf("want 1 message, got %d", len(out.Messages))
-	}
-	seen := map[string]struct {
-		count int
-		mine  bool
-	}{}
-	for _, r := range out.Messages[0].Reactions {
-		seen[r.Emoji] = struct {
-			count int
-			mine  bool
-		}{r.Count, r.Mine}
-	}
-	if seen["👍"].count != 1 || seen["👍"].mine {
-		t.Fatalf("👍 = %+v (want count 1, mine false)", seen["👍"])
-	}
-	if seen["❤️"].count != 1 || !seen["❤️"].mine {
-		t.Fatalf("❤️ = %+v (want count 1, mine true)", seen["❤️"])
-	}
-}
 
 func TestKeyInviteFlow(t *testing.T) {
 	ts, _ := newTestServer(t)

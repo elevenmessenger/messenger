@@ -42,6 +42,8 @@ struct NativeChatScreen: View {
             let seen = ReadState.lastSeen(instance: instance.id, thread: thread.id)
             if seen > 0 { _unreadCutoff = State(initialValue: seen) }
         }
+        // Reopen on the view this group was last showing (chat or a shared app).
+        _groupAppID = State(initialValue: GroupAppMemory.selection[thread.id])
     }
 
     // The pre-tap last-seen time; non-nil = this open should anchor unreads.
@@ -148,6 +150,34 @@ struct NativeChatScreen: View {
 
     @State private var showMembers = false
     @State private var showRename = false
+    @State private var showGroupApps = false
+
+    // The group's chosen view for this session: nil = the conversation, an app
+    // id = that shared app's interface (GroupAppMemory keeps it across pushes,
+    // like the web's groupAppView).
+    @State private var groupAppID: String?
+
+    // The apps this group has added (the model's groupapps fold, already
+    // catalog-filtered). Empty for anything that isn't a group.
+    private var groupApps: [GroupApps.Item] { model.groupApps }
+
+    // The selection, validated against the live fold — an app someone removed
+    // while we were looking at it falls back to the conversation.
+    private var activeGroupAppID: String? {
+        guard let id = groupAppID, groupApps.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
+    // The header menu's view picker ("" = chat) — writes through to the
+    // session memory so reopening the chat restores the same view.
+    private var groupViewSelection: Binding<String> {
+        Binding(
+            get: { activeGroupAppID ?? "" },
+            set: { picked in
+                groupAppID = picked.isEmpty ? nil : picked
+                GroupAppMemory.selection[thread.id] = picked.isEmpty ? nil : picked
+            })
+    }
 
     private var isPinned: Bool {
         store.threads.first { $0.id == thread.id }?.pinned ?? thread.pinned
@@ -191,7 +221,16 @@ struct NativeChatScreen: View {
     }
 
     var body: some View {
-        feed
+        Group {
+            // A picked shared app takes the feed's place (iOS has no split —
+            // like the web on a narrow layout); Chat brings the feed back.
+            if let appID = activeGroupAppID {
+                GroupAppPane(instance: instance, thread: thread, myUserId: store.myUserId,
+                             instanceKeyB64: store.instanceKey(), app: appID)
+            } else {
+                feed
+            }
+        }
             // The thread view lifts over the FEED only (the web's
             // .chatapp-feedwrap overlay) — applied before the safe-area
             // insets, so the header pill stays above it and the real composer
@@ -206,10 +245,32 @@ struct NativeChatScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) { chatHeader }
-            .safeAreaInset(edge: .bottom) { composerCluster }
+            .safeAreaInset(edge: .bottom) {
+                // An app surface owns the whole pane, inputs included — the
+                // chat composer steps aside (ChatView's interface-view rule).
+                if activeGroupAppID == nil { composerCluster }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        // The view picker — the same header toggle app chats
+                        // have (ChatView's App view/Chat view), grown to list
+                        // every app this group has added.
+                        if !groupApps.isEmpty {
+                            Picker("View", selection: groupViewSelection) {
+                                Label("Chat", systemImage: "bubble.left").tag("")
+                                ForEach(groupApps) { app in
+                                    // Every row a Label with an SF-symbol
+                                    // icon: iOS menus align Labels on one
+                                    // grid but silently DROP non-image icons
+                                    // (the emoji glyphs never rendered).
+                                    Label(GroupApps.title(app.id),
+                                          systemImage: GroupApps.symbol(app.id))
+                                        .tag(app.id)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
                         // Group management (Mac parity: View Members / Rename).
                         if isGroup {
                             Button {
@@ -221,6 +282,11 @@ struct NativeChatScreen: View {
                                 showRename = true
                             } label: {
                                 Label("Rename Group", systemImage: "pencil")
+                            }
+                            Button {
+                                showGroupApps = true
+                            } label: {
+                                Label("Manage Apps", systemImage: "square.grid.2x2")
                             }
                         }
                         Button {
@@ -249,6 +315,7 @@ struct NativeChatScreen: View {
             }
             .sheet(isPresented: $showMembers) { MembersSheet(store: store, thread: thread) }
             .sheet(isPresented: $showRename) { RenameGroupSheet(store: store, thread: thread) }
+            .sheet(isPresented: $showGroupApps) { GroupAppsSheet(model: model) }
             .onAppear {
                 model.start()
                 LastOpenedChat.note(origin: instance.origin, thread: thread.id,
