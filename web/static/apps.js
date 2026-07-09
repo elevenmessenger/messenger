@@ -1346,7 +1346,8 @@ function runNoticeAction(a) {
 }
 
 // Whether animations are allowed (honours the OS "reduce motion" setting).
-function motionOK() {
+// Exported for surface hosts (the chat app's command panel eases open/shut).
+export function motionOK() {
   try {
     return !(typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   } catch {

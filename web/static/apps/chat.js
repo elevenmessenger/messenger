@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel, motionOK } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -2798,9 +2798,22 @@ function buildSkeleton(el, ctx) {
       body.appendChild(p);
     }
   };
+  // Whether the panel eases open/shut: the app's call (animate: false opts
+  // out), gated on reduced-motion — and skipped in the command-host embed,
+  // where the panel is the whole page and the NATIVE shell animates the
+  // frame instead (an in-page ease inside a just-revealed frame reads as a
+  // flash, not a slide).
+  const panelEases = (spec) =>
+    spec && spec.animate !== false && motionOK() && !document.body.classList.contains("command-host");
+  const clearPanelEase = () => {
+    panelBox.style.removeProperty("height");
+    panelBox.style.removeProperty("overflow");
+    panelBox.style.removeProperty("transition");
+  };
   const showPanel = (spec) => {
     const prev = panelSpec;
     panelSpec = spec && typeof spec.render === "function" ? spec : null;
+    clearPanelEase(); // a mid-animation replace starts clean
     // Replacing (or closing) a panel tells the outgoing one — best-effort.
     if (prev && prev.onClose) {
       try {
@@ -2843,11 +2856,53 @@ function buildSkeleton(el, ctx) {
     panelBox.append(head, body);
     renderPanelBody(panelSpec, body);
     notifyCommandPanel(ctx.threadId, panelSpec);
+    // Ease up from nothing to the panel's natural height (see panelEases).
+    if (panelEases(panelSpec)) {
+      const h = panelBox.offsetHeight;
+      if (h) {
+        panelBox.style.overflow = "hidden";
+        panelBox.style.height = "0px";
+        void panelBox.offsetHeight; // commit the start height
+        panelBox.style.transition = "height 0.22s ease";
+        panelBox.style.height = h + "px";
+        panelBox.addEventListener("transitionend", clearPanelEase, { once: true });
+        setTimeout(clearPanelEase, 350); // backstop if transitionend never fires
+      }
+    }
     // A bottom panel takes its space from the feed — keep the newest in view.
     if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
   };
-  const hidePanel = () => showPanel(null);
-  cmdPanels.set(ctx.threadId, showPanel);
+  // Dismissal rolls the panel down before tearing it out, unless the app (or
+  // the OS) asked for instant. panelClosing keeps a second Escape (or the ✕)
+  // from re-arming the roll-up mid-flight; a NEW panel opening mid-animation
+  // wins — showPanel resets the inline styles, and the captured spec check
+  // keeps the stale finish() from tearing the newcomer down.
+  let panelClosing = false;
+  const hidePanel = () => {
+    if (!panelSpec || panelClosing) return;
+    if (!panelEases(panelSpec) || !panelBox.isConnected) return showPanel(null);
+    panelClosing = true;
+    const closing = panelSpec;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      panelClosing = false;
+      clearPanelEase();
+      if (panelSpec === closing) showPanel(null);
+    };
+    const startH = panelBox.offsetHeight;
+    if (!startH) return finish();
+    panelBox.style.overflow = "hidden";
+    panelBox.style.height = startH + "px";
+    void panelBox.offsetHeight;
+    panelBox.style.transition = "height 0.2s ease";
+    panelBox.style.height = "0px";
+    panelBox.addEventListener("transitionend", finish, { once: true });
+    setTimeout(finish, 320);
+  };
+  // Programmatic closes (ctx.closePanel) take the same eased path as ✕/Escape.
+  cmdPanels.set(ctx.threadId, (spec) => (spec ? showPanel(spec) : hidePanel()));
   input.addEventListener("paste", (e) => {
     const files = [...((e.clipboardData && e.clipboardData.files) || [])];
     if (files.length) {

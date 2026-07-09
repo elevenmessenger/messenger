@@ -21,7 +21,7 @@ let cmdLog = Logger(subsystem: "com.elevenmessenger.mac", category: "commands")
 
 // What the command-host page tells the shell.
 enum CommandHostEvent {
-    case panel(title: String, height: CGFloat) // reveal (or retitle) the panel
+    case panel(title: String, height: CGFloat, animate: Bool) // reveal (or retitle) the panel
     case panelClosed                           // collapse it (✕, Escape, app close)
     case panelHeight(CGFloat)                  // late layout settled — resize
     case composerInsert(String)                // insert into the native composer
@@ -124,7 +124,8 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             if let p = dict["panel"] as? [String: Any] {
                 let h = (p["height"] as? NSNumber).map { CGFloat(truncating: $0) } ?? 240
                 cmdLog.notice("panel open: \(p["title"] as? String ?? "", privacy: .public) height \(h)")
-                sink?(.panel(title: p["title"] as? String ?? "", height: h))
+                sink?(.panel(title: p["title"] as? String ?? "", height: h,
+                             animate: (p["animate"] as? Bool) ?? true))
             } else {
                 cmdLog.notice("panel closed")
                 sink?(.panelClosed)

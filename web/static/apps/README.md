@@ -366,6 +366,7 @@ through the host's scoped `ctx.host.gif` doorway, because apps never fetch).
     const opened = ctx.panel({
       title: `Emoji matching “${args}”`,   // header line, next to the app's glyph
       // position: "top",                  // pin above the feed instead (default: above the composer)
+      // animate: false,                   // appear/vanish instantly (default: ease up on open, roll down on dismiss)
       render(el, panel) {                  // build DOM into el — textContent for anything user-typed
         for (const r of results) {
           const b = document.createElement("button");

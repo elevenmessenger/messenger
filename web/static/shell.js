@@ -906,7 +906,16 @@ function installCommandHost(tid) {
     // callbacks for unparented webviews) and the panel would deadlock hidden.
     // Timers still run detached, so the late re-measure (fonts, images, and
     // the real width once the shell attaches the frame) uses setTimeout.
-    nativePost({ panel: { title: spec.title || (spec.sender && spec.sender.name) || "", height: measure() } });
+    nativePost({
+      panel: {
+        title: spec.title || (spec.sender && spec.sender.name) || "",
+        height: measure(),
+        // The app's animation choice (animate: false = appear instantly) —
+        // in command-host mode the NATIVE shell owns the reveal, so the flag
+        // rides the post instead of easing in-page (see panelEases, chat.js).
+        animate: spec.animate !== false,
+      },
+    });
     setTimeout(() => nativePost({ panelHeight: measure() }), 350);
   };
   setCommandPanelObserver((threadId, spec) => {
