@@ -111,29 +111,41 @@ public final class ElevenConversationModel: ObservableObject {
 
     private var pendingHop: String?
 
+    // Folds dedupe on CONVERSATION state (said keys, recorded steps, pending
+    // own sends), not just message ids — our own optimistic rows race the
+    // socket echo of the same event, and the REST response's id can lose that
+    // race (the live-duplicates bug).
     private func fold(id: Int64, blob: String, key: GroupKey) {
         guard !foldedIds.contains(id), let data = try? key.decryptData(blob: blob),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         foldedIds.insert(id)
         let type = obj["type"] as? String
         if type == sayType {
-            if let k = obj["key"] as? String { said[k] = true }
+            let k = obj["key"] as? String ?? (obj["text"] as? String ?? "")
+            if said[k] == true { return } // already shown (our own echo)
+            said[k] = true
             if let text = obj["text"] as? String, !text.isEmpty {
                 rows.append(Row(kind: .eleven(text)))
             }
         } else if type == stepType {
-            if let step = obj["step"] as? String {
-                steps[step] = (true, obj["value"] as? String ?? "")
-            }
+            guard let step = obj["step"] as? String else { return }
+            if steps[step]?.done == true { return } // already shown
+            steps[step] = (true, obj["value"] as? String ?? "")
             if let label = obj["label"] as? String, !label.isEmpty {
                 rows.append(Row(kind: .action(label)))
             }
         } else if type == nil || type == "chat" {
-            if let text = obj["text"] as? String, !text.isEmpty {
-                rows.append(Row(kind: .mine(text)))
+            guard let text = obj["text"] as? String, !text.isEmpty else { return }
+            if let i = pendingMine.firstIndex(of: text) {
+                pendingMine.remove(at: i) // our own send's echo
+                return
             }
+            rows.append(Row(kind: .mine(text)))
         }
     }
+
+    // Texts we've optimistically shown, awaiting their echo.
+    private var pendingMine: [String] = []
 
     private func startSocket() {
         guard let base = instance.baseURL else { return }
@@ -157,6 +169,7 @@ public final class ElevenConversationModel: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         rows.append(Row(kind: .mine(trimmed)))
+        pendingMine.append(trimmed)
         await postEvent(["text": trimmed])
         if let handler = answerHandler {
             answerHandler = nil
