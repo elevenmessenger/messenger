@@ -34,6 +34,7 @@ final class WebPanelCommandsTests: XCTestCase {
         XCTAssertTrue(WebPanelCommands.owns("/emoji"))
         XCTAssertTrue(WebPanelCommands.owns("/emoji cat"))
         XCTAssertTrue(WebPanelCommands.owns("  /EMOJI heart  ")) // trimmed + case-insensitive
+        XCTAssertTrue(WebPanelCommands.owns("/gif office party"))
     }
     func testOwnsRejectsEverythingElse() {
         XCTAssertFalse(WebPanelCommands.owns("/emojis cat"))   // whole-token match only

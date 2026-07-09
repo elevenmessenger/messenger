@@ -1,0 +1,205 @@
+// GIF search: `/gif [search]` opens a COMMAND PANEL of Giphy results — tap one
+// and it posts into the chat as a normal encrypted image message, from you.
+// The app never fetches: all Giphy traffic goes through the host's scoped
+// doorway (ctx.host.gif — search, bytes, upload), and what lands in the thread
+// is an ordinary attachment blob, encrypted client-side to the thread key. The
+// server never sees the search, the pick, or the bytes; Giphy sees the query
+// from YOUR client (the one deliberate trade-off — see CLAUDE.md, next to
+// unfurl's). Posting is direct — tap = send, like Slack's /giphy — so the same
+// flow works in the native shells' command-host webview, where there is no web
+// composer to stage into.
+import { defineApp } from "../apps.js";
+
+// The largest GIF we'll post. Giphy's "downsized" rendition targets ~2 MB;
+// this cap is the backstop when only bigger renditions exist.
+export const GIF_MAX_BYTES = 8 * 1024 * 1024;
+
+// pickRendition chooses which rendition of a Giphy result to POST: the
+// smallest acceptable of downsized → fixed_height → original. Sizes arrive as
+// strings (sometimes "0"/absent — the byte fetch re-checks the real length, so
+// an unknown size is allowed through). Pure, so it's unit-testable in Node.
+export function pickRendition(images, maxBytes = GIF_MAX_BYTES) {
+  for (const name of ["downsized", "fixed_height", "original"]) {
+    const r = images && images[name];
+    if (!r || !r.url) continue;
+    const size = parseInt(r.size, 10) || 0;
+    if (size > maxBytes) continue;
+    return { url: r.url, w: parseInt(r.width, 10) || 0, h: parseInt(r.height, 10) || 0 };
+  }
+  return null;
+}
+
+// gifItems maps a raw Giphy data[] page to what the panel renders: a preview
+// (small, fixed-height for an even grid) plus the full images map for
+// pickRendition at post time. Results without a usable preview or post
+// rendition are dropped. Pure, testable.
+export function gifItems(data) {
+  const out = [];
+  for (const g of data || []) {
+    if (!g || !g.images) continue;
+    const p = g.images.fixed_height_small || g.images.fixed_height;
+    if (!p || !p.url || !pickRendition(g.images)) continue;
+    out.push({
+      id: g.id || "",
+      title: g.title || "GIF",
+      preview: { url: p.url, w: parseInt(p.width, 10) || 0, h: parseInt(p.height, 10) || 0 },
+      images: g.images,
+    });
+  }
+  return out;
+}
+
+export const app = defineApp({
+  name: "gif",
+  title: "GIFs",
+  glyph: "🎞️",
+  // Command-only, like /emoji: no personal thread, nothing to instantiate —
+  // the command acts in the chat you typed it in.
+  personal: false,
+  listed: false,
+  initialState: () => ({}),
+  events: {},
+
+  commands: {
+    "/gif": {
+      desc: "find a GIF — tap one to send it here",
+      args: "[search]",
+      run(args, ctx) {
+        const gifHost = ctx.host && ctx.host.gif;
+        if (!gifHost) {
+          ctx.reply({ text: "GIF search isn't available here." });
+          return;
+        }
+        const q = (args || "").trim();
+        const opened = ctx.panel({
+          title: q ? `GIFs matching “${q}”` : "GIFs — tap one to send it",
+          render(el, panel) {
+            buildGifPanel(el, panel, ctx, gifHost, q);
+          },
+        });
+        if (!opened) ctx.reply({ text: "Open a chat to use /gif." });
+      },
+    },
+  },
+
+  styles: `
+.gif-search {
+  width: 100%; box-sizing: border-box; margin: 0 0 8px;
+  padding: 6px 10px; font: inherit; font-size: 13px; color: var(--ink);
+  background: var(--bubble-them); border: 1px solid var(--border); border-radius: 8px;
+}
+.gif-search:focus { outline: none; border-color: var(--accent); }
+.gif-grid { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; }
+.gif-tile {
+  border: none; background: var(--bubble-them); padding: 0; cursor: pointer;
+  border-radius: 8px; overflow: hidden; height: 100px; position: relative;
+}
+.gif-tile img { display: block; height: 100px; width: auto; }
+.gif-tile:hover { outline: 2px solid var(--accent); }
+.gif-tile--busy::after {
+  content: "Sending…"; position: absolute; inset: 0; display: flex;
+  align-items: center; justify-content: center; font-size: 12px; font-weight: 600;
+  color: #fff; background: rgba(0, 0, 0, 0.55);
+}
+.gif-status { font-size: 12px; color: var(--muted); padding: 6px 2px; }
+.gif-credit { font-size: 10px; color: var(--muted); text-align: right; padding-top: 6px; }
+`,
+});
+
+// The panel: a refine-search box, the result grid, a status line, and the
+// attribution Giphy's terms ask for. All Giphy I/O rides the host doorway.
+function buildGifPanel(el, panel, ctx, gifHost, initialQuery) {
+  let posting = false;
+  let searchSeq = 0;
+
+  const search = document.createElement("input");
+  search.className = "gif-search";
+  search.type = "search";
+  search.placeholder = "Search GIFs…";
+  search.value = initialQuery;
+
+  const grid = document.createElement("div");
+  grid.className = "gif-grid";
+  const status = document.createElement("div");
+  status.className = "gif-status";
+  const credit = document.createElement("div");
+  credit.className = "gif-credit";
+  credit.textContent = "Powered by GIPHY";
+  el.append(search, grid, status, credit);
+
+  const setStatus = (text) => {
+    status.textContent = text || "";
+    status.style.display = text ? "" : "none";
+  };
+
+  const post = async (item, tile) => {
+    if (posting) return;
+    posting = true;
+    tile.classList.add("gif-tile--busy");
+    setStatus("");
+    try {
+      const r = pickRendition(item.images);
+      const bytes = r && (await gifHost.bytes(r.url, GIF_MAX_BYTES));
+      if (!bytes) throw new Error("fetch");
+      const name = (item.title || "gif").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "gif";
+      const att = await gifHost.upload(ctx.threadId, bytes, { name: name + ".gif", type: "image/gif", w: r.w, h: r.h });
+      if (!att) throw new Error("upload");
+      const sent = await ctx.emit({ text: "", attachments: [att] });
+      if (!sent) throw new Error("send");
+      panel.close(); // posted — the message in the feed is the result
+    } catch {
+      tile.classList.remove("gif-tile--busy");
+      posting = false;
+      setStatus("Couldn't send that one — try another.");
+    }
+  };
+
+  const show = (items) => {
+    grid.replaceChildren();
+    for (const item of items) {
+      const tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "gif-tile";
+      tile.setAttribute("aria-label", "Send: " + item.title);
+      const img = document.createElement("img");
+      img.src = item.preview.url; // https-only Giphy CDN — allowed by img-src
+      img.alt = item.title;
+      img.loading = "lazy";
+      tile.appendChild(img);
+      tile.onclick = () => post(item, tile);
+      grid.appendChild(tile);
+    }
+  };
+
+  const load = async (q) => {
+    const seq = ++searchSeq;
+    setStatus("Searching…");
+    const data = await gifHost.search(q);
+    if (seq !== searchSeq) return; // a newer search superseded this one
+    if (!data) {
+      show([]);
+      setStatus("Couldn't reach Giphy — check your connection and try again.");
+      return;
+    }
+    const items = gifItems(data);
+    show(items);
+    setStatus(items.length ? "" : `Nothing for “${q}”. Try another search.`);
+  };
+
+  // Refining re-searches (debounced); Enter searches immediately. Escape
+  // bubbles to the pane's handler, which closes the panel.
+  let debounce = 0;
+  search.oninput = () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => load(search.value.trim()), 350);
+  };
+  search.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      clearTimeout(debounce);
+      load(search.value.trim());
+    }
+  };
+
+  load(initialQuery);
+}

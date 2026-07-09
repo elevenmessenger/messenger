@@ -29,10 +29,16 @@ nothing."** Every change must preserve that:
   and MIME type ride *inside* the encrypted message payload, never as server
   metadata.
 
-The single deliberate exception: **link previews** (`unfurl.go`) — the server
-fetches a posted URL to build an OpenGraph card, so it briefly sees URLs (not
-message text). This was an explicit, accepted trade-off and is easy to gate
-behind a setting later.
+Two deliberate exceptions, both easy to gate behind a setting later:
+
+- **Link previews** (`unfurl.go`) — the *server* fetches a posted URL to build
+  an OpenGraph card, so it briefly sees URLs (not message text).
+- **GIF search** (`apps/gif.js` + `hostBridge.gif` in `shell.js`) — the
+  *client* queries Giphy directly (CSP pins `connect-src` to `*.giphy.com`),
+  so Giphy sees the member's search terms and IP; the lchat server sees
+  nothing — the chosen GIF is downloaded client-side, encrypted to the thread
+  key, and posted as an ordinary opaque attachment. The Giphy API key in
+  `shell.js` is a public client identifier, not a secret.
 
 Instance **branding** is plaintext by design and doesn't count against the rule —
 it's admin-set, never user content. Three things: the **group name** (`config`

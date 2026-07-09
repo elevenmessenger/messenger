@@ -67,6 +67,7 @@ import { app as adminApp } from "../web/static/apps/admin.js"; // the admin pane
 import { app as chatApp, viewItems, threadItems } from "../web/static/apps/chat.js"; // the chat app
 import { app as vaultApp } from "../web/static/apps/vault.js"; // the Vault app (registers /vault)
 import { app as emojiApp, searchEmoji } from "../web/static/apps/emoji.js"; // registers /emoji (the command-panel reference app)
+import { app as gifApp, pickRendition, gifItems, GIF_MAX_BYTES } from "../web/static/apps/gif.js"; // registers /gif
 
 // Each app's fold is synthesised from its `events` map by defineApp — the same
 // (state, event) → state reducer the framework folds with. Test it directly.
@@ -1721,6 +1722,61 @@ await test("openCommandPanel guards: no host / no render → false; close reache
   assert.equal(calls[1].spec, null, "close is a null spec to the same host");
   setCommandPanelHost(null);
   assert.equal(openCommandPanel("t1", { render() {} }), false, "no host → false (caller falls back to a reply)");
+});
+
+await test("gif: pickRendition prefers downsized, skips oversize, tolerates missing sizes", () => {
+  const images = {
+    downsized: { url: "https://media0.giphy.com/a.gif", width: "320", height: "240", size: "900000" },
+    fixed_height: { url: "https://media0.giphy.com/b.gif", width: "356", height: "200", size: "1500000" },
+    original: { url: "https://media0.giphy.com/c.gif", width: "480", height: "360", size: "9000000" },
+  };
+  assert.equal(pickRendition(images).url, "https://media0.giphy.com/a.gif");
+  // downsized too big → the next acceptable rendition wins
+  assert.equal(pickRendition({ ...images, downsized: { ...images.downsized, size: String(GIF_MAX_BYTES + 1) } }).url, "https://media0.giphy.com/b.gif");
+  // unknown size sails through — the byte fetch re-checks the real length
+  assert.equal(pickRendition({ downsized: { url: "https://media0.giphy.com/d.gif", width: "1", height: "1" } }).url, "https://media0.giphy.com/d.gif");
+  // nothing acceptable → null
+  assert.equal(pickRendition({ original: { url: "https://media0.giphy.com/c.gif", size: String(GIF_MAX_BYTES * 2) } }), null);
+  assert.equal(pickRendition(undefined), null);
+});
+
+await test("gif: gifItems maps a Giphy page and drops unusable results", () => {
+  const data = [
+    { id: "g1", title: "Cat", images: {
+      fixed_height_small: { url: "https://media0.giphy.com/s.gif", width: "89", height: "100" },
+      downsized: { url: "https://media0.giphy.com/f.gif", width: "320", height: "240", size: "500000" },
+    } },
+    { id: "g2", title: "No preview", images: { downsized: { url: "https://media0.giphy.com/x.gif", size: "1" } } },
+    { id: "g3", title: "No postable rendition", images: { fixed_height_small: { url: "https://media0.giphy.com/y.gif" } } },
+    null,
+  ];
+  const items = gifItems(data);
+  assert.equal(items.length, 1); // g2 has no preview rendition, g3 nothing postable
+  assert.equal(items[0].id, "g1");
+  assert.equal(items[0].preview.url, "https://media0.giphy.com/s.gif");
+  assert.deepEqual(gifItems(null), []);
+});
+
+await test("gif: /gif opens a panel where you typed; no host doorway → a reply", async () => {
+  const opened = [];
+  setCommandPanelHost((threadId, spec) => (opened.push({ threadId, spec }), true));
+  setHostBridge({ gif: { search: async () => [], bytes: async () => null, upload: async () => null } });
+  const replies = [];
+  assert.equal(runCommand("/gif office party", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].threadId, "chatX");
+  assert.match(opened[0].spec.title, /office party/);
+  assert.equal(replies.length, 0);
+  // Without the host doorway (e.g. a stripped-down embed) it explains itself.
+  setHostBridge(null);
+  assert.equal(runCommand("/gif cats", "chatX", (r) => replies.push(r)), true);
+  await tick();
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].text, /isn't available/);
+  assert.equal(opened.length, 1, "no panel without the doorway");
+  setCommandPanelHost(null);
+  assert.equal(gifApp.personal, false);
 });
 
 await test("a no-match /emoji answers with a reply, and the app stays command-only", async () => {
