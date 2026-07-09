@@ -26,7 +26,7 @@ import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, ren
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
-import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
+import { fileIcon, shouldSend, composerToken, ownMessage } from "../ui.js";
 
 // The host bridge: chat.js injects the pieces that are server mechanisms,
 // key-holding machinery, or host state — the app never touches crypto/tokens.
@@ -2673,7 +2673,6 @@ function buildSkeleton(el, ctx) {
   // only to word the "too big" message; the host bridge does the real limiting.
   const MAX_UPLOAD = 25 * 1024 * 1024;
   const MAX_VIDEO_UPLOAD = 50 * 1024 * 1024; // clips get a larger cap (see shell.js)
-  const UNSUPPORTED_TYPE = "That file type isn't supported. You can share images, video, PDFs, text, CSV, JSON, and Office documents.";
   // alert() would freeze an embedded webview (modal blocks the native message
   // channel) — route the error to the shell instead.
   const stageError = (msg) => {
@@ -2699,12 +2698,7 @@ function buildSkeleton(el, ctx) {
     for (const file of files) {
       const isImage = !!(file.type && file.type.startsWith("image/"));
       const isVideo = !!(file.type && file.type.startsWith("video/"));
-      // Reject unsupported types before staging so no loading chip flashes for a
-      // file we were never going to accept (the same allow-list the bridge uses).
-      if (!isImage && !isVideo && !fileAllowed(file.name)) {
-        stageError(UNSUPPORTED_TYPE);
-        continue;
-      }
+      // Any file type stages — size is the only gate (the bridge enforces it).
       const entry = { att: null, isImage, isVideo };
       pending.push(entry);
       refreshStaged();
@@ -2732,7 +2726,6 @@ function buildSkeleton(el, ctx) {
         const msg = att === "photo" ? "Couldn't add that photo. Try a smaller one."
           : att === "size" ? `Couldn't add that file (max ${formatBytes(MAX_UPLOAD)}).`
           : att === "video" ? `Couldn't add that video (max ${formatBytes(MAX_VIDEO_UPLOAD)}).`
-          : att === "type" ? UNSUPPORTED_TYPE
           : "Couldn't add that file.";
         stageError(msg);
       }

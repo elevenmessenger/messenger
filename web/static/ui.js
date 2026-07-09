@@ -162,11 +162,14 @@ export function pinnedFirst(list, isPinned, lastOf = () => 0) {
 }
 
 // ---- attachment policy --------------------------------------------------
-// Which non-image file types may be shared, keyed by extension. It's extension-
-// driven (not MIME) because browsers report inconsistent — often empty — types
-// for documents like .md and .csv. This allowlist IS the safety guard: there's
-// no entry for executables or scripts, so they're rejected. Images take a
-// separate path (downscaled + re-encoded to JPEG before upload).
+// ANY file may be shared (2026-07-09 — the old extension allowlist bit real
+// files, e.g. extensionless text; the server only ever stores an encrypted
+// blob and the name/MIME ride inside the payload, so a type gate bought
+// nothing). This map now only picks icons and download MIMEs for the types we
+// recognise; anything else gets 📎 + octet-stream. It's extension-driven (not
+// MIME) because browsers report inconsistent — often empty — types for
+// documents like .md and .csv. Images still take a separate path (downscaled
+// + re-encoded to JPEG before upload).
 const FILE_TYPES = {
   pdf: { mime: "application/pdf", icon: "📕" },
   txt: { mime: "text/plain", icon: "📄" },
@@ -188,9 +191,10 @@ export function fileExt(name) {
   return m ? m[1].toLowerCase() : "";
 }
 
-// True if a (non-image) file is allowed to be attached, decided by extension.
-export function fileAllowed(name) {
-  return Object.prototype.hasOwnProperty.call(FILE_TYPES, fileExt(name));
+// Any file may be attached — kept (always true) so older call sites keep
+// working; the icon/MIME maps below are the only per-type behaviour left.
+export function fileAllowed() {
+  return true;
 }
 
 // Best-effort MIME for an attachment: the browser's reported type if it gave
