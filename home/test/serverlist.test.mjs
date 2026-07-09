@@ -12,6 +12,11 @@ import {
   filterServers,
   fuzzyMatch,
   soleAdminHold,
+  addTombstone,
+  clearTombstone,
+  tombstonedAt,
+  mergeRemoved,
+  pruneTombstones,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -223,6 +228,58 @@ await test("soleAdminHold engages only on an explicit sole-admin answer (fail-op
   assert.equal(soleAdminHold({ role: "member", sole_admin: true }), false, "field without the role");
   assert.equal(soleAdminHold({ role: "admin", sole_admin: "true" }), false, "malformed answer");
   assert.equal(soleAdminHold(null), false, "no answer at all");
+});
+
+await test("addTombstone upserts newest-per-url without mutating the input", () => {
+  const removed = [{ url: "a", ts: 100 }];
+  const next = addTombstone(removed, "b", 200);
+  assert.deepEqual(
+    next.map((t) => t.url).sort(),
+    ["a", "b"],
+  );
+  assert.equal(removed.length, 1, "input untouched");
+  const bumped = addTombstone(next, "a", 300);
+  assert.equal(tombstonedAt(bumped, "a"), 300, "re-removal keeps the newest ts");
+  assert.equal(bumped.filter((t) => t.url === "a").length, 1, "one tombstone per url");
+});
+
+await test("clearTombstone removes the url; an emptied list drops out entirely", () => {
+  const removed = [{ url: "a", ts: 100 }, { url: "b", ts: 200 }];
+  assert.deepEqual(clearTombstone(removed, "a").map((t) => t.url), ["b"]);
+  assert.equal(clearTombstone([{ url: "a", ts: 100 }], "a"), undefined,
+    "empty list → undefined, so the blob key disappears");
+});
+
+await test("tombstonedAt returns the removal time, 0 when absent or malformed", () => {
+  assert.equal(tombstonedAt([{ url: "a", ts: 42 }], "a"), 42);
+  assert.equal(tombstonedAt([{ url: "a", ts: 42 }], "b"), 0);
+  assert.equal(tombstonedAt(null, "a"), 0);
+  assert.equal(tombstonedAt([{ url: "a", ts: "soon" }], "a"), 0, "malformed ts reads as never");
+});
+
+await test("mergeRemoved unions two lists, newest tombstone per url", () => {
+  const merged = mergeRemoved(
+    [{ url: "a", ts: 100 }, { url: "b", ts: 500 }],
+    [{ url: "a", ts: 300 }, { url: "c", ts: 200 }],
+  );
+  assert.equal(tombstonedAt(merged, "a"), 300, "newer side wins");
+  assert.equal(tombstonedAt(merged, "b"), 500);
+  assert.equal(tombstonedAt(merged, "c"), 200);
+  assert.equal(merged.length, 3);
+});
+
+await test("pruneTombstones drops year-old entries and caps the list at the newest 200", () => {
+  const now = 1_000_000_000_000;
+  const year = 365 * 24 * 60 * 60 * 1000;
+  const fresh = { url: "fresh", ts: now - 1000 };
+  const stale = { url: "stale", ts: now - year - 1 };
+  assert.deepEqual(pruneTombstones([fresh, stale], now), [fresh]);
+
+  const many = Array.from({ length: 250 }, (_, i) => ({ url: "u" + i, ts: now - i }));
+  const capped = pruneTombstones(many, now);
+  assert.equal(capped.length, 200);
+  assert.equal(tombstonedAt(capped, "u0"), now, "newest kept");
+  assert.equal(tombstonedAt(capped, "u249"), 0, "oldest dropped");
 });
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

@@ -11,7 +11,7 @@
 // eleven.js's feel and shell.js's setup bridge. Like setup it must work with
 // no AI and no sidecar (the sidecar's welcome DM stood down in its favour).
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo } from "../apps.js";
-import { makeSay, sayEvents, sayBubble } from "./eleven.js";
+import { makeSay, makeLiveSay, sayEvents, sayBubble } from "./eleven.js";
 import { runFlow } from "./flow.js";
 import WELCOME_FLOW from "./welcome.flow.js";
 import { startTour } from "./tutorial.js";
@@ -88,6 +88,12 @@ function makeVerb(env) {
 // typing beat, the inviter's suggested name (from the invite fragment, never
 // the server), who invited them (decrypted roster label, "" if unknown), and a
 // callback opening the DM the invite created (null if none).
+// One-Eleven mode: when env.live is supplied (the roster has a real agent
+// Eleven), the flow runs INSIDE that agent's DM — scripted lines persist as
+// ordinary "Eleven" chat messages, and env.live.flowState mutes the sidecar
+// brain for the duration so the script and the model never talk over each
+// other. Without env.live (no sidecar — a fresh instance), the app-thread
+// fallback below is unchanged: onboarding never depends on a bot existing.
 export function startWelcome(env) {
   const bridge = setupBridge();
   if (!bridge || running.has(env.threadId)) return;
@@ -102,9 +108,13 @@ export function startWelcome(env) {
     const s = stepState(env.threadId, "access");
     return setupBridge().enrolled() || !!(s && (s.value === "passkey" || s.value === "native"));
   };
-  env.onEnd = () => running.delete(env.threadId);
+  env.onEnd = () => {
+    running.delete(env.threadId);
+    if (env.live) env.live.flowState(false); // un-mute the real Eleven
+  };
+  if (env.live) env.live.flowState(true); // the script has the floor
   const io = {
-    say,
+    say: env.live ? makeLiveSay(env.live) : say,
     ask: awaitAnswer,
     cancelAnswer,
     verb: makeVerb(env),

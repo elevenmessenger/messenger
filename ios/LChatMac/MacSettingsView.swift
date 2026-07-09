@@ -54,6 +54,7 @@ struct MacSettingsView: View {
             } header: {
                 Text("Text size")
             }
+            CLIToolSection()
             Section("Profile") {
                 Picker("Server", selection: $selectedInstanceID) {
                     ForEach(app.instances) { inst in

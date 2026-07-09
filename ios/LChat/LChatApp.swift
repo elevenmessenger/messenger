@@ -64,8 +64,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Add a new instance, or replace one with the same id (re-join).
+    /// Add a new instance, or replace one with the same id (re-join). Both are
+    /// deliberate acts, so the entry is stamped addedAt=now (unless the caller
+    /// set it) — that's what lets it beat an older home-page removal tombstone.
     func add(_ inst: SavedInstance) {
+        var inst = inst
+        if inst.addedAt == nil { inst.addedAt = Date().timeIntervalSince1970 * 1000 }
         if let i = instances.firstIndex(where: { $0.id == inst.id }) {
             instances[i] = inst
         } else {
@@ -139,25 +143,47 @@ final class AppState: ObservableObject {
         HomeSync.pushSoon(instances: instances)
     }
 
-    /// Merge a PULLED vault into this device (the foreground sync): spaces
-    /// signed into elsewhere are added (their credentials ride the vault),
-    /// then the vault's stars/archive/names/order apply — the same vault-wins
-    /// rule as sign-in. No push back: the device state now equals the vault.
-    func merge(vault servers: [HomeVault.Server]) {
-        for s in servers {
+    /// Merge a PULLED vault into this device (the foreground sync): removals
+    /// made on the home page apply first (tombstones drop our stale copies),
+    /// spaces signed into elsewhere are added (their credentials ride the
+    /// vault), then the vault's stars/archive/names/order apply — the same
+    /// vault-wins rule as sign-in. No push back: the device state now equals
+    /// the vault.
+    func merge(vault contents: HomeVault.Contents) {
+        dropTombstoned(contents.removed)
+        for s in contents.servers {
             guard let creds = s.credentials,
-                  !instances.contains(where: { $0.origin == s.url }) else { continue }
+                  !instances.contains(where: { $0.origin == s.url }),
+                  // An entry AND a tombstone (a stale client re-pushed after the
+                  // removal): adding it would stamp addedAt=now, and the next
+                  // push would read that as a deliberate re-add and clear the
+                  // tombstone vault-wide. Let the vault heal instead.
+                  HomeVault.tombstonedAt(contents.removed, url: s.url) == 0 else { continue }
             instances.append(SavedInstance(
                 origin: s.url, deviceToken: creds.token,
                 screenName: creds.name ?? s.name ?? "",
                 userPub: creds.userPub, userPriv: creds.userPriv,
                 groupName: s.name ?? "",
                 starred: s.isStarred ? true : nil,
-                archived: s.isArchived ? true : nil))
+                archived: s.isArchived ? true : nil,
+                addedAt: Date().timeIntervalSince1970 * 1000))
         }
-        applyVault(servers.map {
+        applyVault(contents.servers.map {
             (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
         })
+    }
+
+    /// Apply home-page removals to this device: drop any instance whose vault
+    /// tombstone is newer than when the device gained it. In-memory + persist
+    /// only — deliberately no push (push independently skips tombstoned
+    /// entries, so there's nothing to write back).
+    func dropTombstoned(_ removed: [HomeVault.Tombstone]?) {
+        guard let removed, !removed.isEmpty else { return }
+        let before = instances.count
+        instances.removeAll {
+            HomeVault.tombstonedAt(removed, url: $0.origin) > ($0.addedAt ?? 0)
+        }
+        if instances.count != before { InstancesStore.save(instances) }
     }
 
     /// Archive or unarchive a space: hidden from the drawer's main lists,
@@ -394,7 +420,7 @@ struct RootView: View {
     // The silent vault pull (no-op when signed out or rate-limited).
     private func pullHome() {
         Task {
-            if let contents = await HomeSync.pull() { app.merge(vault: contents.servers) }
+            if let contents = await HomeSync.pull() { app.merge(vault: contents) }
         }
     }
 

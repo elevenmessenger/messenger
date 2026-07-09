@@ -95,6 +95,10 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
 
   const keys = new Map(); // threadId -> { key: CryptoKey, kind: "dm"|"group"|"self" }
   const cursors = new Map(); // threadId -> last message id we've processed
+  // Threads where a client-run scripted flow has the floor (flow.state events
+  // — the one-Eleven welcome): the brain stays quiet there until the script
+  // ends or the entry expires (the fail-safe for a client that dies mid-flow).
+  const muted = new Map(); // threadId -> expiry epoch ms
   let agentNames = new Set(); // roster labels of ALL agents — never reply to one
 
   const get = (path) =>
@@ -511,6 +515,23 @@ export function runBot({ name, session, builtinPersona = "", builtinDocs = "", t
     if (p.type === "connect.oauth") {
       await handleOAuthExchange(threadId, entry, p);
       return;
+    }
+    if (p.type === "flow.state") {
+      // A client-run scripted flow (the one-Eleven welcome, running in this
+      // bot's own DM) taking or ceding the floor — the member's typed answers
+      // belong to the script, not the brain. DMs only; hard expiry so a dead
+      // client can't mute the bot forever. Mirrors the Go runtime's handleTyped.
+      if (entry.kind === "dm") {
+        if (p.active) muted.set(threadId, Date.now() + 15 * 60 * 1000);
+        else muted.delete(threadId);
+      }
+      return;
+    }
+    if (p.type) return; // any other typed payload (a mini-app event), not chat text
+    const exp = muted.get(threadId);
+    if (exp) {
+      if (Date.now() < exp) return; // the script has the floor
+      muted.delete(threadId);
     }
     const trigger = replyTrigger(entry.kind, p.text);
     if (!trigger) return;
