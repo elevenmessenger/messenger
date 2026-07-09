@@ -291,6 +291,10 @@ bridge — so it's two pieces:
 - `panelCtx.close()` — dismiss the panel (e.g. after a tap did its job).
 - `panelCtx.insertText(t)` — insert text at the composer's caret (clamped;
   use it in response to a tap, never spontaneously).
+- `panelCtx.reply({ text, short? })` — a private "only visible to you" record
+  where the member typed, exactly like a command reply (host-clamped, with the
+  Open-app chip added for you). A QUIET app should call this after a panel tap
+  does something — the panel closing is not a receipt.
 
 The whole shape, from `web/static/apps-disabled/mood.js` (the working
 example — paste it into App Studio to try):

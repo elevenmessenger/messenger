@@ -5447,8 +5447,12 @@ function connectWS() {
       } catch {}
       return;
     }
-    // New activity reopens a closed chat (the server clears its hidden flag too).
-    hidden[tid] = false;
+    // New activity reopens a closed chat, mirroring the server's rule — which
+    // SPARES sticky rows: a QUIET app's own events must not resurface its
+    // thread, here or there. Without this mirror the sidebar showed the
+    // thread until the next reload re-synced hidden from the server.
+    const quietTid = threadApp[tid] && (appByName(threadApp[tid]) || {}).quiet;
+    if (!quietTid) hidden[tid] = false;
     // Decrypt once up front: the payload feeds the list preview, and the sender
     // identity inside it decides the unread dot — your own message (sent from
     // another device or tab) must not light the chat up, and replying elsewhere

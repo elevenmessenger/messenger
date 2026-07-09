@@ -417,7 +417,7 @@ function onFrameMessage(rec, ev) {
         title: spec.title,
         position: spec.position,
         animate: spec.animate,
-        render: (el, handle) => mountPanelFrame(app, hostCtx.threadId, spec.data, el, handle),
+        render: (el, handle) => mountPanelFrame(app, hostCtx, spec.data, el, handle),
         onClose: () => teardownPanelMount(app.name),
       });
       reply(rec, m.seq, !!opened);
@@ -443,6 +443,16 @@ function onFrameMessage(rec, ev) {
       }
       break;
     }
+    case "panel-reply": {
+      // A private "only visible to you" record where the member typed — how a
+      // quiet app leaves a trace after its panel did something. Same clamping
+      // + host-owned Open chip as a command reply.
+      if (rec.panelFrame && rec.panelHostCtx && m.spec && typeof m.spec === "object") {
+        const r = sanitizeReply(m.spec, rec.app, rec.panelHostCtx);
+        if (r.text && rec.panelHostCtx.reply) rec.panelHostCtx.reply(r);
+      }
+      break;
+    }
     case "error":
       note(rec, `App error: ${String(m.message || "unknown").slice(0, 200)}`, true);
       break;
@@ -456,7 +466,8 @@ function onFrameMessage(rec, ev) {
 // same sanitized, rate-limited bridge; only `state` reports are ignored.
 const panelMounts = new Map(); // app name → mount record
 
-function mountPanelFrame(app, threadId, data, el, handle) {
+function mountPanelFrame(app, hostCtx, data, el, handle) {
+  const threadId = hostCtx.threadId;
   teardownPanelMount(app.name);
   injectSandboxStyles();
   const iframe = document.createElement("iframe");
@@ -476,6 +487,7 @@ function mountPanelFrame(app, threadId, data, el, handle) {
     emits: [],
     panelFrame: true,
     panelHandle: handle,
+    panelHostCtx: hostCtx, // reply routes where the member typed
     panelData: data,
   };
   mounts.set(iframe, rec);

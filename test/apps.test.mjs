@@ -1816,7 +1816,7 @@ await test("the declarative panel form: ctx.panel({data}) + a panel() hook synth
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0].data, { args: "hello" });
   assert.equal(seen[0].el, el);
-  for (const k of ["close", "insertText", "emit", "id", "me", "getState"]) {
+  for (const k of ["close", "insertText", "reply", "emit", "id", "me", "getState"]) {
     assert.ok(seen[0].keys.includes(k), `panelCtx offers ${k}`);
   }
   assert.ok(fixture.panel, "the hook stays on the app object");

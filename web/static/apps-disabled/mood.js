@@ -58,7 +58,11 @@ export const app = defineApp({
       b.className = "mood-btn";
       b.textContent = mood;
       b.onclick = async () => {
-        await ctx.emit({ type: "mood.set", id: ctx.id(), mood, note: (data && data.note) || "" });
+        const note = (data && data.note) || "";
+        await ctx.emit({ type: "mood.set", id: ctx.id(), mood, note });
+        // Mood is QUIET (no sidebar thread appears), so leave a private
+        // record where the member typed — the panel closing is not a receipt.
+        if (ctx.reply) ctx.reply({ text: `Logged ${mood}${note ? " — " + note : ""}.`, short: `logged ${mood}` });
         ctx.close();
       };
       row.appendChild(b);

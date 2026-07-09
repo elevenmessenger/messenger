@@ -448,8 +448,9 @@ Giphy exception).
 **The declarative form (and member apps).** Instead of a `render` closure you
 may declare a top-level **`panel(data, el, panelCtx)`** hook on the app and
 call `ctx.panel({ title, data })` — the host synthesizes the render, handing
-your hook the JSON `data` plus a panelCtx of `{ close, insertText, emit, id,
-me, getState }`. This is the ONLY form the member-app sandbox supports (a
+your hook the JSON `data` plus a panelCtx of `{ close, insertText, reply,
+emit, id, me, getState }` (`reply` posts the private "only visible to you"
+record where the member typed — a quiet app's receipt). This is the ONLY form the member-app sandbox supports (a
 closure can't cross its bridge — the hook runs in a fresh sandboxed frame
 mounted inside the panel), and it works identically compiled-in, so one file
 runs in both worlds: see `apps-disabled/mood.js` and
