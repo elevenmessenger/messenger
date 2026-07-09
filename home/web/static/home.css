@@ -140,7 +140,7 @@ input:focus-visible { outline: 2px solid var(--accent); border-color: transparen
   display: grid; place-items: center; background: var(--ok); color: #fff;
 }
 .ok-check svg { width: 22px; height: 22px; }
-.created-name { font-family: var(--font-display); font-weight: 700; font-size: 17px; margin: 0 0 4px; }
+.created-name { font-family: var(--font-display); font-weight: 400; font-size: 17px; margin: 0 0 4px; }
 a.btn-link {
   display: block;
   font: inherit;

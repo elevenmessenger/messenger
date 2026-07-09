@@ -69,6 +69,11 @@ targets:
         CFBundleDisplayName: Eleven
         NSCameraUsageDescription: Camera access is needed to scan QR codes for joining chats
         UILaunchScreen: {}
+        # Communication notifications (sender's photo on message banners): the
+        # system requires the intent to be declared here, alongside the
+        # com.apple.developer.usernotifications.communication entitlement.
+        NSUserActivityTypes:
+          - INSendMessageIntent
         # The welcome page's "Open the app" button fires
         # elevenmessenger://add?url=<invite link> (see web/pages/join.html).
         CFBundleURLTypes:

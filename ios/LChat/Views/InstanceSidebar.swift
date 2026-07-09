@@ -12,14 +12,14 @@ struct ServerDrawer: View {
     /// joined by invite link can start syncing its server list any time.
     @ObservedObject var signIn: HomeSignInModel
     var onSelect: (SavedInstance) -> Void
-    var onAdd: () -> Void
-    // The dev reset, owned by RootView (it must also fold nav/session state).
-    var onReset: () -> Void = {}
+    // Sign out = full local reset, owned by RootView (final sync push, wipe,
+    // fold nav/session back to first-run).
+    var onSignOut: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
     @State private var showArchived = false
-    @State private var confirmReset = false
+    @State private var confirmSignOut = false
 
     private var active: [SavedInstance] { app.instances.filter { !$0.isArchived } }
     private var starred: [SavedInstance] { active.filter(\.isStarred) }
@@ -82,23 +82,17 @@ struct ServerDrawer: View {
 
             Divider()
 
-            Button(action: onAdd) {
-                Label("Add a chat", systemImage: "plus")
-                    .font(.body.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
 
             if #unavailable(iOS 18.0) {
                 // The passkey ceremony (PRF) is iOS 18-only — no sign-in
                 // affordances below that; the drawer is just the server list.
                 EmptyView()
             } else if signIn.sessionExists {
+                // Sign out clears the DEVICE — there's no half-signed-out
+                // state with a passkey; the spaces live in the account and
+                // come back on the next sign-in. Hence the confirmation.
                 Button {
-                    signIn.signOut()
+                    confirmSignOut = true
                 } label: {
                     Label("Sign out", systemImage: "person.badge.key")
                         .font(.body.weight(.medium))
@@ -108,6 +102,12 @@ struct ServerDrawer: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .confirmationDialog(
+                    "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+                    isPresented: $confirmSignOut, titleVisibility: .visible
+                ) {
+                    Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
+                }
             } else {
                 Button {
                     Task { await signIn.signIn(into: app) }
@@ -157,26 +157,6 @@ struct ServerDrawer: View {
                         .padding(.bottom, 12)
                 }
             }
-            #if DEBUG
-            // Dev builds only: a true first-run needs the Keychain wiped —
-            // identities survive an app uninstall, so reinstalling isn't a reset.
-            Button {
-                confirmReset = true
-            } label: {
-                Text("Reset app (dev)")
-                    .font(.footnote)
-                    .foregroundStyle(.red.opacity(0.8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .confirmationDialog("Erase every server, key, and message from this device?",
-                                isPresented: $confirmReset, titleVisibility: .visible) {
-                Button("Erase Everything", role: .destructive, action: onReset)
-            }
-            #endif
         }
         .frame(width: 300)
         .frame(maxHeight: .infinity)

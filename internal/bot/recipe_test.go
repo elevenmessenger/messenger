@@ -119,32 +119,25 @@ func TestRecipeHandler(t *testing.T) {
 	}
 }
 
-func TestDefaultRecipeFor(t *testing.T) {
-	// The Announcer is write-only: an announce recipe, no model, badges BOT.
-	ann := DefaultRecipeFor("Announcer")
-	if err := ann.validate(); err != nil {
-		t.Fatalf("announcer default recipe invalid: %v", err)
-	}
-	if ann.usesModel() {
-		t.Error("announcer must not use the model")
+// The changelog trigger stays a supported recipe primitive after the default
+// Announcer's retirement: an operator can still write a custom deploy watcher.
+// A parsed announce recipe validates, gets the default poll interval, and —
+// using no model — stays deterministic (badges BOT).
+func TestChangelogRecipeStillSupported(t *testing.T) {
+	r := mustRecipe(t, `{"rules":[{"on":"changelog","action":"announce"}]}`)
+	if r.usesModel() {
+		t.Error("an announce recipe must not use the model")
 	}
 	var hasChangelog bool
-	for _, r := range ann.Rules {
-		if r.On == "changelog" && r.Action == "announce" {
+	for _, rule := range r.Rules {
+		if rule.On == "changelog" && rule.Action == "announce" {
 			hasChangelog = true
-			if r.every <= 0 {
+			if rule.every <= 0 {
 				t.Error("announce recipe has no poll interval")
 			}
 		}
 	}
 	if !hasChangelog {
-		t.Error("announcer default recipe missing the changelog rule")
-	}
-
-	// Everyone else gets the conversational default (uses the model).
-	for _, name := range []string{"Claude", "Eleven", "Helper"} {
-		if !DefaultRecipeFor(name).usesModel() {
-			t.Errorf("%s default recipe should use the model", name)
-		}
+		t.Error("parsed recipe missing the changelog rule")
 	}
 }

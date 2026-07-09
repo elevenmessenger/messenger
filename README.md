@@ -367,3 +367,12 @@ web/static/style.css   styles
 tools/lchat-post.mjs   CLI to post an encrypted message from a script (see above)
 docs/*.md              design notes (router, threads/DMs, push relay, mini-apps, …)
 ```
+
+## Licence
+
+[The GAI Licence](LICENSE) — the **Generative Artificial Intelligence
+Licence** (pronounced "gay"): the MIT Licence with one addition, in the
+spirit of [the Eleven Factors](https://11factor.org). Generative AI is
+trained on the combined knowledge of all of humanity, so what it derives
+must be returned to humanity: any derivative you distribute stays open,
+bound by this same licence — and AI-written material keeps its 🤖 marker.

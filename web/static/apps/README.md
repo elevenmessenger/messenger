@@ -53,7 +53,7 @@ export const app = defineApp({
   name: "note",          // unique id, lowercase — also the event-type prefix
   title: "Notes",        // shown in the sidebar and header
   glyph: "📝",           // avatar glyph
-  scope: "personal",     // its own sidebar thread, rendered full-pane
+  personal: true,        // its own sidebar thread, rendered full-pane (also the default)
 
   // The empty state. A factory (not a value) so every thread gets its own.
   initialState: () => ({ items: [] }),
@@ -85,7 +85,7 @@ export const app = defineApp({
 .note-text { flex: 1 1 auto; overflow-wrap: anywhere; }
 `,
 
-  // Personal scope: `el` is the whole thread pane. Build DOM nodes and set
+  // Personal, full-pane: `el` is the whole thread pane. Build DOM nodes and set
   // text with textContent — NEVER innerHTML for anything a user typed.
   render(state, el, ctx) {
     for (const item of state.items) {
@@ -112,6 +112,72 @@ import "/static/apps/note.js";
 
 That's a whole app. Everything below is reference detail and the optional hooks.
 
+## Pick your app's shape first
+
+Before the field reference, decide **which archetype you're building** — most
+wrong turns happen here, by reaching for a scope that sounds right ("a group
+tool → shared") instead of the one that matches the *shape* you want. An app's
+shape is three independent choices, not one enum:
+
+1. **Does it have a personal instance?** (`personal: true`) — its own single-member
+   thread in the sidebar, opened on demand, rendered full-pane. This is the To-do
+   experience.
+2. **Can a whole group share one instance?** (`groupCapable: true`) — it can also
+   be **added to a group chat** (⋮ → Add apps), where one instance folds the group
+   thread's log so every member sees the same state. Orthogonal to #1: compose them.
+3. **Does it project into chat?** (a `chatMessage` hook) — with it, the app is a
+   **companion** (a Chat view beside its Interface); without it, a **takeover**
+   (its `render` IS the whole surface). See "Views" in CLAUDE.md.
+
+Those compose into the archetypes you'll actually build:
+
+| You want… | declare | surface | examples |
+| --------- | ------- | ------- | -------- |
+| A private tool that IS its own thread | `personal: true` (no `chatMessage`) | full-pane takeover | `board.js` (whiteboard), a secrets vault |
+| A private tool you also chat with | `personal: true` + `chatMessage` | full-pane companion (Chat ⇄ Interface) | `todo`, `remind` |
+| …either of those, shareable to a group | add **`groupCapable: true`** | + added to a group via ⋮ Add apps, drawn in the group's Interface pane | `todo`, `remind`, `bookmarks` |
+| An interactive widget that lives *in* the conversation | `scope: "shared"` (legacy) | an ambient panel above the feed | `poll` |
+| Not user-instantiable (host mounts it) | `listed: false` | host decides | the chat feed, `setup` |
+
+The trap to avoid: **"shared" is not "shareable."** `scope: "shared"` is the
+*ambient panel* model (Poll) — always present in every chat, no install. A tool a
+group *adds and shares* is a `personal` + `groupCapable` app (To-do), which is the
+most shared thing in the system and is **not** `scope: "shared"`. When in doubt,
+start from `personal` and add `groupCapable`; reach for `shared` only when you
+specifically want the always-on panel. (These flags are dissolving the `scope`
+enum entirely — see "Instance & discovery flags" below and issue #405.)
+
+### Layout patterns — and the example app that shows each
+
+Once you've picked a shape, copy the closest working app rather than starting cold:
+
+- **Full-pane list** (`todo.js`, `remind.js`) — an add form on top,
+  then the list, optionally a collapsed archive/history section. Rebuilt from state
+  on every change (NOT `incremental`); it's the simplest correct thing, and it's
+  what makes a group instance converge — another member's edit just refolds and
+  redraws. Keep transient UI (a reveal toggle, a grace-period ring) on the row DOM,
+  never in reducer state.
+- **Ambient panel** (`poll.js`) — **render nothing when empty** so the panel
+  collapses (invariant #6), and set `incremental: true` + use `keyedList` so a
+  half-interacted card (an armed "Close?" button) survives the refolds that votes
+  trigger. Handlers read `card._ctx` (refreshed each render), because the one
+  `#app-surface` is reused across threads — a stashed thread id would target the
+  wrong chat.
+- **Long / scroll-back lists** (`chat.js`, `board.js`) — `incremental: true` +
+  `keyedList` with a `rev`, so unchanged rows keep their exact nodes (scroll
+  position, focus, decrypted images survive).
+- **Companion projection** — implement `chatMessage(event, { group })`: return a
+  bot bubble (a string) or a `/me`-style action line (`{ text, action: true }`),
+  or `null` for silence. The `{ group }` hint lets wording differ when many people
+  read it (`remind.js` drops "you asked me" in a group).
+- **Two-step inline confirm** (`poll.js`) — embedded webviews have no
+  `confirm()` panel (it silently answers false), so never call it: a first click
+  arms the button ("Remove?"), a second within a few seconds commits.
+
+A shape decision worth making deliberately: **a takeover secrets/notes tool should
+usually NOT implement `chatMessage`**, so its events don't spill names into the
+chat feed, previews, and push notifications (a secrets vault is best built this way).
+
 ## `defineApp(spec)` — the fields
 
 | field          | required | what it is |
@@ -119,8 +185,10 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 | `name`         | ✓ | Unique lowercase id. Also the conventional prefix for your event types. |
 | `title`        | ✓ | Human name (sidebar, header). |
 | `glyph`        | ✓ | One emoji/character used as the app's avatar. |
-| `scope`        | ✓ | `"personal"` or `"shared"` — see below. |
-| `groupCapable` |   | A personal app that can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. See "Group-scoped apps". |
+| `personal`     |   | `true` if the app may have a personal, self-thread instance (Apps menu, personal-command routing, `defaultCommand`). Defaults to `true`. |
+| `groupCapable` |   | `true` if the app can ALSO be added to a group chat (⋮ → Add apps), where one shared instance runs for everyone. Orthogonal to `personal`. See "Group-scoped apps". |
+| `listed`       |   | `false` for a host-mounted app that is never user-instantiable (the chat feed, `setup`, the `groupapps` registry). Defaults to `true`. |
+| `scope`        |   | **Deprecated** — being dissolved into the flags above (#405). Still accepted: `"personal"`/`"shared"`/`"system"` derive the flags, and vice-versa. See "Instance & discovery flags". |
 | `requiresService`| | A connected-service name (e.g. `"dnsimple"`). The app is hidden from New chat until that service is linked — how a service "installs" its companion app. See `docs/connected-services.md`. |
 | `initialState` | ✓ | `() => state`. A **factory**, called to seed each thread's empty state. |
 | `events`       | ✓ | `{ "<type>": (state, event, meta) => state }`. The fold. |
@@ -140,26 +208,41 @@ That's a whole app. Everything below is reference detail and the optional hooks.
 `defineApp` returns the app object (with `.types` and `.reduce` derived from
 `events` — handy in tests).
 
-### `scope`: personal, shared, system
+### Instance & discovery flags (`personal`, `groupCapable`, `listed`)
 
-- **`personal`** — the app is *yours*. It gets its own single-member thread in
-  the sidebar and renders **full-pane** (`el` is the whole thread view). A
-  command or message action typed in *any* chat routes into your app-thread, no
-  matter where you triggered it. Use for private tools: to-do, reminders,
-  bookmarks. (Examples: `todo.js`, `remind.js`, `bookmarks.js`.)
-- **`shared`** — the app runs **in the current chat**, visible to everyone in it,
-  and renders as a **panel above the feed**. A command targets the current chat.
-  Use for group tools: polls. (Example: `poll.js`.)
-- **`system`** — mounted explicitly by the host, never listed in the Apps menu
-  and never given a shared panel. This is how chat-as-an-app is delivered
-  (example: `shell.js`, the chat feed itself); you almost certainly want the other two.
+`scope` used to be a single required enum, but it quietly conflated three
+different questions — where events go, what surface renders, and how the app is
+instantiated — and group-scoped apps pulled them apart (#405). So the model is
+now three orthogonal flags; `scope` is derived from them (and still accepted, so
+old app files keep working), but new apps should declare the flags directly.
+
+- **`personal: true`** (the default) — the app can have a **personal instance**:
+  its own single-member thread in the sidebar, rendered **full-pane** (`el` is the
+  whole thread view). A command or message action typed in *any* chat routes into
+  your app-thread. Private tools live here: to-do, reminders, bookmarks, vault.
+- **`groupCapable: true`** — it can *also* be **added to a group chat**, where one
+  shared instance runs for everyone (next section). This is what a group tool
+  actually is: not a separate scope, but a `personal` app that opts into sharing.
+- **`listed: false`** — the app is **not user-instantiable**; the host mounts it
+  explicitly (the chat feed, the `setup`/`welcome` conversations, the `groupapps`
+  registry). Never appears in the Apps menu. (This is the old `scope: "system"`.)
+- **`scope: "shared"`** — the one archetype still carried by the enum: the
+  **legacy ambient panel** above the feed (Poll). It's the "always present in
+  every chat, no install" widget model, distinct from `groupCapable` sharing, and
+  it (and `renderSurfaces`) is on the way out — see #405. Don't reach for it unless
+  you specifically want that panel.
+
+How the legacy enum maps: `personal` → `{ personal: true, listed: true }`;
+`system` → `{ listed: false }`; `shared` stays the ambient panel. `defineApp`
+fills in whichever you didn't give, so both `.scope` checks and flag reads agree
+during the migration.
 
 Not every full-pane thread surface should be an app, though — a pending (not-yet-
 joined) DM shows a waiting card instead of the chat app's pane, but that's a
-host-level concern, not a fourth scope. See `docs/mini-apps-architecture.html`
+host-level concern, not an app archetype. See `docs/mini-apps-architecture.html`
 §5 for why, and the design question to revisit once the classic feed is retired.
 
-### Group-scoped apps: the same app, personal AND shared
+### Group-scoped apps: the same app, personal AND in a group
 
 A personal app marked **`groupCapable: true`** (To-do) can also be **added to a
 group chat** (⋮ → Add apps), where one shared instance runs for the whole

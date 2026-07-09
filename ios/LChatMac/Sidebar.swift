@@ -13,6 +13,10 @@ import UniformTypeIdentifiers
 struct Sidebar: View {
     @EnvironmentObject var app: MacAppState
     @State private var dragging: SavedChat?
+    // Sign out from the rail's "…" menu — same full-reset semantics as the
+    // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
+    @StateObject private var signOut = MacHomeSignIn()
+    @State private var confirmSignOut = false
 
     // The rail shows favourites ONLY when any exist; otherwise up to nine
     // spaces. Everything else lives in the "…" menu — archived spaces at its
@@ -55,6 +59,17 @@ struct Sidebar: View {
         // Keyed by the SET of chat ids (not the array) so reordering doesn't re-run
         // the name fetch — only adding/removing an instance does.
         .task(id: Set(app.chats.map(\.id))) { await loadNames() }
+        // Sign-ins happen on other surfaces (first-run, Settings, the browser
+        // handoff) — re-check whenever the rail shows so the item isn't stale.
+        .onAppear { signOut.refreshSession() }
+        .confirmationDialog(
+            "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
+            isPresented: $confirmSignOut, titleVisibility: .visible
+        ) {
+            Button("Sign Out & Clear This Mac", role: .destructive) {
+                Task { await signOut.signOut(from: app) }
+            }
+        }
     }
 
     private func icon(_ chat: SavedChat) -> some View {
@@ -100,9 +115,12 @@ struct Sidebar: View {
                 }
             }
             Divider()
-            Button("Add a Chat…") { app.showAdd = true }
             Button("Manage Spaces on Eleven…") {
                 NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
+            }
+            if signOut.sessionExists {
+                Divider()
+                Button("Sign Out…") { confirmSignOut = true }
             }
         } label: {
             Image(systemName: "ellipsis")

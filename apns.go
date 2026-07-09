@@ -101,6 +101,10 @@ func (db *DB) deleteAPNsTokensForToken(token string) error {
 // push relay. nil means APNs is disabled (Web Push only), exactly as before.
 type apnsSender interface {
 	send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error
+	// sendAlert carries a PLAINTEXT banner — only ever the changelog
+	// announcement (announce.go), which is branding-class text, not user
+	// content. Same ErrGone/prune contract as send.
+	sendAlert(deviceToken string, sandbox bool, title, body string) error
 }
 
 // directSender is today's transport: the .p8 lives in this instance's env and
@@ -109,6 +113,10 @@ type directSender struct{ c *apns.Client }
 
 func (d directSender) send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
 	return d.c.Send(deviceToken, sandbox, threadID, blob, id, at)
+}
+
+func (d directSender) sendAlert(deviceToken string, sandbox bool, title, body string) error {
+	return d.c.SendAlert(deviceToken, sandbox, title, body)
 }
 
 // relaySender forwards to push.elevenmessenger.com. It posts the same
@@ -127,10 +135,24 @@ type relaySender struct {
 func (r relaySender) send(deviceToken string, sandbox bool, threadID, blob string, id, at int64) error {
 	// id/at ride along for the NSE's local-store ingest (see apns.BuildPayload);
 	// an older relay just ignores the extra fields and the feature stays off.
-	body, _ := json.Marshal(map[string]any{
+	return r.post(map[string]any{
 		"device_token": deviceToken, "sandbox": sandbox, "thread": threadID, "blob": blob,
 		"id": id, "at": at,
 	})
+}
+
+func (r relaySender) sendAlert(deviceToken string, sandbox bool, title, body string) error {
+	// An older relay ignores title/body and forwards an empty-blob push — the
+	// NSE can't decrypt it, so the admin sees the generic "New message"
+	// placeholder until the relay is redeployed. Degraded, never broken.
+	return r.post(map[string]any{
+		"device_token": deviceToken, "sandbox": sandbox,
+		"changelog": true, "title": title, "body": body,
+	})
+}
+
+func (r relaySender) post(fields map[string]any) error {
+	body, _ := json.Marshal(fields)
 	req, err := http.NewRequest("POST", r.url, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -204,6 +226,37 @@ func (s *Server) apnsFanOut(threadID, blob string, id, at int64, exceptToken str
 		log.Println("apns: list tokens:", err)
 		return 0
 	}
+	return s.apnsSendSelected("msg", tokens, exceptToken, skipActive, recipients, func(t APNsToken) error {
+		return s.apns.send(t.APNsToken, t.Sandbox, threadID, blob, id, at)
+	})
+}
+
+// apnsAnnounce carries the plaintext changelog banner (announce.go) to the
+// admins' iPhones — the APNs twin of the Web Push side of announceChangelog.
+// No sender to exclude and no active-skip, for the same reasons as there. The
+// alert payload has a hard OS cap, so the body is truncated tighter than Web
+// Push's.
+func (s *Server) apnsAnnounce(title, body string, recipients map[string]bool) int {
+	if s.apns == nil {
+		return 0
+	}
+	tokens, err := s.db.listAPNsTokens()
+	if err != nil {
+		log.Println("apns: list tokens:", err)
+		return 0
+	}
+	if r := []rune(body); len(r) > 800 {
+		body = string(r[:800]) + "…"
+	}
+	return s.apnsSendSelected("changelog", tokens, "", false, recipients, func(t APNsToken) error {
+		return s.apns.sendAlert(t.APNsToken, t.Sandbox, title, body)
+	})
+}
+
+// apnsSendSelected applies the selectRecipients rules to APNs tokens (keep the
+// filter in lockstep with push.go's selectRecipients) and sends concurrently,
+// pruning tokens Apple reports gone.
+func (s *Server) apnsSendSelected(kind string, tokens []APNsToken, exceptToken string, skipActive bool, recipients map[string]bool, sendOne func(APNsToken) error) int {
 	senderUser := ""
 	exceptHash := ""
 	if exceptToken != "" {
@@ -235,7 +288,7 @@ func (s *Server) apnsFanOut(threadID, blob string, id, at int64, exceptToken str
 		go func(t APNsToken) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			err := s.apns.send(t.APNsToken, t.Sandbox, threadID, blob, id, at)
+			err := sendOne(t)
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -251,6 +304,6 @@ func (s *Server) apnsFanOut(threadID, blob string, id, at int64, exceptToken str
 	wg.Wait()
 	// Mirror push.go's summary line — silence here is indistinguishable from
 	// "no registered iPhones", which makes push failures undebuggable.
-	log.Printf("apns[msg]: %d token(s), %d after exclusions, %d sent", len(tokens), selected, sent)
+	log.Printf("apns[%s]: %d token(s), %d after exclusions, %d sent", kind, len(tokens), selected, sent)
 	return sent
 }

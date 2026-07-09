@@ -7,8 +7,70 @@
 // HOST-OWNED surface: instance settings are real server state, not thread
 // events, so everything reads and writes through the host bridge
 // (setSetupBridge in shell.js) — the app itself holds no tokens and no fetch
-// calls of its own. Its thread's event log stays empty by design.
+// calls of its own. The one thing that DOES live in the thread's event log is
+// the update stream: release notes the app posts (admin.note), read in the
+// companion Chat view — see announceNew below.
 import { defineApp, setupBridge, registerFloorCommand, openAppThread } from "../apps.js";
+import { changelogParagraphs } from "../format.js";
+
+// ── Release notes → the Chat view ─────────────────────────────────────────
+// In place of the retired Announcer bot, the Admin app POSTS each new release
+// note into this thread as an ordinary encrypted event; chatMessage projects it
+// as a bubble from "Admin", so updates read as a conversation — the same
+// one-log-two-views model as To-do, with the chat side read-only (chatReadOnly).
+// State is just the ids already posted; the first-ever run baselines silently
+// (records everything current, posts nothing) so a new admin isn't greeted by
+// the whole backlog — exactly the Announcer's first-tick behaviour.
+//
+// Runs once per thread per page load, when the app renders. The check needs
+// state AFTER the history fold, which is exactly when render() first fires.
+//
+// An emit on a closed socket returns false — and right after a reload the
+// Admin thread often renders BEFORE the WebSocket is up (it reopens as the
+// active thread during boot). An idle thread may never render again (no events
+// arrive to trigger one), so a failed send can't wait for the next render: it
+// retries here, briefly, re-reading state each attempt. `posted` guards the
+// same pass re-sending an entry whose echo hasn't folded back yet.
+const announcedFor = new Set();
+async function announceNew(ctx) {
+  if (announcedFor.has(ctx.threadId)) return;
+  announcedFor.add(ctx.threadId);
+  try {
+    const bridge = setupBridge();
+    if (!bridge || !bridge.changelog) return;
+    const entries = await bridge.changelog(); // oldest-first, [] on failure
+    if (!entries.length) return;
+    const posted = new Set();
+    for (let attempt = 0; attempt < 15; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 2000));
+      // getState() is undefined until the thread's FIRST event folds — and on a
+      // brand-new Admin thread the baseline we're about to post IS that first
+      // event, so guard the empty store.
+      const seen = new Set((ctx.getState() || {}).seen || []);
+      let unsent = false;
+      if (!seen.size && !posted.size) {
+        // First run: baseline silently — record everything current, post nothing.
+        if (await ctx.emit({ type: "admin.baseline", ids: entries.map((e) => e.id) })) return;
+        unsent = true;
+      } else {
+        for (const e of entries) {
+          if (!e.id || seen.has(e.id) || posted.has(e.id)) continue;
+          const text = changelogParagraphs(e.text).join("\n\n");
+          if (!text) continue;
+          if (await ctx.emit({ type: "admin.note", id: e.id, text })) posted.add(e.id);
+          else {
+            unsent = true;
+            break;
+          }
+        }
+      }
+      if (!unsent) return;
+    }
+    announcedFor.delete(ctx.threadId); // still unsent after ~30s — a later render retries
+  } catch {
+    announcedFor.delete(ctx.threadId);
+  }
+}
 
 // /admin works from any chat (like /tutorial): gated on the caller's role, it
 // answers in place for non-admins and opens the panel for admins.
@@ -30,8 +92,31 @@ export const app = defineApp({
   glyph: "🛠️",
   scope: "system",
   snapshot: false,
-  initialState: () => ({}),
-  events: {},
+  // A companion app that leads with its Interface: opening Admin shows the
+  // settings panel (not the split), with the read-only update stream one
+  // Chat-toggle away.
+  defaultView: "interface",
+  chatReadOnly: true,
+  initialState: () => ({ seen: [] }),
+  events: {
+    // One event per release note posted into this thread; `seen` (the posted
+    // ids) is the cross-device watermark deciding what's still new.
+    "admin.note": (s, e) =>
+      typeof e.id === "string" && e.id && !(s.seen || []).includes(e.id) ? { seen: [...(s.seen || []), e.id] } : s,
+    // First-run baseline: mark everything current as seen, posting nothing.
+    "admin.baseline": (s, e) =>
+      Array.isArray(e.ids) ? { seen: [...new Set([...(s.seen || []), ...e.ids.filter((x) => typeof x === "string" && x)])] } : s,
+  },
+
+  // A posted note reads as a message from Admin; the baseline is silent
+  // housekeeping. This hook is also the companion-view opt-in (see apps.js).
+  chatMessage(e) {
+    if (e.type === "admin.note" && e.text) return e.text;
+    return null;
+  },
+
+  // The empty-state intro shown at the top of the Chat view.
+  chatIntro: "Updates about this space are posted here — you'll see the release notes whenever your space updates itself.",
 
   styles: `
 .admin-root { max-width: 480px; margin: 0 auto; padding: 28px 20px 48px; }
@@ -52,6 +137,14 @@ export const app = defineApp({
 .admin-preview-glyph { font-size: 44px; line-height: 64px; margin-bottom: 12px; }
 .admin-preview-title { font-size: 18px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .admin-preview-sub { font-size: 13px; color: var(--muted); margin-top: 4px; }
+/* mirrors .welcome-desc on the real join card: the description is content to
+   read, not chrome — a tinted panel with full-strength text. */
+.admin-preview-desc {
+  font-size: 12px; color: var(--ink); text-align: left;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 10px; padding: 8px 10px; margin-top: 8px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .admin-preview-caption {
   text-align: center; font-size: 12px; color: var(--muted); margin: 10px 0 6px;
 }
@@ -65,11 +158,14 @@ export const app = defineApp({
 }
 .admin-row { display: flex; gap: 10px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
 .admin-row label { flex: 0 0 104px; font-size: 14px; color: var(--muted); }
-.admin-row input[type="text"], .admin-row input[type="email"], .admin-row select {
+.admin-row input[type="text"], .admin-row input[type="email"], .admin-row select, .admin-row textarea {
   flex: 1 1 160px; min-width: 0; font: inherit; padding: 8px 12px;
   border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--ink);
 }
-.admin-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.admin-row textarea { resize: vertical; }
+.admin-row-top { align-items: flex-start; } /* textarea rows: label hugs the top */
+.admin-row-top label { padding-top: 8px; }
+.admin-row input:focus-visible, .admin-row textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
 .admin-row button { flex: none; }
 .admin-status { font-size: 13px; color: var(--muted); min-height: 1.2em; }
 .admin-photo { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; border: 1px solid var(--border); }
@@ -103,6 +199,10 @@ export const app = defineApp({
     root.className = "admin-root";
     el.appendChild(root);
     if (!bridge) return;
+
+    // Post any release notes that shipped since the last visit into the Chat
+    // view (this thread's read-only stream) — see announceNew below.
+    announceNew(ctx);
 
     const section = (title) => {
       const s = document.createElement("div");
@@ -167,7 +267,12 @@ export const app = defineApp({
     const previewSub = document.createElement("div");
     previewSub.className = "admin-preview-sub";
     previewSub.textContent = "Private, end-to-end encrypted chat.";
-    preview.append(previewGlyph, previewPhoto, previewTitle, previewSub);
+    // The space description renders on the real join card (below the sub line),
+    // so the miniature mirrors it — live as the admin types, hidden when empty.
+    const previewDesc = document.createElement("div");
+    previewDesc.className = "admin-preview-desc";
+    previewDesc.style.display = "none";
+    preview.append(previewGlyph, previewPhoto, previewTitle, previewSub, previewDesc);
     root.appendChild(preview);
     const previewCaption = document.createElement("div");
     previewCaption.className = "admin-preview-caption";
@@ -198,6 +303,23 @@ export const app = defineApp({
     const photoState = { has: false, alt: "" };
     nameInput.addEventListener("input", () => paintPreview(nameInput.value.trim(), photoState.has, photoState.alt));
 
+    const descRow = document.createElement("div");
+    descRow.className = "admin-row admin-row-top";
+    const descLabel = document.createElement("label");
+    descLabel.textContent = "Description";
+    const descInput = document.createElement("textarea");
+    descInput.rows = 3;
+    descInput.maxLength = 500;
+    descInput.placeholder = "What is this space? Members and the people they invite can read this.";
+    descRow.append(descLabel, descInput);
+    space.appendChild(descRow);
+    const paintPreviewDesc = () => {
+      const d = descInput.value.trim();
+      previewDesc.textContent = d;
+      previewDesc.style.display = d ? "" : "none";
+    };
+    descInput.addEventListener("input", paintPreviewDesc);
+
     const emailRow = document.createElement("div");
     emailRow.className = "admin-row";
     const emailLabel = document.createElement("label");
@@ -216,7 +338,11 @@ export const app = defineApp({
     const spaceStatus = statusLine(space);
 
     save.onclick = async () => {
-      const result = await bridge.saveSpace({ name: nameInput.value.trim(), email: emailInput.value.trim() });
+      const result = await bridge.saveSpace({
+        name: nameInput.value.trim(),
+        email: emailInput.value.trim(),
+        description: descInput.value.trim(),
+      });
       flash(
         spaceStatus,
         result === "ok"
@@ -402,6 +528,8 @@ export const app = defineApp({
     bridge.groupInfo().then((info) => {
       if (!info) return flash(spaceStatus, "Couldn't load settings — are you an admin?");
       nameInput.value = info.name || "";
+      descInput.value = info.description || "";
+      paintPreviewDesc();
       emailInput.value = info.email || "";
       invCheck.checked = !!info.userInvites;
       autoCheck.checked = !!info.updateAuto;

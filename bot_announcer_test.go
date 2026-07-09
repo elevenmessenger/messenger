@@ -1,5 +1,9 @@
 package main
 
+// These tests exercise bot.Announcer — since the default "Announcer" identity's
+// retirement, the engine behind a custom recipe's `changelog` rule
+// (docs/bot-recipes.md). The identity name in here is just a label.
+
 import (
 	"bytes"
 	"encoding/json"

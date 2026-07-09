@@ -11,6 +11,7 @@ import {
   orderServers,
   filterServers,
   fuzzyMatch,
+  soleAdminHold,
 } from "../web/static/serverlist.js";
 
 let failures = 0;
@@ -213,6 +214,15 @@ await test("filterServers keeps fuzzy matches over name + host, order preserved"
   assert.deepEqual(urls(filterServers(servers, "11ch")), ["https://a4f.11ch.at"], "matches the host");
   assert.deepEqual(urls(filterServers(servers, "")), urls(servers), "empty query = everything");
   assert.deepEqual(filterServers(servers, "zzzz"), [], "no matches");
+});
+
+await test("soleAdminHold engages only on an explicit sole-admin answer (fail-open)", () => {
+  assert.equal(soleAdminHold({ role: "admin", sole_admin: true }), true, "the one positive case");
+  assert.equal(soleAdminHold({ role: "admin", sole_admin: false }), false, "other admins exist");
+  assert.equal(soleAdminHold({ role: "admin" }), false, "older build without the field");
+  assert.equal(soleAdminHold({ role: "member", sole_admin: true }), false, "field without the role");
+  assert.equal(soleAdminHold({ role: "admin", sole_admin: "true" }), false, "malformed answer");
+  assert.equal(soleAdminHold(null), false, "no answer at all");
 });
 
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASSED");

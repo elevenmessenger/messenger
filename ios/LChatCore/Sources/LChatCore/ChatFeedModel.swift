@@ -1058,6 +1058,46 @@ public final class ChatFeedModel: ObservableObject {
         Self.replyTarget(in: messages, for: m)
     }
 
+    /// The reply thread rooted at `rootID`: the root message (when loaded)
+    /// first, then every message whose RESOLVED thread root is that id, in
+    /// server order. Legacy chains (a reply quoting another reply) resolve
+    /// transitively via threadRoots, so they land in the same thread as their
+    /// ancestors; when the root itself has scrolled out of the loaded window
+    /// the replies still fold (the view renders the quoted snapshot as its
+    /// header instead). Mirrors chat.js's threadItems — the thread view
+    /// re-derives this from current state on every publish, never a cached
+    /// list. Pinned by the web twin in test/apps.test.mjs.
+    nonisolated public static func threadItems(in list: [Message], root rootID: Int64) -> [Message] {
+        let roots = threadRoots(list)
+        var out: [Message] = []
+        if let root = list.first(where: { $0.id == rootID }) { out.append(root) }
+        out.append(contentsOf: list.filter { roots[$0.id] == rootID })
+        return out.sorted { $0.id < $1.id }
+    }
+
+    /// The ReplyRef the open thread view stages on the composer (always the
+    /// thread's root) — doubling as the header stand-in while the root isn't
+    /// loaded. A loaded root snapshots its name/snippet fresh; otherwise fall
+    /// back to the deepest quoted ref any loaded member of the thread carries
+    /// (the web hands openThread the tapped message's replyTarget as this
+    /// fallback; natively the tap only carries the root id, so it's re-derived
+    /// from state).
+    nonisolated public static func threadReplyRef(in list: [Message], root rootID: Int64) -> ReplyRef {
+        if let root = list.first(where: { $0.id == rootID }) {
+            return ReplyRef(id: root.id, name: root.name, snippet: replySnippet(root.raw))
+        }
+        let roots = threadRoots(list)
+        if let m = list.first(where: { roots[$0.id] == rootID }) {
+            return replyTarget(in: list, for: m)
+        }
+        return ReplyRef(id: rootID)
+    }
+
+    /// Live convenience for the containers' openThread/stageThreadReply.
+    public func threadReplyRef(root rootID: Int64) -> ReplyRef {
+        Self.threadReplyRef(in: messages, root: rootID)
+    }
+
     // Re-derive each message's reply-thread tally (chat.js's replyCounts fold):
     // every reply counts toward its resolved ROOT, so a legacy chain tallies on
     // the thread's top message. Runs once per batch, before the list publishes.

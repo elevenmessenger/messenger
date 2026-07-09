@@ -12,7 +12,7 @@
 # ANTHROPIC_API_KEY is OPTIONAL: omit it for a deterministic, bot-only sidecar —
 # Eleven still welcomes new members and answers slash commands, badges BOT (not
 # AI), and declines free-form questions until a key is set. With a key it
-# "upgrades" to conversational AI. (Claude/Announcer are unaffected either way.)
+# "upgrades" to conversational AI. (Claude is unaffected either way.)
 #
 # LCHAT_INVITE is only needed on the FIRST deploy (the sidecar self-provisions
 # and persists its session to the /data disk; later deploys ignore it).
@@ -28,7 +28,14 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 cp -R "$REPO"/. "$TMP"/
-rm -rf "$TMP/.git"
+# Trim the context before Miren uploads it (it uploads this dir FIRST, so a fat
+# working tree makes every deploy crawl). The agent image only needs agent/ +
+# web/static/crypto.js (deps are rebuilt via `npm ci` in Dockerfile.agent), so
+# drop the native ios/ build output (~700MB), node_modules everywhere, VCS/agent
+# dirs, the local binary, and *.db. Mirrors deploy/miren.sh.
+rm -rf "$TMP/.git" "$TMP/ios" "$TMP/.claude" "$TMP/lchat" \
+       "$TMP"/*.db "$TMP"/*.db-wal "$TMP"/*.db-shm
+find "$TMP" -name node_modules -type d -prune -exec rm -rf {} + 2>/dev/null || true
 sed "s/__APP__/$APP/g" "$REPO/.miren/agent.app.toml" > "$TMP/.miren/app.toml"
 
 ENVARGS=(-e "LCHAT_BASE=$LCHAT_BASE")
@@ -38,7 +45,6 @@ ENVARGS=(-e "LCHAT_BASE=$LCHAT_BASE")
 [ -n "${LCHAT_AGENT_NAME:-}" ] && ENVARGS+=(-e "LCHAT_AGENT_NAME=$LCHAT_AGENT_NAME")
 [ -n "${LCHAT_MODEL:-}" ]      && ENVARGS+=(-e "LCHAT_MODEL=$LCHAT_MODEL")
 # First-boot invites for the other default identities, like LCHAT_INVITE.
-[ -n "${LCHAT_ANNOUNCER_INVITE:-}" ] && ENVARGS+=(-e "LCHAT_ANNOUNCER_INVITE=$LCHAT_ANNOUNCER_INVITE")
 [ -n "${LCHAT_ELEVEN_INVITE:-}" ]    && ENVARGS+=(-e "LCHAT_ELEVEN_INVITE=$LCHAT_ELEVEN_INVITE")
 
 echo "Deploying sidecar '$APP' (cluster $CLUSTER) -> $LCHAT_BASE"

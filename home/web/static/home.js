@@ -21,9 +21,10 @@ import {
 } from "/static/backup-core.js";
 import {
   partitionServers, partitionArchived, setArchived,
-  toggleStar, moveInGroup, orderServers, filterServers,
+  toggleStar, moveInGroup, orderServers, filterServers, soleAdminHold,
 } from "/static/serverlist.js";
 import { mountFader } from "/static/fader.js";
+import { startHomeLoader, finishHomeLoader } from "/static/bootscene.js";
 
 // ---- session state ----------------------------------------------------------
 // Session-only on purpose (the design doc's web default): closing the tab
@@ -688,6 +689,12 @@ function closeCreate() {
 
 // archiving is the entry currently in the stern delete step of the archive.
 let archiving = null;
+// The last-admin guard: before letting someone drop the only saved copy of a
+// space's ONLY admin key, ask the space itself (checkSoleAdmin). While
+// sternSoleAdmin is set, "Delete your access" stays off; sternDestroyable
+// (provisioner ownership confirmed) picks which way the note points instead.
+let sternSoleAdmin = false;
+let sternDestroyable = false;
 
 // openArchive shows the archive screen (the archived-spaces list).
 function openArchive() {
@@ -695,6 +702,7 @@ function openArchive() {
   archiving = null;
   $("vault").classList.add("hidden");
   $("archive-stern").classList.add("hidden");
+  $("archive-checking").classList.add("hidden");
   $("archive-main").classList.remove("hidden");
   $("archive").classList.remove("hidden");
   archiveStatus("");
@@ -711,6 +719,7 @@ function closeArchive() {
 function closeArchiveStern() {
   archiving = null;
   $("archive-stern").classList.add("hidden");
+  $("archive-checking").classList.add("hidden");
   $("archive-main").classList.remove("hidden");
   archiveStatus("");
 }
@@ -771,34 +780,108 @@ function unarchiveSpace(s) {
   persistVault(archiveStatus);
 }
 
+// The stern step assembles BEFORE it shows: both checks (ownership → destroy
+// zone, last-admin → hold) run first, so pieces never pop into a visible panel.
+// A fast answer shows no loader at all; past STERN_LOADER_DELAY_MS the spinner
+// appears, and at STERN_CHECK_CAP_MS we reveal with whatever has settled — a
+// straggler still applies live (rare, and correctness beats stillness).
+const STERN_LOADER_DELAY_MS = 150;
+const STERN_CHECK_CAP_MS = 2500;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // openArchiveDelete opens the stern permanent-delete step for one archived space.
-// "Delete your access" (drop the saved entry) is always offered; for a space THIS
-// account created, the deeper "destroy for everyone" is revealed too (ownership
-// checked against the provisioner ledger; the server re-enforces it on delete).
-function openArchiveDelete(s) {
+// "Delete your access" (drop the saved entry) is offered unless the space reports
+// this is its ONLY admin key (checkSoleAdmin); for a space THIS account created,
+// the deeper "destroy for everyone" is revealed too (ownership checked against
+// the provisioner ledger; the server re-enforces it on delete).
+async function openArchiveDelete(s) {
   archiving = s;
+  sternSoleAdmin = false;
+  sternDestroyable = false;
   const host = hostOf(s.url);
   $("stern-name").textContent = labelOf(s);
   $("stern-host").textContent = host;
   $("delete-arm").value = "";
   $("delete-arm").placeholder = host;
   $("delete-access").disabled = true;
+  $("sole-admin-note").classList.add("hidden");
   $("destroy-zone").classList.add("hidden");
   $("destroy-forever").disabled = true;
   $("archive-main").classList.add("hidden");
-  $("archive-stern").classList.remove("hidden");
+  $("archive-stern").classList.add("hidden");
+  $("archive-checking").classList.add("hidden");
   archiveStatus("");
-  if (spacesEnabled) {
-    apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
-      .then((r) => {
-        const mine = (r.spaces || []).some((sp) => sp.host === host);
-        if (mine && archiving === s) {
-          $("destroy-zone").classList.remove("hidden");
-          prefetchLogin(); // the destroy ceremony needs fresh options (Safari gesture rule)
-        }
-      })
-      .catch(() => { /* can't confirm ownership — don't offer the destroy */ });
+
+  const checks = Promise.allSettled([checkOwnership(s, host), checkSoleAdmin(s)]);
+  const fast = await Promise.race([checks.then(() => true), sleep(STERN_LOADER_DELAY_MS).then(() => false)]);
+  if (archiving !== s) return; // backed out mid-check
+  if (!fast) {
+    $("archive-checking").classList.remove("hidden");
+    await Promise.race([checks, sleep(STERN_CHECK_CAP_MS)]);
+    if (archiving !== s) return;
+    $("archive-checking").classList.add("hidden");
   }
+  updateSternHold();
+  $("archive-stern").classList.remove("hidden");
+}
+
+// checkOwnership learns whether THIS account created the space (the provisioner
+// ledger), which puts "destroy for everyone" on the table. Rendering happens in
+// updateSternHold — this only sets the flag, so it composes with the pre-reveal
+// assembly above and still applies live if it straggles past the cap.
+function checkOwnership(s, host) {
+  if (!spacesEnabled) return Promise.resolve();
+  return apiJSON("/api/spaces", { headers: { Authorization: "Bearer " + state.token } })
+    .then((r) => {
+      const mine = (r.spaces || []).some((sp) => sp.host === host);
+      if (mine && archiving === s) {
+        sternDestroyable = true;
+        prefetchLogin(); // the destroy ceremony needs fresh options (Safari gesture rule)
+        updateSternHold();
+      }
+    })
+    .catch(() => { /* can't confirm ownership — don't offer the destroy */ });
+}
+
+// checkSoleAdmin asks the space itself — with the saved session token, straight
+// from the browser so this server stays blind to which spaces the user holds —
+// whether this key is its ONLY admin key (instances answer CORS for exactly this
+// origin on /api/me). Fails OPEN: an unreachable space or an older build without
+// the field must never make its entry undeletable, so the hold only ever engages
+// on a positive answer.
+function checkSoleAdmin(s) {
+  const token = s.credentials && s.credentials.token;
+  if (!token) return Promise.resolve();
+  let url;
+  try { url = new URL("/api/me?token=" + encodeURIComponent(token), s.url); } catch { return Promise.resolve(); }
+  return fetch(url, { signal: AbortSignal.timeout(8000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((me) => {
+      if (soleAdminHold(me) && archiving === s) {
+        sternSoleAdmin = true;
+        updateSternHold();
+      }
+    })
+    .catch(() => { /* no answer — no hold */ });
+}
+
+// updateSternHold renders what the checks learned: the destroy zone when this
+// account owns the space, and the last-admin hold — "Delete your access" goes
+// (and stays) off, with the note saying why and what to do instead: destroy the
+// space below, or hand admin to someone else first.
+function updateSternHold() {
+  $("destroy-zone").classList.toggle("hidden", !sternDestroyable);
+  const note = $("sole-admin-note");
+  if (!sternSoleAdmin) { note.classList.add("hidden"); return; }
+  note.textContent = sternDestroyable
+    ? "This is the space's only admin key. Deleting just your access would leave " +
+      "the space running with no admin, forever — to actually shut it down, use " +
+      "“Destroy the space for everyone” below instead."
+    : "This is the space's only admin key. Deleting it would leave the space " +
+      "running with no admin, forever. Make another member an admin first, then " +
+      "come back to delete your access.";
+  note.classList.remove("hidden");
+  $("delete-access").disabled = true;
 }
 
 // After a delete/destroy empties the entry, return to wherever makes sense: the
@@ -819,7 +902,7 @@ function afterDelete(okMsg) {
 // keeps running for everyone else; this only removes THIS account's saved way
 // back in (the strongly-worded warning makes that consequence explicit).
 async function deleteAccess() {
-  if (!archiving) return;
+  if (!archiving || sternSoleAdmin) return; // the last-admin hold — see updateSternHold
   const s = archiving;
   vault.obj.servers = (vault.obj.servers || []).filter((x) => x.url !== s.url);
   archiveStatus("Deleting…", "busy");
@@ -912,10 +995,12 @@ $("archive-back").addEventListener("click", closeArchive);
 $("archive-cancel").addEventListener("click", closeArchiveStern);
 $("delete-access").addEventListener("click", deleteAccess);
 $("destroy-forever").addEventListener("click", destroyForEveryone);
-// The typed address arms both delete actions — exact match only.
+// The typed address arms both delete actions — exact match only. The last-admin
+// hold outranks arming for "Delete your access" (destroy is the sanctioned path,
+// so it still arms).
 $("delete-arm").addEventListener("input", () => {
   const armed = $("delete-arm").value.trim() === $("stern-host").textContent;
-  $("delete-access").disabled = !armed;
+  $("delete-access").disabled = !armed || sternSoleAdmin;
   $("destroy-forever").disabled = !armed;
 });
 // Live fuzzy filter: re-render the (unlocked) list on each keystroke. The input
@@ -931,18 +1016,28 @@ apiJSON("/api/features")
   })
   .catch(() => { /* older home server without the endpoint: leave the + hidden */ });
 
+// The ambient smoke + motes background (bootscene.js) drifts behind every state
+// of the page, for everyone — started once, left running.
+startHomeLoader();
+
 // Rehydrate a same-tab session (e.g. a reload): the DEK and token are still in
-// sessionStorage, so the vault can reopen without a ceremony.
+// sessionStorage, so the vault can reopen without a ceremony. The loading chrome
+// (the Eleven lockup + tagline, already up pre-paint via html.booting) hides the
+// Sign-in flash until the list has decrypted; finishHomeLoader lifts it — fading
+// the content in over the smoke — whether we land on the vault or, if the session
+// went stale, back on Sign-in.
 if (state.token && state.dek) {
   (async () => {
     try {
       const got = await fetchBlob(state.token);
-      if (!got) return;
-      dekKey = await importDEK(state.dek);
-      const opened = await openBlob(got.bytes, dekKey);
-      vault = { obj: opened.obj, keys: opened.keys, version: got.version };
-      setStatus("");
-      showVault();
+      if (got) {
+        dekKey = await importDEK(state.dek);
+        const opened = await openBlob(got.bytes, dekKey);
+        vault = { obj: opened.obj, keys: opened.keys, version: got.version };
+        setStatus("");
+        showVault();
+      }
     } catch { /* token or DEK went stale; the button still works */ }
+    finally { finishHomeLoader(); }
   })();
 }

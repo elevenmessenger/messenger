@@ -33,6 +33,13 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
     // on that message even if the parked feed had been scrolled up into history.
     static var forceScrollThreadID: String?
 
+    // A tapped changelog banner ("What's new in …", announce.go) awaiting routing.
+    // The payload carries no thread id — the server can't know the Admin thread's
+    // id (its name rides encrypted) — so RootView resolves it locally: the current
+    // space's Admin app-thread if there is one, else just the app. Published for
+    // the same cold-launch reason as pendingThreadID.
+    @Published var pendingChangelogTap = false
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
@@ -137,6 +144,9 @@ final class PushManager: NSObject, ObservableObject, UIApplicationDelegate, UNUs
             // main thread, so touching @Published / this static here is safe.)
             Self.forceScrollThreadID = thread
             pendingThreadID = thread
+        } else if response.notification.request.content.userInfo["changelog"] != nil {
+            // "What's new" (the release-notes banner): route to the Admin app.
+            pendingChangelogTap = true
         }
         completionHandler()
     }

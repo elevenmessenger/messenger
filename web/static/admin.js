@@ -159,14 +159,16 @@ async function wireUpdates() {
 
 async function wireGroupName() {
   const input = document.getElementById("groupName");
+  const desc = document.getElementById("groupDesc");
   const adminName = document.getElementById("adminName");
   const adminEmail = document.getElementById("adminEmail");
   try {
     const { name } = await (await fetch("/api/group")).json();
     if (name) input.value = name;
-    // The admin identity is member-gated on /api/group, so read it back via the
-    // admin-authed settings endpoint instead.
+    // The description + admin identity are member-gated on /api/group, so read
+    // them back via the admin-authed settings endpoint instead.
     const settings = await (await api("GET", "/api/admin/settings")).json();
+    if (settings.description) desc.value = settings.description;
     if (settings.admin_name) adminName.value = settings.admin_name;
     if (settings.admin_email) adminEmail.value = settings.admin_email;
   } catch {}
@@ -179,7 +181,10 @@ async function wireGroupName() {
       admin_name: adminName.value.trim(),
       admin_email: adminEmail.value.trim(),
     });
-    toast(res.ok ? "Saved" : "Couldn't save");
+    // The description has its own endpoint (it's also editable in-app from the
+    // About-this-space sheet); save it with the same button.
+    const dres = await api("POST", "/api/group-description", { description: desc.value.trim() });
+    toast(res.ok && dres.ok ? "Saved" : "Couldn't save");
   };
 }
 

@@ -6,17 +6,16 @@
 //             (LCHAT_SESSION / LCHAT_INVITE; name via LCHAT_AGENT_NAME)
 //   Eleven    the app guide — same chat loop with a shipped-in persona, plus a
 //             welcome DM to each new member (LCHAT_ELEVEN_SESSION / _INVITE)
-//   Announcer write-only deploy notes from /api/changelog (announcer.mjs;
-//             LCHAT_ANNOUNCER_SESSION / _INVITE)
 //
 // Each identity is optional: it runs if its session exists or its invite is set,
-// so an instance can host any subset.
+// so an instance can host any subset. (A third identity, the write-only
+// Announcer, is retired: the server announces its own changelog now — a push
+// to admins + the Admin app's update stream.)
 import fs from "node:fs";
 import http from "node:http";
 import { BASE, AGENT_NAME, requireBase, loadSession } from "./config.mjs";
 import { provision } from "./provision.mjs";
 import { runBot } from "./runtime.mjs";
-import { startAnnouncer } from "./announcer.mjs";
 import { CHIP_TOOLS } from "./actions.mjs";
 import { ELEVEN_NAME, ELEVEN_PERSONA, ELEVEN_DOCS, loadElevenSession } from "./eleven.mjs";
 
@@ -95,14 +94,7 @@ if (elevenSession) {
   // runs; re-wire it here only if the client welcome ever retires.
 }
 
-// --- Announcer: write-only deploy notes -------------------------------------
-startAnnouncer();
-
 if (!claudeSession && !elevenSession) {
   log("no chat identities — set LCHAT_INVITE and/or LCHAT_ELEVEN_INVITE (or provide sessions)");
-  // The announcer alone can still be a valid deployment; exit only when
-  // nothing at all is configured.
-  if (!fs.existsSync(process.env.LCHAT_ANNOUNCER_SESSION || "") && !process.env.LCHAT_ANNOUNCER_INVITE) {
-    process.exit(1);
-  }
+  process.exit(1);
 }

@@ -263,3 +263,63 @@ func TestAvatarAltBlob(t *testing.T) {
 		}
 	}
 }
+
+// /api/me tells an admin whether they hold the ONLY admin key (sole_admin), so
+// the home server's client can refuse to delete the last recovery copy without
+// a teardown — and answers CORS for exactly the home origin, which is the only
+// cross-origin caller that legitimately holds a device token.
+func TestMeSoleAdmin(t *testing.T) {
+	ts, srv := newTestServer(t)
+
+	adminUID, _ := srv.db.createUser("")
+	srv.db.createKeyInvite("adm", adminUID, "", testClaimHash, 0)
+	srv.db.setInviteGrantsAdmin("adm")
+	adminTok, _, _ := srv.db.claimKeyInvite("adm", "", "", testClaimSecret)
+
+	memberUID, _ := srv.db.createUser("")
+	srv.db.createKeyInvite("mem", memberUID, "", testClaimHash, 0)
+	memberTok, _, _ := srv.db.claimKeyInvite("mem", "", "", testClaimSecret)
+
+	me := func(tok, origin string) (map[string]any, *http.Response) {
+		req, _ := http.NewRequest("GET", ts.URL+"/api/me?token="+tok, nil)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		resp.Body.Close()
+		return m, resp
+	}
+
+	// One admin on the instance → sole_admin true, and the home origin gets CORS.
+	m, resp := me(adminTok, defaultHomeOrigin)
+	if m["role"] != "admin" || m["sole_admin"] != true {
+		t.Fatalf("single admin: want role=admin sole_admin=true, got %+v", m)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != defaultHomeOrigin {
+		t.Fatalf("home-origin CORS: want %q, got %q", defaultHomeOrigin, got)
+	}
+
+	// Any other origin gets no CORS grant.
+	_, resp = me(adminTok, "https://evil.example")
+	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("foreign origin must get no CORS grant, got %q", got)
+	}
+
+	// Members never see the admin-headcount fact.
+	m, _ = me(memberTok, "")
+	if _, present := m["sole_admin"]; present || m["role"] != "member" {
+		t.Fatalf("member: want role=member and no sole_admin, got %+v", m)
+	}
+
+	// A second admin appears → no longer sole.
+	srv.db.setUserRole(memberUID, "admin")
+	m, _ = me(adminTok, "")
+	if m["sole_admin"] != false {
+		t.Fatalf("two admins: want sole_admin=false, got %+v", m)
+	}
+}

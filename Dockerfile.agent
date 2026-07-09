@@ -8,9 +8,11 @@ WORKDIR /app
 COPY agent/package.json agent/package-lock.json ./agent/
 RUN cd agent && npm ci --omit=dev
 
-# App source + the shared crypto module (kept at ../web/static/crypto.js).
+# App source + the shared browser modules the sidecar imports (crypto.js for E2E,
+# bot-commands.js for the slash-command list) — kept at ../web/static/ so the
+# relative imports resolve identically to the browser.
 COPY agent/ ./agent/
-COPY web/static/crypto.js ./web/static/crypto.js
+COPY web/static/crypto.js web/static/bot-commands.js ./web/static/
 
 WORKDIR /app/agent
 EXPOSE 8080

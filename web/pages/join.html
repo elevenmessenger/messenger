@@ -110,6 +110,10 @@
   <div class="onboard-icon" id="welcome-icon">💬</div>
   <h1 id="welcome-title">You're invited to __GROUP_NAME__</h1>
   <p id="welcome-sub">Private, end-to-end encrypted chat.</p>
+  <!-- The space's admin-set description, when one is set: served on the invite
+       lookup (valid link-holders only, never the public read — see getKeyInvite),
+       so it can render here before the joiner holds any key. -->
+  <p id="welcome-desc" class="welcome-desc hidden"></p>
   <div class="row"><button id="welcome-app">Open in the app</button></div>
   <div class="row"><button id="welcome-store" class="secondary">Get the app</button></div>
   <div class="row"><button id="welcome-web" class="secondary">Continue in the browser</button></div>

@@ -37,12 +37,15 @@ public struct TypingBubble: View {
                 // feed publish. A phase-offset sine can't drift or sync.
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                     let t = context.date.timeIntervalSinceReferenceDate
-                    HStack(spacing: 5) {
+                    // 8pt dots, tight 4pt gaps (the web's .typing-bubble
+                    // metrics): smaller dots read as an oversized, empty
+                    // bubble even at the correct height.
+                    HStack(spacing: 4) {
                         ForEach(0..<3, id: \.self) { i in
                             let phase = sin((t / 0.55 - Double(i) * 0.33) * .pi)
                             Circle()
                                 .fill(.secondary)
-                                .frame(width: 7, height: 7)
+                                .frame(width: 8, height: 8)
                                 .opacity(0.35 + 0.6 * (phase + 1) / 2)
                         }
                     }

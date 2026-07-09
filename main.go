@@ -243,6 +243,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Push release notes new in THIS binary to the admins (announce.go). Tests
+	// call announceChangelog directly.
+	go s.announceChangelog()
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {
@@ -358,6 +361,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/label", s.postLabel)
 	mux.HandleFunc("POST /api/presence", s.postPresence)
 	mux.HandleFunc("POST /api/avatar", s.postAvatar)
+	mux.HandleFunc("POST /api/description", s.postDescription)
+	mux.HandleFunc("POST /api/group-description", s.postGroupDescription)
 	mux.HandleFunc("GET /api/threads", s.getThreads)
 	mux.HandleFunc("POST /api/threads", s.postThread)
 	mux.HandleFunc("POST /api/threads/{id}/members", s.postThreadMember)
@@ -890,10 +895,20 @@ func (s *Server) getRoster(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"roster": entries})
 }
 
-// getMe reports facts about the caller's own account — currently just how many
-// devices they have signed in, so the client can warn before signing out the last
-// one (which loses their keys, and the chats encrypted to them, for good).
+// getMe reports facts about the caller's own account — how many devices they
+// have signed in (so the client can warn before signing out the last one, which
+// loses their keys, and the chats encrypted to them, for good), and for admins
+// whether they are the SOLE admin (so the home server's client can refuse to
+// drop the last recovery copy of the only admin key without a teardown).
+//
+// The home page runs on a different origin, so this one endpoint answers CORS
+// for exactly that origin — the response reveals nothing without a valid device
+// token, and only the caller's own facts with one.
 func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
+	if o := r.Header.Get("Origin"); o != "" && o == s.homeOrigin {
+		w.Header().Set("Access-Control-Allow-Origin", o)
+		w.Header().Set("Vary", "Origin")
+	}
 	token := r.URL.Query().Get("token")
 	if !s.tokenOK(token) {
 		httpError(w, http.StatusForbidden, "not a member")
@@ -905,7 +920,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pinned, _ := s.db.userPresenceInfo(uid)
-	writeJSON(w, http.StatusOK, map[string]any{
+	me := map[string]any{
 		"user_id":      uid,
 		"device_count": s.db.deviceCount(uid),
 		"role":         s.db.userRole(uid),
@@ -915,7 +930,12 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		// setup_complete gates the first-run setup conversation. It's instance
 		// state (not a secret), but only an admin's client acts on it.
 		"setup_complete": s.db.setupComplete(),
-	})
+	}
+	// Only admins learn the admin headcount fact — members have no use for it.
+	if me["role"] == "admin" {
+		me["sole_admin"] = s.db.adminCount() == 1
+	}
+	writeJSON(w, http.StatusOK, me)
 }
 
 // signout revokes the caller's own device token (sign out on this device) and drops
@@ -1273,6 +1293,62 @@ func (s *Server) postAvatar(w http.ResponseWriter, r *http.Request) {
 	out, _ := json.Marshal(map[string]any{"type": "avatar", "user_id": uid, "blob_id": body.BlobID, "alt_blob": body.AltBlob})
 	s.hub.broadcast <- outbound{data: out}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postDescription sets the caller's own "about me" text, encrypted under the
+// instance key by their client ("" clears it). Opaque here, like the label blob.
+func (s *Server) postDescription(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token           string `json:"token"`
+		DescriptionBlob string `json:"description_blob"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if !s.tokenOK(body.Token) {
+		httpError(w, http.StatusForbidden, "not a member")
+		return
+	}
+	uid, ok := s.db.deviceTokenUser(body.Token)
+	if !ok || len(body.DescriptionBlob) > 4096 {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.db.setUserDescriptionBlob(uid, body.DescriptionBlob); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	out, _ := json.Marshal(map[string]any{"type": "description", "user_id": uid, "description_blob": body.DescriptionBlob})
+	s.hub.broadcast <- outbound{data: out}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// postGroupDescription sets the space's description (admin only — the space's
+// self-portrait is a branding decision, like its name). Plaintext, like the
+// admin name/email: it must be editable from the keyless admin console and
+// readable on the join card before an invitee holds any key. "" clears it.
+func (s *Server) postGroupDescription(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var body struct {
+		Description string `json:"description"`
+	}
+	if json.NewDecoder(r.Body).Decode(&body) != nil {
+		httpError(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	desc := strings.TrimSpace(body.Description)
+	if len(desc) > 1000 { // ~500 chars even in multi-byte scripts
+		httpError(w, http.StatusBadRequest, "too long")
+		return
+	}
+	if err := s.db.setGroupDescription(desc); err != nil {
+		httpError(w, http.StatusInternalServerError, "db error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "description": desc})
 }
 
 // postThreadAvatar sets a group's photo (an encrypted blob id). Any member may.
@@ -1820,6 +1896,12 @@ func (s *Server) getKeyInvite(w http.ResponseWriter, r *http.Request) {
 		// setup conversation asks instead). Only link-holders can derive the id, so
 		// this flags nothing to anyone who couldn't claim it anyway.
 		resp["grants_admin"] = ki.GrantsAdmin
+		// The space's description, so the welcome card can say what this place is
+		// before the joiner holds any key. Only link-holders can derive the invite
+		// id, so this stays "invited people only" — it's never on the public read.
+		if d := s.db.getGroupDescription(); d != "" {
+			resp["description"] = d
+		}
 		// The suggested pre-fill name is NOT returned here — it rides in the invite
 		// link's #fragment (never sent to the server), so the server never sees it.
 	}
@@ -2354,6 +2436,10 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	if s.tokenOK(r.URL.Query().Get("token")) {
 		out["admin_name"] = s.db.getAdminName()
 		out["admin_email"] = s.db.getAdminEmail()
+		// The space description is member-gated like the admin identity: this
+		// endpoint is also the public onboarding read, and invitees get the
+		// description via their (unguessable) invite id instead — see getKeyInvite.
+		out["description"] = s.db.getGroupDescription()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -2549,6 +2635,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		"user_invites":    s.db.usersCanInvite(),
 		"admin_name":      s.db.getAdminName(),
 		"admin_email":     s.db.getAdminEmail(),
+		"description":     s.db.getGroupDescription(),
 		"setup_complete":  s.db.setupComplete(),
 		"update_auto":     s.db.updateAuto(),
 		"update_download": s.db.updateDownload(),

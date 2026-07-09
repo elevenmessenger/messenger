@@ -444,26 +444,34 @@ func TestBotEngineModelReplyHaikuNoThinking(t *testing.T) {
 	}
 }
 
-// TestBotEngineAnnouncerBadge pins the recipe-driven badge: an Announcer run
-// with the shared ANTHROPIC_API_KEY present must still badge BOT (write-only,
-// no model rule), not AI — the bug that would appear when the standard trio
-// runs from one `lchat bot run` with one key.
-func TestBotEngineAnnouncerBadge(t *testing.T) {
+// TestBotEngineChangelogBadge pins the recipe-driven badge: a bot running a
+// changelog-only recipe with the shared ANTHROPIC_API_KEY present must still
+// badge BOT (write-only, no model rule), not AI — the bug that would appear
+// when several identities run from one `lchat bot run` with one key.
+func TestBotEngineChangelogBadge(t *testing.T) {
 	ts, s := newTestServer(t)
 	owner := provisionNamed(t, ts.URL, "Owner", false)
-	announcer := provisionNamed(t, ts.URL, "Announcer", true)
+	announcer := provisionNamed(t, ts.URL, "Deploys", true)
 	createGroupWith(t, ts.URL, s, owner, announcer)
 
 	dir := t.TempDir()
-	sessionPath := dir + "/announcer.session.json"
+	sessionPath := dir + "/deploys.session.json"
 	if err := announcer.Save(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	recipePath := dir + "/deploys.recipe.json"
+	if err := os.WriteFile(recipePath, []byte(`{"rules":[{"on":"changelog","action":"announce"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recipe, err := bot.LoadRecipe(recipePath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	ready := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	eng := &bot.Engine{Base: ts.URL, Session: announcer, SessionPath: sessionPath,
-		Recipe: bot.DefaultRecipeFor("Announcer"), AIKey: "a-key-that-should-be-ignored",
+		Recipe: recipe, AIKey: "a-key-that-should-be-ignored",
 		Ready: func() { close(ready) }, Logf: t.Logf}
 	go eng.Run(ctx)
 	awaitReady(t, ready)

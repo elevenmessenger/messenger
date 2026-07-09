@@ -169,6 +169,16 @@ struct NativeChatView: View {
         .sheet(isPresented: $showInvite) {
             InviteSomeoneSheet(store: store)
         }
+        // ⌘[ / ⌘] step through the chat list, wrapping — the change's SIGN is
+        // the direction (LChatMacApp's menu items move the tick ±1).
+        .onChange(of: app.cycleChatTick) { old, new in
+            guard isActive else { return }
+            let list = visibleThreads
+            guard !list.isEmpty else { return }
+            let dir = new > old ? 1 : -1
+            let at = list.firstIndex { $0.id == selectedID } ?? (dir == 1 ? -1 : 0)
+            selectedID = list[(at + dir + list.count) % list.count].id
+        }
         .onChange(of: app.nativeOpenThread) { _, id in
             guard isActive, let id else { return }
             // "user:"/"app:" rows have no thread yet — create (the server
@@ -1033,6 +1043,7 @@ struct NativeChatView: View {
         else { return }
         let myUserId = store.myUserId
         let instanceID = instance.id
+        let origin = instance.origin
         // The AES open runs detached — this fires for every message on the
         // instance socket while backgrounded; posting the banner is
         // thread-safe.
@@ -1046,8 +1057,20 @@ struct NativeChatView: View {
             content.body = previewText(kind: thread.kind, payload: p)
             content.sound = .default
             content.userInfo = ["instance": instanceID, "thread": tid]
+            // Sender's face on the banner where possible — same restyle the
+            // iOS extension applies (CommunicationNotification); a build
+            // without the communication entitlement just keeps the banner.
+            var deliver: UNNotificationContent = content
+            if let name = p.name, !name.isEmpty,
+               let styled = CommunicationNotification.decorate(
+                   content, senderName: name, senderUID: p.uid,
+                   origin: origin, conversationID: tid,
+                   groupName: thread.kind == "group" ? thread.title : nil,
+                   messageText: previewText(kind: "dm", payload: p)) {
+                deliver = styled
+            }
             UNUserNotificationCenter.current().add(
-                UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                UNNotificationRequest(identifier: UUID().uuidString, content: deliver, trigger: nil))
         }
     }
 
