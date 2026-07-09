@@ -24,6 +24,7 @@
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
 import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
+import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
 
@@ -427,6 +428,7 @@ export const app = defineApp({
       if (atts.length) raw.attachments = atts.map((a) => ({ ...a }));
       if (e.replyTo) raw.replyTo = { ...e.replyTo };
       if (Array.isArray(e.actions) && e.actions.length) raw.actions = e.actions; // helper chips (host-whitelisted at render)
+      if (e.card && typeof e.card === "object") raw.card = e.card; // bot-authored card — validated at render (cards.js)
       if (e.action) raw.action = true; // keeps a /me line rendering as an action line if you edit it
       const msgs = [
         ...s.msgs,
@@ -440,6 +442,7 @@ export const app = defineApp({
           attachments: raw.attachments || [],
           reply: e.replyTo ? { id: e.replyTo.id || 0, name: e.replyTo.name || "", snippet: e.replyTo.snippet || "" } : null,
           actions: raw.actions || [],
+          card: raw.card || null,
           action: !!e.action, // an app-thread /me-style action line, not a bubble
           reactions: [],
           edited: false,
@@ -521,7 +524,7 @@ export const app = defineApp({
   flex: 1 1 auto; min-height: 0; min-width: 0; position: relative;
   display: flex; flex-direction: column;
 }
-`,
+` + CARD_CSS,
 
   // Incremental render: the skeleton (feed / banners / composer) is built once
   // and kept; each state change only reconciles the message list via keyedList
@@ -845,7 +848,12 @@ function renderItem(m, ctx) {
     }
   }
 
-  if (m.text.trim()) {
+  // A message carrying a valid card renders the card as its body; the text is
+  // that card's plain fallback and would be pure duplication next to it. A
+  // card that fails to normalize (unknown schema/block — fail closed,
+  // cards.js) renders null and the text shows as usual.
+  const cardEl = m.card ? renderCard(m.card) : null;
+  if (m.text.trim() && !cardEl) {
     const bubble = document.createElement("div");
     const jumbo = !m.attachments.length && emojiOnlyCount(m.text) > 0;
     bubble.className = jumbo ? "bubble jumbo-emoji" : "bubble";
@@ -856,6 +864,7 @@ function renderItem(m, ctx) {
     if (yt) content.appendChild(buildYouTubeCard(yt));
     else if (link) addLinkPreview(content, link);
   }
+  if (cardEl) content.appendChild(cardEl);
 
   // Helper-proposed one-tap action chips ("Switch to dark" …): the host
   // whitelists, labels, and runs them (they're host machinery — theme,

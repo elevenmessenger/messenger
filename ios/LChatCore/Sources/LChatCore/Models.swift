@@ -131,6 +131,10 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var action: Bool?    // a /me-style app action line, not a bubble
     public var attachments: [Attachment]?
     public var replyTo: ReplyRef?
+    // A bot-authored card (Card.swift; web twin cards.js). Held as raw JSON
+    // and validated at render time, so an unknown future card never fails the
+    // payload decode — `text` stays its mandatory plain fallback.
+    public var card: JSONValue?
 
     /// Mirrors web/static/message.js acceptsMessageType: render untyped (legacy)
     /// and "chat" payloads; skip unknown future kinds rather than mis-render them.
