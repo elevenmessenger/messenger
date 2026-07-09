@@ -283,8 +283,8 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   assert.ok(h.transcript.find((t) => t.extra.key === "q-group"));
 
   await h.answer("Team Awesome");
-  await h.tap("Skip for now"); // email
-  await h.tap("Skip for now"); // photo
+  await h.tap("Skip for now"); // email; photo auto-skips under native
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
   await h.tap("Members can invite people");
 
   // Keys: never pitched — recorded as covered by the Eleven account.
@@ -293,12 +293,15 @@ await test("setup: native creator — greeting shows, name pre-set, passkey neve
   assert.deepEqual(h.records.find((r) => r.step === "keys"), { step: "keys", label: "Your space's key is saved with your Eleven account", value: "native" });
 
   // Finish: completion marker recorded, complete marked, no backup nag or
-  // reminder deferral (the key IS backed up), and no cross-thread admin chip.
+  // reminder deferral (the key IS backed up), and no web-only chips (admin
+  // hop, tour) — the finish bubble's /admin pointer covers it.
   assert.deepEqual(h.records.at(-1), { step: "finish", label: "Your space is ready", value: "done" });
   assert.ok(h.verbLog.find((v) => v[0] === "markSetupComplete"));
   assert.equal(h.verbLog.some((v) => v[0] === "deferBackupReminders"), false);
   assert.equal(h.transcript.some((t) => /come back to that key backup/.test(t.text)), false);
-  assert.deepEqual(h.lastChips.map((c) => c.label), ["Take the tour"]);
+  const chipLabels = h.transcript.flatMap((t) => t.chips || []); // harness stores labels
+  assert.equal(chipLabels.includes("Take the tour"), false);
+  assert.equal(chipLabels.includes("Open admin"), false);
 });
 
 await test("engine: template + condition mini-language", () => {
@@ -426,8 +429,11 @@ await test("welcome: native embed — passkey step skipped, access secured by th
   // embed gates on — no localStorage marker there) and never nags about the
   // access backup.
   await h.answer("Paul");
-  await h.tap("Skip for now");
+  // The photo step auto-skips under native (no attachment flow in the
+  // conversation composer yet) — finish follows the name directly.
   const fin = h.transcript.find((t) => t.extra.key === "q-finish");
+  assert.ok(fin, "finish reached without a photo ask");
+  assert.equal(h.transcript.some((t) => t.extra.key === "q-photo"), false);
   assert.equal(/access backup/.test(fin.text), false, "no backup nag — access is the sign-in");
   assert.ok(h.records.find((r) => r.step === "finish" && r.value === "done"), "finish records the completion marker");
 });
@@ -455,4 +461,20 @@ await test("welcome: passkey-return leg — richer ack, no generic re-greet, que
   assert.match(h2.transcript[0].text, /^Welcome back — let's pick up/);
   assert.equal(h2.transcript.some((t) => /^Welcome! 👋/.test(t.text)), false, "hello step skipped on resume");
   assert.ok(h2.transcript.find((t) => t.extra.key === "q-photo"), "resumes at the first undone step");
+});
+
+// ---- native bundle drift gate ------------------------------------------------
+// The Swift interpreter (ios/.../FlowEngine.swift) runs byte-derived copies of
+// these flow documents (Flows/*.json). Regenerate after editing a flow:
+//   node -e 'import("./web/static/apps/setup.flow.js").then(async m => { (await import("fs")).writeFileSync("ios/LChatCore/Sources/LChatCore/Flows/setup.json", JSON.stringify(m.default, null, 2) + "\n"); })'
+// (and the welcome twin).
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+const __dir = dirname(fileURLToPath(import.meta.url));
+await test("native flow bundles match the canonical flow documents", () => {
+  for (const [name, flow] of [["setup", SETUP_FLOW], ["welcome", WELCOME_FLOW]]) {
+    const bundled = JSON.parse(readFileSync(join(__dir, "..", "ios", "LChatCore", "Sources", "LChatCore", "Flows", `${name}.json`), "utf8"));
+    assert.deepEqual(bundled, flow, `${name}.json drifted — regenerate from ${name}.flow.js (see comment above)`);
+  }
 });

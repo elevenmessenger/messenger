@@ -187,7 +187,7 @@ struct ThreadListView: View {
         }
         .onAppear { shareFiles = ShareInbox.pending() }
         .navigationDestination(for: String.self) { id in
-            ThreadDestination(store: store, id: id)
+            ThreadDestination(store: store, id: id, path: $path)
         }
         // Pull-to-refresh lives on the UIKit collection view (ThreadListCollection),
         // not SwiftUI's .refreshable, since the scroll view is now UIKit's.
@@ -339,6 +339,9 @@ struct ThreadListView: View {
 struct ThreadDestination: View {
     @ObservedObject var store: ThreadStore
     let id: String
+    // The navigation path, for surfaces that hop threads (the Eleven
+    // conversation's "Say hi to {inviter}" chip).
+    @Binding var path: [String]
     // iOS adoption of the native feed (docs/native-chat.md), behind the server
     // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
     // default until parity.
@@ -364,10 +367,14 @@ struct ThreadDestination: View {
     }
 
     @ViewBuilder private func chatSurface(_ t: ChatThread) -> some View {
-        // Mini-app threads always take the webview surface — the app's own
-        // interface — whatever the native-feed flag says.
+        // Mini-app threads take the webview surface — except Eleven's
+        // onboarding conversations (setup, welcome), which run FULLY native:
+        // the bundled flow interpreter + a SwiftUI chat (no webview, no
+        // server web-code dependency).
         if !t.isApp {
             NativeChatScreen(instance: store.instance, thread: t, store: store)
+        } else if t.appId == "setup" || t.appId == "welcome" {
+            ElevenChatScreen(instance: store.instance, thread: t, store: store, path: $path)
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())

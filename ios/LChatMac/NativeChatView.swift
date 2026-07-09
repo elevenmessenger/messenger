@@ -567,6 +567,13 @@ struct NativeChatView: View {
     @ViewBuilder private var feed: some View {
         if let thread = selectedThread, isCompanion(thread) {
             companionSplit(thread)
+        } else if let thread = selectedThread,
+                  thread.appId == "setup" || thread.appId == "welcome" {
+            // Eleven's onboarding conversations run FULLY native — the
+            // bundled flow interpreter + a SwiftUI chat, no webview.
+            ElevenConversationPane(instance: instance, thread: thread, store: store,
+                                   selectedID: $selectedID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
         } else if let thread = selectedThread, thread.isApp {
             // Takeover mini-apps get the app's own web interface, full pane —
             // never the raw native event-log feed.

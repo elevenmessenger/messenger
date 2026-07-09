@@ -137,10 +137,6 @@ final class FeedWebCache {
             "view": AppViewMemory.views[thread.id] ?? "chat",
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
-        // A natively-created space arms its admin setup conversation in the
-        // thread's webview (bootEmbed → maybeStartEmbedSetup) — the flag, not
-        // a thread tap, is the arm, so old finished setups never re-run.
-        if thread.appId == "setup", SetupLanding.isPending(instance) { seed["armSetup"] = true }
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
               let json = String(data: data, encoding: .utf8) else { return nil }
         // json is a JSON object literal (valid JS). Assigning it as the flag means

@@ -146,7 +146,9 @@ export default {
     },
     {
       id: "photo",
-      skipIf: ["done"],
+      // Native v1: no attachment flow in the conversation composer — the
+      // profile photo lives in your profile there.
+      skipIf: ["done", "native"],
       skipTo: "finish",
       bubbles: [
         {
@@ -246,7 +248,8 @@ export default {
           advancing: false,
           effect: { verb: "openPendingThread" },
         },
-        { label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // The tour is the web's guided overlay — web-only for now.
+        { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],
       end: true,
     },

@@ -97,7 +97,9 @@ export default {
     },
     {
       id: "photo",
-      skipIf: ["done"],
+      // Native v1: no attachment flow in the conversation composer — the space
+      // photo lives in the Admin app there.
+      skipIf: ["done", "native"],
       skipTo: "invites",
       bubbles: [
         {
@@ -332,7 +334,8 @@ export default {
         // The embed renders one thread — no cross-thread hop to the Admin
         // app there; the bubble's /admin pointer covers it.
         { if: "!native", label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
-        { label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
+        // The tour is the web's guided overlay — web-only for now.
+        { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],
       end: true,
     },

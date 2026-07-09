@@ -801,15 +801,6 @@ async function bootEmbed() {
     if (embed.view && threadApp[tid] && !appChatOnly(threadApp[tid])) appThreadView[tid] = embed.view;
     renderApp();
     await openThread(tid);
-    // 🤖 The welcome app-thread runs the SAME joiner conversation here that
-    // the full web boot runs (client-local flow engine — no bot, no AI): the
-    // native shell lands a fresh member in this thread and Eleven greets
-    // them. A finished conversation (the recorded finish step) never re-arms.
-    if (threadApp[tid] === "welcome") await maybeStartEmbedWelcome(tid);
-    // The admin setup conversation, when the native shell asks for it (the
-    // create-space landing sets embed.armSetup) — old, long-finished setup
-    // threads are never re-armed by a plain tap.
-    if (threadApp[tid] === "setup" && embed.armSetup) await maybeStartEmbedSetup(tid);
     connectWS();
     installNativeBridge();
     startHeartbeat();
@@ -3727,63 +3718,6 @@ async function maybeStartWelcome() {
         if (on) pinFeed();
       },
       respond: (spec) => appendNotice(id, spec),
-    });
-  } catch {}
-}
-
-// 🤖 The embed's arm of the welcome conversation (bootEmbed). The web boot
-// gates on the join-time localStorage marker; the embedded webview has no
-// such marker (the claim happened in the native shell or on another origin),
-// so the gate is the conversation's own persisted state: the finish step
-// records itself, and an unfinished flow resumes past answered steps by
-// design. env.native makes the flow skip the passkey step — on native,
-// access is already secured by Sign in with Eleven.
-async function maybeStartEmbedWelcome(threadId) {
-  try {
-    const st = appStateFor(threadId, "welcome");
-    if (st && st.steps && st.steps.finish && st.steps.finish.done) return; // conversation complete
-    // Name who invited them / who runs the space, when the labels decrypt.
-    if (instanceKey) await decryptRosterLabels();
-    let inviterName = "";
-    const dm = threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
-    if (dm) {
-      const other = (dm.members || []).find((uid) => uid !== myUserId);
-      const entry = other && roster.find((x) => x.user_id === other);
-      inviterName = (entry && entry.label) || "";
-    }
-    const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
-    startWelcome({
-      threadId,
-      native: true,
-      suggested: "",
-      inviterName,
-      adminName: (adminEntry && adminEntry.label) || "",
-      openPendingThread: null, // the embed renders ONE thread — no cross-thread hop
-      typing: (on) => setNoticeTyping(threadId, "Eleven", on),
-      respond: (spec) => appendNotice(threadId, spec),
-    });
-  } catch {}
-}
-
-// 🤖 The embed's arm of the ADMIN SETUP conversation — the creator-side
-// mirror of maybeStartEmbedWelcome, for a space created natively (the fader).
-// Armed only on the native shell's say-so (embed.armSetup: set by the
-// create-space landing, never a plain thread tap) and only while the
-// conversation is unfinished — its finish step records a completion marker,
-// and reloads resume past answered steps by design. env.native skips the
-// passkey pitch: the space's key is already saved to the creator's Eleven
-// account. The server's setup_complete flag is NOT the gate here — native
-// sets it eagerly at claim (the reaper's not-abandoned signal), decoupled
-// from the conversation.
-async function maybeStartEmbedSetup(threadId) {
-  try {
-    const st = appStateFor(threadId, "setup");
-    if (st && st.steps && st.steps.finish && st.steps.finish.done) return; // conversation complete
-    startSetup({
-      threadId,
-      native: true,
-      typing: (on) => setNoticeTyping(threadId, "Eleven", on),
-      respond: (spec) => appendNotice(threadId, spec),
     });
   } catch {}
 }

@@ -36,10 +36,6 @@ struct AppThreadWebView: NSViewRepresentable {
             "threadKey": thread.threadKeyB64,
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
-        // A natively-created space arms its admin setup conversation here
-        // (bootEmbed → maybeStartEmbedSetup; chat-only apps keep the chat
-        // surface, so the forced interface view below doesn't apply to it).
-        if thread.appId == "setup", SetupLanding.isPending(instance) { seed["armSetup"] = true }
         // The native split renders chat itself — this page is purely the
         // app's INTERFACE (app threads otherwise default to their chat view).
         seed["view"] = "interface"

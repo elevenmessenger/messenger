@@ -1,0 +1,525 @@
+{
+  "schema": 1,
+  "flow": "setup",
+  "entry": "hello",
+  "resumedIf": {
+    "any": [
+      "done.name",
+      "done.group",
+      "done.email",
+      "done.photo",
+      "done.invites",
+      "done.keys"
+    ]
+  },
+  "resumeSay": "Welcome back — let's pick up where we left off.",
+  "steps": [
+    {
+      "id": "hello",
+      "skipIf": [
+        "resumed"
+      ],
+      "bubbles": [
+        {
+          "text": "Hi — I'm Eleven! 👋 This is your space now: everything in it is end-to-end encrypted, and you're its administrator.\n\nLet's take two minutes to set things up."
+        }
+      ],
+      "auto": "name"
+    },
+    {
+      "id": "name",
+      "skipIf": [
+        "done",
+        "bridge.myName"
+      ],
+      "bubbles": [
+        {
+          "text": "First — what should everyone here call you? Reply with your name.",
+          "hint": "Type your name"
+        }
+      ],
+      "input": {
+        "kind": "text",
+        "required": true,
+        "maxLen": 32
+      },
+      "effect": {
+        "verb": "setMyName",
+        "args": [
+          "$answer"
+        ]
+      },
+      "on": {
+        "ok": {
+          "record": {
+            "label": "noted: you're {vars.answer}",
+            "value": "$answer"
+          },
+          "ack": "Lovely to meet you, {vars.answer}! 🤝",
+          "goto": "group"
+        }
+      }
+    },
+    {
+      "id": "group",
+      "skipIf": [
+        "done"
+      ],
+      "bubbles": [
+        {
+          "text": "{ack?}Next, this space needs a name. It's the one everyone sees — on the sign-in page, in invites, on the app icon.",
+          "key": "q-group"
+        },
+        {
+          "text": {
+            "if": "space.nameSet",
+            "then": "It's currently “{space.name}” — keep that, or reply with a new name.",
+            "else": "What should we call it? Reply with a name."
+          },
+          "hint": "Type a name for this space"
+        }
+      ],
+      "chips": [
+        {
+          "if": "space.nameSet",
+          "label": "Keep “{space.name}”",
+          "spent": "Kept",
+          "goto": "email"
+        }
+      ],
+      "input": {
+        "kind": "text",
+        "required": true
+      },
+      "effect": {
+        "verb": "setGroupName",
+        "args": [
+          "$answer"
+        ]
+      },
+      "on": {
+        "ok": {
+          "set": {
+            "space.name": "$answer"
+          },
+          "record": {
+            "label": "named this space “{vars.answer}”",
+            "value": "$answer"
+          },
+          "goto": "email"
+        },
+        "invalid": {
+          "say": "Hmm, that name didn't stick — it needs to be 1–60 characters. Try another?",
+          "retry": "step"
+        },
+        "error": {
+          "say": "Something went wrong saving that — it's not the name's fault. Give it another go in a moment.",
+          "retry": "step"
+        }
+      }
+    },
+    {
+      "id": "email",
+      "skipIf": [
+        "done"
+      ],
+      "bubbles": [
+        {
+          "text": "Your contact email is shared with members — useful if someone's locked out, or something needs a human. It's optional."
+        },
+        {
+          "text": "How can people here reach you outside the chat? Reply with an email address, or skip it.",
+          "hint": "Type a contact email"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Skip for now",
+          "spent": "Skipped",
+          "goto": "photo"
+        }
+      ],
+      "input": {
+        "kind": "text"
+      },
+      "effect": {
+        "verb": "setContactEmail",
+        "args": [
+          "$answer"
+        ]
+      },
+      "on": {
+        "ok": {
+          "record": {
+            "label": "noted a contact email",
+            "value": "$answer"
+          },
+          "goto": "photo"
+        },
+        "invalid": {
+          "ask": "That doesn't look like an email address — try again, or skip it."
+        },
+        "error": {
+          "ask": "Something went wrong saving that — try again in a moment, or skip it."
+        }
+      }
+    },
+    {
+      "id": "photo",
+      "skipIf": [
+        "done",
+        "native"
+      ],
+      "skipTo": "invites",
+      "bubbles": [
+        {
+          "text": "Want to give this space a face? The photo shows on the welcome page and when people join — you can always change it later."
+        },
+        {
+          "text": "Send me a photo — tap the + next to the message box, or just drag a picture into the chat, and hit send. Type a message with it if you want to include alt text.",
+          "attachHint": "Optional: type alt text for the photo"
+        }
+      ],
+      "chips": [
+        {
+          "label": "Skip for now",
+          "spent": "Skipped",
+          "cancelInput": true,
+          "goto": "invites"
+        }
+      ],
+      "input": {
+        "kind": "photo",
+        "reject": {
+          "text": "Send it as a picture — tap the + next to the message box or drag one in — or tap Skip."
+        }
+      },
+      "effect": {
+        "verb": "adoptServerPhoto"
+      },
+      "on": {
+        "ok": {
+          "set": {
+            "vars.photoAlt": "$answerText"
+          },
+          "goto": "photo-preview"
+        },
+        "error": {
+          "say": "Hmm, I couldn't use that one — try another?",
+          "ask": "Send another photo when you're ready, or skip it."
+        }
+      }
+    },
+    {
+      "id": "photo-preview",
+      "bubbles": [
+        {
+          "text": [
+            "Here's how it looks.",
+            {
+              "if": "vars.photoAlt",
+              "text": "\n\nIts alt text is the message you sent — “{vars.photoAlt}” — and like the photo itself it's PUBLIC: anyone with an invite link can see both."
+            },
+            "\n\nHappy with it, or want to try another?"
+          ],
+          "img": "$serverAvatar",
+          "imgAlt": "{vars.photoAlt|The space photo}",
+          "local": true
+        }
+      ],
+      "chips": [
+        {
+          "label": "Keep this photo",
+          "spent": "Kept",
+          "record": {
+            "step": "photo",
+            "label": "set the space photo",
+            "value": "{vars.photoAlt}"
+          },
+          "goto": "invites"
+        },
+        {
+          "label": "Use a different photo",
+          "gotoAsk": {
+            "step": "photo",
+            "text": "Of course! Send me another one whenever you're ready — and pop a message with it if you'd like alt text. 📷"
+          }
+        }
+      ]
+    },
+    {
+      "id": "invites",
+      "skipIf": [
+        "done"
+      ],
+      "bubbles": [
+        {
+          "text": "Who gets to bring people in? You can always invite people. The question is whether members can too, or whether new faces only arrive through you."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Members can invite people",
+          "effect": {
+            "verb": "setUserInvites",
+            "args": [
+              true
+            ]
+          },
+          "record": {
+            "label": "decided members can invite people",
+            "value": "members"
+          },
+          "goto": "keys"
+        },
+        {
+          "label": "Only me",
+          "effect": {
+            "verb": "setUserInvites",
+            "args": [
+              false
+            ]
+          },
+          "record": {
+            "label": "decided only the admin invites people",
+            "value": "admin only"
+          },
+          "goto": "keys"
+        }
+      ]
+    },
+    {
+      "id": "keys",
+      "entries": [
+        {
+          "if": "native",
+          "set": {
+            "vars.backedUp": true
+          },
+          "recordIfNew": {
+            "label": "Your space's key is saved with your Eleven account",
+            "value": "native"
+          },
+          "goto": "finish"
+        },
+        {
+          "if": "bridge.enrolled",
+          "set": {
+            "vars.backedUp": true
+          },
+          "recordIfNew": {
+            "label": "Saved your credentials securely with a passkey",
+            "value": "passkey"
+          },
+          "sayIfNew": "Your key is safely backed up behind your passkey. ✅",
+          "goto": "finish"
+        },
+        {
+          "if": "bridge.fromHome",
+          "goto": "keys-home"
+        }
+      ],
+      "settle": {
+        "when": "bridge.enrolled"
+      },
+      "bubbles": [
+        {
+          "text": "Now the most important thing of all. 🔑\n\nEverything here is locked with a key that exists only on your devices. There's no password reset and no support desk — not even whoever runs the server can read your messages or recover that key. That's not a flaw; it's the whole point.\n\nBut it means: right now, this browser holds the only key to your space. If it's lost — cleared, broken, stolen — your space is gone with it, and nobody can get it back."
+        },
+        {
+          "text": "Sign in with Eleven and your key stays safe with your passkey — one tap, and you'll be brought straight back."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Sign in",
+          "advancing": false,
+          "effect": {
+            "verb": "savePasskey"
+          },
+          "probe": {
+            "afterMs": 1500,
+            "unless": "bridge.enrolled",
+            "goto": "keys-waiting"
+          }
+        },
+        {
+          "label": "Not now",
+          "spent": "Skipped",
+          "goto": "keys-confirm"
+        }
+      ]
+    },
+    {
+      "id": "keys-home",
+      "entries": [
+        {
+          "if": "bridge.enrolled",
+          "set": {
+            "vars.backedUp": true
+          },
+          "recordIfNew": {
+            "label": "Saved your credentials securely with a passkey",
+            "value": "passkey"
+          },
+          "sayIfNew": "Your key is safely backed up behind your passkey. ✅",
+          "goto": "finish"
+        }
+      ],
+      "settle": {
+        "when": "bridge.enrolled"
+      },
+      "bubbles": [
+        {
+          "text": "Last thing — the key. 🔑\n\nThis space is locked with a key that was just created here, in this browser. Your Eleven sign-in doesn't hold it yet — so if this browser is lost, the space goes with it."
+        },
+        {
+          "text": "Sign in and it's added to your passkey — one tap, and you'll be brought straight back."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Sign in",
+          "advancing": false,
+          "effect": {
+            "verb": "savePasskey"
+          },
+          "probe": {
+            "afterMs": 1500,
+            "unless": "bridge.enrolled",
+            "goto": "keys-waiting"
+          }
+        },
+        {
+          "label": "Not now",
+          "spent": "Skipped",
+          "goto": "keys-confirm"
+        }
+      ]
+    },
+    {
+      "id": "keys-waiting",
+      "bubbles": [
+        {
+          "text": "I'll wait here while you finish signing in. When you're done, tap Continue."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Continue",
+          "record": {
+            "step": "keys",
+            "label": {
+              "if": "bridge.enrolled",
+              "then": "Saved your credentials securely with a passkey",
+              "else": "Saved your credentials with a passkey (in your browser)"
+            },
+            "value": "passkey"
+          },
+          "set": {
+            "vars.backedUp": true
+          },
+          "goto": "finish"
+        },
+        {
+          "label": "It didn't work — skip for now",
+          "spent": "Skipped",
+          "record": {
+            "step": "keys",
+            "label": "Skipped the credentials backup for now",
+            "value": "skipped"
+          },
+          "set": {
+            "vars.backedUp": false
+          },
+          "goto": "finish"
+        }
+      ]
+    },
+    {
+      "id": "keys-confirm",
+      "bubbles": [
+        {
+          "text": "I have to be straight with you: without a backup, one lost or cleared browser means this space and everything in it is gone — permanently, for everyone, and no one can help. I'll remind you again in a day or so."
+        }
+      ],
+      "chips": [
+        {
+          "label": "Go back and save it",
+          "advancing": false,
+          "effect": {
+            "verb": "savePasskey"
+          },
+          "probe": {
+            "afterMs": 1500,
+            "unless": "bridge.enrolled",
+            "goto": "keys-waiting"
+          }
+        },
+        {
+          "label": "I understand the risk",
+          "spent": "Understood",
+          "record": {
+            "step": "keys",
+            "label": "Skipped the credentials backup for now",
+            "value": "skipped"
+          },
+          "set": {
+            "vars.backedUp": false
+          },
+          "goto": "finish"
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "record": {
+        "label": "Your space is ready",
+        "value": "done"
+      },
+      "effects": [
+        {
+          "if": "!vars.backedUp",
+          "verb": "deferBackupReminders"
+        },
+        {
+          "verb": "markSetupComplete"
+        }
+      ],
+      "bubbles": [
+        {
+          "text": [
+            "That's it — {space.name|your space} is ready! 🎉\n\n",
+            "Everything we just set up lives in your Admin panel — invite links, the space's name and photo, who can invite. Type `/admin` anywhere to open it; it's yours alone as this space's admin.",
+            {
+              "if": "!vars.backedUp",
+              "text": "\n\nAnd do come back to that key backup soon."
+            }
+          ]
+        },
+        {
+          "text": "Where would you like to start?"
+        }
+      ],
+      "chips": [
+        {
+          "if": "!native",
+          "label": "Open admin",
+          "advancing": false,
+          "effect": {
+            "verb": "openAdmin"
+          }
+        },
+        {
+          "if": "!native",
+          "label": "Take the tour",
+          "advancing": false,
+          "effect": {
+            "verb": "startTour"
+          }
+        }
+      ],
+      "end": true
+    }
+  ]
+}
