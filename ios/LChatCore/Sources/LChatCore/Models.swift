@@ -45,8 +45,12 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
 
     public var baseURL: URL? { URL(string: origin) }
 
-    /// A human label for the switcher until the real group name loads.
-    public var displayName: String { groupName.isEmpty ? (baseURL?.host ?? "lchat") : groupName }
+    /// A human label for the switcher until the real group name loads. An
+    /// unnamed server shows as its host — never the "lchat" placeholder
+    /// (which older caches may still carry in groupName).
+    public var displayName: String {
+        groupName.isEmpty || groupName == "lchat" ? hostLabel : groupName
+    }
 
     /// The server's host (dropping a leading www.), for the switcher subtitle.
     public var hostLabel: String {

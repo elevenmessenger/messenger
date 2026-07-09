@@ -157,18 +157,23 @@ public struct LChatAPI {
                            description: r.description ?? "", imageURL: URL(string: r.image ?? ""))
     }
 
-    /// The instance's display name (public; substituted into pages too).
+    /// The instance's display name, or "" when it was never named — the
+    /// server's "lchat" default is a placeholder, not a name, so callers fall
+    /// back to the host instead of parroting it.
     public func groupName() async -> String {
         struct Resp: Codable { let name: String? }
-        return (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? "lchat"
+        let name = (try? await getJSON("/api/group", Resp.self, authed: false))?.name ?? ""
+        return name == "lchat" ? "" : name
     }
 
-    /// Public per-instance branding: the display name plus whether a server photo
-    /// is set. Both are public (shown during add-a-chat, before any key exists).
+    /// Public per-instance branding: the display name ("" when never named —
+    /// see groupName) plus whether a server photo is set. Both are public
+    /// (shown during add-a-chat, before any key exists).
     public func serverInfo() async -> (name: String, hasAvatar: Bool) {
         struct Resp: Codable { let name: String?; let avatar: Bool? }
         let r = try? await getJSON("/api/group", Resp.self, authed: false)
-        return (r?.name ?? "lchat", r?.avatar ?? false)
+        let name = r?.name ?? ""
+        return (name == "lchat" ? "" : name, r?.avatar ?? false)
     }
 
     /// The instance's public branding photo bytes, or nil if none is set. Served
