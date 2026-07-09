@@ -326,6 +326,16 @@ public struct CreateSpaceView: View {
             }
     }
 
+    // Solid, not material: the card should sit WHITE on the hazy room in
+    // light mode (grey-on-grey read muddy), and properly elevated in dark.
+    private var cardColor: Color {
+        #if os(iOS)
+        Color(.systemBackground)
+        #else
+        Color(nsColor: .textBackgroundColor)
+        #endif
+    }
+
     private func content(now: TimeInterval) -> some View {
         ZStack {
             // Home's ambient haze — drifting smoke puffs + rising motes —
@@ -357,7 +367,7 @@ public struct CreateSpaceView: View {
             // The instrument sits on a card, like home's main.card — the card
             // is what shakes.
             card(now: now)
-                .background(.regularMaterial,
+                .background(cardColor,
                             in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08)))
