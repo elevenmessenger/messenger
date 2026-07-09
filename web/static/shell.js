@@ -107,7 +107,6 @@ import "/static/apps/connect.js";
 import "/static/apps/dnsimple.js";
 import "/static/apps/github.js";
 import "/static/apps/emoji.js"; // /emoji — the command-panel reference app
-import "/static/apps/gif.js"; // /gif — Giphy search in a command panel (posts via ctx.host.gif)
 import { startTour } from "/static/apps/tutorial.js"; // also registers the /tutorial floor command
 import { startSetup } from "/static/apps/setup.js"; // the first-run setup conversation (also registers its app)
 import { startWelcome } from "/static/apps/welcome.js"; // the joiner welcome conversation (also registers its app)

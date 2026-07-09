@@ -367,10 +367,13 @@ just above the composer (or pinned above the feed with `position: "top"`). It's
 still the "answer in place" doctrine: nothing navigates, nothing overlays what
 you're reading (the panel takes layout space), and leaving is always the user's
 tap. Two working references: `apps/emoji.js` (`/emoji cat` opens a picker; a
-tap drops the emoji into your message via `panel.insertText`) and `apps/gif.js`
-(`/gif high five` shows Giphy results; a tap posts the GIF into the chat as an
-ordinary encrypted attachment and closes the panel — its network + upload go
-through the host's scoped `ctx.host.gif` doorway, because apps never fetch).
+tap drops the emoji into your message via `panel.insertText`) and
+`apps-disabled/gif.js` (`/gif high five` shows Giphy results; a tap posts the
+GIF into the chat as an ordinary encrypted attachment and closes the panel —
+its network + upload go through the host's scoped `ctx.host.gif` doorway,
+because apps never fetch). The gif app deliberately isn't loaded by default:
+it's the upload-it-yourself reference for the custom-app path (see
+`apps-disabled/README.md`).
 
 ```js
 "/emoji": {
@@ -433,7 +436,7 @@ app event:
 },
 ```
 
-`/gif` composes the same pieces the other way round: its tiles call a
+`/gif` (`apps-disabled/gif.js`) composes the same pieces the other way round: its tiles call a
 privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
 `ctx.emit` a chat message with the uploaded attachment. If your panel needs
 the network or another privileged capability, don't reach for `fetch` (apps
