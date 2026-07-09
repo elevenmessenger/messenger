@@ -250,6 +250,15 @@ final class ComposerTextView: NSTextView {
     // ⌘B/⌘I toggle traits; ⌘U is swallowed (no underline marker — see the
     // representable's doc comment). Everything else keeps its meaning.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Key equivalents walk the VIEW hierarchy, not the responder chain —
+        // and RootView keeps every opened space's pane mounted (hidden at
+        // opacity 0), each with its own composer. Without the focus guard the
+        // FIRST composer in the tree swallows ⌘B/⌘I and formats a hidden
+        // draft, so the shortcut only ever "worked" on the top space. Only the
+        // focused field may claim the key; everyone else passes it along.
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            let key = event.charactersIgnoringModifiers?.lowercased() {
             switch key {
