@@ -197,8 +197,11 @@ public struct SchemaAppView: View {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            // No focus ring / white field-editor chrome — the capsule itself
+            // is the affordance, and it must stay quiet when focused.
             TextField("Search", text: $query)
                 .textFieldStyle(.plain)
+                .focusEffectDisabled()
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -218,21 +221,20 @@ public struct SchemaAppView: View {
 
     // MARK: empty state
 
+    // A quiet inline line, exactly the web's .remind-empty register — never a
+    // full-pane empty state: other sections (Previous reminders) may still
+    // have content, and the pane shouldn't shout about an empty list.
     private func emptyState(_ text: String) -> some View {
-        // First sentence is the headline, the rest is direction.
-        let parts = text.split(separator: ". ", maxSplits: 1).map(String.init)
-        let title = (parts.first ?? text).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        let rest = parts.count > 1 ? parts[1] : ""
-        let symbol = view["emptySymbol"].stringValue ?? "tray"
-        return ContentUnavailableView {
-            Label(title, systemImage: symbol)
-        } description: {
-            if !rest.isEmpty { Text(rest) }
-        }
-        .listRowSeparator(.hidden)
-        #if os(iOS)
-        .listRowBackground(Color.clear)
-        #endif
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 16)
+            .listRowSeparator(.hidden)
+            #if os(iOS)
+            .listRowBackground(Color.clear)
+            #endif
     }
 
     // MARK: sections
