@@ -46,6 +46,7 @@ struct NativeFeedView: View {
 
     init(model: ChatFeedModel, thread: ChatThread, myUserId: String, isGroup: Bool,
          isActive: Bool = true, roster: [RosterEntry],
+         instance: SavedInstance? = nil, instanceKeyB64: String? = nil,
          mentionAvatar: @escaping (String) -> AvatarSource?) {
         // The model arrives PARKED (NativeFeedModelCache) — folded messages and
         // a live socket survive leaving the chat, so re-opening never flashes.
@@ -61,16 +62,25 @@ struct NativeFeedView: View {
         // The app-thread's default command (To-do: plain text adds a to-do) —
         // the web's defaultCommandFor, so every composer routes identically.
         self.defaultCommand = AppDefaultCommand.spec(appID: thread.appId, hasBot: self.hasBot)
-        // The thread's app-local verbs for the "/" typeahead (/add in To-do) —
-        // shown bot or no bot, like the web's commandCatalog(threadId).
-        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId)
+        // The thread's app-local verbs for the "/" typeahead (/add in To-do),
+        // then the command-host verbs (/emoji) — every native composer offers
+        // what the per-thread command webview can answer (see sendDraft).
+        self.appCommands = AppDefaultCommand.localCommands(appID: thread.appId) + WebPanelCommands.catalog
         self.threadID = thread.id
+        // The command host needs the full thread (key) + instance to seed its
+        // webview; nil (a mount without an instance) just disables forwarding.
+        self.thread = thread
+        self.instance = instance
+        self.instanceKeyB64 = instanceKeyB64
     }
 
     private let defaultCommand: AppDefaultCommand.Spec?
     private let appCommands: [(name: String, desc: String)]
 
     private let threadID: String
+    private let thread: ChatThread
+    private let instance: SavedInstance?
+    private let instanceKeyB64: String?
 
     // The companion app's start-of-history intro (chatIntro on the web),
     // shown above the earliest message once all history is loaded.
@@ -90,6 +100,12 @@ struct NativeFeedView: View {
     @State private var routeNotice: String?
     @State private var routeNoticeGen = 0
     @State private var dcRouting = false
+    // The thread's COMMAND HOST — the hidden per-thread webview that runs
+    // mini-app slash commands (/emoji) and shows their panels; the panel
+    // reveals the webview above the composer (see CommandPanelWebView.swift).
+    @State private var commandHost: CommandHost?
+    @State private var panelVisible = false
+    @State private var panelHeight: CGFloat = 240
     // The native composer's draft — cleared only when a send actually reaches
     // the server (model.send returns false on a down socket, keeping the text).
     @State private var draft = ""
@@ -650,6 +666,15 @@ struct NativeFeedView: View {
                                mentionAvatar: mentionAvatar) { pick($0, token: token) }
                     .padding(.horizontal, 10)
             }
+            // A command's results panel (the command-host webview — the page
+            // draws its own header + ✕): in-flow above the banners, occupying
+            // layout like the web's .cmd-panel, sized by the page's measure.
+            if panelVisible, let host = commandHost {
+                CommandPanelWebView(host: host)
+                    .frame(height: panelHeight)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.horizontal, 8)
+            }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
                                detail: replyTo.snippet) { cancelReply() }
@@ -700,6 +725,9 @@ struct NativeFeedView: View {
             // The typing beats: alive while there's a draft, an immediate
             // clear when it empties (edits don't announce themselves).
             model.typingBeat(active: !text.isEmpty && editingID == nil)
+            // A "/" draft pre-warms the command host, so the page has booted
+            // by the time Enter runs the command (a cold page queues it).
+            if text.first == "/", commandHost == nil { ensureCommandHost() }
         }
     }
 
@@ -884,10 +912,20 @@ struct NativeFeedView: View {
                     return .ignored
                 }
                 .onKeyPress(.escape) {
-                    guard !taItems.isEmpty else { return .ignored }
-                    taToken = nil
-                    taItems = []
-                    return .handled
+                    if !taItems.isEmpty {
+                        taToken = nil
+                        taItems = []
+                        return .handled
+                    }
+                    // An open command panel is the most recently summoned
+                    // layer — Escape peels it before reply/edit below (the
+                    // page posts {panel: null} back, which collapses the
+                    // frame, so the panel's onClose hook always runs).
+                    if panelVisible {
+                        commandHost?.dismissPanel()
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .focused($composerFocused)
                 // Regaining the app drops the caret into the message box, the
@@ -958,6 +996,40 @@ struct NativeFeedView: View {
         }
     }
 
+    // The thread's command host, created on first use (and pre-warmed the
+    // moment a draft turns into a "/" — see onChange(of: draft)). Re-points
+    // `sink` at THIS mount every call, like the model-cache re-point pattern,
+    // so a revisited thread's cached host talks to the pane on screen.
+    @discardableResult
+    private func ensureCommandHost() -> CommandHost? {
+        guard let instance else { return nil }
+        let host = commandHost ?? CommandHostCache.shared.host(
+            for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+        if commandHost == nil { commandHost = host }
+        host.sink = { event in
+            switch event {
+            case .panel(_, let height): // the web panel draws its own header
+                panelHeight = min(height, 340)
+                panelVisible = true
+            case .panelClosed:
+                panelVisible = false
+            case .panelHeight(let h):
+                if panelVisible { panelHeight = min(h, 340) }
+            case .composerInsert(let text):
+                // A panel acting on the composer (an /emoji tap). Caret-aware
+                // splicing needs the NSTextView-backed field (the typeahead's
+                // known limitation) — append, the common caret-at-end case.
+                draft += text
+                composerFocused = true
+            case .notice(let from, let text):
+                // A command's private "only visible to you" reply — the same
+                // inline slot the default-command push-back uses.
+                setRouteNotice(from.isEmpty ? text : "\(from) — \(text)")
+            }
+        }
+        return host
+    }
+
     private func sendDraft() {
         // An edit replaces the message in place — no attachments/reply staging.
         // cancelEdit (not inline clears) so an edit inside an open thread view
@@ -972,6 +1044,16 @@ struct NativeFeedView: View {
         // theme, everything else falls through to a normal send so a bot
         // answers it (matching the web).
         if staged.isEmpty, replyTo == nil, draft.first == "/" {
+            // A command the web engine owns (/emoji — WebPanelCommands) runs in
+            // the thread's command-host webview: its reply posts back as an
+            // inline notice, a panel reveals the webview above the composer.
+            // Cleared immediately, like the web composer — runCommand consumes
+            // a command attempt synchronously (a booting page queues it).
+            if WebPanelCommands.owns(draft), let host = ensureCommandHost() {
+                host.run(draft)
+                draft = "" // onChange(of: draft) ends the typing beat
+                return
+            }
             switch SlashCommand.parse(draft, meName: model.myScreenName) {
             case .me(let line):
                 if model.sendAction(line) { draft = "" }
