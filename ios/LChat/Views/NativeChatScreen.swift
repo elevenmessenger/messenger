@@ -350,6 +350,7 @@ struct NativeChatScreen: View {
         if let cutoff = unreadCutoff {
             unreadCutoff = nil
             if let target = model.messages.first(where: { $0.at > cutoff && !$0.mine }) {
+                ensureVisible(target.id) // may sit past the render window
                 proxy.scrollTo(target.id, anchor: .top)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     proxy.scrollTo(target.id, anchor: .top)
@@ -373,13 +374,36 @@ struct NativeChatScreen: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settled = true }
     }
 
+    // The RENDER window: only the newest `visibleCount` messages go into the
+    // ForEach. The model keeps the full fold (reply tallies, jumps and the
+    // thread view all see everything), but every body pass — open, arrival,
+    // any publish — lays out ~80 rows instead of 200+, which was the
+    // row-count-scaled open/arrival hitch. Scrolling back reveals older rows
+    // instantly from memory before the network loadOlder path takes over.
+    @State private var visibleCount = 80
+    @State private var lastReveal = Date.distantPast
+
+    // Widen the window so a jump target (search hit, quote tap, first unread)
+    // is actually in the ForEach — scrollTo can't reach an unrendered id.
+    private func ensureVisible(_ id: Int64) {
+        guard let idx = model.messages.firstIndex(where: { $0.id == id }) else { return }
+        let needed = model.messages.count - idx + 10
+        if needed > visibleCount { visibleCount = needed }
+    }
+
     private var feed: some View {
-        GeometryReader { geo in
+        let all = model.messages
+        let start = max(0, all.count - visibleCount)
+        let visible = Array(all[start...])
+        return GeometryReader { geo in
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.messages.enumerated()), id: \.element.id) { i, m in
-                        row(m, previous: i > 0 ? model.messages[i - 1] : nil, proxy: proxy)
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { i, m in
+                        // `previous` reaches one row past the window edge so
+                        // the top row's time separator stays exact.
+                        row(m, previous: i > 0 ? visible[i - 1] : (start > 0 ? all[start - 1] : nil),
+                            proxy: proxy)
                             .id(m.id)
                             // Removal is a plain fade, NOT a scale-implosion:
                             // the LazyVStack destroys off-screen rows during
@@ -394,8 +418,22 @@ struct NativeChatScreen: View {
                                 // transiently materialises top rows, and each
                                 // spurious page prepend churned layout so hard
                                 // scrolling felt dead for seconds after open.
-                                guard settled, i < 8, model.ready, !model.exhausted else { return }
-                                Task { await model.loadOlder() }
+                                guard settled, i < 8, model.ready,
+                                      Date().timeIntervalSince(lastReveal) > 0.5 else { return }
+                                lastReveal = Date()
+                                if start > 0 {
+                                    // Older rows already folded — reveal a page
+                                    // from memory, no network.
+                                    visibleCount = min(all.count, visibleCount + 100)
+                                } else if !model.exhausted {
+                                    Task {
+                                        // The fetched page must enter the window,
+                                        // or it prepends invisibly outside it.
+                                        let before = model.messages.count
+                                        await model.loadOlder()
+                                        visibleCount += max(0, model.messages.count - before)
+                                    }
+                                }
                             }
                     }
                     // The web's typing bubble: bouncing dots in the feed,
@@ -702,6 +740,7 @@ struct NativeChatScreen: View {
 
     // Scroll to a message and wave it — quote-taps and search hits share this.
     private func jumpAndWave(_ id: Int64, proxy: ScrollViewProxy) {
+        ensureVisible(id) // the target may sit past the render window
         // Animated only for NEAR jumps: animating across hundreds of lazily
         // estimated rows is a main-thread layout storm (the post-search
         // watchdog kill); far targets snap instantly, then wave.
@@ -1368,7 +1407,20 @@ private struct ImageViewer: View {
 // this gate entirely — @ObservedObject invalidates the view directly.
 extension NativeChatScreen: Equatable {
     static func == (a: NativeChatScreen, b: NativeChatScreen) -> Bool {
-        a.instance.id == b.instance.id && a.thread == b.thread
+        let t = a.thread, u = b.thread
+        // preview/lastAt/unread are DELIBERATELY not compared: they churn on
+        // every arrival in this very chat (the feed renders messages from its
+        // model, not from the row) and on read-watermark flips — with bots
+        // chatting, comparing them re-rendered the whole open feed about once
+        // a second while you just sat there. The ⋮ menu's unread label reads
+        // the store live and may lag one render; everything else the screen
+        // draws is covered below.
+        return a.instance.id == b.instance.id
+            && t.id == u.id && t.kind == u.kind && t.title == u.title
+            && t.pinned == u.pinned && t.hidden == u.hidden
+            && t.members == u.members && t.threadKeyB64 == u.threadKeyB64
+            && t.avatar == u.avatar && t.appId == u.appId && t.badge == u.badge
+            && t.presence == u.presence
             && a.rosterStamp.count == b.rosterStamp.count
             && zip(a.rosterStamp, b.rosterStamp).allSatisfy { $0 == $1 }
     }
