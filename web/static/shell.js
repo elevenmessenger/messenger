@@ -90,6 +90,7 @@ import {
   emitAppEvent,
   messageActionsFor,
   renderInline as renderAppLine,
+  appStateFor,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -226,6 +227,7 @@ const CHIP_RUNNERS = {
   // DM). The tour renders as private notices via chat.js's appendNotice; the chip
   // stays as-is (returns null), since the tour appears below it in the feed.
   open_tutorial: () => (startTour((spec) => appendNotice(activeId, spec)), null),
+  open_thread: (a) => (openThreadById(a.thread), null),
   // Connected-service op: the tap IS the consent (a write chip's label carries
   // the manifest's confirm line). Lock the chip immediately so a double-tap
   // can't run the op twice; the run is async and its outcome lands as a private
@@ -262,6 +264,7 @@ const chipLabel = (a) =>
     open_theme_picker: "Open theme picker",
     open_profile: "Edit my profile",
     open_tutorial: "Take the tour",
+    open_thread: "Open the chat",
     service_op: `Run ${a.op} on ${a.service}`,
   }[a.type];
 
@@ -1187,6 +1190,10 @@ async function grantInstanceKeyTo(have) {
 async function avatarFor(userId) {
   if (avatarURLs[userId]) return avatarURLs[userId];
   const e = roster.find((x) => x.user_id === userId);
+  // The live agent Eleven is the UPGRADED built-in helper, not a stranger:
+  // until someone gives it a custom photo it wears the app icon — the same
+  // face as the scripted welcome/setup conversations (one Eleven).
+  if (e && e.is_agent && !e.avatar && /^eleven$/i.test(e.label || "")) return "/static/icon-192.png";
   if (!e || !e.avatar || !instanceKey) return null;
   try {
     const buf = new Uint8Array(
@@ -3523,10 +3530,30 @@ async function maybeStartSetup(mePromise) {
   initBackupBanner(session, { suppress: setupActive || !!welcomePending() });
   if (!setupActive) return;
   try {
-    const id = await resolveAppThread("setup");
-    if (!id) return;
-    appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
-    await openThread(id);
+    // One Eleven: an admin arriving where a live agent Eleven already exists
+    // (a space with its sidecar up before setup) gets the setup conversation
+    // in ITS DM, exactly like the joiner welcome. The keyless app-thread
+    // fallback stays the norm for fresh instances (no sidecar at setup time).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // setup.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("setup");
+      if (!id) return;
+      appThreadView[id] = "chat"; // the conversation IS the surface (Interface is a progress card)
+      await openThread(id);
+    }
     // Notices pin the feed themselves (addLocalNotice arms pinNext); the typing
     // row needs the same nudge so the beat is visible before the reply lands.
     const pinFeed = () =>
@@ -3536,6 +3563,7 @@ async function maybeStartSetup(mePromise) {
       });
     startSetup({
       threadId: id,
+      live,
       typing: (on) => {
         setNoticeTyping(id, "Eleven", on);
         if (on) pinFeed();
@@ -3559,15 +3587,75 @@ function welcomePending() {
 // A freshly-joined member's first load: open Eleven's welcome conversation
 // before the reveal (the joiner mirror of maybeStartSetup). Runs until the
 // conversation completes; each load resumes past the answered steps.
+// ---- one Eleven: the scripted flows and the live agent share a thread -------
+
+// sendScriptedBubble posts a scripted line as an ORDINARY chat message
+// authored "Eleven" — uid-less, so every client (native included) renders it
+// as the bot's bubble, and the sidecar's agent-name rule keeps the real
+// Eleven from replying to its own scripted half. `key` rides inside the
+// payload for resume dedup (scriptedSaid). Returns whether the frame sent.
+async function sendScriptedBubble(threadId, text, key) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { name: "Eleven", text, ts: Date.now(), key });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// sendTypedPayload posts a typed (non-chat) protocol payload into a thread —
+// the flow.state mute handshake rides this.
+async function sendTypedPayload(threadId, payload) {
+  const tkey = threadKeys[threadId];
+  if (!tkey || !ws || ws.readyState !== WebSocket.OPEN) return false;
+  const blob = await encrypt(tkey, { ...payload, ts: Date.now() });
+  ws.send(JSON.stringify({ type: "msg", thread_id: threadId, blob }));
+  return true;
+}
+
+// scriptedSaid: is a scripted line (by dedup key) already in the thread's
+// transcript? Reads the chat app's folded state, which the open feed keeps.
+function scriptedSaid(threadId, key) {
+  const st = appStateFor(threadId, "chat");
+  return !!(st && st.msgs && st.msgs.some((m) => m.raw && m.raw.key === key && m.name === "Eleven"));
+}
+
+// liveElevenAgent: the roster's real agent Eleven, if one exists (with a key,
+// so a DM can be wrapped to it). The signal that flows should run in ITS DM.
+function liveElevenAgent() {
+  return roster.find((e) => e.is_agent && e.public_key && /^eleven$/i.test(e.label || "")) || null;
+}
+
 async function maybeStartWelcome() {
   const pending = welcomePending();
   if (!pending) return; // the marker is set only by a SUCCESSFUL member-invite
   // claim (join.js clears it on failure), and cleared at stepFinish — so a stale
   // one can't hijack an add-device sign-in (that path never sets it).
   try {
-    const id = await resolveAppThread("welcome");
-    if (!id) return;
-    await openThread(id);
+    // One Eleven: with a real agent Eleven on the roster, the welcome runs in
+    // ITS DM — the scripted floor and the AI ceiling in one thread. The
+    // app-thread fallback below stays for instances with no sidecar (a fresh
+    // space must onboard with no bot and no key — docs/conversation-scripts.md).
+    const agent = liveElevenAgent();
+    let live = null;
+    let id;
+    if (agent) {
+      id = await createThread([agent.user_id], { group: false }); // dedupes to the existing DM
+      if (!id) return;
+      await loadThreads();
+      await seedAppState(id); // welcome.step resume state (typed events)
+      live = {
+        said: (key) => scriptedSaid(id, key),
+        post: (text, key) => sendScriptedBubble(id, text, key),
+        // The mute handshake: the sidecar brain holds its tongue while the
+        // script has the floor (runtime.go handleTyped "flow.state").
+        flowState: (active) => sendTypedPayload(id, { type: "flow.state", active: !!active }),
+      };
+      await openThreadById(id);
+    } else {
+      id = await resolveAppThread("welcome");
+      if (!id) return;
+      await openThread(id);
+    }
     const pinFeed = () =>
       requestAnimationFrame(() => {
         const feed = document.querySelector(".chatapp-feed");
@@ -3587,9 +3675,20 @@ async function maybeStartWelcome() {
     let openPendingThread = null;
     // The captured marker survives one load only — on a mid-welcome reload,
     // fall back to the joiner's (sole) person-DM, which is the same thread.
+    const isAgentUid = (uid) => {
+      const e = roster.find((x) => x.user_id === uid);
+      return !!(e && e.is_agent);
+    };
     const dm =
       (pendingJoinThread && threads.find((t) => t.id === pendingJoinThread)) ||
-      threads.find((t) => t.kind === "dm" && !threadApp[t.id] && (t.members || []).some((uid) => uid !== myUserId));
+      threads.find(
+        (t) =>
+          t.kind === "dm" &&
+          !threadApp[t.id] &&
+          // The inviter is a PERSON — the live Eleven DM (one-Eleven mode)
+          // must never be mistaken for the invite's pending thread.
+          (t.members || []).some((uid) => uid !== myUserId && !isAgentUid(uid)),
+      );
     if (dm) {
       const other = (dm.members || []).find((uid) => uid !== myUserId);
       const entry = other && roster.find((x) => x.user_id === other);
@@ -3607,6 +3706,7 @@ async function maybeStartWelcome() {
     const adminEntry = roster.find((e) => !e.is_agent && e.role === "admin");
     startWelcome({
       threadId: id,
+      live,
       suggested: (pending.suggested || "").slice(0, 32),
       inviterName,
       adminName: (adminEntry && adminEntry.label) || "",

@@ -11,7 +11,7 @@
 // persistence) and shell.js's setup bridge (setSetupBridge). Like /tutorial it
 // must work with no AI and no bot at all (a fresh instance has neither).
 import { defineApp, setupBridge, awaitAnswer, cancelAnswer, appStateFor, emitAppEvent, spaceInfo, openAppThread } from "../apps.js";
-import { makeSay, sayEvents, sayBubble } from "./eleven.js";
+import { makeSay, makeLiveSay, sayEvents, sayBubble } from "./eleven.js";
 import { runFlow } from "./flow.js";
 import SETUP_FLOW from "./setup.flow.js";
 import { startTour } from "./tutorial.js";
@@ -106,9 +106,13 @@ export function startSetup(env) {
     // bridge.* only sees what env.bridge exposes.
     fromHome: () => setupBridge().fromHome(),
   };
-  env.onEnd = () => running.delete(env.threadId);
+  env.onEnd = () => {
+    running.delete(env.threadId);
+    if (env.live) env.live.flowState(false); // un-mute the real Eleven
+  };
+  if (env.live) env.live.flowState(true); // the script has the floor (one Eleven)
   const io = {
-    say,
+    say: env.live ? makeLiveSay(env.live) : say,
     ask: awaitAnswer,
     cancelAnswer,
     verb,

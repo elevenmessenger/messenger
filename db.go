@@ -423,6 +423,19 @@ CREATE TABLE IF NOT EXISTS member_app_versions (
   created_at INTEGER NOT NULL,
   based_on   INTEGER,   -- the version this one was reverted from ("based on vN"), or NULL
   PRIMARY KEY (app_id, version)
+);
+-- Member bots (docs/member-bots.md): a member's autonomous bot as an opaque
+-- charter blob — persona + schedule + task, sealed under the instance key
+-- before it reaches us, exactly like a member app's { source, manifest }.
+-- The sidecar (an ordinary E2EE member) decrypts charters and runs them; the
+-- server learns only (random id, author, owner, size, times).
+CREATE TABLE IF NOT EXISTS member_bots (
+  id         TEXT PRIMARY KEY,
+  blob       TEXT NOT NULL,
+  author_id  TEXT NOT NULL,
+  owner_id   TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
 );`)
 	if err != nil {
 		return err
@@ -2789,6 +2802,113 @@ func (db *DB) listMemberAppVersions(appID string) ([]MemberAppVersion, error) {
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// ---- member bots ---------------------------------------------------------
+//
+// The charter store mirrors member_apps (same trust model, same ownership
+// gate) minus version history: a charter is small and editable in
+// conversation, so "ask the bot to change it back" is the history.
+
+// MemberBot is one stored charter as the member API returns it — the blob
+// rides along because only clients (and the sidecar) can decrypt it.
+type MemberBot struct {
+	ID        string `json:"id"`
+	Blob      string `json:"blob,omitempty"`
+	AuthorID  string `json:"author_id"`
+	OwnerID   string `json:"owner_id"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// ErrMemberBotLimit / ErrMemberBotOwnerLimit are the sentinel results of an
+// over-cap createMemberBot — distinct so the handler can word each.
+var (
+	ErrMemberBotLimit      = errors.New("member bot limit reached")
+	ErrMemberBotOwnerLimit = errors.New("per-owner member bot limit reached")
+)
+
+// createMemberBot inserts a NEW charter, enforcing the global and per-owner
+// caps inside one transaction (the same TOCTOU-proof shape as createMemberApp).
+func (db *DB) createMemberBot(id, blob, authorID, ownerID string, globalCap, ownerCap int) error {
+	tx, err := db.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var total, mine int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots").Scan(&total); err != nil {
+		return err
+	}
+	if total >= globalCap {
+		return ErrMemberBotLimit
+	}
+	if err := tx.QueryRow("SELECT COUNT(*) FROM member_bots WHERE owner_id = ?", ownerID).Scan(&mine); err != nil {
+		return err
+	}
+	if mine >= ownerCap {
+		return ErrMemberBotOwnerLimit
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(
+		"INSERT INTO member_bots(id, blob, author_id, owner_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+		id, blob, authorID, ownerID, now, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// putMemberBot overwrites an existing charter's blob. Author and owner stay
+// as created (ownership never transfers via an overwrite).
+func (db *DB) putMemberBot(id, blob string) error {
+	_, err := db.sql.Exec(
+		"UPDATE member_bots SET blob = ?, updated_at = ? WHERE id = ?",
+		blob, time.Now().Unix(), id)
+	return err
+}
+
+// getMemberBot returns one stored charter (ok=false if none).
+func (db *DB) getMemberBot(id string) (MemberBot, bool, error) {
+	var b MemberBot
+	err := db.sql.QueryRow(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots WHERE id = ?", id,
+	).Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return MemberBot{}, false, nil
+	}
+	if err != nil {
+		return MemberBot{}, false, err
+	}
+	return b, true, nil
+}
+
+// listMemberBots returns every stored charter, blobs included, oldest first.
+func (db *DB) listMemberBots() ([]MemberBot, error) {
+	rows, err := db.sql.Query(
+		"SELECT id, blob, author_id, COALESCE(owner_id, ''), updated_at FROM member_bots ORDER BY created_at, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MemberBot{}
+	for rows.Next() {
+		var b MemberBot
+		if err := rows.Scan(&b.ID, &b.Blob, &b.AuthorID, &b.OwnerID, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// deleteMemberBot removes a charter; reports whether it existed.
+func (db *DB) deleteMemberBot(id string) (bool, error) {
+	res, err := db.sql.Exec("DELETE FROM member_bots WHERE id = ?", id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // ---- reactions ----------------------------------------------------------
