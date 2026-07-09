@@ -178,6 +178,9 @@
   /* Archive screen. The list is quiet; the permanent delete is deliberately loud. */
   #archive { text-align: center; }
   #destroy-zone { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); }
+  /* When destroying is the only action (last admin + owner), the zone IS the
+     primary action — no footnote separator; the button sits where Delete did. */
+  #destroy-zone.primary { margin-top: 0; padding-top: 0; border-top: none; }
   .danger-link { color: var(--danger); font-size: .9rem; }
   .danger-link:disabled { opacity: .4; cursor: default; text-decoration: none; }
   .danger-ink { color: var(--danger); }
@@ -465,8 +468,8 @@
       <p class="create-sub">Checking with the space…</p>
     </div>
     <div id="archive-stern" class="hidden">
-      <h2 class="create-title danger-ink">Delete your access?</h2>
-      <p class="create-sub stern-copy">Deleting <b id="stern-name"></b> removes your only
+      <h2 class="create-title danger-ink" id="stern-title">Delete your access?</h2>
+      <p class="create-sub stern-copy" id="stern-intro">Deleting <b id="stern-name"></b> removes your only
          saved way back into <b id="stern-host"></b>. If you're not signed in to it on
          another device, you'll lose access <b>forever</b> — there will be no way back
          in. <b>This cannot be undone.</b></p>
@@ -477,9 +480,11 @@
              spellcheck="false" aria-label="Type the space address to confirm">
       <button id="delete-access" type="button" class="btn-danger" disabled>Delete forever</button>
       <!-- Owner-only, revealed once ownership is confirmed: also destroy the space
-           itself, for everyone. Gated by the same typed confirmation + a passkey. -->
+           itself, for everyone. Gated by the same typed confirmation + a passkey.
+           When the last-admin hold engages too, destroying is the only real action
+           left, so home.js promotes this from a footnote link to THE button. -->
       <div id="destroy-zone" class="hidden">
-        <p class="create-sub stern-copy">You created this space, so you can also
+        <p class="create-sub stern-copy" id="destroy-note">You created this space, so you can also
            <b>destroy it for everyone</b> — every message, photo, and member in it.</p>
         <button id="destroy-forever" type="button" class="linkish danger-link" disabled>Destroy the space for everyone…</button>
       </div>

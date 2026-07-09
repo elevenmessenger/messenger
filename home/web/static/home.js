@@ -867,19 +867,39 @@ function checkSoleAdmin(s) {
 
 // updateSternHold renders what the checks learned: the destroy zone when this
 // account owns the space, and the last-admin hold — "Delete your access" goes
-// (and stays) off, with the note saying why and what to do instead: destroy the
-// space below, or hand admin to someone else first.
+// (and stays) off. When BOTH hold (last admin of a space this account created),
+// destroying is the only real action left, so it isn't offered as a footnote
+// link under a dead button: the whole step flips to the destroy framing —
+// title, copy, and the destroy button promoted to the primary slot. Rendering
+// is declarative from the two flags, so straggling checks re-render cleanly.
 function updateSternHold() {
+  const destroyOnly = sternSoleAdmin && sternDestroyable;
+  $("stern-title").textContent = destroyOnly ? "Destroy this space?" : "Delete your access?";
+  $("stern-intro").classList.toggle("hidden", destroyOnly);
+  $("delete-access").classList.toggle("hidden", destroyOnly);
   $("destroy-zone").classList.toggle("hidden", !sternDestroyable);
+  $("destroy-zone").classList.toggle("primary", destroyOnly);
+  $("destroy-note").classList.toggle("hidden", destroyOnly);
+  const destroy = $("destroy-forever");
+  destroy.className = destroyOnly ? "btn-danger" : "linkish danger-link";
+  destroy.textContent = destroyOnly ? "Destroy the space for everyone" : "Destroy the space for everyone…";
   const note = $("sole-admin-note");
   if (!sternSoleAdmin) { note.classList.add("hidden"); return; }
-  note.textContent = sternDestroyable
-    ? "This is the space's only admin key. Deleting just your access would leave " +
-      "the space running with no admin, forever — to actually shut it down, use " +
-      "“Destroy the space for everyone” below instead."
-    : "This is the space's only admin key. Deleting it would leave the space " +
+  if (destroyOnly) {
+    const host = Object.assign(document.createElement("b"), { textContent: $("stern-host").textContent });
+    const noUndo = Object.assign(document.createElement("b"), { textContent: "This cannot be undone." });
+    note.replaceChildren(
+      "This is the only admin key for ", host, " — deleting just your access would ",
+      "leave the space running with no admin, forever. You created it, so you can ",
+      "destroy the space for everyone instead: every message, photo, and member ",
+      "in it. ", noUndo,
+    );
+  } else {
+    note.textContent =
+      "This is the space's only admin key. Deleting it would leave the space " +
       "running with no admin, forever. Make another member an admin first, then " +
       "come back to delete your access.";
+  }
   note.classList.remove("hidden");
   $("delete-access").disabled = true;
 }
