@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { emojify } from "../emoji.js";
 import { fileIcon, shouldSend, composerToken, fileAllowed, ownMessage } from "../ui.js";
@@ -496,6 +496,12 @@ export const app = defineApp({
 .chatapp-root.embed .typeahead,
 .chatapp-root.embed > .composer-reply,
 .chatapp-root.embed > .composer-edit { display: none; }
+/* A read-only chat view (the owning app declares chatReadOnly — the Admin app's
+   notice stream): the app posts here, the user doesn't, so no composer at all. */
+.chatapp-root.readonly > .composer,
+.chatapp-root.readonly .typeahead,
+.chatapp-root.readonly > .composer-reply,
+.chatapp-root.readonly > .composer-edit { display: none; }
 /* Embedded: keep the attachment preview visible (a staged photo shows just above
    the native composer) and give the feed the native safe-area insets — mirrors
    the original feed's .native-embed rules. */
@@ -2508,6 +2514,8 @@ function buildSkeleton(el, ctx) {
   };
   const inEmbed = !!(host && host.embed);
   if (inEmbed) root.classList.add("embed"); // the native shell draws the composer
+  // The owning app declared its chat a read-only stream — no composer to draw.
+  if (appChatReadOnly(ctx.threadId)) root.classList.add("readonly");
 
   const cancelReply = () => {
     replyTo = null;

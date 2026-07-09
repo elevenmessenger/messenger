@@ -83,6 +83,33 @@ public struct HomeVault {
         return starred + [updated] + others
     }
 
+    /// Split into (active, archived), each preserving its own array order — the
+    /// first cut rendering makes, before active splits into starred/others.
+    public static func partitionArchived(_ servers: [Server]) -> (active: [Server], archived: [Server]) {
+        var active: [Server] = [], archived: [Server] = []
+        for s in servers { if s.isArchived { archived.append(s) } else { active.append(s) } }
+        return (active, archived)
+    }
+
+    /// Set a server's archived flag AND reposition it, keeping the master order
+    /// active-first-then-archived (mirrors serverlist.js setArchived):
+    /// archiving drops `starred` (an archived space leaves the rail) and lands
+    /// at the TOP of the archived group; unarchiving lands at the BOTTOM of the
+    /// active list — a returning space rejoins at the back, not ahead of the
+    /// spaces you kept. Both are the boundary between the two groups, so the
+    /// move is a single insert there. Returns a NEW array; an unknown url
+    /// passes through unchanged.
+    public static func setArchived(_ servers: [Server], url: String, _ on: Bool) -> [Server] {
+        guard let target = servers.first(where: { $0.url == url }) else { return servers }
+        var updated = target
+        updated.archived = on ? true : nil   // nil ⇒ omitted, like the web's drop
+        if on { updated.starred = nil }      // leaving the rail
+        let starred = servers.filter { $0.url != url && $0.isStarred && !$0.isArchived }
+        let others = servers.filter { $0.url != url && !$0.isStarred && !$0.isArchived }
+        let archived = servers.filter { $0.url != url && $0.isArchived }
+        return starred + others + [updated] + archived
+    }
+
     /// Swap the entry at `url` with its nearest SAME-GROUP neighbour in `dir`
     /// (-1 = up, +1 = down), skipping the other group; unchanged if it's already
     /// at an end of its list. The keyboard-reorder fallback.

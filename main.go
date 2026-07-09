@@ -243,6 +243,9 @@ func main() {
 	go s.runUpdateChecker()
 	// Presence idle sweep (presence.go). Tests call sweepPresence directly.
 	go s.runPresenceSweeper()
+	// Push release notes new in THIS binary to the admins (announce.go). Tests
+	// call announceChangelog directly.
+	go s.announceChangelog()
 
 	ln, where, err := listen(*addr, *socket)
 	if err != nil {

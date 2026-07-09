@@ -10,6 +10,10 @@
 	<true/>
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- Communication notifications: lets the NSE restyle a message banner via
+	     INSendMessageIntent — sender's photo as the icon, app icon badged. -->
+	<key>com.apple.developer.usernotifications.communication</key>
+	<true/>
 	<!-- Universal links: tapping an https invite link on any instance subdomain
 	     opens the app directly (delivered to onOpenURL, fragment included). -->
 	<key>com.apple.developer.associated-domains</key>

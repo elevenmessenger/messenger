@@ -139,11 +139,43 @@ final class AppState: ObservableObject {
         HomeSync.pushSoon(instances: instances)
     }
 
+    /// Merge a PULLED vault into this device (the foreground sync): spaces
+    /// signed into elsewhere are added (their credentials ride the vault),
+    /// then the vault's stars/archive/names/order apply — the same vault-wins
+    /// rule as sign-in. No push back: the device state now equals the vault.
+    func merge(vault servers: [HomeVault.Server]) {
+        for s in servers {
+            guard let creds = s.credentials,
+                  !instances.contains(where: { $0.origin == s.url }) else { continue }
+            instances.append(SavedInstance(
+                origin: s.url, deviceToken: creds.token,
+                screenName: creds.name ?? s.name ?? "",
+                userPub: creds.userPub, userPriv: creds.userPriv,
+                groupName: s.name ?? "",
+                starred: s.isStarred ? true : nil,
+                archived: s.isArchived ? true : nil))
+        }
+        applyVault(servers.map {
+            (url: $0.url, starred: $0.isStarred, archived: $0.isArchived, name: $0.name)
+        })
+    }
+
     /// Archive or unarchive a space: hidden from the drawer's main lists,
-    /// grouped under Archived. No reordering — position is kept for unarchive.
+    /// grouped under Archived. Repositions with the home vault's setArchived
+    /// semantics so the array order stays in lockstep: archiving drops the star
+    /// and lands at the TOP of the archived group; unarchiving lands at the
+    /// BOTTOM of the active list. Both are the active/archived boundary — one
+    /// insert.
     func toggleArchive(_ inst: SavedInstance) {
-        guard let i = instances.firstIndex(where: { $0.id == inst.id }) else { return }
-        instances[i].archived = instances[i].isArchived ? nil : true
+        guard let target = instances.first(where: { $0.id == inst.id }) else { return }
+        var updated = target
+        let on = !target.isArchived
+        updated.archived = on ? true : nil
+        if on { updated.starred = nil }   // leaving the rail
+        let starred = instances.filter { $0.id != inst.id && $0.isStarred && !$0.isArchived }
+        let others = instances.filter { $0.id != inst.id && !$0.isStarred && !$0.isArchived }
+        let archived = instances.filter { $0.id != inst.id && $0.isArchived }
+        instances = starred + others + [updated] + archived
         InstancesStore.save(instances)
         HomeSync.pushSoon(instances: instances)
     }
@@ -223,10 +255,6 @@ struct RootView: View {
     // probe (EdgeTouchReporter) that observes the touch without consuming it; a
     // SwiftUI zero-distance drag would do the same but swallow the list's taps.
     @State private var edgeTouch = false
-    @State private var showAdd = false
-    // An invite link the OS opened us with (custom scheme or universal link),
-    // waiting to pre-fill the add sheet.
-    @State private var pendingAddLink = ""
 
     private let drawerWidth: CGFloat = 300
     // Slide-in / settle curve. easeOut decelerates into place and never
@@ -272,22 +300,6 @@ struct RootView: View {
             showServers = open
             drawerPos = open ? 1 : 0
         }
-        .sheet(isPresented: $showAdd, onDismiss: { pendingAddLink = "" }) {
-            AddInstanceView(initialLink: pendingAddLink, onAdded: select)
-                // Keyed on the link: a fresh OS-opened link rebuilds (and
-                // re-seeds) the sheet even if it was already up.
-                .id(pendingAddLink)
-        }
-        // The OS hands us invite links two ways: the welcome page's
-        // elevenmessenger://add?url=<link> and universal links (the raw https
-        // invite). Either routes into the add sheet pre-filled, which runs the
-        // normal validate → JoinWebView flow.
-        .onOpenURL { url in
-            guard let raw = inviteLink(fromOpenedURL: url), parseJoinLink(raw) != nil else { return }
-            pendingAddLink = raw
-            showServers = false
-            showAdd = true
-        }
         .onAppear {
             if nav.instanceID == nil { nav.selectInstance(rememberedInstance) }
             // Someone with chats wants to hear about them (no-op without the
@@ -296,6 +308,8 @@ struct RootView: View {
             // A cold-launch notification tap is already waiting here (delivered
             // before this view could subscribe) — route it now.
             routeNotificationTap()
+            pullHome()
+            routeChangelogTap()
         }
         // Sign-in restore populates instances while the first-run screen is
         // up — carry the user straight into their spaces rather than leaving
@@ -308,12 +322,16 @@ struct RootView: View {
         // A tap that arrives while we're already up: the published id changes and
         // this fires. (onAppear covers the cold-launch case where it was set first.)
         .onChange(of: push.pendingThreadID) { _, _ in routeNotificationTap() }
+        .onChange(of: push.pendingChangelogTap) { _, _ in routeChangelogTap() }
         // Coming back to the app re-fetches the active server's chats, so a chat
         // started with us while we were away (thread creation sends no push) is
         // there when we look. The `.task(id:)` in ThreadListView only fires on first
         // appear / server switch, so foregrounding otherwise never refreshed.
         .onChange(of: scenePhase) { _, phase in
             refreshInbox(when: phase == .active)
+            // Foregrounding also pulls the vault: a star/archive made on the
+            // home page (or another device) lands here without a re-sign-in.
+            if phase == .active { pullHome() }
             // Leaving for the background arms the next Background App Refresh
             // wake, so chats keep syncing into the local store while we sleep.
             if phase == .background, !app.instances.isEmpty { BackgroundRefresh.schedule() }
@@ -327,6 +345,13 @@ struct RootView: View {
     private var rememberedInstance: SavedInstance? {
         let last = UserDefaults.standard.string(forKey: "lastInstanceID")
         return app.instances.first { $0.id == last } ?? app.instances.first
+    }
+
+    // The silent vault pull (no-op when signed out or rate-limited).
+    private func pullHome() {
+        Task {
+            if let contents = await HomeSync.pull() { app.merge(vault: contents.servers) }
+        }
     }
 
     // Re-fetch the active server's thread list, unless one is already in flight (the
@@ -350,6 +375,18 @@ struct RootView: View {
             nav.selectInstance(inst)
         }
         if path.last != threadID { path.append(threadID) }
+    }
+
+    // A tapped "What's new" banner (the release-notes push, announce.go). The
+    // payload carries no thread id — the Admin thread's name rides encrypted, so
+    // the server can't address it — so resolve locally: open the CURRENT space's
+    // Admin app-thread if it has one, else just land in the app. The banner
+    // title names the space, so a multi-space admin can see which one updated.
+    private func routeChangelogTap() {
+        guard push.pendingChangelogTap else { return }
+        push.pendingChangelogTap = false
+        guard let admin = nav.store?.threads.first(where: { $0.appId == "admin" }) else { return }
+        if path.last != admin.id { path.append(admin.id) }
     }
 
     private func select(_ inst: SavedInstance) {
@@ -382,10 +419,6 @@ struct RootView: View {
                 activeID: nav.instanceID,
                 signIn: signIn,
                 onSelect: select,
-                onAdd: {
-                    showServers = false
-                    showAdd = true
-                },
                 onSignOut: {
                     // Sign out = clear this device (the spaces live in the
                     // member's Eleven account; signing back in restores them).
@@ -456,22 +489,19 @@ struct RootView: View {
         return showServers || v.startLocation.x < 44
     }
 
-    // First run leads with "Sign in with Eleven" (restore your spaces from a
-    // passkey backup); joining a specific chat by invite link is the secondary
-    // path (opens the existing paste/QR sheet). The passkey ceremony is
-    // iOS 18-only (PRF), so iOS 17 keeps the pre-sign-in card.
+    // First run: "Sign in with Eleven" is the ONLY door (Paul's call — no
+    // paste-a-link; joining lives on the web, a native join flow comes later).
+    // The ceremony is iOS 18-only (PRF), so iOS 17 says so instead.
     @ViewBuilder private var noServers: some View {
         if #available(iOS 18.0, *) {
-            SignInFirstRun(model: signIn, onAddLink: { showAdd = true })
+            SignInFirstRun(model: signIn)
         } else {
             VStack(spacing: 14) {
-                Image(systemName: "bubble.left.and.bubble.right")
+                Image(systemName: "person.badge.key")
                     .font(.system(size: 44)).foregroundStyle(.secondary)
-                Text("No chats yet").font(.headline)
-                Text("Add one with an invite link you were sent.")
+                Text("Sign in needs iOS 18").font(.headline)
+                Text("Update your iPhone to sign in to Eleven — or use your space in the browser meanwhile.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button { showAdd = true } label: { Text("Add a chat").frame(maxWidth: 220) }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
             }
             .padding()
         }

@@ -115,7 +115,6 @@ struct Sidebar: View {
                 }
             }
             Divider()
-            Button("Add a Chat…") { app.showAdd = true }
             Button("Manage Spaces on Eleven…") {
                 NSWorkspace.shared.open(URL(string: "https://home.elevenmessenger.com/")!)
             }

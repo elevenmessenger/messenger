@@ -67,6 +67,22 @@ public enum HomeSync {
 
     private static var queue: Task<Void, Never>?
 
+    /// Silent vault fetch with the stored session (no ceremony — the DEK is
+    /// all it needs): the foreground pull that carries changes made on the
+    /// home page (or another device) INTO this one. Returns nil when signed
+    /// out, offline, or the blob is gone. Rate-limited so scene-phase churn
+    /// doesn't hammer home.
+    public static func pull(minInterval: TimeInterval = 20) async -> HomeVault.Contents? {
+        guard let session = HomeSessionStore.load(), let dek = session.dek else { return nil }
+        if let last = lastPull, Date().timeIntervalSince(last) < minInterval { return nil }
+        lastPull = Date()
+        guard let fetch = try? await HomeClient().fetchBlob(token: session.token),
+              let contents = try? HomeVault.open(fetch.bytes, dek: dek) else { return nil }
+        return contents
+    }
+
+    private static var lastPull: Date?
+
     /// Upsert the device's list (order + stars + credentials) into the vault.
     /// Works on the RAW JSON object and patches only the fields this build
     /// owns, so anything a newer web/app build stored — unknown top-level

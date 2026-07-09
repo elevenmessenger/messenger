@@ -78,6 +78,15 @@ public final class ThreadStore: ObservableObject {
         instanceKeyB64 = folded.instanceKeyB64
         roster = folded.people
         rosterLabels = folded.rosterLabels
+        // Park every member's decrypted profile photo (downscaled) in the
+        // shared cache — the way the fold parks thread keys in
+        // SharedThreadKeys — so the notification extension can show a sender's
+        // face on the banner. Off-main; only changed photos actually fetch.
+        let origin = instance.origin
+        let avatars = folded.people.map { ($0.user_id, avatarSource(for: $0)) }
+        Task.detached(priority: .utility) {
+            await SharedAvatarCache.sync(origin: origin, avatars: avatars)
+        }
         for (tid, mark) in folded.readMarks {
             serverReadMarks[tid] = max(serverReadMarks[tid] ?? 0, mark)
         }

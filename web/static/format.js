@@ -331,3 +331,19 @@ export function formatBytes(n) {
   }
   return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + units[i];
 }
+
+// Release notes ship inside the binary as prose that (a) opens with an
+// authorship marker (🤖 / 👨 …) meant for the repo, not readers, and (b) is
+// hard-wrapped at ~72 columns. changelogParagraphs cleans both for display —
+// the Admin app posts each note into its update stream through this: it drops
+// a leading marker, then returns display paragraphs — blank lines split
+// paragraphs, and the single newlines inside one (the hard wraps) collapse
+// back to spaces. Pure, so it's unit-tested.
+export function changelogParagraphs(text) {
+  if (typeof text !== "string") return [];
+  const clean = text.replace(/^\s*(?:🤖|👨|👤|🧑|👩)\s+/u, "");
+  return clean
+    .split(/\n[ \t]*\n/)
+    .map((p) => p.replace(/[ \t]*\n[ \t]*/g, " ").trim())
+    .filter(Boolean);
+}

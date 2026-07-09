@@ -16,10 +16,10 @@ extension Logger {
 // and menu bar are real AppKit-backed SwiftUI, so scrolling, the title bar and the
 // menu bar feel like a Mac app instead of an iPad app in a window.
 //
-// The message feed + composer are still the existing web client (chat.js) loaded
-// in a WKWebView (see ChatFeedWebView): reused as-is, so all rendering and — the
-// load-bearing part — all encryption stay in the one audited web layer. This is
-// the "native chrome around the web feed" spike, minus Catalyst.
+// Fully native: the feed, composer and crypto all run in Swift (LChatCore).
+// The only WKWebViews left are SCOPED — mini-app panels (AppThreadWebView) and
+// nothing else; the full-frame web fallback (and its paste-a-link join) is
+// gone. Entry is by signing in with Eleven; identities ride the vault.
 @main
 struct LChatMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -49,23 +49,13 @@ struct LChatMacApp: App {
                 .environmentObject(app)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { appDelegate.appState = app }
-                // Invite links from outside: the welcome page's
-                // elevenmessenger://add?url=<link> (universal links can't
-                // validate against an ad-hoc-signed app, but a pasted/clicked
-                // https invite arriving here still works). add(url:) de-dupes
-                // and selects, so re-opening an existing chat just jumps to it.
                 .onOpenURL { url in
-                    // The browser sign-in handoff returns here
-                    // (elevenmessenger://home-session#…) — see MacHomeSignIn.
+                    // The browser sign-in handoff (elevenmessenger://
+                    // home-session#…) — the ONLY link the Mac app accepts now:
+                    // joining happens on the web, entry here is by signing in.
                     if MacHomeSignIn.handleCallback(url, into: app) {
                         NSApp.activate(ignoringOtherApps: true)
-                        return
                     }
-                    guard let raw = inviteLink(fromOpenedURL: url),
-                          isValidInvite(raw) else { return }
-                    app.add(url: raw.trimmingCharacters(in: .whitespacesAndNewlines))
-                    app.showAdd = false // an open add sheet is now moot
-                    NSApp.activate(ignoringOtherApps: true)
                 }
         }
         // Hide the title bar so the feed runs to the top; the web header is made
@@ -75,14 +65,19 @@ struct LChatMacApp: App {
         .defaultSize(width: 1160, height: 820)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Add Chat…") { app.showAdd = true }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
                 // A MENU shortcut, deliberately: a view-level hidden button
                 // lost ⌘F whenever a greedy first responder (a mini-app's
                 // WKWebView, a text view) swallowed the key equivalent — menu
                 // items win the same way ⌘C does.
                 Button("Find Chat…") { app.focusSearchTick += 1 }
                     .keyboardShortcut("f", modifiers: .command)
+                // ⌘[ / ⌘] step through the chat list (Slack's ⌥↑/↓, in the
+                // bracket idiom Paul asked for). Ticks, not toggles — each
+                // press must fire even when the direction repeats.
+                Button("Previous Chat") { app.cycleChatTick -= 1 }
+                    .keyboardShortcut("[", modifiers: .command)
+                Button("Next Chat") { app.cycleChatTick += 1 }
+                    .keyboardShortcut("]", modifiers: .command)
             }
             // View → Make Text Bigger/Smaller (Messages' menu), stepping the
             // same ladder as the Settings slider and the web's. The menu key
@@ -140,6 +135,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let updaterController = SPUStandardUpdaterController(
         startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 
+    // Every activation pulls the vault — switching back from the browser or
+    // another Mac is exactly when a home-page change is freshest.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        appState?.pullHome()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // "cmd and plus": the View menu's ⌘+ equivalent strictly needs the
         // shifted key (⌘⇧=), but people press ⌘= and expect bigger text —
@@ -181,7 +182,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 // Mirrors the iOS AppState, trimmed to what the Mac shell needs.
 final class MacAppState: ObservableObject {
     @Published var chats: [SavedChat]
-    @Published var showAdd = false
     @Published var showPalette = false
     // Fetched group names (chat id -> name), shared by the rail and the ⌘K palette.
     @Published var names: [String: String] = [:]
@@ -192,17 +192,9 @@ final class MacAppState: ObservableObject {
     // Chat ids, most-recently-selected first — drives the ⌘K palette order. The rail
     // keeps its own manual (drag-reorderable) order in `chats`.
     @Published var recent: [String] = []
-    // The selected instance's webview (set by ChatFeedWebView.updateNSView). NOT
-    // @Published — it's a routing handle, not UI state. A Finder drop can be caught
-    // by any instance's (hidden, stacked) webview, so we always inject the file into
-    // THIS one — the feed you're actually viewing — never a different chat.
-    weak var activeWebView: WKWebView?
-    // Native identities, keyed by origin — the same {token, name, keypair} the
-    // webview keeps in its localStorage session, extracted as each feed loads
-    // (ChatFeedWebView.didFinish) and parked in the Keychain (InstancesStore,
-    // file fallback for unsigned dev builds). Nothing reads these yet: they're
-    // the prerequisite for the native feed (docs/native-chat.md commit 4 —
-    // native WebSocket + decrypt needs the private key natively).
+    // Native identities, keyed by origin ({token, name, keypair}), parked in
+    // the Keychain (InstancesStore) — arriving via the vault (sign-in +
+    // foreground pulls); everything native reads from here.
     @Published private(set) var instances: [SavedInstance]
     // The photo / video the lightbox is showing (nil = closed). App-level state
     // because the overlay must cover the whole window, not the pane that
@@ -218,6 +210,10 @@ final class MacAppState: ObservableObject {
     @Published var nativeChats: [NativePaletteChat] = []
     // Bumped by File ▸ Find Chat (⌘F) — the active surface focuses its search.
     @Published var focusSearchTick = 0
+    // ⌘[ / ⌘] chat cycling: the SIGN of each change is the direction (the
+    // counter moves ±1), and any change is one step — the active NativeChatView
+    // observes it.
+    @Published var cycleChatTick = 0
     // A "open this thread AND land on this message" request (search hits):
     // the matching feed consumes it once its history contains the target.
     @Published var nativeJump: NativeJumpTarget?
@@ -376,6 +372,15 @@ final class MacAppState: ObservableObject {
     /// until then Mac stars live on this device only (iOS-first, deliberately).
     func syncHome() { HomeSync.pushSoon(instances: instancesInRailOrder()) }
 
+    /// The silent vault pull (app activation): stars/archive/order made on the
+    /// home page or another device land here without a re-sign-in. applyVault
+    /// is the same vault-wins merge sign-in uses.
+    func pullHome() {
+        Task { @MainActor in
+            if let contents = await HomeSync.pull() { _ = applyVault(contents.servers) }
+        }
+    }
+
     /// Sign-in merge — the vault wins: upsert each vault server's identity +
     /// star, ensure a rail entry (SavedChat) exists, and apply the vault's
     /// order to the rail (Mac-only chats tail). Returns how many servers were
@@ -461,18 +466,37 @@ final class MacAppState: ObservableObject {
 
     /// Archived: hidden from the rail and the overflow list, reachable via the
     /// "…" menu's Archived group. Same identity-flag shape as starring (and
-    /// synced to the vault the same way); no reordering — position is kept for
-    /// when it's unarchived.
+    /// synced to the vault the same way).
     func isArchived(_ chat: SavedChat) -> Bool {
         guard let origin = chat.origin?.absoluteString else { return false }
         return instances.first { $0.origin == origin }?.isArchived ?? false
     }
 
+    /// Archive or unarchive a chat, repositioning BOTH lists with the vault's
+    /// setArchived semantics (archive → drop the star, top of the archived
+    /// group; unarchive → bottom of the active list — both the active/archived
+    /// boundary), so the rail, iOS, and home stay in step.
     func toggleArchive(_ chat: SavedChat) {
         guard let origin = chat.origin?.absoluteString,
               let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
-        instances[i].archived = instances[i].isArchived ? nil : true
+        var flipped = instances[i]
+        let on = !flipped.isArchived
+        flipped.archived = on ? true : nil
+        if on { flipped.starred = nil }   // leaving the rail
+        let starredInst = instances.filter { $0.origin != origin && $0.isStarred && !$0.isArchived }
+        let otherInst = instances.filter { $0.origin != origin && !$0.isStarred && !$0.isArchived }
+        let archivedInst = instances.filter { $0.origin != origin && $0.isArchived }
+        instances = starredInst + otherInst + [flipped] + archivedInst
         InstancesStore.save(instances)
+        // The rail renders from `chats` — mirror the same boundary move there.
+        // (isArchived reads the just-updated instances, so partitioning is fresh.)
+        if let j = chats.firstIndex(where: { $0.id == chat.id }) {
+            let moved = chats.remove(at: j)
+            let activeChats = chats.filter { !isArchived($0) }
+            let archivedChats = chats.filter { isArchived($0) }
+            chats = activeChats + [moved] + archivedChats
+            MacChatsStore.save(chats)
+        }
         syncHome()
     }
 
