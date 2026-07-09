@@ -11,11 +11,13 @@ struct ElevenChatScreen: View {
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
     @State private var model: ElevenConversationModel?
+    @ScaledMetric(relativeTo: .body) private var chatFontSize: CGFloat = 17
 
     var body: some View {
         Group {
             if let model {
                 ElevenChatView(model: model)
+                    .environment(\.chatFontSize, chatFontSize)
             } else {
                 ProgressView()
             }

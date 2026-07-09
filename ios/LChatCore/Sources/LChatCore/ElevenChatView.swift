@@ -9,6 +9,9 @@ public struct ElevenChatView: View {
     @ObservedObject var model: ElevenConversationModel
     @State private var input = ""
     @FocusState private var focused: Bool
+    // The app's reading size (Mac: Text Size pref; iOS: Dynamic Type) — the
+    // same environment every native chat surface honours.
+    @Environment(\.chatFontSize) private var fontSize
 
     public init(model: ElevenConversationModel) {
         self.model = model
@@ -59,6 +62,7 @@ public struct ElevenChatView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(text)
+                        .font(.system(size: fontSize))
                         .textSelection(.enabled)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
@@ -74,6 +78,7 @@ public struct ElevenChatView: View {
             HStack {
                 Spacer(minLength: 40)
                 Text(text)
+                    .font(.system(size: fontSize))
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -116,6 +121,7 @@ public struct ElevenChatView: View {
             Divider()
             HStack(spacing: 10) {
                 TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
+                    .font(.system(size: fontSize))
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .focused($focused)
@@ -144,6 +150,7 @@ public struct ElevenChatView: View {
 // A wrapping row of chips; each greys to its spent label once tapped or stale.
 struct FlowChipWrap: View {
     let chips: [FlowChip]
+    @Environment(\.chatFontSize) private var fontSize
     @State private var tapped: Set<UUID> = []
     @State private var beat = 0
 
@@ -157,7 +164,7 @@ struct FlowChipWrap: View {
                     chip.run()
                 } label: {
                     Text(spent ? (chip.spentLabel ?? chip.label) : chip.label)
-                        .font(.subheadline)
+                        .font(.system(size: max(12, fontSize - 2)))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(spent ? AnyShapeStyle(.quaternary.opacity(0.4))
