@@ -406,6 +406,52 @@ The `panel` handle a render gets:
 | `panel.attachFiles(files)` | Stage files on that composer — the same encrypt-and-upload path the attach button uses. |
 | `panel.threadId` | The thread the panel is showing in (where you typed). |
 
+**A panel is generic UI, not a picker widget.** `render` gets a bare container
+and full control: build any DOM you like, own its clicks, and — because the
+handler's `ctx` is your app's real context — a button can dispatch a typed
+event straight into the thread's encrypted log, where it folds like any other
+app event:
+
+```js
+"/lunch": (args, ctx) => {
+  ctx.panel({
+    title: "Start the lunch poll?",
+    render(el, panel) {
+      for (const q of ["Pizza or noodles?", "Eat out or order in?"]) {
+        const b = document.createElement("button");
+        b.textContent = q;
+        b.onclick = async () => {
+          // An ordinary app event — encrypted, attributed, folded by every
+          // member. The panel was just the UI that chose it.
+          await ctx.emit({ type: "poll.create", id: ctx.id(), q, options: ["👍", "👎"] });
+          panel.close();
+        };
+        el.appendChild(b);
+      }
+    },
+  });
+},
+```
+
+`/gif` composes the same pieces the other way round: its tiles call a
+privileged **host doorway** (`ctx.host.gif` — search/download/upload) and then
+`ctx.emit` a chat message with the uploaded attachment. If your panel needs
+the network or another privileged capability, don't reach for `fetch` (apps
+never fetch — Invariants #7): add a narrow, named doorway to `setHostBridge`
+in `shell.js`, the way `gif` and the connected services do, and route any new
+external host through the server's CSP deliberately (CLAUDE.md documents the
+Giphy exception).
+
+**On the native apps.** The Mac app runs panel commands through a hidden
+per-thread *command-host* webview — your panel code runs there unchanged
+(`insertText` reaches the native composer; `ctx.emit` posts for real). One
+extra step: add your command to `WebPanelCommands.catalog`
+(`ios/LChatCore/Sources/LChatCore/SlashCommands.swift`) so the native composer
+forwards it and lists it in the typeahead. Only commands that act in the
+CURRENT thread (or need no thread) belong there — the native page holds a
+single thread's key, so a command that routes elsewhere (/todo) can't resolve
+in it.
+
 Rules that keep panels honest:
 
 - **A panel is client-only chrome.** Never sent, never folded, gone on dismissal
@@ -416,6 +462,9 @@ Rules that keep panels honest:
   ran (`ctx.panel` exists only in command/mention handlers) — never spontaneously.
 - **`ctx.panel` returns `false`** when the thread has no mounted chat surface to
   draw in — fall back to `ctx.reply`.
+- **It eases open and shut by default** (and honours reduce-motion); pass
+  `animate: false` for an instant panel. On the Mac the native shell drives the
+  one animation, from the same flag.
 - The usual surface rules apply: build DOM nodes, `textContent` for user
   content, theme variables for styling (ship the CSS in your app's `styles`).
 
@@ -876,5 +925,7 @@ Keep any non-trivial parsing pure and exported (like `parseReminder` in
 - [ ] `import "/static/apps/<name>.js";` added in `web/static/shell.js`.
 - [ ] `node --check web/static/apps/<name>.js` passes.
 - [ ] Reducer / parser tests added to `test/apps.test.mjs`; `npm test` green.
+- [ ] A panel-opening command? Add it to `WebPanelCommands.catalog`
+      (`ios/LChatCore/.../SlashCommands.swift`) so the native apps forward it.
 - [ ] A user-facing changelog entry in `changelog/<date>-<slug>.md`.
 - [ ] No trailing whitespace; user content rendered with `textContent`.

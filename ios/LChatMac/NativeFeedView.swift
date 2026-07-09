@@ -694,11 +694,19 @@ struct NativeFeedView: View {
             // A command's results panel (the command-host webview — the page
             // draws its own header + ✕): in-flow above the banners, occupying
             // layout like the web's .cmd-panel, sized by the page's measure.
-            if panelVisible, let host = commandHost {
+            // Mounted PERMANENTLY at height 0 once the host exists, for three
+            // reasons: revealing by height (not insertion) animates as a real
+            // ease-up instead of SwiftUI's insertion fade; the page always has
+            // the pane's true width, so its height measure is right the first
+            // time (no post-reveal jump); and an attached webview keeps its
+            // rendering callbacks live.
+            if let host = commandHost {
                 CommandPanelWebView(host: host)
-                    .frame(height: panelHeight)
+                    .frame(height: panelVisible ? panelHeight : 0)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .padding(.horizontal, 8)
+                    .allowsHitTesting(panelVisible)
+                    .accessibilityHidden(!panelVisible)
             }
             if let replyTo {
                 composerBanner("Replying to \(replyTo.name ?? "")",
@@ -1047,7 +1055,13 @@ struct NativeFeedView: View {
                     panelVisible = false
                 }
             case .panelHeight(let h):
-                if panelVisible { panelHeight = min(h, 340) }
+                // Late re-measures (fonts, images) ease too — an abrupt snap
+                // here read as a "jump" after the reveal.
+                if panelVisible {
+                    withAnimation(panelAnimates ? .easeInOut(duration: 0.18) : nil) {
+                        panelHeight = min(h, 340)
+                    }
+                }
             case .composerInsert(let text):
                 // A panel acting on the composer (an /emoji tap). Caret-aware
                 // splicing needs the NSTextView-backed field (the typeahead's
