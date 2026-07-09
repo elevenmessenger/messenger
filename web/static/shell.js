@@ -3105,7 +3105,7 @@ setChatAppHost({
       targetSid,
       emoji,
       on,
-      name: myName(),
+      name: session.name || "",
       uid: session.uid,
       ts: Date.now(),
     };
