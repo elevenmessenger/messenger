@@ -575,7 +575,7 @@ struct RootView: View {
                 Image(systemName: "person.badge.key")
                     .font(.system(size: 44)).foregroundStyle(.secondary)
                 Text("Sign in needs iOS 18").font(.headline)
-                Text("Update your iPhone to sign in to Eleven — or use your space in the browser meanwhile.")
+                Text("Update your \(DeviceName.current) to sign in to Eleven — or use your space in the browser meanwhile.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .padding()

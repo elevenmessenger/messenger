@@ -117,10 +117,10 @@ struct ServerDrawer: View {
                 }
                 .buttonStyle(.plain)
                 .confirmationDialog(
-                    "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+                    "Sign out? Your spaces, messages and keys are removed from this \(DeviceName.current). Sign back in to get them back.",
                     isPresented: $confirmSignOut, titleVisibility: .visible
                 ) {
-                    Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
+                    Button("Sign Out & Clear This \(DeviceName.current)", role: .destructive, action: onSignOut)
                 }
             } else {
                 Button {
