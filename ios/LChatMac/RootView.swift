@@ -20,6 +20,8 @@ struct RootView: View {
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
     @State private var createModel: CreateSpaceModel?
+    // Spaces ▸ Add from link… (via app.addFromLinkTick).
+    @State private var showAddFromLink = false
     // Esc-to-close for the takeover, installed only while it's up. A local
     // NSEvent monitor, not a SwiftUI key hook: the webview behind still holds
     // first responder, so .onKeyPress/.onExitCommand never fire here.
@@ -93,6 +95,9 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.18), value: createModel == nil)
         .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
+        // Spaces ▸ Add from link… — the native paste-a-link claim.
+        .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
+        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.
