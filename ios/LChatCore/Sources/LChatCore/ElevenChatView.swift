@@ -111,6 +111,13 @@ public struct ElevenChatView: View {
                 .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
                     .strokeBorder(.quaternary, lineWidth: 1))
                 .onSubmit(send)
+                // A prompt change under an ACTIVE field editor wedges the
+                // AppKit-backed field (caret blinks, keys ignored). Recreate
+                // the field on each hint and hand focus straight back.
+                .id("composer-" + (model.composerHint ?? ""))
+                .onChange(of: model.composerHint) {
+                    DispatchQueue.main.async { focused = true }
+                }
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 28))
@@ -146,7 +153,11 @@ struct FlowChipWrap: View {
     var body: some View {
         FlowLayoutHStack {
             ForEach(chips) { chip in
-                let spent = tapped.contains(chip.id) || chip.isStale()
+                // `beat < 0` is always false — it exists to make body READ the
+                // beat so staleness re-evaluates, WITHOUT the identity-destroying
+                // .id(beat) (which re-created subtrees every 500ms and fought
+                // the composer's field editor for first responder).
+                let spent = tapped.contains(chip.id) || chip.isStale() || beat < 0
                 Button {
                     guard !spent else { return }
                     tapped.insert(chip.id)
@@ -171,7 +182,6 @@ struct FlowChipWrap: View {
                 beat += 1
             }
         }
-        .id(beat)
     }
 }
 
