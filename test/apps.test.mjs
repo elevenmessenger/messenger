@@ -357,7 +357,7 @@ await test("isAppType recognises todo events, not chat", () => {
 await test("an app's owned types are the keys of its events map", () => {
   // defineApp derives app.types from Object.keys(events) — one source of truth,
   // so a handled event can never be missing from the owned-type set.
-  assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove"]);
+  assert.deepEqual(todoApp.types, ["todo.add", "todo.done", "todo.reopen", "todo.remove", "todo.move"]);
   assert.deepEqual(pollApp.types, ["poll.create", "poll.vote", "poll.close"]);
 });
 

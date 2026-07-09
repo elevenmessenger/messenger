@@ -178,7 +178,6 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
-
     /// Update the admin group settings, merging over the current trio (the
     /// server's setGroup clears any field it isn't sent — the web's
     /// saveGroupSettings does the same GET+merge). Admin: the device token's

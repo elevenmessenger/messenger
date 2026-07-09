@@ -346,7 +346,7 @@ Both apps are personal (one thread per user), so native implementations don't ex
 
 **To-do app** (web/static/apps/todo.js):
 - State: `{ items: [{ id, text, done, doneAt, by }] }`
-- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`
+- Events: `todo.add` (text, name), `todo.done` (ts for grace-period animation), `todo.reopen`, `todo.remove`, `todo.move` (after = id the item now follows in the array, "" = start)
 - Grace period: done items linger ~750ms with a depleting ring, then tuck into "Completed"
 - Chat projection: `/todo X` shows as an action line; done/reopen/remove are silent
 

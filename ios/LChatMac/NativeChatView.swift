@@ -363,8 +363,10 @@ struct NativeChatView: View {
         return online > 0 ? label + " · \(online) online" : label
     }
 
-    // Chat = the native feed; View = the app's webview; Both = chat with the
-    // webview in a resizable sidebar.
+    // Chat = the native feed; View = the app's interface; Both = chat with the
+    // interface in a resizable sidebar. Schema-described apps (To-do,
+    // Reminders) draw the interface pane NATIVE (SchemaAppView, assembled from
+    // the app's schema); anything else keeps the webview.
     @ViewBuilder private func companionSplit(_ thread: ChatThread) -> some View {
         let mode = appModes[thread.id] ?? .split
         HStack(spacing: 0) {
@@ -375,11 +377,22 @@ struct NativeChatView: View {
                 appPaneResizeHandle
             }
             if mode != .chat {
-                AppWebSurface(instance: instance, thread: thread,
-                              myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                    .id(thread.id + "|" + thread.threadKeyB64 + "|app")
+                appInterfacePane(thread)
                     .frame(width: mode == .split ? appPaneWidth : nil)
             }
+        }
+    }
+
+    @ViewBuilder private func appInterfacePane(_ thread: ChatThread) -> some View {
+        if AppSchemaRegistry.hasSchema(for: thread.appId), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|schema")
+        } else {
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
+                .id(thread.id + "|" + thread.threadKeyB64 + "|app")
         }
     }
 
@@ -397,12 +410,25 @@ struct NativeChatView: View {
                            feed: { AnyView(nativeFeed(thread)) },
                            handle: { AnyView(appPaneResizeHandle) },
                            pane: { appID in
-                               AnyView(AppWebSurface(instance: instance, thread: thread,
-                                                     myUserId: store.myUserId,
-                                                     instanceKeyB64: store.instanceKey(),
-                                                     app: appID)
-                                   .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane"))
+                               AnyView(groupAppPane(thread, app: appID))
                            })
+    }
+
+    // A group's shared-app pane: schema-described apps (To-do, Reminders)
+    // render the shared instance NATIVE, folded from the group's log; the
+    // rest keep the webview embed.
+    @ViewBuilder private func groupAppPane(_ thread: ChatThread, app appID: String) -> some View {
+        if AppSchemaRegistry.hasSchema(for: appID), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId, appId: appID) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|" + appID + "|group-schema")
+        } else {
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey(),
+                          app: appID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane")
+        }
     }
 
     // Chat = a bubble, Both = a split pane, View = the app's own face.
@@ -690,11 +716,10 @@ struct NativeChatView: View {
                                    selectedID: $selectedID)
                 .id(thread.id + "|" + thread.threadKeyB64 + "|eleven")
         } else if let thread = selectedThread, thread.isApp {
-            // Takeover mini-apps get the app's own web interface, full pane —
-            // never the raw native event-log feed.
-            AppWebSurface(instance: instance, thread: thread,
-                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
-                .id(thread.id + "|" + thread.threadKeyB64)
+            // Takeover mini-apps get the app's own interface, full pane —
+            // never the raw native event-log feed. Schema-described apps
+            // render it native; the rest keep their webview.
+            appInterfacePane(thread)
         } else if let thread = selectedThread, thread.kind == "group" {
             groupSurface(thread)
         } else if let thread = selectedThread {

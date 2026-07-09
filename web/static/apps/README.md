@@ -15,6 +15,17 @@ or even recognise app logic — everything happens in the browser.
 > emit events and fold them back into state. Two devices that fold the same
 > events arrive at the same state by construction.
 
+> **The app schema.** To-do and Reminders are SCHEMA-DESCRIBED: a declarative
+> JSON schema (`schemas/<name>.json`, spec: `docs/app-schema.md`) declares
+> their state, folds, actions, and views, and BOTH platforms interpret it —
+> the web via `schema-engine.js` + `schema-render.js` (their app files wire
+> `schemaEvents`/`schemaRender` into defineApp and keep only the glue:
+> commands, preview/unread, chat wording, named parsers), the native apps via
+> the Swift twin engine with SwiftUI components. To change those apps' events,
+> folds, or view behaviour, change the schema (and its byte-identical copy in
+> `ios/LChatCore/Sources/LChatCore/Schemas/`) in the same PR; `npm test` holds
+> the twins together.
+
 An app is four small things:
 
 1. an **events map** — the event types it owns and how each folds into state,

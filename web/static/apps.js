@@ -251,6 +251,24 @@ export function updateItem(list, id, patch) {
 export function removeItem(list, id) {
   return list.filter((i) => i.id !== id);
 }
+// moveItemAfter repositions an item to immediately follow `after` ("" = the
+// list's start). Unknown id or unknown anchor = a no-op (the anchor may have
+// been removed concurrently) — the same rule the schema engine's `move` fold
+// op pins, so the hand-written and schema folds stay twins.
+export function moveItemAfter(list, id, after) {
+  const from = list.findIndex((i) => i.id === id);
+  if (from < 0) return list.slice();
+  const next = list.slice();
+  const [moved] = next.splice(from, 1);
+  let to = 0;
+  if (after) {
+    const anchor = next.findIndex((i) => i.id === after);
+    if (anchor < 0) return list.slice();
+    to = anchor + 1;
+  }
+  next.splice(to, 0, moved);
+  return next;
+}
 
 // How long a just-completed item lingers in place (struck-through, with a
 // countdown ring, still undoable) before it tucks into the "completed" section.
