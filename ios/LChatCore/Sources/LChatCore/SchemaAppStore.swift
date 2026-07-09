@@ -47,8 +47,11 @@ public final class SchemaAppStore: ObservableObject {
     // fold order (the web's ws.send is ordered; parallel POSTs wouldn't be).
     private var sendChain: Task<Void, Never>?
 
-    public init?(instance: SavedInstance, thread: ChatThread, myUserId: String) {
-        guard let appId = thread.appId, let schema = AppSchemaRegistry.schema(for: appId) else { return nil }
+    /// `appId` defaults to the thread's own app (a personal app-thread); a
+    /// GROUP thread hosting shared apps passes the picked app explicitly —
+    /// same events, same reducer, folded from the group's log instead.
+    public init?(instance: SavedInstance, thread: ChatThread, myUserId: String, appId: String? = nil) {
+        guard let appId = appId ?? thread.appId, let schema = AppSchemaRegistry.schema(for: appId) else { return nil }
         self.schema = schema
         self.appId = appId
         self.instance = instance
@@ -305,15 +308,16 @@ public final class SchemaAppStoreCache {
     private var entries: [String: Entry] = [:]
     private let maxEntries = 4
 
-    public func store(for instance: SavedInstance, thread: ChatThread, myUserId: String) -> SchemaAppStore? {
-        let key = instance.id + "|" + thread.id
+    public func store(for instance: SavedInstance, thread: ChatThread, myUserId: String,
+                      appId: String? = nil) -> SchemaAppStore? {
+        let key = instance.id + "|" + thread.id + "|" + (appId ?? thread.appId ?? "")
         if var entry = entries[key], entry.seedKey == thread.threadKeyB64 {
             entry.lastUsed = Date()
             entries[key] = entry
             return entry.store
         }
         entries.removeValue(forKey: key)?.store.stop()
-        guard let store = SchemaAppStore(instance: instance, thread: thread, myUserId: myUserId) else { return nil }
+        guard let store = SchemaAppStore(instance: instance, thread: thread, myUserId: myUserId, appId: appId) else { return nil }
         store.start()
         entries[key] = Entry(store: store, seedKey: thread.threadKeyB64)
         while entries.count > maxEntries,

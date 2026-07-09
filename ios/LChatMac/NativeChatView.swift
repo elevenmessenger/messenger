@@ -410,12 +410,25 @@ struct NativeChatView: View {
                            feed: { AnyView(nativeFeed(thread)) },
                            handle: { AnyView(appPaneResizeHandle) },
                            pane: { appID in
-                               AnyView(AppWebSurface(instance: instance, thread: thread,
-                                                     myUserId: store.myUserId,
-                                                     instanceKeyB64: store.instanceKey(),
-                                                     app: appID)
-                                   .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane"))
+                               AnyView(groupAppPane(thread, app: appID))
                            })
+    }
+
+    // A group's shared-app pane: schema-described apps (To-do, Reminders)
+    // render the shared instance NATIVE, folded from the group's log; the
+    // rest keep the webview embed.
+    @ViewBuilder private func groupAppPane(_ thread: ChatThread, app appID: String) -> some View {
+        if AppSchemaRegistry.hasSchema(for: appID), !thread.threadKeyB64.isEmpty,
+           let schemaStore = SchemaAppStoreCache.shared.store(for: instance, thread: thread,
+                                                              myUserId: store.myUserId, appId: appID) {
+            SchemaAppView(store: schemaStore)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|" + appID + "|group-schema")
+        } else {
+            AppWebSurface(instance: instance, thread: thread,
+                          myUserId: store.myUserId, instanceKeyB64: store.instanceKey(),
+                          app: appID)
+                .id(thread.id + "|" + thread.threadKeyB64 + "|group-pane")
+        }
     }
 
     // Chat = a bubble, Both = a split pane, View = the app's own face.
