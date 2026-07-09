@@ -228,7 +228,10 @@ function makeReducer(events, initialState) {
   return (state, event, meta) => {
     const s = state === undefined ? seed() : state;
     const handler = events[event.type];
-    return handler ? handler(s, event, meta || {}) : s;
+    // The 4th arg is a minimal identity ctx: some folds derive per-user state
+    // (chat.reaction's mine flag is uid === ctx.me). Only identity — a reducer
+    // must stay pure, so no emit/schedule/getState here.
+    return handler ? handler(s, event, meta || {}, { me: currentUser, meName: currentUserName }) : s;
   };
 }
 
