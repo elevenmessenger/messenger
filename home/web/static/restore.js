@@ -23,6 +23,23 @@ function setStatus(msg, kind) {
   el.className = "status" + (kind ? " " + kind : "");
 }
 
+// The tab's final resting state after an app handoff: the user's next glance
+// at this window should read "finished", not a stuck spinner. Headline and sub
+// flip to done-tense and the busy status clears (the sealed badge keeps the
+// green check as the visual full stop).
+function allDone() {
+  document.title = "Signed in";
+  for (const [id, text] of [
+    ["headline", "You’re all done"],
+    ["sub", "You’re signed in to the Eleven app. You can close this window now."],
+  ]) {
+    const el = $(id);
+    el.textContent = text;
+    el.classList.add("swap-in");
+  }
+  setStatus("");
+}
+
 function readPayload() {
   const raw = location.hash.slice(1);
   if (!raw) return null;
@@ -91,8 +108,14 @@ async function restore() {
     setStatus("Unlocked. Handing over to the Eleven app…", "ok");
     $("actions").classList.add("hidden");
     $("badge").classList.add("sealed");
-    setTimeout(() => location.replace("elevenmessenger://home-session#" +
-      bytesToB64url(new TextEncoder().encode(back))), 600);
+    setTimeout(() => {
+      location.replace("elevenmessenger://home-session#" +
+        bytesToB64url(new TextEncoder().encode(back)));
+      // A custom-scheme redirect switches to the app but never navigates this
+      // tab, so it would sit on "Signing in…" forever. Settle on a final state
+      // a beat later — long enough that the handover line registers first.
+      setTimeout(allDone, 700);
+    }, 600);
     return;
   }
   const { obj } = await openBlob(got.bytes, dek);
