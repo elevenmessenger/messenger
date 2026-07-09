@@ -59,9 +59,13 @@ console.log("schema fold vs event vectors:");
 await ok("todo vectors", () => runVectors(todoSchema, todoVectors.vectors));
 await ok("remind vectors", () => runVectors(remindSchema, remindVectors.vectors));
 
-// ---- 2. the schema fold IS the hand-written reducer ------------------------
-// Deterministic pseudo-random event sequences through both folds; any drift in
-// require-guards, coercion, dedupe, or sort order shows up as inequality.
+// ---- 2. the app's registered fold IS the schema fold ------------------------
+// todo.js/remind.js now WIRE their events map from the schema (schemaEvents),
+// so this fuzz is no longer two independent implementations racing — it pins
+// the defineApp wiring: every schema event type registered, folded through the
+// engine, malformed events no-op'd identically. (It caught real drift back
+// when the reducers were hand-written; keep it — it's the wiring's regression
+// net, and it goes back to twin-hunting if an app ever hand-writes a fold.)
 
 function mulberry32(seed) {
   let a = seed;
@@ -96,8 +100,14 @@ await ok("todo parity", () => {
       return { type: "todo.add", id, text: rnd() < 0.85 ? "task " + i : "", name: rnd() < 0.5 ? "Ana" : undefined, ts: 1700000000000 + i };
     }
     if (pick < 0.6) return { type: "todo.done", id, ts: rnd() < 0.8 ? 1700000000000 + i : undefined };
-    if (pick < 0.8) return { type: "todo.reopen", id };
-    if (pick < 0.95) return { type: "todo.remove", id };
+    if (pick < 0.75) return { type: "todo.reopen", id };
+    if (pick < 0.85) return { type: "todo.remove", id };
+    if (pick < 0.95) {
+      // Moves anchor to another item, the start (""), or a missing anchor.
+      const roll = rnd();
+      const after = roll < 0.5 ? "t" + Math.floor(rnd() * 12) : roll < 0.75 ? "" : "gone";
+      return { type: "todo.move", id, after };
+    }
     return { type: "unknown.event", id };
   });
 });

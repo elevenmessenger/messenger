@@ -301,7 +301,8 @@ export function partitionState(schema, state, now) {
 // state (collapsed sections, a search query) into a plain description a
 // renderer draws directly: summary line, sections with ordered rows (each row
 // knowing whether it's in its grace window), and the empty-state line. Both
-// renderers (a future web one, and SwiftUI today) consume this same shape.
+// renderers (schema-render.js on the web, SchemaAppView in SwiftUI) consume
+// this same shape.
 
 export function listModel(schema, state, now, ui = {}) {
   const view = schema.views && schema.views.main;

@@ -6,7 +6,10 @@ A mini-app's behaviour has always been specified twice: the JS app file
 large class of apps: a single JSON file that *formally describes how the app
 looks and behaves*, interpreted by both runtimes:
 
-- **JS engine:** `web/static/apps/schema-engine.js`
+- **JS engine + DOM renderer:** `web/static/apps/schema-engine.js` and
+  `schema-render.js` (the app file wires `schemaEvents`/`schemaRender` into
+  defineApp and keeps only the glue a schema doesn't cover: commands, sidebar
+  preview/unread, chat wording, named parsers)
 - **Swift engine + SwiftUI renderer:** `ios/LChatCore/Sources/LChatCore/SchemaEngine.swift`
   and `SchemaAppView.swift`
 
@@ -345,7 +348,8 @@ Changing a schema-driven app touches **one JSON file** — but verify all sides:
    `test/event-vectors/<app>.json` too, and fix both engines in the same PR —
    never fork the contract.
 
-While `todo.js` / `remind.js` remain the live web implementations, the parity
-fuzz test is the guarantee the schema hasn't drifted from them; retiring those
-files in favour of a web schema renderer is the natural (deliberate, separate)
-next step.
+`todo.js` / `remind.js` themselves run on the schema: their events map is
+`schemaEvents(schema)` and their render is `schemaRender(schema)` — the web
+renderer (`schema-render.js`) consumes the same resolved list/row models
+SwiftUI does. The parity fuzz stays as the wiring's regression net (and goes
+back to twin-hunting if an app ever hand-writes a fold again).
