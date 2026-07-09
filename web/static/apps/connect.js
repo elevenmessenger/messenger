@@ -1,17 +1,55 @@
 // Integrations — the `connect` app (prototype) — docs/connected-services.md.
 //
-// A small surface to link a third-party account so a bot can act for you. You
-// authorize on the provider's own site (OAuth PKCE) — no key is pasted, no
-// client secret exists, and the server only ever holds an opaque, client-
-// encrypted blob. The privileged crypto lives in shell.js and is reached via
+// A registry-driven catalog for linking third-party accounts so a bot can act
+// for you. Each service comes from the integrations registry (one reviewed
+// manifest per service, served at /api/integrations) and offers two ways in:
+// authorize on the provider's own site (OAuth PKCE — no key pasted, no client
+// secret exists), or paste a scoped token. Either way the credential is sealed
+// in your browser and the server only ever holds an opaque, client-encrypted
+// blob. The privileged crypto lives in shell.js and is reached via
 // ctx.host.connected (an app can't touch the session keypair, roster, or fetch).
 //
 // Command: `/connect` opens this surface. (Listing domains is not a generic
 // verb owned here — it belongs to the service you connected: the DNSimple app
 // owns a context-local `/list` that only works inside its own thread.)
-import { defineApp } from "../apps.js";
+import { defineApp, appByName, openAppThread } from "../apps.js";
 
 const unavailable = (ctx) => ctx.reply({ text: "Connecting services isn't available here yet." });
+
+// When the registry can't be fetched, render what the surface always offered —
+// the DNSimple row — so nothing regresses on an old server or a flaky load.
+const FALLBACK_CATALOG = [
+  {
+    id: "dnsimple",
+    name: "DNSimple",
+    category: "domains",
+    auth: {
+      kind: "both",
+      pat_help: "https://support.dnsimple.com/articles/api-access-token/ — create a token scoped to the domains you want managed",
+    },
+    ops: [],
+  },
+];
+
+// The first http(s) URL inside a manifest's pat_help (the field is prose that
+// leads with the link). Only http(s) ever becomes an href.
+function patHelpURL(svc) {
+  const m = /https?:\/\/[^\s]+/.exec((svc.auth && svc.auth.pat_help) || "");
+  return m ? m[0] : "";
+}
+
+// One muted line of what connecting allows, straight from the manifest's closed
+// op list: "Reads: List domains, Check availability · Writes (always
+// confirmed): Register a domain".
+function opsSummary(svc) {
+  const label = (o) => o.label || o.id;
+  const reads = (svc.ops || []).filter((o) => o.access === "read").map(label);
+  const writes = (svc.ops || []).filter((o) => o.access === "write").map(label);
+  const parts = [];
+  if (reads.length) parts.push(`Reads: ${reads.join(", ")}`);
+  if (writes.length) parts.push(`Writes (always confirmed): ${writes.join(", ")}`);
+  return parts.join(" · ");
+}
 
 export const app = defineApp({
   name: "connect",
@@ -46,21 +84,12 @@ export const app = defineApp({
 
     const sub = document.createElement("p");
     sub.className = "connect-sub";
-    sub.textContent = "Link an account so a bot can act for you. You authorize on the provider's own site — no key is pasted, and the server never sees it.";
+    sub.textContent = "Link an account so a bot can act for you — authorize on the provider's own site, or paste a scoped token. Either way the key is sealed in your browser; the server never sees it.";
     wrap.appendChild(sub);
 
-    const row = document.createElement("div");
-    row.className = "connect-row";
-    const name = document.createElement("span");
-    name.className = "connect-name";
-    name.textContent = "DNSimple";
-    const status = document.createElement("span");
-    status.className = "connect-status";
-    const btn = document.createElement("button");
-    btn.className = "connect-btn";
-    btn.type = "button";
-    row.append(name, status, btn);
-    wrap.appendChild(row);
+    const list = document.createElement("div");
+    list.className = "connect-list";
+    wrap.appendChild(list);
 
     const note = document.createElement("div");
     note.className = "connect-note";
@@ -68,61 +97,232 @@ export const app = defineApp({
     el.appendChild(wrap);
 
     const host = ctx.host && ctx.host.connected;
-    if (host && host.prepare) host.prepare("dnsimple"); // warm OAuth config so Connect opens directly
-    let busy = false;
-    async function paint() {
-      if (!host) {
-        status.textContent = "unavailable here";
-        btn.hidden = true;
-        return;
+    let busy = false; // an OAuth start in flight
+    let catalog; // undefined until fetched; null/[] = fetch failed → fallback
+
+    // Whether a service can actually start an OAuth flow here (manifest says
+    // oauth-capable AND the broker has an app registered). null = unknown yet;
+    // the OAuth button renders only once this confirms, so a service whose app
+    // isn't registered offers paste-a-token alone instead of a dead button.
+    const oauthOK = {};
+    const oauthCapable = (svc) => {
+      const kind = (svc.auth && svc.auth.kind) || "";
+      return kind === "oauth" || kind === "both";
+    };
+
+    // One catalog row: name · category · status, then the action buttons and
+    // the (collapsed) paste-a-token detail. All text via textContent.
+    function buildRow(svc, on, pending) {
+      const item = document.createElement("div");
+      item.className = "connect-item";
+
+      const row = document.createElement("div");
+      row.className = "connect-row";
+      const name = document.createElement("span");
+      name.className = "connect-name";
+      name.textContent = svc.name || svc.id;
+      const cat = document.createElement("span");
+      cat.className = "connect-cat";
+      cat.textContent = svc.category || "";
+      const status = document.createElement("span");
+      status.className = "connect-status";
+      status.textContent = pending ? "Connecting…" : on ? "Connected ✓" : "Not connected";
+      status.classList.toggle("on", on && !pending);
+      row.append(name, cat, status);
+      item.appendChild(row);
+
+      const actions = document.createElement("div");
+      actions.className = "connect-actions";
+      item.appendChild(actions);
+
+      const detail = document.createElement("div");
+      detail.className = "connect-detail";
+      detail.hidden = true;
+      item.appendChild(detail);
+
+      const rowNote = document.createElement("div");
+      rowNote.className = "connect-rownote";
+      item.appendChild(rowNote);
+
+      // The golden path: authorize on the provider's own site whenever the
+      // broker has an OAuth app for this service (oauthOK, confirmed against
+      // the broker's config) — pasting a token is the fallback below.
+      if (!on && oauthOK[svc.id]) {
+        const oauthBtn = document.createElement("button");
+        oauthBtn.type = "button";
+        oauthBtn.className = "connect-btn";
+        oauthBtn.textContent = busy || pending ? "Connecting…" : `Connect with ${svc.name || svc.id}`;
+        oauthBtn.disabled = busy || pending;
+        oauthBtn.onclick = async () => {
+          if (busy || pending) return;
+          note.textContent = "";
+          busy = true;
+          paint();
+          const res = await host.startOAuth(svc.id);
+          busy = false;
+          paint();
+          if (!res.ok) note.textContent = res.error || "Couldn't start connecting.";
+        };
+        actions.appendChild(oauthBtn);
       }
-      // Mid-exchange (just came back from consent): show a loading state, not a
-      // flash of "Not connected".
-      if (host.pending && host.pending()) {
-        status.textContent = "Connecting…";
-        status.classList.remove("on");
-        btn.textContent = "Connecting…";
-        btn.disabled = true;
-        return;
+
+      // Connected, and the service has a companion app (DNSimple's domains,
+      // GitHub's repos): the primary action becomes going there — the whole
+      // point of connecting. Created on first use, like any personal app.
+      if (on && appByName(svc.id)) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "connect-btn";
+        openBtn.textContent = `Open ${svc.name || svc.id}`;
+        openBtn.onclick = () => openAppThread(svc.id);
+        actions.appendChild(openBtn);
       }
-      const services = await host.list();
-      const on = services.includes("dnsimple");
-      status.textContent = on ? "Connected" : "Not connected";
-      status.classList.toggle("on", on);
-      btn.textContent = busy ? "Connecting…" : on ? "Disconnect" : "Connect with DNSimple";
-      btn.disabled = busy;
-      btn.onclick = async () => {
-        if (busy) return;
-        if (on) {
+
+      // Every service takes a pasted token — sealed to your own key by the
+      // host bridge before it leaves this page (the same storage path the
+      // OAuth completion uses).
+      const pasteBtn = document.createElement("button");
+      pasteBtn.type = "button";
+      pasteBtn.className = "connect-btn connect-secondary";
+      pasteBtn.textContent = on ? "Replace token" : "Paste a token";
+      pasteBtn.onclick = () => {
+        detail.hidden = !detail.hidden;
+        if (!detail.hidden) input.focus();
+      };
+      actions.appendChild(pasteBtn);
+
+      const tokenRow = document.createElement("div");
+      tokenRow.className = "connect-tokenrow";
+      const input = document.createElement("input");
+      input.type = "password";
+      input.className = "connect-input";
+      input.placeholder = `Paste your ${svc.name || svc.id} token`;
+      input.autocomplete = "off";
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "connect-btn";
+      save.textContent = "Save";
+      save.onclick = async () => {
+        const v = input.value.trim();
+        if (!v) {
+          rowNote.textContent = "Paste a token first.";
+          return;
+        }
+        rowNote.textContent = "";
+        save.disabled = true;
+        save.textContent = "Saving…";
+        const res = await host.store(svc.id, v);
+        save.disabled = false;
+        save.textContent = "Save";
+        if (!res.ok) {
+          rowNote.textContent = res.error || "Couldn't save the token.";
+          return;
+        }
+        input.value = "";
+        note.textContent = `${svc.name || svc.id} connected — your token was sealed in your browser; the server can't read it.`;
+        paint();
+        // Best-effort verification: when the manifest declares a "viewer" read
+        // op (whoami-style), run it once through the bot so a typo'd token
+        // surfaces NOW, not on first real use. The token stays saved either
+        // way (they can Replace it); no bot online just means "couldn't check".
+        const viewer = (svc.ops || []).find((o) => o.id === "viewer" && o.access === "read");
+        if (viewer && host.requestOp) {
+          const check = await host.requestOp(svc.id, "viewer", {});
+          let who = "";
+          if (check.ok && typeof check.data === "string") {
+            try {
+              const d = JSON.parse(check.data);
+              who = d && (d.login || d.name) ? ` as ${d.login || d.name}` : "";
+            } catch {}
+          }
+          note.textContent = check.ok
+            ? `${svc.name || svc.id} connected${who} ✓ — your token was sealed in your browser; the server can't read it.`
+            : `${svc.name || svc.id} token saved, but it didn't verify: ${check.error || "no response"}. Double-check the token (Replace token to swap it).`;
+        }
+      };
+      tokenRow.append(input, save);
+      detail.appendChild(tokenRow);
+
+      const helpURL = patHelpURL(svc);
+      if (helpURL) {
+        const help = document.createElement("a");
+        help.className = "connect-help";
+        help.href = helpURL;
+        help.target = "_blank";
+        help.rel = "noopener noreferrer";
+        help.textContent = "Create a scoped token";
+        detail.appendChild(help);
+      }
+      const sum = opsSummary(svc);
+      if (sum) {
+        const ops = document.createElement("div");
+        ops.className = "connect-ops";
+        ops.textContent = sum;
+        detail.appendChild(ops);
+      }
+
+      if (on) {
+        const disc = document.createElement("button");
+        disc.type = "button";
+        disc.className = "connect-btn connect-cancel";
+        disc.textContent = "Disconnect";
+        disc.onclick = () => {
           // Confirm first — disconnecting removes the stored token. Inline (no
           // floating dialog), per the house style: the prompt occupies layout.
-          note.textContent = "";
+          rowNote.textContent = "";
           const confirm = document.createElement("div");
           confirm.className = "connect-confirm";
           const q = document.createElement("span");
-          q.textContent = "Disconnect DNSimple? Your saved token will be removed from this server.";
+          q.textContent = `Disconnect ${svc.name || svc.id}? Your saved token will be removed from this server.`;
           const yes = document.createElement("button");
           yes.type = "button";
           yes.className = "connect-btn connect-danger";
           yes.textContent = "Disconnect";
-          yes.onclick = () => host.disconnect("dnsimple"); // onChange repaints + notes on completion
+          yes.onclick = () => host.disconnect(svc.id); // onChange repaints + notes on completion
           const cancel = document.createElement("button");
           cancel.type = "button";
           cancel.className = "connect-btn connect-cancel";
           cancel.textContent = "Cancel";
-          cancel.onclick = () => (note.textContent = "");
+          cancel.onclick = () => (rowNote.textContent = "");
           confirm.append(q, yes, cancel);
-          note.appendChild(confirm);
-          return;
-        }
-        note.textContent = "";
-        busy = true;
-        paint();
-        const res = await host.startOAuth("dnsimple");
-        busy = false;
-        paint();
-        if (!res.ok) note.textContent = res.error || "Couldn't start connecting.";
-      };
+          rowNote.appendChild(confirm);
+        };
+        actions.appendChild(disc);
+      }
+
+      return item;
+    }
+
+    // Repaints rebuild the list; a sequence counter keeps an older in-flight
+    // paint from appending duplicate rows over a newer one.
+    let paintSeq = 0;
+    async function paint() {
+      const seq = ++paintSeq;
+      if (!host) {
+        list.textContent = "";
+        const p = document.createElement("div");
+        p.className = "connect-ops";
+        p.textContent = "Connecting services isn't available here yet.";
+        list.appendChild(p);
+        return;
+      }
+      if (catalog === undefined) catalog = host.catalog ? await host.catalog() : null;
+      const connected = await host.list();
+      const services = catalog && catalog.length ? catalog : FALLBACK_CATALOG;
+      // Resolve which oauth-capable services the broker actually offers (each
+      // answer is cached by the bridge, so repaints are cheap) — and warm the
+      // config so a Connect click can open the consent page directly.
+      await Promise.all(
+        services.filter(oauthCapable).map(async (svc) => {
+          if (oauthOK[svc.id] === undefined && host.oauthReady) oauthOK[svc.id] = await host.oauthReady(svc.id);
+        }),
+      );
+      if (seq !== paintSeq) return; // superseded
+      // Mid-exchange (just came back from consent): that service's row shows a
+      // loading state, not a flash of "Not connected".
+      const pendingSvc = host.pending ? host.pending() : "";
+      list.textContent = "";
+      for (const svc of services) list.appendChild(buildRow(svc, connected.includes(svc.id), pendingSvc === svc.id && !connected.includes(svc.id)));
     }
     paint();
 
@@ -141,12 +341,24 @@ export const app = defineApp({
     .connect-app { max-width: 560px; margin: 0 auto; padding: 24px 20px; }
     .connect-h { margin: 0 0 6px; font-size: 20px; }
     .connect-sub { margin: 0 0 20px; color: var(--muted, #667); font-size: 14px; line-height: 1.5; }
-    .connect-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line, #e3e3e8); border-radius: 12px; }
+    .connect-list { display: flex; flex-direction: column; gap: 12px; }
+    .connect-item { padding: 14px 16px; border: 1px solid var(--line, #e3e3e8); border-radius: 12px; }
+    .connect-row { display: flex; align-items: center; gap: 10px; }
     .connect-name { font-weight: 600; }
+    .connect-cat { font-size: 12px; color: var(--muted, #889); text-transform: capitalize; }
     .connect-status { margin-left: auto; font-size: 13px; color: var(--muted, #889); }
     .connect-status.on { color: #1a8f4c; }
+    .connect-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .connect-btn { padding: 8px 14px; border-radius: 9px; border: 0; background: var(--accent, #2f6fed); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
     .connect-btn:disabled { opacity: .6; cursor: default; }
+    .connect-secondary { background: transparent; color: var(--accent, #2f6fed); border: 1px solid var(--line, #e3e3e8); }
+    .connect-detail { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .connect-tokenrow { display: flex; gap: 8px; }
+    .connect-input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line, #e3e3e8); border-radius: 9px; font: inherit; background: transparent; color: inherit; }
+    .connect-help { font-size: 13px; color: var(--muted, #667); }
+    .connect-ops { font-size: 13px; line-height: 1.4; color: var(--muted, #667); }
+    .connect-rownote { margin-top: 8px; font-size: 13px; color: var(--muted, #667); }
+    .connect-rownote:empty { margin-top: 0; }
     .connect-note { margin-top: 12px; min-height: 18px; font-size: 13px; color: var(--muted, #667); }
     .connect-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .connect-confirm span { flex: 1 1 200px; color: var(--ink, #222); }

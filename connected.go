@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -127,49 +128,64 @@ func brokerURL() string {
 	return "https://connect.elevenmessenger.com"
 }
 
-// The broker's public OAuth config (client_id, authorize_url, redirect_uri — all
-// non-secret), cached briefly so opening the connect surface doesn't refetch each
-// time. On a fetch failure we serve the last-known value (or nil → the client
-// shows "not configured").
+// The broker's public OAuth config per service (client_id, authorize_url,
+// redirect_uri — all non-secret), cached briefly so opening the connect
+// surface doesn't refetch each time. A service the broker has no app for
+// caches as an explicit "absent" (the catalog then offers paste-a-token only);
+// on a fetch failure we serve the last-known value.
 var (
 	oauthCfgMu   sync.Mutex
-	oauthCfgVal  map[string]any
-	oauthCfgTime time.Time
+	oauthCfgVals = map[string]*oauthCfgEntry{}
 )
 
-func brokerOAuthConfig() map[string]any {
-	oauthCfgMu.Lock()
-	defer oauthCfgMu.Unlock()
-	if oauthCfgVal != nil && time.Since(oauthCfgTime) < 10*time.Minute {
-		return oauthCfgVal
-	}
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Get(brokerURL() + "/config")
-	if err != nil {
-		return oauthCfgVal
-	}
-	defer resp.Body.Close()
-	var cfg map[string]any
-	if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&cfg) == nil {
-		oauthCfgVal, oauthCfgTime = cfg, time.Now()
-	}
-	return oauthCfgVal
+type oauthCfgEntry struct {
+	val  map[string]any // nil = the broker answered "no app for this service"
+	when time.Time
 }
 
-// GET /api/oauth/config?service=dnsimple  ->  {"client_id","authorize_url","redirect_uri"}
+func brokerOAuthConfig(service string) map[string]any {
+	oauthCfgMu.Lock()
+	defer oauthCfgMu.Unlock()
+	if e := oauthCfgVals[service]; e != nil && time.Since(e.when) < 10*time.Minute {
+		return e.val
+	}
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Get(brokerURL() + "/config?service=" + url.QueryEscape(service))
+	if err == nil {
+		defer resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusOK:
+			var cfg map[string]any
+			if json.NewDecoder(resp.Body).Decode(&cfg) == nil {
+				oauthCfgVals[service] = &oauthCfgEntry{val: cfg, when: time.Now()}
+			}
+		case http.StatusNotFound: // a definitive "not offered" — cache that too
+			oauthCfgVals[service] = &oauthCfgEntry{val: nil, when: time.Now()}
+		}
+	}
+	if e := oauthCfgVals[service]; e != nil {
+		return e.val
+	}
+	return nil
+}
+
+// GET /api/oauth/config?service=github  ->  {"client_id","authorize_url","redirect_uri"}
 //
-// The browser needs the *public* OAuth params to start a flow. The instance holds
-// none of this itself — it fetches it from the default connect broker (override
-// with LCHAT_CONNECT_BROKER_URL). No secret is ever involved.
+// The browser needs the *public* OAuth params to start a flow. The instance
+// holds none of this itself — it asks the connect broker (override with
+// LCHAT_CONNECT_BROKER_URL) for whichever service the catalog is offering; an
+// empty {} means "no OAuth app for this service" and the catalog falls back to
+// paste-a-token. No secret is ever involved.
 func (s *Server) oauthConfig(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenOK(r.URL.Query().Get("token")) {
 		httpError(w, http.StatusForbidden, "invalid invite")
 		return
 	}
-	if r.URL.Query().Get("service") != "dnsimple" {
+	service := r.URL.Query().Get("service")
+	if !serviceRE.MatchString(service) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	cfg := brokerOAuthConfig()
+	cfg := brokerOAuthConfig(service)
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
