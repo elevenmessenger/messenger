@@ -110,6 +110,23 @@ input {
 }
 input:focus-visible { outline: 2px solid var(--accent); border-color: transparent; }
 
+/* CLI paste handoff: the sealed sign-in code a terminal user copies back.
+   Monospace + break-anywhere so the base64url block wraps cleanly. */
+.code-wrap { display: grid; gap: 10px; margin-top: 14px; justify-items: center; }
+.code {
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--panel);
+  color: var(--ink);
+  word-break: break-all;
+  resize: none;
+}
+.code:focus-visible { outline: 2px solid var(--accent); border-color: transparent; }
+
 /* Inline status only — never a floating toast (product-wide rule). */
 .status { margin: 14px 0 0; font-size: 14px; color: var(--muted); }
 .status.error { color: var(--danger); }
