@@ -233,6 +233,9 @@ public struct AvatarSource: Equatable {
 // (ChatThread, not Thread: an unqualified `Thread` from a library would collide
 // with Foundation's in every importing file.)
 public struct ChatThread: Identifiable, Equatable {
+    /// Eleven-the-guide's conversation threads (setup / welcome) — they wear
+    /// the brand icon (ElevenBrand.icon) instead of an app glyph.
+    public var isEleven: Bool { appId == "setup" || appId == "welcome" }
     public let id: String
     public let kind: String          // "self" | "dm" | "group"
     public var title: String         // "Notes" / the other person / the group name

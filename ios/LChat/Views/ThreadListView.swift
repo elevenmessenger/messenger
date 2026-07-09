@@ -163,7 +163,7 @@ struct ThreadListView: View {
                         path.append(t.id)
                     } label: {
                         HStack(spacing: 10) {
-                            Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                            Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                             Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                             if let badge = t.badge { AgentBadge(badge) }
                         }
@@ -216,7 +216,7 @@ struct ThreadListView: View {
                             path.append(t.id)
                         } label: {
                             HStack(spacing: 10) {
-                                Avatar(name: t.title, size: 34, source: t.avatar, glyph: t.glyph)
+                                Avatar(name: t.title, size: 34, source: t.avatar, photo: t.isEleven ? ElevenBrand.icon : nil, glyph: t.glyph)
                                 Text(t.title).font(.body.weight(.medium)).lineLimit(1)
                                 if let badge = t.badge { AgentBadge(badge) }
                             }
