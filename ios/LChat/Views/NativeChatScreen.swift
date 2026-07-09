@@ -1247,7 +1247,6 @@ struct NativeChatScreen: View {
         defer { url.stopAccessingSecurityScopedResource() }
         guard let data = try? Data(contentsOf: url) else { return }
         let name = url.lastPathComponent
-        guard fileAllowed(name) else { return }
         let entry = StagedUpload(name: name)
         staged.append(entry)
         let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType

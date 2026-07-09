@@ -104,6 +104,59 @@ export function makeSay(appName, sayType) {
   };
 }
 
+// makeLiveSay: makeSay for a REAL thread — the one-Eleven mode, where the
+// scripted conversation runs inside the live agent Eleven's DM instead of a
+// parallel app-thread. Lines persist as ordinary chat messages authored
+// "Eleven" (uid-less, so every client — including native — renders them as
+// the bot's bubbles, and the sidecar's agent-name rule keeps the real Eleven
+// from answering its own scripted half). Same pacing/queue/dedup contract as
+// makeSay; the host supplies `live.said(key)` (is this line already in the
+// transcript?) and `live.post(text, key)` (send it).
+export function makeLiveSay(live) {
+  let queue = Promise.resolve();
+  let first = true;
+  return function say(env, text, actions, extra) {
+    const opener = first;
+    first = false;
+    const opts = extra || {};
+    const key = opts.key || text;
+    queue = queue.then(async () => {
+      const beat = async () => {
+        if (!env.typing) return;
+        await sleep(opener ? 150 : 300 + Math.random() * 250);
+        env.typing(true);
+        const ms = Math.min(2000, (opener ? 350 : 600) + text.length * 4);
+        await sleep(Math.max(1000, ms * (0.85 + Math.random() * 0.3)));
+      };
+      const beatOff = () => env.typing && env.typing(false);
+      if (opts.local) {
+        await beat();
+        beatOff();
+        env.respond({ sender: env.sender, text, actions, ...opts });
+        return;
+      }
+      if (!live.said(key)) {
+        await beat();
+        let sent = false;
+        for (let attempt = 0; attempt < 12 && !sent && !live.said(key); attempt++) {
+          sent = await live.post(text, key);
+          if (!sent) await sleep(150);
+        }
+        for (let i = 0; i < 30 && !live.said(key); i++) await sleep(100);
+        beatOff();
+        if (!live.said(key)) {
+          env.respond({ sender: env.sender, text, actions, ...opts });
+          return;
+        }
+      }
+      if ((actions && actions.length) || opts.hint || opts.attachHint) {
+        env.respond({ actions, hint: opts.hint, attachHint: opts.attachHint });
+      }
+    });
+    return queue;
+  };
+}
+
 // The reducer entry for a say event and its chat-view projection — one line
 // each in the app's spec: `...sayEvents("welcome.say")` under `events`, and
 // `const line = sayBubble(e, "welcome.say"); if (line) return line;` first in

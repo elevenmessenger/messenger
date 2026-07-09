@@ -16,6 +16,17 @@ struct NewChatPopover: View {
     @State private var groupName = ""
     @State private var busy = false
     @State private var error: String?
+    // Invite-someone mode (the iOS InviteSomeoneView, popover-sized): type a
+    // name, get a one-time join link to share. The #fragment carries the
+    // secret — it never touches the server.
+    @State private var inviteMode = false
+    @State private var inviteName = ""
+    @State private var inviteLink: String?
+    @State private var copied = false
+    // Bumped by Back/close: an in-flight createInvite completion only applies
+    // when its generation still matches, so a stale result can't leak into a
+    // reset (or re-opened) pane.
+    @State private var inviteGen = 0
     @Environment(\.colorScheme) private var scheme
     private var accent: Color { ChatTheme.classic.accent.resolved(scheme) }
 
@@ -24,6 +35,19 @@ struct NewChatPopover: View {
     }
 
     var body: some View {
+        Group {
+            if inviteMode {
+                invitePane
+            } else {
+                pickerPane
+            }
+        }
+        // A closed popover forgets the invite pane — reopening always starts
+        // at the picker, never a stale link (or someone else's name).
+        .onDisappear { resetInvitePane() }
+    }
+
+    private var pickerPane: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(groupMode ? "New group" : "New chat")
@@ -47,6 +71,11 @@ struct NewChatPopover: View {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(others, id: \.user_id) { person in
                         personRow(person)
+                    }
+                    // Bring someone new onto the server (the iOS picker's row;
+                    // the server says no if the admin turned member invites off).
+                    if !groupMode {
+                        inviteSomeoneRow
                     }
                     // Personal apps, like the web's New-chat APPS section:
                     // click to open (created on first use). Not group members,
@@ -97,6 +126,124 @@ struct NewChatPopover: View {
         // The web app's accent, not system blue — the Create button, the mode
         // link and the checkmarks all follow it.
         .tint(accent)
+    }
+
+    // The row that flips to invite mode — sits with the people, like iOS.
+    private var inviteSomeoneRow: some View {
+        Button {
+            inviteMode = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.tint)
+                    .frame(width: 26, height: 26)
+                Text("Invite someone")
+                    .font(.system(size: 13, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
+    private var invitePane: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Invite someone")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button("Back") { resetInvitePane() }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12))
+                    .disabled(busy) // mid-mint, Back would strand a live invite
+            }
+            Divider()
+            if let link = inviteLink {
+                Text("Send this link to \(inviteName.trimmingCharacters(in: .whitespaces)) — it's their one-time key into your chat. A new one can be minted later if it's lost.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(link)
+                    .font(.system(size: 11).monospaced())
+                    .lineLimit(3)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                HStack(spacing: 8) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(link, forType: .string)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy Link",
+                              systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    if let url = URL(string: link) {
+                        ShareLink(item: url) {
+                            Label("Share…", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+            } else {
+                Text("Creates a pending chat with them and a join link only they can use.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("Their name", text: $inviteName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 13))
+                    .onSubmit(createInvite)
+                Button {
+                    createInvite()
+                } label: {
+                    if busy {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                    } else {
+                        Text("Create invite").frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || inviteName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let error {
+                Text(error).font(.system(size: 12)).foregroundStyle(.red)
+            }
+        }
+        .padding(12)
+        .frame(width: 260)
+        .tint(accent)
+    }
+
+    private func resetInvitePane() {
+        inviteGen += 1 // orphan any in-flight mint's completion
+        inviteMode = false
+        inviteLink = nil
+        inviteName = ""
+        copied = false
+        error = nil
+        busy = false
+    }
+
+    private func createInvite() {
+        let trimmed = inviteName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !busy else { return }
+        busy = true
+        error = nil
+        let gen = inviteGen
+        Task {
+            let r = await store.inviteSomeone(name: trimmed)
+            guard gen == inviteGen else { return } // pane was reset meanwhile
+            busy = false
+            if let l = r.link {
+                inviteLink = l
+            } else {
+                error = r.error ?? "Couldn't create the invite."
+            }
+        }
     }
 
     private func personRow(_ person: RosterEntry) -> some View {

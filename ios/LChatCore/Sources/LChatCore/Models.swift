@@ -45,8 +45,11 @@ public struct SavedInstance: Codable, Identifiable, Equatable, Hashable {
 
     public var baseURL: URL? { URL(string: origin) }
 
-    /// A human label for the switcher until the real group name loads.
-    public var displayName: String { groupName.isEmpty ? (baseURL?.host ?? "lchat") : groupName }
+    /// A human label for the switcher until the real group name loads. An
+    /// unnamed server shows as its host — the API layer already maps the
+    /// never-named default to "" (LChatAPI.chosenName), so a non-empty
+    /// groupName here is always admin-chosen.
+    public var displayName: String { groupName.isEmpty ? hostLabel : groupName }
 
     /// The server's host (dropping a leading www.), for the switcher subtitle.
     public var hostLabel: String {
@@ -131,6 +134,10 @@ public struct MessagePayload: Codable, Equatable, Sendable {
     public var action: Bool?    // a /me-style app action line, not a bubble
     public var attachments: [Attachment]?
     public var replyTo: ReplyRef?
+    // A bot-authored card (Card.swift; web twin cards.js). Held as raw JSON
+    // and validated at render time, so an unknown future card never fails the
+    // payload decode — `text` stays its mandatory plain fallback.
+    public var card: JSONValue?
 
     /// Mirrors web/static/message.js acceptsMessageType: render untyped (legacy)
     /// and "chat" payloads; skip unknown future kinds rather than mis-render them.

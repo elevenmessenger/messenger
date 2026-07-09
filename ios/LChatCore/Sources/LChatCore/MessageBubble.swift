@@ -184,17 +184,25 @@ public struct MessageBubble: View {
                              onTap: onFileTap)
                 }
             }
-            if !message.text.isEmpty {
-                bubble
-            }
-            // The web's precedence (chat.js): a YouTube link gets the
-            // click-to-play card; any other link gets the unfurl preview.
-            if let link = firstLink(message.text) {
-                if let yt = youtubeId(link) {
-                    YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
-                } else if let unfurl {
-                    LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
-                                    cached: peekUnfurl?(link) ?? nil)
+            // Web parity (chat.js): a message with a VALID card renders the
+            // card as its body — the text is that card's plain fallback and
+            // would be duplication beside it. An invalid/unknown card fails
+            // closed (Card.normalize → nil) and the text bubble shows instead.
+            if let card = Card.normalize(message.raw.card) {
+                CardView(card: card)
+            } else {
+                if !message.text.isEmpty {
+                    bubble
+                }
+                // The web's precedence (chat.js): a YouTube link gets the
+                // click-to-play card; any other link gets the unfurl preview.
+                if let link = firstLink(message.text) {
+                    if let yt = youtubeId(link) {
+                        YouTubeCard(id: yt.id, start: yt.start, onPlay: onYouTube)
+                    } else if let unfurl {
+                        LinkPreviewCard(link: link, theme: theme, unfurl: unfurl,
+                                        cached: peekUnfurl?(link) ?? nil)
+                    }
                 }
             }
             if !message.reactions.isEmpty {

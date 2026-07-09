@@ -143,6 +143,18 @@ func (r *Runtime) systemPrompt() string {
 			"commands for quick capture from any chat (e.g. /habit water) and a companion chat view where " +
 			"its activity reads as a conversation — include those in the spec when they fit."
 	}
+	if r.Charters && r.ai != nil {
+		s += "\n\nYou CAN also create personal BOTS for members — autonomous agents that run on a " +
+			"schedule and message them, via the create_bot tool: a morning news digest, a weekly " +
+			"round-up, a daily poem. Apps are surfaces they open; bots act when nobody's looking — " +
+			"when someone asks for something scheduled, unattended, or fed by websites, that's a bot. " +
+			"Before building, make sure you know what it should do, when (ask their timezone if a " +
+			"clock time is involved), and which publications/sites to read — their words are enough; " +
+			"never ask for an RSS or feed URL. The setup runs a real first edition as a test and posts " +
+			"the outcome when done, so your reply alongside the call should only say you've started. " +
+			"To change or stop a bot you made, they just ask you here (create_bot with its bot_id to " +
+			"change it; remove_bot to retire it)."
+	}
 	if r.docs != "" {
 		s += "\n\nAlways keep this reference in mind:\n" + r.docs
 	}
@@ -150,6 +162,8 @@ func (r *Runtime) systemPrompt() string {
 }
 
 // replyTools is what the conversational path may call: the chip whitelist,
+// plus the app-builder when the instance serves the authoring guide, plus the
+// bot-builder on the charter host (docs/member-bots.md).
 // connected-service op proposals (service_op — always offered; the tap tells
 // the member to connect first if they haven't), plus the app-builder when the
 // instance serves the authoring guide. Everything except create_app becomes a
@@ -158,6 +172,9 @@ func (r *Runtime) replyTools() []anthTool {
 	tools := append(chipTools(), serviceOpTool())
 	if r.appGuide != "" {
 		tools = append(tools, createAppTool())
+	}
+	if r.Charters {
+		tools = append(tools, createBotTool(), removeBotTool())
 	}
 	return tools
 }
@@ -295,29 +312,54 @@ func (r *Runtime) modelReply(tc *ThreadCtx) (Reply, bool) {
 		return Reply{}, false
 	}
 	text := strings.TrimSpace(resp.text())
-	// create_app is an EXECUTOR, not a chip: the sidecar itself runs the build
-	// (appbuild.go) on its own goroutine so other threads keep getting replies,
-	// and posts the outcome when done. The reply here is just the ack.
+	// create_app / create_bot are EXECUTORS, not chips: the sidecar itself runs
+	// the build (appbuild.go / botbuild.go) on its own goroutine so other
+	// threads keep getting replies, and posts the outcome when done. The reply
+	// here is just the ack. remove_bot is quick enough to answer inline.
 	for _, b := range resp.Content {
-		if b.Type != "tool_use" || b.Name != "create_app" {
+		if b.Type != "tool_use" {
 			continue
 		}
-		req, err := parseAppBuildReq(b.Input)
-		if err != nil {
-			return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
+		switch b.Name {
+		case "create_app":
+			req, err := parseAppBuildReq(b.Input)
+			if err != nil {
+				return Reply{Text: "I couldn't start that build — " + err.Error() + "."}, true
+			}
+			// One build at a time per requester in a thread: if they re-ask while the
+			// last one is still running (the ~minute reads as a hang), don't kick off
+			// a second — that's how a single request becomes two deployed apps.
+			if !r.beginBuild(tc.ID, tc.SenderUID) {
+				return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
+			}
+			// runAppBuild posts a live status line and updates it in place (appbuild.go)
+			// — its start, progress, and result — so we don't add a separate "on it"
+			// bubble here (that would double up with it). Keep only the model's own
+			// conversational text, if it wrote any.
+			go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
+			return Reply{Text: text}, true
+		case "create_bot":
+			if !r.Charters {
+				continue
+			}
+			req, err := parseBotBuildReq(b.Input)
+			if err != nil {
+				return Reply{Text: "I couldn't start on that bot — " + err.Error() + "."}, true
+			}
+			// Same one-build-at-a-time guard as apps (shared slot: one long
+			// setup per requester per thread, whatever kind).
+			if !r.beginBuild(tc.ID, tc.SenderUID) {
+				return Reply{Text: "I'm still working on your last request — the status line will update the moment it's done. No need to ask again 🙂"}, true
+			}
+			go r.runBotBuild(tc, req, tc.Sender, tc.SenderUID)
+			return Reply{Text: text}, true
+		case "remove_bot":
+			if !r.Charters {
+				continue
+			}
+			botID, _ := b.Input["bot_id"].(string)
+			return r.runBotRemove(tc, strings.TrimSpace(botID), tc.SenderUID), true
 		}
-		// One build at a time per requester in a thread: if they re-ask while the
-		// last one is still running (the ~minute reads as a hang), don't kick off
-		// a second — that's how a single request becomes two deployed apps.
-		if !r.beginBuild(tc.ID, tc.SenderUID) {
-			return Reply{Text: "I'm still building your last app — hang tight, the status line will update the moment it's ready (usually about a minute). No need to ask again 🙂"}, true
-		}
-		// runAppBuild posts a live status line and updates it in place (appbuild.go)
-		// — its start, progress, and result — so we don't add a separate "on it"
-		// bubble here (that would double up with it). Keep only the model's own
-		// conversational text, if it wrote any.
-		go r.runAppBuild(tc, req, tc.Sender, tc.SenderUID)
-		return Reply{Text: text}, true
 	}
 	actions := actionsFromToolUse(resp.Content)
 	// Self-heal the promised-button case: threads full of pre-annotation chip

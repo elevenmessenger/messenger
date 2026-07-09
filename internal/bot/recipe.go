@@ -236,6 +236,10 @@ type Engine struct {
 	// AIKey is the ANTHROPIC_API_KEY (empty = deterministic-only: model rules
 	// fall through, the bot badges BOT, and nothing ever leaves the box).
 	AIKey string
+	// Charters marks this identity as the sidecar's charter host — it runs
+	// member bots and offers the create_bot tool (docs/member-bots.md; elected
+	// in botcmd's runBotRun, exactly one per sidecar).
+	Charters bool
 	// Ready, if set, is forwarded to the Runtime (called once the bot is live).
 	Ready func()
 	Logf  func(format string, args ...any)
@@ -257,12 +261,13 @@ func (e *Engine) Run(ctx context.Context) error {
 		aiKey = e.AIKey
 	}
 	rt := &Runtime{
-		Base:    e.Base,
-		Session: e.Session,
-		Handler: e.Recipe.handler(e.Session.Name, aiKey != ""),
-		AIKey:   aiKey,
-		Ready:   e.Ready,
-		Logf:    e.Logf,
+		Base:     e.Base,
+		Session:  e.Session,
+		Handler:  e.Recipe.handler(e.Session.Name, aiKey != ""),
+		AIKey:    aiKey,
+		Charters: e.Charters,
+		Ready:    e.Ready,
+		Logf:     e.Logf,
 	}
 	return rt.Run(ctx)
 }

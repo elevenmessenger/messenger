@@ -44,17 +44,31 @@ type anthBlock struct {
 	// prompt rides every call — see systemBlocks in brain.go).
 	CacheControl *anthCache `json:"cache_control,omitempty"`
 	// tool_use response fields
+	ID    string         `json:"id,omitempty"`
 	Name  string         `json:"name,omitempty"`
 	Input map[string]any `json:"input,omitempty"`
+	// tool_result request fields (the task loop's round-trip, task.go)
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	Content   any    `json:"content,omitempty"`
+	// Extended-thinking blocks. A tool loop echoes the model's content back
+	// verbatim as the assistant turn, and the API REQUIRES thinking blocks to
+	// come back intact (signature and all) — dropping these fields turns
+	// every live thinking+tools run into a hard 400 ("thinking.thinking:
+	// Field required"), which scripted test fakes can never surface.
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Data      string `json:"data,omitempty"` // redacted_thinking payload
 }
 
 type anthCache struct {
 	Type string `json:"type"` // "ephemeral"
 }
 
+// anthMessage's content is either a plain string (the conversational path) or
+// a []anthBlock (the task loop's tool_use / tool_result turns).
 type anthMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 type anthTool struct {
@@ -190,6 +204,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 	// One accumulator per content block, indexed as the API indexes them.
 	type block struct {
 		typ  string
+		id   string
 		name string
 		text strings.Builder
 		js   strings.Builder // partial tool_use input JSON
@@ -214,6 +229,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 			Index        int    `json:"index"`
 			ContentBlock *struct {
 				Type string `json:"type"`
+				ID   string `json:"id"`
 				Name string `json:"name"`
 			} `json:"content_block"`
 			Delta *struct {
@@ -238,6 +254,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 			b := &block{}
 			if ev.ContentBlock != nil {
 				b.typ = ev.ContentBlock.Type
+				b.id = ev.ContentBlock.ID
 				b.name = ev.ContentBlock.Name
 			}
 			blocks[ev.Index] = b
@@ -277,7 +294,7 @@ func (c *anthropicClient) doStream(body []byte) (*anthResponse, error) {
 		case "text":
 			out.Content = append(out.Content, anthBlock{Type: "text", Text: b.text.String()})
 		case "tool_use":
-			blk := anthBlock{Type: "tool_use", Name: b.name}
+			blk := anthBlock{Type: "tool_use", ID: b.id, Name: b.name}
 			if b.js.Len() > 0 {
 				_ = json.Unmarshal([]byte(b.js.String()), &blk.Input)
 			}
