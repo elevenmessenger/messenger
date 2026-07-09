@@ -391,6 +391,14 @@ public struct CreateSpaceView: View {
                     .padding(20)
             }
         }
+        // Esc closes the takeover (never mid-create) — an invisible button
+        // carrying the cancel action, so it works without any focus dance.
+        .background(
+            Button("") { if !model.busy { model.cancel() } }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .accessibilityHidden(true)
+        )
     }
 
     @ViewBuilder private func card(now: TimeInterval) -> some View {

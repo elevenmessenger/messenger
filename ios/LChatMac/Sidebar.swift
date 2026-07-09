@@ -178,9 +178,9 @@ struct Sidebar: View {
         .railTooltip("More")
     }
 
-    // A space as a menu row — its face beside its name; click opens it; the
-    // submenu leads with Open (the row's own action, spelled out), then
-    // star/archive (identity-gated, like the icon context menu).
+    // A space as a menu row — its face beside its name. The row itself is
+    // INERT (hover/click just reveals the submenu); Open is the only opener,
+    // then star/archive (identity-gated, like the icon context menu).
     @ViewBuilder private func chatMenuItem(_ chat: SavedChat) -> some View {
         if app.canStar(chat) {
             Menu {
@@ -190,8 +190,6 @@ struct Sidebar: View {
                 Button(app.isArchived(chat) ? "Unarchive" : "Archive") { app.toggleArchive(chat) }
             } label: {
                 menuRowLabel(chat)
-            } primaryAction: {
-                app.selection = chat.id
             }
         } else {
             Button { app.selection = chat.id } label: { menuRowLabel(chat) }
@@ -204,6 +202,9 @@ struct Sidebar: View {
         } icon: {
             if let icon = menuIcon(chat) { Image(nsImage: icon) }
         }
+        // macOS menus render title-only by default — the face needs an
+        // explicit titleAndIcon or it's silently dropped.
+        .labelStyle(.titleAndIcon)
     }
 
     // A small circular face for the menu row: the server photo, else the same
