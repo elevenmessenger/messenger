@@ -29,18 +29,25 @@ KEY="${LCHAT_RELEASE_KEY_FILE:-}"
 BIN=lchat-linux-amd64
 BIN_ARM=lchat-linux-arm64
 
-[ -n "$KEY" ] && [ -f "$KEY" ] || {
-  echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
-command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
-command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
+# ship only drives the box over ssh — no signing, no feed writes — so the key
+# and the gh/jq toolchain are required only where the feed is touched
+# (publish/promote, checked below).
+case "${1:-}" in publish|promote)
+  [ -n "$KEY" ] && [ -f "$KEY" ] || {
+    echo "release-server: set LCHAT_RELEASE_KEY_FILE to the signing key file" >&2; exit 1; }
+  command -v jq >/dev/null || { echo "release-server: jq is required" >&2; exit 1; }
+  command -v gh >/dev/null || { echo "release-server: gh is required" >&2; exit 1; }
+  ;;
+esac
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # The signing/manifest code lives in the binary itself, so builder and box
-# can't drift on the format. Build a local tool from this checkout.
+# can't drift on the format. Build a local tool from this checkout (only the
+# feed-touching commands need it).
 TOOL="$TMP/lchat-tool"
-go build -o "$TOOL" .
+case "${1:-}" in publish|promote) go build -o "$TOOL" . ;; esac
 
 # fetch_payload: current feed payload JSON (verified), or a fresh skeleton.
 fetch_payload() {
