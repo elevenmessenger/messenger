@@ -177,7 +177,10 @@ func TestMultiServiceExchangeAndConfig(t *testing.T) {
 	}
 
 	// Per-service public config.
-	respC, _ := http.Get(ts.URL + "/config?service=github")
+	respC, err := http.Get(ts.URL + "/config?service=github")
+	if err != nil {
+		t.Fatalf("config: %v", err)
+	}
 	defer respC.Body.Close()
 	var c map[string]string
 	json.NewDecoder(respC.Body).Decode(&c)
@@ -200,6 +203,60 @@ func TestMultiServiceExchangeAndConfig(t *testing.T) {
 	respX.Body.Close()
 	if respX.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown-service exchange: got %d want 400", respX.StatusCode)
+	}
+}
+
+// /api/refresh rotates an expiring pair: grant_type=refresh_token with the
+// service's client pair, and the WHOLE new pair (access + rotated refresh +
+// expiry) comes back for the sidecar to reseal. Unauthenticated → 401.
+func TestRefresh(t *testing.T) {
+	var gotGrant, gotRefresh string
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotGrant = r.FormValue("grant_type")
+		gotRefresh = r.FormValue("refresh_token")
+		if r.FormValue("client_secret") != "gh-sec" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800,"token_type":"bearer"}`))
+	}))
+	t.Cleanup(gh.Close)
+	ts := newTestBroker(t, gh.URL)
+	_, tok, err := testDB.mintToken("https://test.example.com")
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	req, _ := http.NewRequest("POST", ts.URL+"/api/refresh", strings.NewReader(`{"service":"github","refresh_token":"ghr_old"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("refresh: got %d", resp.StatusCode)
+	}
+	var out struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if out.AccessToken != "ghu_new" || out.RefreshToken != "ghr_new" || out.ExpiresIn != 28800 {
+		t.Fatalf("refresh pair = %+v", out)
+	}
+	if gotGrant != "refresh_token" || gotRefresh != "ghr_old" {
+		t.Fatalf("provider saw grant_type=%q refresh_token=%q", gotGrant, gotRefresh)
+	}
+
+	// No bearer token → 401 before the provider is ever touched.
+	resp2, _ := http.Post(ts.URL+"/api/refresh", "application/json", strings.NewReader(`{"service":"github","refresh_token":"x"}`))
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("tokenless refresh: got %d want 401", resp2.StatusCode)
 	}
 }
 

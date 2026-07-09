@@ -146,11 +146,27 @@ can do, growable by PR without touching this codebase. The pipeline:
    app: members pick which repositories at consent time (least privilege as a
    consent screen), and its exchange rides the same confidential broker flow.
 
+8. **Expiring tokens rotate themselves.** Providers with short-lived user
+   tokens (GitHub Apps: 8-hour access + single-use rotating refresh tokens)
+   work first-class: the stored credential is the whole pair
+   (`{secret, refresh, expires_at}`, still sealed to the member's own key),
+   the pair rides inside the op grant, and the SIDECAR is the only refresher —
+   it rotates a stale pair before the call (or on a surprise 401, retrying
+   once), serialized per credential so two near-simultaneous ops share one
+   rotation instead of burning the single-use token. The fresh pair rides
+   back **on the op result**, sealed to the member, and the requesting device
+   re-stores it. Rotation is refused outright when the fresh pair couldn't be
+   handed back (no resolvable member key) — a failed op beats a silently
+   severed connection. Broker side: `POST /api/refresh`, same auth and
+   nothing-persisted shape as the exchange. This is the temporal-custody
+   model from `connected-services.md` made native: a stolen blob ages out in
+   hours. Failure mode is honest: a dead refresh token (revoked, >6 months
+   idle) errors with "reconnect it in Integrations".
+
 Out of scope, called out honestly: standing charter grants (above),
 registering the OAuth apps themselves (a human act per provider; Stripe and
-HubSpot manifests stay `pat` until theirs exist), GitHub App token expiry
-(start with expiration off; the 8-hour + refresh-token mode is a natural fit
-for the temporal-grant design later), Disconnect-revokes-provider-side,
-native catalog UI (connected services remain web-only), and the Node
-reference sidecar (`agent/`) neither executes registry ops nor proposes
-`service_op` — the Go sidecar is the production path.
+HubSpot manifests stay `pat` until theirs exist),
+Disconnect-revokes-provider-side, native catalog UI (connected services
+remain web-only), and the Node reference sidecar (`agent/`) neither executes
+registry ops nor proposes `service_op` — the Go sidecar is the production
+path.

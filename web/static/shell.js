@@ -2619,11 +2619,21 @@ async function completeOAuth(pend, code) {
   const sealed = await awaitConnectToken(target.thread.id, key, pend.service);
   if (!sealed) throw new Error("the bot didn't hand back a token — is it running?");
   const opened = await openSealed(sealed, session.userPriv);
+  // Expiring-token providers hand back {secret, refresh, expires_at}; store
+  // the whole pair (absent fields drop out of the JSON) so ops can rotate it.
+  await storeCredential(pend.service, opened);
+}
+
+// Seal a credential object to the member's OWN key and store the opaque blob —
+// the storage half of connecting, shared by the OAuth completion and the
+// renewed-pair path (a bot rotating an expired token mid-op).
+async function storeCredential(service, cred) {
   const me = roster.find((e) => e.user_id === myUserId);
-  const r = await fetch(`/api/connected/${encodeURIComponent(pend.service)}`, {
+  const blob = await sealForPub(me.public_key, { secret: cred.secret, refresh: cred.refresh, expires_at: cred.expires_at });
+  const r = await fetch(`/api/connected/${encodeURIComponent(service)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, blob: await sealForPub(me.public_key, { secret: opened.secret }) }),
+    body: JSON.stringify({ token: session.token, blob }),
   });
   if (!r.ok) throw new Error(`couldn't save the connection (${r.status})`);
 }
@@ -2665,6 +2675,10 @@ async function requestOp(service, op, args, access, ttlMs = 120000) {
     token: ch.opened.secret,
     exp: Date.now() + ttlMs,
     access: access || "read",
+    // Expiring-token providers: the refresh token + expiry ride in the grant
+    // so the bot can rotate a stale pair mid-op (absent fields drop out).
+    refresh: ch.opened.refresh,
+    token_expires_at: ch.opened.expires_at,
   });
   const payload = { type: "connect.op", service, op, args: args || {}, grant, rid, name: session.name, ts: Date.now() };
   if (myUserId) payload.uid = myUserId;
@@ -2672,6 +2686,15 @@ async function requestOp(service, op, args, access, ttlMs = 120000) {
   const res = await awaitConnectResult(ch.target.thread.id, ch.key, rid);
   if (!res) return { ok: false, error: "the bot didn't respond — is it running?" };
   if (res.error) return { ok: false, error: res.error };
+  // The bot rotated the pair mid-op and sealed the fresh one to us: re-store
+  // it (best-effort — the op itself already succeeded) so the next op starts
+  // from the live pair. Providers' refresh tokens are single-use, so this
+  // device (the one that triggered the rotation) is the one that persists it.
+  if (res.renewed) {
+    try {
+      await storeCredential(service, await openSealed(res.renewed, session.userPriv));
+    } catch {}
+  }
   return { ok: true, ...res };
 }
 

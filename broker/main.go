@@ -199,6 +199,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /oauth/{service}/callback", s.callback)
 	// Token exchange: a sidecar swaps a code for a token. Bearer instance token.
 	mux.HandleFunc("POST /api/exchange", s.exchange)
+	// Token refresh: a sidecar rotates an expiring pair (GitHub Apps). Same
+	// auth, same trust shape — nothing persisted.
+	mux.HandleFunc("POST /api/refresh", s.refresh)
 
 	// Admin: mint / list / revoke per-instance tokens (rotation needs no redeploy).
 	mux.HandleFunc("POST /api/admin/tokens", s.admin(s.mintHandler))
@@ -326,59 +329,111 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := s.exchangeCode(app, body.Code, body.State)
+	pair, err := s.tokenRequest(app, url.Values{
+		"grant_type":   {"authorization_code"},
+		"code":         {body.Code},
+		"redirect_uri": {app.redirectURI},
+		"state":        {body.State},
+	})
 	if err != nil {
 		// Log the failure for us (never the code or token), return a generic error.
 		log.Printf("exchange[%s %s]: %v", origin, body.Service, err)
 		http.Error(w, "exchange failed", http.StatusBadGateway)
 		return
 	}
-	// The access token is returned to the caller and never persisted or logged.
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": token})
+	// The tokens are returned to the caller and never persisted or logged.
+	writeJSON(w, http.StatusOK, pair)
 }
 
-// exchangeCode swaps an authorization code for an access token as a confidential
-// client (client_secret held here). Standard OAuth token request, form-encoded.
-// Accept: application/json matters: GitHub answers form-encoded without it;
-// DNSimple answers JSON either way.
-func (s *Server) exchangeCode(app *oauthApp, code, state string) (string, error) {
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
+// refresh rotates an expiring access token (providers with expiring
+// user tokens — GitHub Apps). Same trust shape as exchange: the caller is an
+// authenticated sidecar, the secret stays here, nothing is persisted. The
+// provider rotates the refresh token too (GitHub's are single-use), so the
+// whole new pair goes back for the sidecar to reseal to the member.
+func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
+	origin, ok := s.db.authInstance(bearerToken(r))
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.perInstance.allow(origin) || !s.global.allow("*") {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
+	var body struct {
+		Service      string `json:"service"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil || body.RefreshToken == "" {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	app := s.apps[body.Service]
+	if app == nil {
+		http.Error(w, "unknown service", http.StatusBadRequest)
+		return
+	}
+	pair, err := s.tokenRequest(app, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {body.RefreshToken},
+	})
+	if err != nil {
+		log.Printf("refresh[%s %s]: %v", origin, body.Service, err)
+		http.Error(w, "refresh failed", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, pair)
+}
+
+// tokenRequest runs one confidential token-endpoint request (exchange or
+// refresh — the grant fields differ, the client pair and parsing don't) and
+// returns the token pair. Accept: application/json matters: GitHub answers
+// form-encoded without it; DNSimple answers JSON either way.
+func (s *Server) tokenRequest(app *oauthApp, form url.Values) (map[string]any, error) {
 	form.Set("client_id", app.clientID)
 	form.Set("client_secret", app.clientSecret)
-	form.Set("code", code)
-	form.Set("redirect_uri", app.redirectURI)
-	if state != "" {
-		form.Set("state", state)
+	if v := form.Get("state"); v == "" {
+		form.Del("state")
 	}
 	req, err := http.NewRequest("POST", app.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	var out struct {
-		AccessToken string `json:"access_token"`
-		Message     string `json:"message"`           // DNSimple's error shape
-		Error       string `json:"error"`             // GitHub's error shape
-		ErrorDesc   string `json:"error_description"` // (a 200 can still carry an error)
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Message      string `json:"message"`           // DNSimple's error shape
+		Error        string `json:"error"`             // GitHub's error shape
+		ErrorDesc    string `json:"error_description"` // (a 200 can still carry an error)
 	}
 	_ = json.Unmarshal(raw, &out)
 	if resp.StatusCode != http.StatusOK || out.AccessToken == "" {
 		for _, msg := range []string{out.Message, out.ErrorDesc, out.Error} {
 			if msg != "" {
-				return "", fmt.Errorf("provider %d: %s", resp.StatusCode, msg)
+				return nil, fmt.Errorf("provider %d: %s", resp.StatusCode, msg)
 			}
 		}
-		return "", fmt.Errorf("provider %d", resp.StatusCode)
+		return nil, fmt.Errorf("provider %d", resp.StatusCode)
 	}
-	return out.AccessToken, nil
+	// Only the fields the sidecar reseals — a provider answering with extras
+	// (scope, token_type) doesn't ride along.
+	pair := map[string]any{"access_token": out.AccessToken}
+	if out.RefreshToken != "" {
+		pair["refresh_token"] = out.RefreshToken
+	}
+	if out.ExpiresIn > 0 {
+		pair["expires_in"] = out.ExpiresIn
+	}
+	return pair, nil
 }
 
 // ---- admin -----------------------------------------------------------------

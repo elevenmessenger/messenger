@@ -1,7 +1,10 @@
 package bot
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"lchat/integrations"
@@ -26,6 +29,7 @@ type connectConfig struct {
 	brokerURL   string
 	brokerToken string
 	dnsimple    *dnsimpleClient
+	refreshes   *refreshGroup // serializes token refreshes per credential
 }
 
 // defaultBrokerURL is the shared connect broker; an instance sets only its
@@ -50,6 +54,7 @@ func loadConnectConfig() *connectConfig {
 		brokerURL:   brokerURL,
 		brokerToken: os.Getenv("LCHAT_CONNECT_BROKER_TOKEN"),
 		dnsimple:    newDNSimpleClient(os.Getenv("LCHAT_DNSIMPLE_BASE")),
+		refreshes:   newRefreshGroup(),
 	}
 }
 
@@ -74,6 +79,11 @@ type grant struct {
 	Token   string `json:"token"`
 	Exp     int64  `json:"exp"`    // unix millis; 0 = no expiry
 	Access  string `json:"access"` // "read" | "write"; empty = legacy grant, read-only
+	// Expiring-token providers (GitHub Apps): the refresh token and the access
+	// token's own expiry ride along so the bot can rotate a stale pair mid-op
+	// and hand the new pair back (sealed to the member) on the result.
+	Refresh  string `json:"refresh"`
+	TokenExp int64  `json:"token_expires_at"` // unix millis; 0 = non-expiring
 }
 
 // handleConnect runs a capability op against a sealed grant. It replies ONLY
@@ -118,7 +128,33 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				reply(map[string]any{"error": "That authorization is read-only."})
 				return
 			}
-			data, err := integrations.Execute(m, p.Op, p.Args, g.Token)
+			// Expiring-token providers: rotate a stale pair before calling
+			// (with a little slack), and hand the fresh pair back on the
+			// result so the member's stored credential stays alive. Rotation
+			// is serialized per credential — providers' refresh tokens are
+			// single-use, so a concurrent second op shares the first refresh
+			// instead of burning a dead token.
+			token := g.Token
+			var renewed *tokenPair
+			if g.Refresh != "" && g.TokenExp != 0 && time.Now().UnixMilli() > g.TokenExp-60_000 {
+				pair, err := r.refreshGrant(&g, p.UID)
+				if err != nil {
+					reply(map[string]any{"error": err.Error()})
+					return
+				}
+				token, renewed = pair.Access, pair
+			}
+			data, err := integrations.Execute(m, p.Op, p.Args, token)
+			// A 401 on an un-refreshed expiring pair means the expiry stamp
+			// lied (revoked-and-reissued, clock skew): rotate once and retry.
+			var se *integrations.StatusError
+			if err != nil && errors.As(err, &se) && se.Code == 401 && g.Refresh != "" && renewed == nil {
+				pair, rerr := r.refreshGrant(&g, p.UID)
+				if rerr == nil {
+					token, renewed = pair.Access, pair
+					data, err = integrations.Execute(m, p.Op, p.Args, token)
+				}
+			}
 			if err != nil {
 				reply(map[string]any{"error": err.Error()})
 				return
@@ -131,7 +167,18 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 				reply(map[string]any{"error": "That result is too large to bring into the chat — narrow the request."})
 				return
 			}
-			reply(map[string]any{"data": data})
+			out := map[string]any{"data": data}
+			// The renewed pair rides on the result, sealed to the MEMBER (never
+			// stored here) — the requesting device re-stores it, so the next op
+			// starts from the fresh pair.
+			if renewed != nil {
+				if pub := r.senderPublicKey(p.UID); pub != "" {
+					if sealed, err := e2ee.SealForPub(pub, renewed.sealable()); err == nil {
+						out["renewed"] = sealed
+					}
+				}
+			}
+			reply(out)
 			return
 		}
 	}
@@ -167,7 +214,7 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 	} else if p.Service != "dnsimple" {
 		return // not a service we know — stay silent (it isn't ours)
 	}
-	token, err := exchangeViaBroker(p.Service, p.Code, p.State, r.connect.brokerURL, r.connect.brokerToken)
+	pair, err := exchangeViaBroker(p.Service, p.Code, p.State, r.connect.brokerURL, r.connect.brokerToken)
 	if err != nil {
 		r.logf("connect: %s exchange failed: %v", p.Service, err)
 		r.postReply(threadID, key, Reply{Text: "Couldn't finish connecting " + name + ": " + err.Error()})
@@ -178,7 +225,10 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 		r.postReply(threadID, key, Reply{Text: "Connected, but I couldn't find your key to hand it back — try again."})
 		return
 	}
-	sealed, err := e2ee.SealForPub(pub, map[string]string{"secret": token})
+	// The whole pair (access + refresh + expiry, when the provider issues
+	// them) is sealed to the member; a non-expiring provider keeps the legacy
+	// {secret} shape.
+	sealed, err := e2ee.SealForPub(pub, pair.sealable())
 	if err != nil {
 		r.logf("connect: seal token: %v", err)
 		return
@@ -188,6 +238,55 @@ func (r *Runtime) handleOAuthExchange(threadID string, key []byte, p *connectPay
 	}); err != nil {
 		r.logf("connect.token: %v", err)
 	}
+}
+
+// refreshGrant rotates the grant's expiring pair via the broker. It refuses
+// to rotate when the fresh pair couldn't be handed back (no resolvable member
+// key) — rotation consumes the stored refresh token, so losing the result
+// would sever the connection outright.
+func (r *Runtime) refreshGrant(g *grant, uid string) (*tokenPair, error) {
+	if uid == "" || r.senderPublicKey(uid) == "" {
+		return nil, fmt.Errorf("that %s connection's token expired and I couldn't hand a fresh one back — reconnect it in Integrations", g.Service)
+	}
+	return r.connect.refreshes.do(g.Refresh, func() (*tokenPair, error) {
+		return refreshViaBroker(g.Service, g.Refresh, r.connect.brokerURL, r.connect.brokerToken)
+	})
+}
+
+// refreshGroup coalesces concurrent refreshes of the SAME credential: refresh
+// tokens are single-use (GitHub rotates one on every call), so two
+// near-simultaneous ops must share one rotation rather than the loser burning
+// a dead token. Nothing is retained once a flight lands — the fresh pair
+// lives only in the results handed to the waiting ops.
+type refreshGroup struct {
+	mu    sync.Mutex
+	calls map[string]*refreshCall
+}
+
+type refreshCall struct {
+	done chan struct{}
+	pair *tokenPair
+	err  error
+}
+
+func newRefreshGroup() *refreshGroup { return &refreshGroup{calls: map[string]*refreshCall{}} }
+
+func (rg *refreshGroup) do(key string, fn func() (*tokenPair, error)) (*tokenPair, error) {
+	rg.mu.Lock()
+	if c, ok := rg.calls[key]; ok {
+		rg.mu.Unlock()
+		<-c.done
+		return c.pair, c.err
+	}
+	c := &refreshCall{done: make(chan struct{})}
+	rg.calls[key] = c
+	rg.mu.Unlock()
+	c.pair, c.err = fn()
+	close(c.done)
+	rg.mu.Lock()
+	delete(rg.calls, key)
+	rg.mu.Unlock()
+	return c.pair, c.err
 }
 
 // senderPublicKey looks up a roster member's public key by user id (to seal the

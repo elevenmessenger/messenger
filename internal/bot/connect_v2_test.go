@@ -282,6 +282,182 @@ func TestConnectOversizedResultRefusedHonestly(t *testing.T) {
 	}
 }
 
+// giveRoster points the harness runtime at a fake lchat server whose roster
+// holds one member ("u1" → the returned keypair's public key) — what the
+// refresh path needs to seal a rotated pair back to the member.
+func (h *connectHarness) giveRoster(t *testing.T) e2ee.Keypair {
+	t.Helper()
+	member, err := e2ee.GenerateUserKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/roster" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"roster": []map[string]string{
+			{"user_id": "u1", "public_key": member.PublicKey},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	h.rt.Base = srv.URL
+	h.rt.client = &http.Client{Timeout: 5 * time.Second}
+	return member
+}
+
+// fakeBroker serves POST /api/refresh with a fixed rotated pair, recording
+// how many rotations ran and what refresh token each used.
+type fakeBroker struct {
+	hits     int
+	refresh  string
+	respErr  bool
+	auth     string
+	lastBody map[string]string
+}
+
+func newFakeBroker(t *testing.T) *fakeBroker {
+	t.Helper()
+	f := &fakeBroker{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/refresh" {
+			http.NotFound(w, r)
+			return
+		}
+		f.hits++
+		f.auth = r.Header.Get("Authorization")
+		var body map[string]string
+		json.NewDecoder(r.Body).Decode(&body)
+		f.lastBody = body
+		f.refresh = body["refresh_token"]
+		if f.respErr {
+			http.Error(w, `{"message":"refresh token already used"}`, http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("LCHAT_CONNECT_BROKER_URL", srv.URL)
+	t.Setenv("LCHAT_CONNECT_BROKER_TOKEN", "btok")
+	return f
+}
+
+// An expired pair is rotated BEFORE the provider is called: the op runs with
+// the fresh access token, and the whole new pair rides back on the result,
+// sealed to the member (never kept by the bot).
+func TestConnectRefreshesExpiredTokenBeforeOp(t *testing.T) {
+	var gotAuth []string
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		io.WriteString(w, `[{"number":1}]`)
+	}))
+	t.Cleanup(gh.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_GITHUB", gh.URL)
+	broker := newFakeBroker(t)
+	h := newConnectHarness(t) // after Setenv — the config snapshots the broker env
+	member := h.giveRoster(t)
+
+	grant := h.seal(t, map[string]any{"service": "github", "token": "ghu_stale", "exp": 0, "access": "read",
+		"refresh": "ghr_old", "token_expires_at": time.Now().Add(-time.Minute).UnixMilli()})
+	h.rt.handleConnect("t1", h.key, &connectPayload{
+		Type: "connect.op", Service: "github", Op: "issues.list",
+		Args: map[string]string{"owner": "p", "repo": "r"}, Grant: grant, RID: "r9", UID: "u1",
+	})
+	rep := h.waitReply(t)
+	if rep["error"] != nil {
+		t.Fatalf("error: %v", rep["error"])
+	}
+	if broker.hits != 1 || broker.refresh != "ghr_old" || broker.auth != "Bearer btok" {
+		t.Fatalf("broker saw hits=%d refresh=%q auth=%q", broker.hits, broker.refresh, broker.auth)
+	}
+	if len(gotAuth) != 1 || gotAuth[0] != "Bearer ghu_new" {
+		t.Fatalf("provider auth: %v (stale token must never be sent)", gotAuth)
+	}
+	sealed, _ := rep["renewed"].(string)
+	if sealed == "" {
+		t.Fatal("result carries no renewed pair")
+	}
+	var renewed struct {
+		Secret    string `json:"secret"`
+		Refresh   string `json:"refresh"`
+		ExpiresAt int64  `json:"expires_at"`
+	}
+	if err := e2ee.OpenSealed(sealed, member.PrivateKey, &renewed); err != nil {
+		t.Fatalf("renewed pair not sealed to the member: %v", err)
+	}
+	if renewed.Secret != "ghu_new" || renewed.Refresh != "ghr_new" || renewed.ExpiresAt <= time.Now().UnixMilli() {
+		t.Fatalf("renewed pair: %+v", renewed)
+	}
+}
+
+// A 401 on a supposedly-live token (revoked and reissued, clock skew) rotates
+// once and retries; a second 401 does NOT loop.
+func TestConnectRefreshesOn401AndRetriesOnce(t *testing.T) {
+	var gotAuth []string
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer ghu_new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"message":"Bad credentials"}`)
+			return
+		}
+		io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(gh.Close)
+	t.Setenv("LCHAT_INTEGRATIONS_BASE_GITHUB", gh.URL)
+	broker := newFakeBroker(t)
+	h := newConnectHarness(t)
+	h.giveRoster(t)
+
+	// The stamp says the token is alive — the 401 is the surprise.
+	grant := h.seal(t, map[string]any{"service": "github", "token": "ghu_revoked", "exp": 0, "access": "read",
+		"refresh": "ghr_old", "token_expires_at": time.Now().Add(time.Hour).UnixMilli()})
+	h.rt.handleConnect("t1", h.key, &connectPayload{
+		Type: "connect.op", Service: "github", Op: "repos.list", Grant: grant, RID: "r10", UID: "u1",
+	})
+	rep := h.waitReply(t)
+	if rep["error"] != nil {
+		t.Fatalf("error: %v", rep["error"])
+	}
+	if broker.hits != 1 {
+		t.Fatalf("broker hits = %d, want exactly 1", broker.hits)
+	}
+	if len(gotAuth) != 2 || gotAuth[0] != "Bearer ghu_revoked" || gotAuth[1] != "Bearer ghu_new" {
+		t.Fatalf("provider auth sequence: %v", gotAuth)
+	}
+	if rep["renewed"] == nil {
+		t.Fatal("retried op must still hand the renewed pair back")
+	}
+}
+
+// Rotation consumes the single-use refresh token, so it must be REFUSED when
+// the fresh pair couldn't be handed back (no resolvable member key) — better
+// a failed op than a silently severed connection.
+func TestConnectRefusesRefreshWithoutMemberKey(t *testing.T) {
+	gh := newFakeGitHub(t, `[]`)
+	broker := newFakeBroker(t)
+	h := newConnectHarness(t)
+	h.giveRoster(t) // roster only knows "u1"
+
+	grant := h.seal(t, map[string]any{"service": "github", "token": "ghu_stale", "exp": 0, "access": "read",
+		"refresh": "ghr_old", "token_expires_at": time.Now().Add(-time.Minute).UnixMilli()})
+	h.rt.handleConnect("t1", h.key, &connectPayload{
+		Type: "connect.op", Service: "github", Op: "repos.list", Grant: grant, RID: "r11", UID: "u-unknown",
+	})
+	rep := h.waitReply(t)
+	if e, _ := rep["error"].(string); !strings.Contains(e, "reconnect") {
+		t.Fatalf("error: %v", rep["error"])
+	}
+	if broker.hits != 0 {
+		t.Fatalf("refresh ran anyway (%d broker hits) — the pair is now lost", broker.hits)
+	}
+	if gh.hits != 0 {
+		t.Fatalf("expired token still reached the provider (%d hits)", gh.hits)
+	}
+}
+
 func TestConnectLegacyDNSimpleListStillWorks(t *testing.T) {
 	// The manifest's dnsimple op is "domains.list" — bare "list" is the
 	// legacy DNSimple-app protocol and must keep flowing through the old

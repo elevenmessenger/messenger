@@ -159,39 +159,72 @@ func (c *dnsimpleClient) listDomains(token string) ([]Domain, error) {
 	return rows, nil
 }
 
-// exchangeViaBroker swaps an authorization code for an access token via the
-// connect broker (docs/connected-services.md), for any service the broker has
-// an OAuth app for. These providers are confidential clients — the exchange
-// needs the client_secret, which lives ONLY on the broker; this sidecar
-// authenticates with a per-instance bearer token and gets back just the
-// user's access token (which the caller seals to the member and drops).
-func exchangeViaBroker(service, code, state, brokerURL, brokerToken string) (string, error) {
-	if brokerURL == "" || brokerToken == "" {
-		return "", fmt.Errorf("connect broker not configured on this sidecar (set LCHAT_CONNECT_BROKER_URL/_TOKEN)")
+// tokenPair is what the broker's exchange/refresh answer: an access token,
+// and — for providers with expiring user tokens (GitHub Apps) — the rotated
+// refresh token and lifetime.
+type tokenPair struct {
+	Access    string `json:"access_token"`
+	Refresh   string `json:"refresh_token"`
+	ExpiresIn int64  `json:"expires_in"` // seconds; 0 = non-expiring
+}
+
+// sealable renders the pair as the member-blob shape (docs/integrations.md):
+// what the client stores sealed to its own key and what a renewed pair rides
+// back as. Absent fields are omitted so non-expiring providers keep the
+// legacy {secret} shape.
+func (p *tokenPair) sealable() map[string]any {
+	out := map[string]any{"secret": p.Access}
+	if p.Refresh != "" {
+		out["refresh"] = p.Refresh
 	}
-	body, _ := json.Marshal(map[string]string{"service": service, "code": code, "state": state})
-	req, err := http.NewRequest("POST", strings.TrimRight(brokerURL, "/")+"/api/exchange", bytes.NewReader(body))
+	if p.ExpiresIn > 0 {
+		out["expires_at"] = time.Now().UnixMilli() + p.ExpiresIn*1000
+	}
+	return out
+}
+
+// exchangeViaBroker swaps an authorization code for a token pair via the
+// connect broker (docs/connected-services.md), for any service the broker has
+// an OAuth app for; refreshViaBroker rotates an expiring pair the same way.
+// These providers are confidential clients — both calls need the
+// client_secret, which lives ONLY on the broker; this sidecar authenticates
+// with a per-instance bearer token and gets back just the member's tokens
+// (which the caller seals to the member and drops).
+func exchangeViaBroker(service, code, state, brokerURL, brokerToken string) (*tokenPair, error) {
+	return brokerTokenCall("/api/exchange", map[string]string{"service": service, "code": code, "state": state}, brokerURL, brokerToken)
+}
+
+func refreshViaBroker(service, refresh, brokerURL, brokerToken string) (*tokenPair, error) {
+	return brokerTokenCall("/api/refresh", map[string]string{"service": service, "refresh_token": refresh}, brokerURL, brokerToken)
+}
+
+func brokerTokenCall(path string, payload map[string]string, brokerURL, brokerToken string) (*tokenPair, error) {
+	if brokerURL == "" || brokerToken == "" {
+		return nil, fmt.Errorf("connect broker not configured on this sidecar (set LCHAT_CONNECT_BROKER_URL/_TOKEN)")
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest("POST", strings.TrimRight(brokerURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+brokerToken)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var d struct {
-		AccessToken string `json:"access_token"`
-		Message     string `json:"message"`
+		tokenPair
+		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(raw, &d)
-	if resp.StatusCode/100 != 2 || d.AccessToken == "" {
+	if resp.StatusCode/100 != 2 || d.Access == "" {
 		if d.Message != "" {
-			return "", fmt.Errorf("%s", d.Message)
+			return nil, fmt.Errorf("%s", d.Message)
 		}
-		return "", fmt.Errorf("broker exchange %d", resp.StatusCode)
+		return nil, fmt.Errorf("broker %s %d", strings.TrimPrefix(path, "/api/"), resp.StatusCode)
 	}
-	return d.AccessToken, nil
+	return &d.tokenPair, nil
 }

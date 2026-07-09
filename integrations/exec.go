@@ -37,6 +37,19 @@ const (
 // from the JSON when the arg is absent (so optional means absent, not "").
 var purePlaceholderRE = regexp.MustCompile(`^\{[a-z0-9_]+\}$`)
 
+// StatusError is a non-2xx provider response. The message keeps the exact
+// shape errors always had; the code lets a caller distinguish "token expired"
+// (401 → refresh and retry) from "the request was wrong".
+type StatusError struct {
+	Service, Op string
+	Code        int
+	Detail      string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s.%s: status %d: %s", e.Service, e.Op, e.Code, e.Detail)
+}
+
 // baseOverride returns the test-only base URL for a service, mirroring how
 // LCHAT_DNSIMPLE_BASE points the dnsimple client at a loopback httptest
 // server (internal/bot/dnsimple.go). Never set in production units.
@@ -161,7 +174,9 @@ func Execute(m *Manifest, opID string, args map[string]string, token string) (st
 		if len(snippet) > 300 {
 			snippet = snippet[:300]
 		}
-		return "", fmt.Errorf("%s.%s: status %d: %s", m.ID, opID, resp.StatusCode, snippet)
+		// Typed so a caller can react to the code (the sidecar refreshes an
+		// expired token on a 401) without parsing the message.
+		return "", &StatusError{Service: m.ID, Op: opID, Code: resp.StatusCode, Detail: string(snippet)}
 	}
 	if op.Pick != nil {
 		projected, err := project(raw, op.Pick)
