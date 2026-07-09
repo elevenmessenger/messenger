@@ -51,14 +51,41 @@ public struct HomeVault {
         }
     }
 
+    // A removal made on the home page — { url, ts } (epoch ms, newest wins per
+    // url), the blob's top-level `removed` list. Sync never deletes, so without
+    // these every signed-in device re-upserts a deleted server on its next
+    // push; a tombstone newer than the device copy's addedAt makes the removal
+    // stick (drop locally, never re-push), while a space deliberately re-added
+    // AFTER the removal clears its tombstone and wins. serverlist.js is the
+    // shared contract — keep the two in lockstep.
+    public struct Tombstone: Codable, Equatable {
+        public var url: String
+        public var ts: Double
+
+        public init(url: String, ts: Double) {
+            self.url = url
+            self.ts = ts
+        }
+    }
+
     public struct Contents: Codable {
         public var v: Int
         public var servers: [Server]
+        // Optional so pre-tombstone blobs decode; nil and [] read the same.
+        public var removed: [Tombstone]?
 
-        public init(v: Int = 1, servers: [Server]) {
+        public init(v: Int = 1, servers: [Server], removed: [Tombstone]? = nil) {
             self.v = v
             self.servers = servers
+            self.removed = removed
         }
+    }
+
+    /// When `url` was removed on the home page (epoch ms), or 0 if it wasn't —
+    /// mirrors serverlist.js tombstonedAt. Callers compare against a device
+    /// copy's addedAt (missing → 0, so pre-feature entries always lose).
+    public static func tombstonedAt(_ removed: [Tombstone]?, url: String) -> Double {
+        removed?.first(where: { $0.url == url })?.ts ?? 0
     }
 
     // ---- pure list helpers (mirror serverlist.js — keep in lockstep) --------
