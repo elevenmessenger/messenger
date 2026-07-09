@@ -12,6 +12,10 @@ import SwiftUI
 public final class ElevenConversationModel: ObservableObject {
     public struct Row: Identifiable {
         public let id = UUID()
+        /// A stable message-shaped identity + timestamp so the transcript can
+        /// render through the canonical MessageBubble.
+        public var seq: Int64 = 0
+        public var at: Int64 = 0
         public var kind: Kind
         public var chips: [FlowChip]?
         public enum Kind {
@@ -19,6 +23,12 @@ public final class ElevenConversationModel: ObservableObject {
             case action(String)      // a ✓ step line ("noted: you're Paul")
             case mine(String)        // the member's own message/answer
         }
+    }
+
+    private var nextSeq: Int64 = 0
+    private func append(_ kind: Row.Kind, chips: [FlowChip]? = nil) {
+        nextSeq += 1
+        rows.append(Row(seq: nextSeq, at: Int64(Date().timeIntervalSince1970), kind: kind, chips: chips))
     }
 
     @Published public private(set) var rows: [Row] = []
@@ -125,14 +135,14 @@ public final class ElevenConversationModel: ObservableObject {
             if said[k] == true { return } // already shown (our own echo)
             said[k] = true
             if let text = obj["text"] as? String, !text.isEmpty {
-                rows.append(Row(kind: .eleven(text)))
+                append(.eleven(text))
             }
         } else if type == stepType {
             guard let step = obj["step"] as? String else { return }
             if steps[step]?.done == true { return } // already shown
             steps[step] = (true, obj["value"] as? String ?? "")
             if let label = obj["label"] as? String, !label.isEmpty {
-                rows.append(Row(kind: .action(label)))
+                append(.action(label))
             }
         } else if type == nil || type == "chat" {
             guard let text = obj["text"] as? String, !text.isEmpty else { return }
@@ -140,7 +150,7 @@ public final class ElevenConversationModel: ObservableObject {
                 pendingMine.remove(at: i) // our own send's echo
                 return
             }
-            rows.append(Row(kind: .mine(text)))
+            append(.mine(text))
         }
     }
 
@@ -168,7 +178,7 @@ public final class ElevenConversationModel: ObservableObject {
     public func send(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        rows.append(Row(kind: .mine(trimmed)))
+        append(.mine(trimmed))
         pendingMine.append(trimmed)
         await postEvent(["text": trimmed])
         if let handler = answerHandler {
@@ -224,10 +234,10 @@ extension ElevenConversationModel: FlowIO {
         }
         if !text.isEmpty {
             if extra.local {
-                rows.append(Row(kind: .eleven(text), chips: chips))
+                append(.eleven(text), chips: chips)
             } else if !alreadySaid {
                 said[sayKey] = true
-                rows.append(Row(kind: .eleven(text), chips: chips))
+                append(.eleven(text), chips: chips)
                 await postEvent(["type": sayType, "key": sayKey, "text": text])
             } else if let chips {
                 // Re-run over a said line: attach the chips to a fresh row's
@@ -260,7 +270,7 @@ extension ElevenConversationModel: FlowIO {
 
     public func record(step: String, label: String, value: String) async {
         steps[step] = (true, value)
-        if !label.isEmpty { rows.append(Row(kind: .action(label))) }
+        if !label.isEmpty { append(.action(label)) }
         await postEvent(["type": stepType, "step": step, "label": label, "value": value])
     }
 

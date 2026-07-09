@@ -1,27 +1,30 @@
 import SwiftUI
 
-// 🤖 The native surface for Eleven's onboarding conversations: bubbles from
-// Eleven, the member's answers, ✓ action lines, tappable chips, a typing
-// beat, and a plain composer — all SwiftUI, shared by iOS and the Mac. The
-// conversation logic lives in ElevenConversationModel/FlowEngine; this view
-// only draws.
+// 🤖 The native surface for Eleven's onboarding conversations. The transcript
+// renders through the CANONICAL components — MessageBubble for bubbles (same
+// theme, reading size, selection, and look as every native feed), TypingBubble
+// for the beat, and the feeds' exact action-line recipe — so this view adds
+// only what's unique to a conversation: tappable chips and a composer pill
+// built to the Mac feed composer's recipe. Logic lives in
+// ElevenConversationModel/FlowEngine; this view only draws.
 public struct ElevenChatView: View {
     @ObservedObject var model: ElevenConversationModel
+    var theme: ChatTheme = .classic
     @State private var input = ""
     @FocusState private var focused: Bool
-    // The app's reading size (Mac: Text Size pref; iOS: Dynamic Type) — the
-    // same environment every native chat surface honours.
     @Environment(\.chatFontSize) private var fontSize
+    @Environment(\.colorScheme) private var scheme
 
-    public init(model: ElevenConversationModel) {
+    public init(model: ElevenConversationModel, theme: ChatTheme = .classic) {
         self.model = model
+        self.theme = theme
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         if model.rows.isEmpty && model.ready {
                             Text("This is the start of your chat with Eleven.")
                                 .font(.footnote)
@@ -49,95 +52,80 @@ public struct ElevenChatView: View {
             }
             composer
         }
-        #if os(macOS)
-        .background(Color(nsColor: .textBackgroundColor))
-        #endif
     }
 
     @ViewBuilder private func rowView(_ row: ElevenConversationModel.Row) -> some View {
         switch row.kind {
         case .eleven(let text):
-            // No avatar beside bubbles — the product convention in every chat
-            // stream (identity lives in the header and sidebar).
-            HStack(alignment: .bottom, spacing: 8) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(text)
-                        .font(.system(size: fontSize))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(.quaternary.opacity(0.55)))
-                    if let chips = row.chips {
-                        chipsRow(chips)
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                MessageBubble(message: bubbleMessage(row, text: text, mine: false),
+                              showSender: false, theme: theme)
+                if let chips = row.chips {
+                    FlowChipWrap(chips: chips, accent: theme.accent.resolved(scheme))
+                        .padding(.leading, 4)
                 }
-                Spacer(minLength: 40)
             }
+            .padding(.vertical, 2)
         case .mine(let text):
-            HStack {
-                Spacer(minLength: 40)
-                Text(text)
-                    .font(.system(size: fontSize))
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(.white)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.accentColor))
-            }
-        case .action(let text):
-            Label(text, systemImage: "checkmark")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
+            MessageBubble(message: bubbleMessage(row, text: text, mine: true),
+                          showSender: false, theme: theme)
                 .padding(.vertical, 2)
+        case .action(let text):
+            // The feeds' exact /me action-line recipe (NativeFeedView.row).
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
         }
     }
 
-    private func chipsRow(_ chips: [FlowChip]) -> some View {
-        // Chips wrap under the bubble; a tapped/stale chip greys out (spent).
-        FlowChipWrap(chips: chips)
+    private func bubbleMessage(_ row: ElevenConversationModel.Row, text: String, mine: Bool) -> ChatFeedModel.Message {
+        ChatFeedModel.Message(id: row.seq, name: mine ? model.instance.screenName : "Eleven",
+                              text: text, mine: mine, at: row.at, edited: false)
     }
 
     private var typingRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { i in
-                    TypingDot(index: i)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.quaternary.opacity(0.55)))
+            TypingBubble(theme: theme)
             Spacer()
         }
         .transition(.opacity)
     }
 
+    // The Mac feed composer's pill recipe (NativeFeedView.composerRow), shared
+    // here by both platforms: a plain field in a bordered pill on the panel
+    // background, with the same send disc.
     private var composer: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 10) {
-                TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
-                    .font(.system(size: fontSize))
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...4)
-                    .focused($focused)
-                    .onSubmit(send)
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .buttonStyle(.borderless)
-                .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
-                .accessibilityLabel("Send")
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField(model.composerHint ?? "Message Eleven", text: $input, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: fontSize))
+                .lineLimit(1...9)
+                .focused($focused)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .fill(.background))
+                .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: 1))
+                .onSubmit(send)
+            Button(action: send) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, input.trimmingCharacters(in: .whitespaces).isEmpty
+                        ? AnyShapeStyle(.gray.opacity(0.5))
+                        : AnyShapeStyle(theme.accent.resolved(scheme)))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .buttonStyle(.plain)
+            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            .accessibilityLabel("Send")
+            .padding(.bottom, 2)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func send() {
@@ -150,6 +138,7 @@ public struct ElevenChatView: View {
 // A wrapping row of chips; each greys to its spent label once tapped or stale.
 struct FlowChipWrap: View {
     let chips: [FlowChip]
+    var accent: Color = .accentColor
     @Environment(\.chatFontSize) private var fontSize
     @State private var tapped: Set<UUID> = []
     @State private var beat = 0
@@ -168,8 +157,8 @@ struct FlowChipWrap: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(Capsule().fill(spent ? AnyShapeStyle(.quaternary.opacity(0.4))
-                                                         : AnyShapeStyle(Color.accentColor.opacity(0.14))))
-                        .foregroundStyle(spent ? Color.secondary : Color.accentColor)
+                                                         : AnyShapeStyle(accent.opacity(0.14))))
+                        .foregroundStyle(spent ? Color.secondary : accent)
                 }
                 .buttonStyle(.plain)
                 .disabled(spent)
@@ -216,19 +205,5 @@ struct FlowLayoutHStack: Layout {
             x += size.width + 6
             rowH = max(rowH, size.height)
         }
-    }
-}
-
-private struct TypingDot: View {
-    let index: Int
-    @State private var up = false
-    var body: some View {
-        Circle()
-            .fill(.secondary)
-            .frame(width: 6, height: 6)
-            .offset(y: up ? -3 : 1)
-            .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)
-                .delay(Double(index) * 0.15), value: up)
-            .onAppear { up = true }
     }
 }

@@ -11,11 +11,12 @@ struct ElevenConversationPane: View {
     @Binding var selectedID: String?
     @State private var model: ElevenConversationModel?
     @AppStorage(ChatTextSize.key) private var chatTextSize = ChatTextSize.defaultSize
+    @AppStorage("nativeTheme") private var themeName = "classic"
 
     var body: some View {
         Group {
             if let model {
-                ElevenChatView(model: model)
+                ElevenChatView(model: model, theme: .named(themeName))
                     .environment(\.chatFontSize, CGFloat(ChatTextSize.snap(chatTextSize)))
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
