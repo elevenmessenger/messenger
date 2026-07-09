@@ -5,48 +5,14 @@
 // server must never be able to read it (CLAUDE.md, the one rule).
 package bot
 
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-)
+import "lchat/internal/client"
 
-// Session is the bot's identity: its device token and ECDH keypair. The JSON
-// shape is exactly the Node sidecar's session.json (agent/config.mjs), so the
-// Go bot can take over an existing bot's session file in place — same identity,
-// same keys, no re-provisioning.
-type Session struct {
-	Token    string `json:"token"`
-	Name     string `json:"name"`
-	UserPub  string `json:"userPub"`
-	UserPriv string `json:"userPriv"`
-}
+// Session is the bot's identity: its device token and ECDH keypair. It now
+// lives in internal/client (the shared E2EE member client layer — the eleven
+// CLI reads and writes the same file shape); the alias keeps every bot call
+// site and the Node-compat contract (agent/config.mjs's session.json) intact.
+type Session = client.Session
 
 // LoadSession reads a session file. A missing file returns (nil, nil) — "not
 // provisioned yet" is a normal state, not an error.
-func LoadSession(path string) (*Session, error) {
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var s Session
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, fmt.Errorf("bot: bad session file %s: %w", path, err)
-	}
-	if s.Token == "" || s.UserPriv == "" {
-		return nil, fmt.Errorf("bot: session file %s is missing token or key", path)
-	}
-	return &s, nil
-}
-
-// Save persists the session. 0600: the file is the bot's private key.
-func (s *Session) Save(path string) error {
-	raw, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(raw, '\n'), 0o600)
-}
+func LoadSession(path string) (*Session, error) { return client.LoadSession(path) }
