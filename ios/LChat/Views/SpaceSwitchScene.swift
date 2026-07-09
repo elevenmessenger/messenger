@@ -18,13 +18,13 @@ final class SpaceSwitchModel: ObservableObject {
     // through smoke, not a flash), spinner only past ~2s, and a hard cap so a
     // hung load can never trap anyone in smoke — past it the reveal happens
     // regardless and whatever loading/empty state exists today shows beneath.
-    // Timings tuned on device with Paul, twice: the first cut (0.3/0.35/0.75)
-    // read as sluggish, the second (0.18/0.25/0.4) still sat too long — the
-    // switch is a quick BLINK of smoke, not a scene to watch.
-    static let cover = 0.12
-    static let reveal = 0.18
-    static let minBeat = 0.15
-    static let spinnerAfter = 2.0
+    // Timings tuned on device with Paul, three passes down from 0.3/0.35/0.75:
+    // the whole switch should read ~250ms — a barely-there blink of smoke —
+    // and a load slower than half a second earns the spinner.
+    static let cover = 0.1
+    static let reveal = 0.15
+    static let minBeat = 0.05
+    static let spinnerAfter = 0.5
     static let maxWait = 10.0
 
     private var run: Task<Void, Never>?
@@ -97,10 +97,10 @@ struct SpaceSwitchOverlay: View {
         if model.active {
             ZStack {
                 Color(.systemBackground).ignoresSafeArea()
-                // Well under full strength: the shared AmbientField is tuned
-                // for the create-space stage, where the scene IS the show —
-                // as a transition it should barely be there.
-                if !reduceMotion { SmokeSceneView().opacity(0.45) }
+                // A fraction of full strength: the shared AmbientField is
+                // tuned for the create-space stage, where the scene IS the
+                // show — in a transition it's barely noticeable, by design.
+                if !reduceMotion { SmokeSceneView().opacity(0.2) }
                 if model.spinner {
                     ProgressView()
                         .accessibilityLabel("Loading chats")
