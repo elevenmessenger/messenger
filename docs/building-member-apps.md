@@ -324,6 +324,15 @@ everything you send back cross the bridge as validated, size-capped JSON. The
 declarative form also works for compiled-in apps, so a file written this way
 runs identically in both worlds.
 
+## Quiet apps — capture without a sidebar entry
+
+By default, the first command that routes into your app conjures its thread
+into the member's sidebar. Declare **`quiet: true`** and it doesn't: the
+thread still exists (the encrypted log IS your storage — that part isn't
+optional), but it stays closed — surviving your own events — until the member
+opens the app deliberately from the Apps menu. Right for capture-style tools
+whose value is the command, not the pane (`apps-disabled/mood.js` uses it).
+
 ## Companion chat — the thread reads as a conversation
 
 By default a member app **takes over** its thread (the surface is the whole

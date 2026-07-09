@@ -478,6 +478,13 @@ CREATE TABLE IF NOT EXISTS member_bots (
 		// Which user a push subscription belongs to, so removing a user can drop their
 		// subscriptions (sign-out clears them by token; removal has only the user id).
 		"ALTER TABLE push_subscriptions ADD COLUMN user_id TEXT",
+		// Sticky-hidden ("quiet") threads: a closed chat normally returns to the
+		// list on new activity (clearThreadHidden on every stored message), but a
+		// QUIET app-thread — one that exists purely as an app's encrypted storage
+		// (defineApp quiet: true) — must stay closed while its own events flow in.
+		// Sticky rows survive activity; only a deliberate open (hidden=false)
+		// removes them. Per-user, content-blind — the server learns nothing new.
+		"ALTER TABLE hidden_threads ADD COLUMN sticky INTEGER",
 		// Store only a HASH of the session token in the push/APNs tables — the raw
 		// token is a live credential (cf. device_tokens.token_hash). Backfilled and
 		// scrubbed below for rows created before this migration.
@@ -1769,9 +1776,21 @@ func (db *DB) removeThreadMember(threadID, userID string) error {
 // setThreadHidden closes (hidden=true) or reopens (hidden=false) a chat for one
 // user — a per-user marker, synced across their devices via getThreads.
 func (db *DB) setThreadHidden(userID, threadID string, hidden bool) error {
+	return db.setThreadHiddenSticky(userID, threadID, hidden, false)
+}
+
+// setThreadHiddenSticky hides with a persistence mode: sticky rows survive
+// clearThreadHidden (new activity), so a quiet app-thread stays off the list
+// while its own events arrive. Unhiding always removes the row, sticky or not
+// — a deliberate open beats the marker.
+func (db *DB) setThreadHiddenSticky(userID, threadID string, hidden, sticky bool) error {
 	if hidden {
+		st := 0
+		if sticky {
+			st = 1
+		}
 		_, err := db.sql.Exec(
-			"INSERT OR IGNORE INTO hidden_threads(user_id, thread_id) VALUES(?, ?)", userID, threadID,
+			"INSERT OR REPLACE INTO hidden_threads(user_id, thread_id, sticky) VALUES(?, ?, ?)", userID, threadID, st,
 		)
 		return err
 	}
@@ -1809,9 +1828,11 @@ func (db *DB) setThreadRead(userID, threadID string, at int64) (bool, error) {
 }
 
 // clearThreadHidden reopens a thread for every user who had closed it — called on
-// new activity so a closed chat returns to the list when it's messaged.
+// new activity so a closed chat returns to the list when it's messaged. STICKY
+// rows (quiet app-threads) survive: their whole point is staying closed while
+// their own events flow in; only a deliberate open removes them.
 func (db *DB) clearThreadHidden(threadID string) error {
-	_, err := db.sql.Exec("DELETE FROM hidden_threads WHERE thread_id = ?", threadID)
+	_, err := db.sql.Exec("DELETE FROM hidden_threads WHERE thread_id = ? AND COALESCE(sticky, 0) = 0", threadID)
 	return err
 }
 

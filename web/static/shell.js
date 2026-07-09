@@ -2462,7 +2462,12 @@ async function openThread(id) {
   unread[id] = false;
   markThreadRead(id); // …and tell the server, so your other devices clear too
   // Opening a closed chat reopens it (locally + server, synced to your devices).
-  if (hidden[id]) {
+  // A QUIET app's thread always sends the unhide (idempotent): its sticky
+  // marker lives server-side, and the client-side `hidden` flag can be
+  // clobbered by a loadThreads that raced the marker's write (the app's own
+  // first event triggers one) — a deliberate open must clear it regardless.
+  const quietApp = threadApp[id] && (appByName(threadApp[id]) || {}).quiet;
+  if (hidden[id] || quietApp) {
     hidden[id] = false;
     fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
       method: "POST",
@@ -4043,6 +4048,19 @@ async function createAppThread(appName) {
   threadApp[r.thread_id] = appName;
   const a = appByName(appName);
   threadName[r.thread_id] = a ? a.title || a.name : appName;
+  // A QUIET app (defineApp quiet: true) keeps its thread out of the sidebar
+  // when a command conjures it: the thread must exist — the encrypted log IS
+  // the app's storage — but showing up in the list is the app's choice. The
+  // hide is STICKY server-side (it survives the app's own events; see
+  // setThreadHiddenSticky); a deliberate open from the Apps menu unhides.
+  if (a && a.quiet) {
+    hidden[r.thread_id] = true;
+    await fetch(`/api/threads/${encodeURIComponent(r.thread_id)}/hidden`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: session.token, hidden: true, sticky: true }),
+    }).catch(() => {});
+  }
   await loadThreads();
   renderThreadList();
   return r.thread_id;

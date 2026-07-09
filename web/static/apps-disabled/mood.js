@@ -17,6 +17,10 @@ export const app = defineApp({
   name: "mood",
   title: "Mood",
   glyph: "🌤️",
+  // Quiet: /mood works from any chat WITHOUT the Mood thread appearing in the
+  // sidebar — the thread still exists (it's the app's encrypted storage) but
+  // stays closed until you open Mood deliberately from the Apps menu.
+  quiet: true,
   initialState: () => ({ items: [] }),
 
   events: {

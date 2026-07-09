@@ -330,6 +330,8 @@ export function manifestOf(spec) {
   if (typeof spec.defaultCommand === "string" && spec.defaultCommand) {
     m.defaultCommand = spec.defaultCommand;
   }
+  // quiet: the app-thread stays out of the sidebar when a command creates it.
+  if (spec.quiet === true) m.quiet = true;
   return m;
 }
 

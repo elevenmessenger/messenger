@@ -922,6 +922,24 @@ func TestThreadHiddenAndRemove(t *testing.T) {
 		t.Fatal("new activity should reopen the closed chat")
 	}
 
+	// STICKY hidden (a quiet app-thread) survives new activity: its own events
+	// must not resurface it. A deliberate open (hidden=false) still clears it.
+	if code := post("/api/threads/"+gid+"/hidden", `{"token":"`+tokA+`","hidden":true,"sticky":true}`); code != 200 {
+		t.Fatalf("sticky hide: got %d", code)
+	}
+	if _, err := srv.db.insertMessage(gid, "blob2", "author"); err != nil {
+		t.Fatalf("insertMessage: %v", err)
+	}
+	if !hiddenForAlice() {
+		t.Fatal("a sticky-hidden (quiet) chat must stay closed through new activity")
+	}
+	if code := post("/api/threads/"+gid+"/hidden", `{"token":"`+tokA+`","hidden":false}`); code != 200 {
+		t.Fatalf("unhide: got %d", code)
+	}
+	if hiddenForAlice() {
+		t.Fatal("a deliberate open must clear the sticky marker")
+	}
+
 	// Remove Bob from the group.
 	if code := post("/api/threads/"+gid+"/remove", `{"token":"`+tokA+`","user_id":"`+uidB+`"}`); code != 200 {
 		t.Fatalf("remove: got %d", code)

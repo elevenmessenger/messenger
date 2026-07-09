@@ -481,3 +481,15 @@ test("evalMemberApp captures a panel hook; the mood example evaluates whole", as
   assert.equal(validateManifest(m), null);
   assert.equal(m.chat, true);
 });
+
+test("quiet flag: validated in the manifest, extracted from the spec", async () => {
+  const base = { v: 1, name: "qq", title: "Q", glyph: "q", types: ["qq.a"] };
+  assert.equal(validateManifest({ ...base, quiet: true }), null);
+  assert.equal(validateManifest({ ...base, quiet: false }), null);
+  assert.match(validateManifest({ ...base, quiet: "yes" }) || "", /quiet/);
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../web/static/apps-disabled/mood.js", import.meta.url), "utf8");
+  const m = manifestOf(evalMemberApp(src, "mood"));
+  assert.equal(m.quiet, true, "mood declares quiet and the extractor carries it");
+  assert.equal(validateManifest(m), null);
+});
