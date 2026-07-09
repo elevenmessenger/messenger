@@ -213,7 +213,8 @@ each runtime implements them (`parseReminder` in `remind.js`; its Swift twin in
 - `composer` — the add affordance; its `action` runs with `$input` bound.
   `hint` renders a helper line under it.
 - `summary` / `empty` — first-match-wins cases (`if` optional on the last).
-  `empty` shows when every non-collapsible section has no rows.
+  `empty` shows when every non-collapsible section has no rows; the optional
+  `emptySymbol` names an SF Symbol for native empty states (web ignores it).
 - `search` — substring match over the listed item fields, across sections.
 - `sections` — each draws from one or more partition buckets (`source`),
   ordered by an item field or `_index` (position in the collection — `desc`

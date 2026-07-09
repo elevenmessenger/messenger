@@ -83,6 +83,7 @@
         { "if": { "not": { "empty": "$buckets.archived" } }, "text": "No upcoming reminders." },
         { "text": "No reminders yet. Add one above, or type /remind in any chat." }
       ],
+      "emptySymbol": "bell",
       "row": {
         "graceRing": true,
         "title": { "text": "{item.text}", "strike": { "truthy": "$item.fired" }, "muted": { "truthy": "$item.fired" } },
