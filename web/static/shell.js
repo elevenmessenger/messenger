@@ -6064,10 +6064,15 @@ async function closeChat() {
   const id = activeId;
   if (!id) return;
   hidden[id] = true;
+  // Closing a QUIET app's thread is STICKY: the whole point of quiet is that
+  // the app's own events don't resurface it, and that must hold for a thread
+  // that predates the flag (or was deliberately surfaced and closed again) —
+  // a plain hide would bounce back on the very next command.
+  const sticky = !!(threadApp[id] && (appByName(threadApp[id]) || {}).quiet);
   fetch(`/api/threads/${encodeURIComponent(id)}/hidden`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: session.token, hidden: true }),
+    body: JSON.stringify({ token: session.token, hidden: true, sticky }),
   }).catch(() => {});
   stashFeed(id); // keep its rendered feed cached for a quick reopen
   activeId = null;
