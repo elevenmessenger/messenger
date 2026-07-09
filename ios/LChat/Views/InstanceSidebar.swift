@@ -15,6 +15,11 @@ struct ServerDrawer: View {
     // Sign out = full local reset, owned by RootView (final sync push, wipe,
     // fold nav/session back to first-run).
     var onSignOut: () -> Void = {}
+    // "Create a new space" (the goes-to-eleven flow, owned by RootView). Shown
+    // only when home offers provisioning AND the member already has a space —
+    // mirroring the web's canCreateSpace() gate (and the server's 403).
+    var spacesOffered = false
+    var onCreate: () -> Void = {}
     // "More" starts expanded if the active space is one of the collapsed ones,
     // so you never lose sight of where you are.
     @State private var showMore = false
@@ -88,6 +93,18 @@ struct ServerDrawer: View {
                 // affordances below that; the drawer is just the server list.
                 EmptyView()
             } else if signIn.sessionExists {
+                if spacesOffered && !app.instances.isEmpty {
+                    Button(action: onCreate) {
+                        Label("Create a new space", systemImage: "plus.circle")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
                 // Sign out clears the DEVICE — there's no half-signed-out
                 // state with a passkey; the spaces live in the account and
                 // come back on the next sign-in. Hence the confirmation.

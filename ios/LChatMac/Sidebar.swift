@@ -17,6 +17,11 @@ struct Sidebar: View {
     // Settings button (MacHomeSignIn.signOut: final push, wipe, relaunch).
     @StateObject private var signOut = MacHomeSignIn()
     @State private var confirmSignOut = false
+    // Create-a-space: the rail's "+" (shown when home offers provisioning and
+    // this Mac is signed in with at least one space — the web's gate).
+    @State private var spacesOffered = false
+    @State private var showCreate = false
+    @State private var createModel: CreateSpaceModel?
 
     // The rail shows favourites ONLY when any exist; otherwise up to nine
     // spaces. Everything else lives in the "…" menu — archived spaces at its
@@ -40,9 +45,13 @@ struct Sidebar: View {
                 ForEach(railChats) { chat in
                     icon(chat)
                 }
-                // Always present: besides the overflow it carries Add a Chat
-                // and the home link (the big "+" it replaces looked heavy under
-                // the ellipsis).
+                // The "+" means exactly one thing: create a new space (the
+                // goes-to-eleven flow) — joining stays on the web/sign-in.
+                if spacesOffered && signOut.sessionExists && !app.instances.isEmpty {
+                    createButton
+                }
+                // Always present: besides the overflow it carries the home link
+                // and Sign Out.
                 moreMenu
             }
             // Top inset clears the floating traffic-light controls (title bar hidden).
@@ -62,6 +71,19 @@ struct Sidebar: View {
         // Sign-ins happen on other surfaces (first-run, Settings, the browser
         // handoff) — re-check whenever the rail shows so the item isn't stale.
         .onAppear { signOut.refreshSession() }
+        // Whether home offers space creation (a paired provisioner) — checked
+        // once per instance-set change; false hides the "+" entirely.
+        .task(id: app.instances.isEmpty) {
+            guard signOut.sessionExists, !app.instances.isEmpty else { return }
+            spacesOffered = await HomeClient().features()
+        }
+        .sheet(isPresented: $showCreate) {
+            if let model = createModel {
+                CreateSpaceView(model: model)
+                    .frame(minWidth: 480, minHeight: 540)
+                    .interactiveDismissDisabled(model.busy)
+            }
+        }
         .confirmationDialog(
             "Sign out? Your spaces, messages and keys are removed from this Mac. Sign back in to get them back.",
             isPresented: $confirmSignOut, titleVisibility: .visible
@@ -95,6 +117,57 @@ struct Sidebar: View {
             return NSItemProvider(object: "\(chat.id)" as NSString)
         }
         .onDrop(of: [.text], delegate: ServerDropDelegate(item: chat, dragging: $dragging, app: app))
+    }
+
+    // The rail's "+": create a new space. Same quiet-circle chrome as the "…".
+    private var createButton: some View {
+        Button {
+            createModel = makeCreateModel()
+            showCreate = true
+        } label: {
+            Image(systemName: "plus")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Color.secondary.opacity(0.12)))
+                .frame(maxWidth: .infinity)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .railTooltip("Create a New Space")
+    }
+
+    // The goes-to-eleven create flow: provision via home (the held sign-in
+    // token), claim the setup link natively, and land in the new space. The
+    // instance persists (and vault-pushes) the moment the claim succeeds.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                guard let app, let session = HomeSessionStore.load() else {
+                    throw HomeClient.SpaceCreateError(
+                        message: "Sign in first — your new space is saved into your account.")
+                }
+                let creation = try await HomeClient().createSpace(token: session.token)
+                // Carry the name you already go by (your rail's first space).
+                let screenName = await MainActor.run {
+                    app.instancesInRailOrder().first(where: { !$0.isArchived })?.screenName
+                        ?? app.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
+                                                      screenName: screenName)
+                await MainActor.run { app.addInstance(inst) }
+                return inst
+            },
+            finish: { inst, name in
+                var inst = inst
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken,
+                                        name: trimmed)
+                if !trimmed.isEmpty { inst.groupName = trimmed }
+                app.addInstance(inst)
+                showCreate = false
+            },
+            cancel: { showCreate = false })
     }
 
     // Everything not on the rail, behind a quiet ellipsis circle (Discord's

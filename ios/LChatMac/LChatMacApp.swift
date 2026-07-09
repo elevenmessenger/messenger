@@ -424,6 +424,24 @@ final class MacAppState: ObservableObject {
         return added
     }
 
+    /// A single natively-created identity (the create-a-space claim): upsert
+    /// the SavedInstance, ensure a rail entry, select it, and push the vault —
+    /// applyVault's one-server sibling for a space born on this Mac.
+    func addInstance(_ inst: SavedInstance) {
+        if let i = instances.firstIndex(where: { $0.origin == inst.origin }) {
+            instances[i] = inst
+        } else {
+            instances.append(inst)
+        }
+        InstancesStore.save(instances)
+        if !chats.contains(where: { $0.origin?.absoluteString == inst.origin }) {
+            chats.append(SavedChat(url: inst.origin, name: inst.screenName))
+            MacChatsStore.save(chats)
+        }
+        selection = chats.first(where: { $0.origin?.absoluteString == inst.origin })?.id
+        syncHome()
+    }
+
     // ---- starring (rail = stars only; the rest fold under "More") ----------
 
     /// Star state lives on the shared SavedInstance (the same record iOS uses and

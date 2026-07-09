@@ -255,6 +255,11 @@ struct RootView: View {
     // probe (EdgeTouchReporter) that observes the touch without consuming it; a
     // SwiftUI zero-distance drag would do the same but swallow the list's taps.
     @State private var edgeTouch = false
+    // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
+    // /api/features), and the in-flight model while the instrument is up.
+    @State private var spacesOffered = false
+    @State private var showCreate = false
+    @State private var createModel: CreateSpaceModel?
 
     private let drawerWidth: CGFloat = 300
     // Slide-in / settle curve. easeOut decelerates into place and never
@@ -338,6 +343,54 @@ struct RootView: View {
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
+        // Whether the drawer offers "Create a new space" — home must offer it
+        // and the member must already have a space (the web's canCreateSpace
+        // gate; the server enforces the same with 403 not_eligible).
+        .task(id: app.instances.isEmpty) {
+            guard signIn.sessionExists, !app.instances.isEmpty else { return }
+            spacesOffered = await HomeClient().features()
+        }
+        .fullScreenCover(isPresented: $showCreate) {
+            if let model = createModel {
+                CreateSpaceView(model: model)
+                    .interactiveDismissDisabled(model.busy)
+            }
+        }
+    }
+
+    // The goes-to-eleven create flow: provision via home (the held sign-in
+    // token), claim the setup link natively, and land in the new space. The
+    // instance is persisted (and vault-pushed) the moment the claim succeeds,
+    // so quitting at the naming step can't orphan a space that exists.
+    private func makeCreateModel() -> CreateSpaceModel {
+        CreateSpaceModel(
+            create: { [weak app] in
+                guard let app, let session = HomeSessionStore.load() else {
+                    throw HomeClient.SpaceCreateError(
+                        message: "Sign in first — your new space is saved into your account.")
+                }
+                let creation = try await HomeClient().createSpace(token: session.token)
+                // Carry the name you already go by (your most recent space).
+                let screenName = await MainActor.run {
+                    app.instances.first(where: { !$0.isArchived })?.screenName
+                        ?? app.instances.first?.screenName ?? ""
+                }
+                let inst = try await SpaceClaim.claim(setupLink: creation.setup_link,
+                                                      screenName: screenName)
+                await MainActor.run { app.add(inst) }
+                return inst
+            },
+            finish: { inst, name in
+                var inst = inst
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                await SpaceSetup.finish(origin: inst.origin, token: inst.deviceToken,
+                                        name: trimmed)
+                if !trimmed.isEmpty { inst.groupName = trimmed }
+                app.add(inst)
+                select(inst)
+                showCreate = false
+            },
+            cancel: { showCreate = false })
     }
 
     // The space to open when none is selected: the one last open on this
@@ -436,6 +489,12 @@ struct RootView: View {
                         nav.selectInstance(nil)
                         showServers = false
                     }
+                },
+                spacesOffered: spacesOffered,
+                onCreate: {
+                    createModel = makeCreateModel()
+                    showServers = false
+                    showCreate = true
                 }
             )
             .offset(x: (progress - 1) * drawerWidth)

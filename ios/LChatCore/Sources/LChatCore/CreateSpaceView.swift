@@ -1,0 +1,638 @@
+import SwiftUI
+#if os(iOS)
+import CoreHaptics
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+// 🤖 The native "goes to eleven" create-a-space instrument — a SwiftUI twin of
+// home's web/static/fader.js, shared by iOS (full-screen cover) and Mac (sheet).
+// Same choreography: drag the cap to 10, keep pulling past the gap to build
+// pressure for ~900ms, and the snap to 11 fires the real create; a 950ms wild
+// window overlaps the network wait, then the "Building your space" pane holds
+// (shake + dust cranked) until the provisioner settles. Success rains confetti
+// and asks for the space's name; failure resets the fader with inline copy.
+// Pure math lives in FaderMath (SpaceCreate.swift) so tests pin it to the web.
+//
+// On iOS the drag is a real gesture and the instrument is haptic: a detent tick
+// per notch (rising with the volume), a pressure ramp through the hold, a thud
+// at the snap, and irregular "sputtering" transients for as long as the space
+// is building — the phone strains along with the meter.
+
+@MainActor
+public final class CreateSpaceModel: ObservableObject {
+    public enum Stage: Equatable {
+        case slide                      // the instrument (also hosts snap/build)
+        case ready(host: String)        // claimed — name it, then open
+        case opening                    // finish() running
+    }
+
+    @Published public private(set) var stage: Stage = .slide
+    @Published public var status: String?     // inline error line, never a toast
+    @Published public var spaceName = ""
+
+    // The full pipeline run at the snap: provision + claim (SavedInstance ready).
+    let create: () async throws -> SavedInstance
+    // Name + open: platform persists/selects the instance and dismisses.
+    let finish: (SavedInstance, String) async -> Void
+    let cancel: () -> Void
+
+    public init(create: @escaping () async throws -> SavedInstance,
+                finish: @escaping (SavedInstance, String) async -> Void,
+                cancel: @escaping () -> Void) {
+        self.create = create
+        self.finish = finish
+        self.cancel = cancel
+    }
+
+    // ---- fader simulation (non-published: read by the TimelineView each frame)
+
+    var phase: FaderPhase = .slide
+    var value = 1.0
+    var pressure = 0.0
+    var overpull = false
+    var dragging = false
+    var lastT: TimeInterval?
+    var phaseT0: TimeInterval = 0
+    var shakeX = 0.0, shakeY = 0.0, shakeRot = 0.0
+    var dust = DustField()
+    var confetti = ConfettiField()
+    let haptics = CreateHaptics()
+    private var lastDetent = 1
+    private var settled: Result<SavedInstance, Error>?
+    private(set) var claimed: SavedInstance?
+
+    public var busy: Bool { phase == .snap || phase == .build || stage == .opening }
+
+    func dragChanged(x: CGFloat, trackWidth: CGFloat) {
+        guard phase == .slide, trackWidth > 0 else { return }
+        dragging = true
+        value = FaderMath.value(fraction: x / trackWidth)
+        // Arm only when the value has bottomed out at 10 AND the pointer has
+        // physically crossed into the dead gap past the run (fader.js onMove).
+        overpull = value >= 9.99 && x > trackWidth * FaderMath.runEnd + 14
+        let notch = Int(value.rounded())
+        if notch != lastDetent {
+            haptics.detent(notch)
+            lastDetent = notch
+        }
+    }
+
+    func dragEnded() {
+        dragging = false
+        overpull = false
+    }
+
+    /// One simulation step, driven by the TimelineView at display rate. Only
+    /// non-published state mutates here; stage transitions hop through async.
+    func step(now: TimeInterval, size: CGSize, reduceMotion: Bool) {
+        let dt = min(0.1, max(0, now - (lastT ?? now)))
+        lastT = now
+
+        if phase == .slide {
+            if overpull && value >= 9.99 {
+                pressure = min(1, pressure + dt * 1000 / FaderMath.holdMS)
+                haptics.holdPulse(pressure: pressure, now: now)
+            } else {
+                pressure = max(0, pressure - dt * 1000 / 300)
+            }
+            if pressure >= 1 { snapToEleven(now: now) }
+        }
+
+        if phase == .snap {
+            haptics.sputterTick(now: now)
+            if (now - phaseT0) * 1000 >= FaderMath.snapMS { phase = .build }
+        }
+        if phase == .build {
+            haptics.sputterTick(now: now)
+            if let settled {
+                self.settled = nil
+                switch settled {
+                case .success(let inst):
+                    claimed = inst
+                    phase = .done
+                    haptics.success()
+                    if !reduceMotion { confetti.spawn(in: size) }
+                    let host = URL(string: inst.origin)?.host ?? inst.origin
+                    Task { @MainActor in self.stage = .ready(host: host) }
+                case .failure(let error):
+                    resetToSlide()
+                    let msg = (error as? LocalizedError)?.errorDescription ?? "Couldn't create a space."
+                    Task { @MainActor in self.status = msg }
+                }
+            }
+        }
+
+        // Loudness drives the theatre. Past the snap it's CRANKED (fader.js).
+        let level = FaderMath.level(phase: phase, value: value, pressure: pressure)
+        if reduceMotion || level <= 0 {
+            shakeX = 0; shakeY = 0; shakeRot = 0
+        } else {
+            let mult = (phase == .snap || phase == .build) ? FaderMath.cranked : 1
+            let a = FaderMath.shake * level * mult
+            shakeX = (Double.random(in: -1...1)) * a
+            shakeY = (Double.random(in: -1...1)) * a
+            shakeRot = (Double.random(in: -0.5...0.5)) * 1.6 * level * mult
+        }
+        if !reduceMotion {
+            dust.step(dt: dt, level: level, size: size, fading: phase == .done)
+            confetti.step(dt: dt, size: size)
+        }
+    }
+
+    private func snapToEleven(now: TimeInterval) {
+        phase = .snap
+        phaseT0 = now
+        value = 10
+        pressure = 0
+        haptics.snap()
+        // Fire the real create NOW — the wild window overlaps the network time.
+        Task { @MainActor in
+            self.status = nil
+            do { self.settled = .success(try await self.create()) }
+            catch { self.settled = .failure(error) }
+        }
+    }
+
+    private func resetToSlide() {
+        phase = .slide
+        value = 1
+        pressure = 0
+        overpull = false
+        lastDetent = 1
+        haptics.stopSputter()
+    }
+
+    func open(skipName: Bool) {
+        guard let inst = claimed, stage != .opening else { return }
+        let name = skipName ? "" : spaceName
+        stage = .opening
+        Task { @MainActor in await finish(inst, name) }
+    }
+
+    /// The cap's position along the track (fraction of width): pinned past the
+    /// gap at eleven; a small pressure "give" creeps into the gap while held.
+    var capFraction: Double {
+        if phase == .snap || phase == .build || phase == .done { return 1 }
+        return ((value - 1) / 9) * FaderMath.runEnd
+            + (pressure > 0 ? pressure * (1 - FaderMath.runEnd) * 0.35 : 0)
+    }
+}
+
+public struct CreateSpaceView: View {
+    @ObservedObject var model: CreateSpaceModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    public init(model: CreateSpaceModel) { self.model = model }
+
+    public var body: some View {
+        TimelineView(.animation) { context in
+            let now = context.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                content(now: now, size: geo.size)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onAppear { model.haptics.prepare() }
+        .onDisappear { model.haptics.stopSputter() }
+    }
+
+    private func content(now: TimeInterval, size: CGSize) -> some View {
+        // Stepping the sim during view evaluation is the TimelineView idiom
+        // here: only non-published vars mutate (stage changes hop via Task).
+        model.step(now: now, size: size, reduceMotion: reduceMotion)
+
+        return ZStack {
+            if !reduceMotion {
+                DustCanvas(field: model.dust)
+                    .allowsHitTesting(false)
+            }
+            card(now: now)
+                .offset(x: model.shakeX, y: model.shakeY)
+                .rotationEffect(.degrees(model.shakeRot))
+            if !reduceMotion {
+                ConfettiCanvas(field: model.confetti)
+                    .allowsHitTesting(false)
+            }
+        }
+        // Backing out is only offered before the snap — once the create has
+        // fired the space is real, and the way forward is Open (or Skip).
+        .overlay(alignment: .topLeading) {
+            if model.phase == .slide, model.stage == .slide {
+                Button("Cancel") { model.cancel() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .padding(20)
+            }
+        }
+    }
+
+    @ViewBuilder private func card(now: TimeInterval) -> some View {
+        VStack(spacing: 22) {
+            switch model.stage {
+            case .slide:
+                if model.phase == .build {
+                    buildingPane
+                } else {
+                    VStack(spacing: 6) {
+                        Text("Slide to create")
+                            .font(.title2.weight(.semibold))
+                        Text("Your new space will be created immediately.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                meter(now: now)
+                fader
+                if let status = model.status {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+            case .ready(let host):
+                readyPane(host: host)
+            case .opening:
+                readyPane(host: model.claimed.map { URL(string: $0.origin)?.host ?? $0.origin } ?? "")
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: 440)
+    }
+
+    private var buildingPane: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Hold on…")
+                .font(.title3.weight(.semibold))
+            Text("Building your space")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder private func readyPane(host: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(.green)
+            Text("Your space is ready")
+                .font(.title2.weight(.semibold))
+            Text(host)
+                .font(.callout.monospaced())
+                .foregroundStyle(.secondary)
+            TextField("Name your space", text: $model.spaceName)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 300)
+                .disabled(model.stage == .opening)
+            Button {
+                model.open(skipName: false)
+            } label: {
+                HStack(spacing: 8) {
+                    if model.stage == .opening { ProgressView().controlSize(.small) }
+                    Text(model.stage == .opening ? "Opening…" : "Open your space →")
+                }
+                .frame(maxWidth: 300)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.stage == .opening
+                      || model.spaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            // Skipping the name leaves the space host-titled; naming still
+            // waits in the admin console (and the web setup conversation).
+            Button("Skip for now") { model.open(skipName: true) }
+                .buttonStyle(.plain)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .disabled(model.stage == .opening)
+        }
+    }
+
+    // ---- the instrument ------------------------------------------------------
+
+    /// The 11-segment LED meter: green 1–7, amber 8–9, red 10–11 (desk
+    /// vernacular); every LED lights through the snap/build, with #11 in a
+    /// 140ms "fury" flicker for the whole window.
+    private func meter(now: TimeInterval) -> some View {
+        let hot = model.phase == .snap || model.phase == .build
+        let lit = hot ? 11 : Int(model.value.rounded())
+        return HStack(spacing: 4) {
+            ForEach(1...11, id: \.self) { n in
+                let color: Color = n <= 7 ? .green : n <= 9 ? .orange : .red
+                let on = n <= lit
+                let fury = hot && n == 11 && Int(now / 0.14) % 2 == 1
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(on ? color : Color.secondary.opacity(0.18))
+                    .frame(height: 9)
+                    .opacity(fury ? 0.25 : 1)
+                    .shadow(color: on ? color.opacity(0.6) : .clear, radius: on ? 3 : 0)
+            }
+        }
+    }
+
+    private var fader: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let capX = model.capFraction * w
+            ZStack(alignment: .leading) {
+                // slot
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.secondary.opacity(0.25))
+                    .frame(height: 6)
+                    .frame(maxHeight: .infinity, alignment: .center)
+                // ticks + numbers (1..10 across the run; 11 past the gap)
+                ForEach(1...11, id: \.self) { n in
+                    let fx = n == 11 ? 1.0 : (Double(n - 1) / 9) * FaderMath.runEnd
+                    tickAndNumber(n: n, lit: Int(model.value.rounded()) >= n)
+                        .position(x: fx * w, y: geo.size.height / 2)
+                }
+                cap
+                    .position(x: min(max(capX, 15), w), y: geo.size.height / 2)
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("fader-track"))
+                            .onChanged { v in model.dragChanged(x: v.location.x, trackWidth: w) }
+                            .onEnded { _ in model.dragEnded() }
+                    )
+            }
+            .coordinateSpace(name: "fader-track")
+            .contentShape(Rectangle())
+        }
+        .frame(height: 74) // 46pt instrument + the number row below it
+        .accessibilityElement()
+        .accessibilityLabel("Volume slider — slide to eleven to create your space")
+        .accessibilityAdjustableAction { direction in
+            // The keyboard/assistive path: nudge to 10, then one more push arms
+            // the hold (mirrors fader.js's ArrowRight overpull).
+            switch direction {
+            case .increment:
+                if model.value >= 9.99 { model.dragChanged(x: .infinity, trackWidth: 1000) }
+                else { model.value = min(10, model.value.rounded() + 1) }
+            case .decrement:
+                model.value = max(1, model.value.rounded() - 1)
+                model.dragEnded()
+            @unknown default: break
+            }
+        }
+    }
+
+    private func tickAndNumber(n: Int, lit: Bool) -> some View {
+        let hot = model.phase == .snap || model.phase == .build
+        let arming = n == 11 && (model.overpull || hot)
+        return VStack(spacing: 5) {
+            Rectangle()
+                .fill(Color.secondary.opacity(0.6))
+                .frame(width: 1.5, height: n == 1 || n == 11 ? 10 : 7)
+            Text("\(n)")
+                .font(.system(size: 11, weight: n == 11 ? .heavy : .semibold))
+                .foregroundStyle(arming ? Color.red : (lit ? Color.primary : Color.secondary))
+                .scaleEffect(hot && n == 11 ? 1.4 : 1)
+        }
+        .offset(y: 12)
+    }
+
+    /// The mixing-console cap: gradient body, two grooves, accent stripe.
+    private var cap: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(LinearGradient(colors: [Color(white: 0.55), Color(white: 0.32)],
+                                     startPoint: .top, endPoint: .bottom))
+                .frame(width: 30, height: 44)
+                .shadow(radius: 2, y: 1)
+            VStack {
+                Rectangle().fill(Color.black.opacity(0.35)).frame(width: 22, height: 1)
+                Spacer()
+                Rectangle().fill(Color.black.opacity(0.35)).frame(width: 22, height: 1)
+            }
+            .frame(width: 30, height: 26)
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: 3, height: 32)
+        }
+        .contentShape(Rectangle().inset(by: -12)) // a fatter touch target than the cap
+        #if os(iOS)
+        .hoverEffect(.lift)
+        #endif
+    }
+}
+
+// ---- dust + confetti (fader.js's stage-dust canvas, card-scoped) -------------
+
+struct DustParticle {
+    var x: Double, y: Double, vx: Double, vy: Double, r: Double, accent: Bool
+}
+
+/// Bottom-edge motes that kick upward with the volume (fader.js initDust):
+/// gravity 0.62/frame, kick odds 0.02 + level·0.2, bigger jumps past eleven.
+final class DustField {
+    var particles: [DustParticle] = []
+    var fade = 1.0
+    private var seeded = false
+
+    func step(dt: TimeInterval, level: Double, size: CGSize, fading: Bool) {
+        guard size.width > 0, size.height > 0 else { return }
+        let f = dt * 60 // web steps in ~frame units
+        if !seeded {
+            seeded = true
+            particles = (0..<70).map { _ in
+                DustParticle(x: .random(in: 0...size.width), y: size.height - .random(in: 0...6),
+                             vx: .random(in: -0.15...0.15), vy: 0,
+                             r: .random(in: 0.8...2.2), accent: Double.random(in: 0...1) < 0.18)
+            }
+        }
+        if fading { fade = max(0, fade - dt / 0.6) }
+        let kickOdds = 0.02 + level * 0.2
+        for i in particles.indices {
+            var p = particles[i]
+            if p.vy == 0, Double.random(in: 0...1) < kickOdds * f {
+                let peak = level > 1 ? Double.random(in: 0.5...0.9) * size.height
+                                     : level * level * size.height * 0.6
+                p.vy = -sqrt(max(0.1, 2 * 0.62 * peak)) * .random(in: 0.6...1)
+                p.vx = .random(in: -0.8...0.8)
+            }
+            p.vy += 0.62 * f
+            p.x += p.vx * f
+            p.y += p.vy * f
+            if p.y >= size.height {
+                p.y = size.height
+                // light bounce, else settle
+                p.vy = p.vy > 1.2 ? p.vy * -0.42 : 0
+            }
+            if p.x < 0 { p.x += size.width }
+            if p.x > size.width { p.x -= size.width }
+            particles[i] = p
+        }
+    }
+}
+
+struct DustCanvas: View {
+    let field: DustField
+
+    var body: some View {
+        Canvas { ctx, _ in
+            for p in field.particles {
+                let rect = CGRect(x: p.x - p.r, y: p.y - p.r, width: p.r * 2, height: p.r * 2)
+                let color: Color = p.accent ? .accentColor : .secondary
+                ctx.fill(Path(ellipseIn: rect),
+                         with: .color(color.opacity(0.5 * field.fade)))
+            }
+        }
+    }
+}
+
+struct ConfettiPiece {
+    var x: Double, y: Double, vx: Double, vy: Double
+    var w: Double, h: Double, spin: Double, angle: Double
+    var hue: Double, delay: Double, life: Double
+}
+
+/// Success only: 75 corner-cannon pieces + 170 sky rain (fader.js spawnConfetti).
+final class ConfettiField {
+    var pieces: [ConfettiPiece] = []
+
+    func spawn(in size: CGSize) {
+        guard size.width > 0 else { return }
+        var out: [ConfettiPiece] = []
+        for i in 0..<75 { // corner cannons
+            let left = i % 2 == 0
+            out.append(ConfettiPiece(
+                x: left ? -4 : size.width + 4, y: size.height * 0.9,
+                vx: (left ? 1 : -1) * .random(in: 3...8), vy: -.random(in: 11...18),
+                w: .random(in: 5...11), h: .random(in: 3...8),
+                spin: .random(in: -0.2...0.2), angle: .random(in: 0...(2 * .pi)),
+                hue: .random(in: 0...1), delay: 0, life: 4.6))
+        }
+        for _ in 0..<170 { // sky-wide rain
+            out.append(ConfettiPiece(
+                x: .random(in: 0...size.width), y: -.random(in: 0...30),
+                vx: .random(in: -0.6...0.6), vy: .random(in: 1...3),
+                w: .random(in: 5...11), h: .random(in: 3...8),
+                spin: .random(in: -0.2...0.2), angle: .random(in: 0...(2 * .pi)),
+                hue: .random(in: 0...1), delay: .random(in: 0...1.8), life: 4.6))
+        }
+        pieces = out
+    }
+
+    func step(dt: TimeInterval, size: CGSize) {
+        guard !pieces.isEmpty else { return }
+        let f = dt * 60
+        for i in pieces.indices {
+            var p = pieces[i]
+            if p.delay > 0 { p.delay -= dt; pieces[i] = p; continue }
+            p.life -= dt
+            p.vy += 0.18 * f
+            p.x += p.vx * f
+            p.y += p.vy * f
+            p.angle += p.spin * f
+            pieces[i] = p
+        }
+        pieces.removeAll { $0.life <= 0 || $0.y > size.height + 20 }
+    }
+}
+
+struct ConfettiCanvas: View {
+    let field: ConfettiField
+
+    var body: some View {
+        Canvas { ctx, _ in
+            for p in field.pieces where p.delay <= 0 {
+                var c = ctx
+                c.translateBy(x: p.x, y: p.y)
+                c.rotate(by: .radians(p.angle))
+                let rect = CGRect(x: -p.w / 2, y: -p.h / 2, width: p.w, height: p.h)
+                let color = Color(hue: p.hue, saturation: 0.92, brightness: 0.85)
+                c.fill(Path(rect), with: .color(color.opacity(min(1, p.life / 1.2))))
+            }
+        }
+    }
+}
+
+// ---- haptics ------------------------------------------------------------------
+
+/// The instrument's feel. iOS: CoreHaptics transients — a detent per notch
+/// (rising with the volume), a pressure ramp through the hold, a thud at the
+/// snap, and irregular "sputtering" ticks for the whole build wait. Falls back
+/// to UIImpactFeedbackGenerator when the engine is unavailable. Mac: the
+/// trackpad's alignment tick per notch (NSHapticFeedbackManager).
+public final class CreateHaptics {
+    #if os(iOS)
+    private var engine: CHHapticEngine?
+    private let impact = UIImpactFeedbackGenerator(style: .rigid)
+    private let notify = UINotificationFeedbackGenerator()
+    #endif
+    private var nextHold: TimeInterval = 0
+    private var nextSputter: TimeInterval = 0
+    private var sputtering = false
+
+    public init() {}
+
+    func prepare() {
+        #if os(iOS)
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
+        engine = try? CHHapticEngine()
+        engine?.resetHandler = { [weak self] in try? self?.engine?.start() }
+        try? engine?.start()
+        impact.prepare()
+        #endif
+    }
+
+    /// One transient tap. Intensity/sharpness 0…1.
+    private func tap(intensity: Double, sharpness: Double) {
+        #if os(iOS)
+        if let engine,
+           let pattern = try? CHHapticPattern(events: [CHHapticEvent(
+               eventType: .hapticTransient,
+               parameters: [
+                   CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(intensity)),
+                   CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(sharpness)),
+               ], relativeTime: 0)], parameters: []),
+           let player = try? engine.makePlayer(with: pattern) {
+            try? player.start(atTime: 0)
+        } else {
+            impact.impactOccurred(intensity: intensity)
+        }
+        #endif
+    }
+
+    /// A notch crossed: a tick that firms up as the volume climbs.
+    func detent(_ n: Int) {
+        tap(intensity: 0.25 + 0.75 * Double(n) / 11, sharpness: 0.5)
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        #endif
+    }
+
+    /// The hold: pulses every ~70ms, harder as pressure builds toward the snap.
+    func holdPulse(pressure: Double, now: TimeInterval) {
+        guard now >= nextHold else { return }
+        nextHold = now + 0.07
+        tap(intensity: 0.2 + 0.8 * pressure, sharpness: 0.7)
+    }
+
+    /// Eleven. A full-strength thud; the sputter starts on the next tick.
+    func snap() {
+        tap(intensity: 1, sharpness: 1)
+        sputtering = true
+        #if os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        #endif
+    }
+
+    /// The build wait: irregular "spitty" transients — random strength and
+    /// spacing, like a machine straining — until success/failure stops it.
+    func sputterTick(now: TimeInterval) {
+        guard sputtering, now >= nextSputter else { return }
+        nextSputter = now + .random(in: 0.05...0.19)
+        tap(intensity: .random(in: 0.25...1), sharpness: .random(in: 0.3...1))
+    }
+
+    func stopSputter() { sputtering = false }
+
+    func success() {
+        stopSputter()
+        #if os(iOS)
+        notify.notificationOccurred(.success)
+        #endif
+    }
+}
