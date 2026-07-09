@@ -286,6 +286,9 @@ struct RootView: View {
     // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
     @State private var createModel: CreateSpaceModel?
+    // The space-switch transition: the outgoing list fades into the brand's
+    // smoke-and-motes scene while the next space loads (SpaceSwitchScene.swift).
+    @StateObject private var switchScene = SpaceSwitchModel()
 
     private let drawerWidth: CGFloat = 300
     // Slide-in / settle curve. easeOut decelerates into place and never
@@ -308,6 +311,10 @@ struct RootView: View {
             }
         }
         .overlay { drawer }
+        // Above everything (the drawer included): switching spaces crossfades
+        // through smoke, so neither the drawer's close nor the fresh list's
+        // loading state ever flashes mid-switch.
+        .overlay { SpaceSwitchOverlay(model: switchScene) }
         // Load server photos once at launch (and when the server set changes) so both
         // the toolbar server button and the drawer show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
@@ -460,13 +467,21 @@ struct RootView: View {
     }
 
     private func select(_ inst: SavedInstance) {
-        path = [] // pushed chats belong to the previous server
-        nav.selectInstance(inst)
+        showServers = false
+        // Re-picking the space you're already in loads nothing — no transition.
+        guard inst.id != nav.instanceID else { return }
         // First join included: ask for notification permission the moment there's
         // a chat worth hearing about, and (re)register this instance.
         push.enablePush()
         push.subscribeNewInstance(inst)
-        showServers = false
+        // The current chat list fades into the smoke-and-motes scene; the real
+        // swap happens at full cover, and the reveal waits for the new space's
+        // chats plus a minimum beat (SpaceSwitchModel has the choreography).
+        switchScene.begin {
+            path = [] // pushed chats belong to the previous server
+            nav.selectInstance(inst)
+            return nav.store
+        }
     }
 
     // The drawer is always present, positioned by drawerPos — that's what
