@@ -810,7 +810,15 @@ struct NativeChatView: View {
                 // List filters (web's funnel beside search): online-only +
                 // the People/Bots/Apps categories. Filled while narrowing.
                 Menu {
-                    Toggle("Online only", isOn: $filterOnline)
+                    // The view you're already in sits first (checked), so an
+                    // accidental click on the top row re-picks it — a no-op —
+                    // instead of instantly narrowing the list.
+                    Picker("View", selection: $filterOnline) {
+                        ForEach(filterOnline ? [true, false] : [false, true], id: \.self) { on in
+                            Text(on ? "Online only" : "All chats").tag(on)
+                        }
+                    }
+                    .pickerStyle(.inline)
                     Divider()
                     Toggle("People", isOn: $filterPeople)
                     Toggle("Bots", isOn: $filterBots)

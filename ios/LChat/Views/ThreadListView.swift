@@ -129,7 +129,15 @@ struct ThreadListView: View {
             // People/Bots/Apps categories. Filled glyph while narrowing.
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Toggle("Online only", isOn: $filterOnline)
+                    // The view you're already in sits first (checked), so an
+                    // accidental tap on the top row re-picks it — a no-op —
+                    // instead of instantly narrowing the list.
+                    Picker("View", selection: $filterOnline) {
+                        ForEach(filterOnline ? [true, false] : [false, true], id: \.self) { on in
+                            Text(on ? "Online only" : "All chats").tag(on)
+                        }
+                    }
+                    .pickerStyle(.inline)
                     Divider()
                     Toggle("People", isOn: $filterPeople)
                     Toggle("Bots", isOn: $filterBots)
