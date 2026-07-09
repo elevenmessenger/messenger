@@ -822,7 +822,8 @@ public final class ChatFeedModel: ObservableObject {
                 if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
                     events.append((row.id, e))
                 }
-                guard let p = Self.renderable(row.blob, key: key) else { continue }
+                guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps)
+                else { continue }
                 toStore.append(.init(id: row.id, at: row.created_at,
                                      edited: (row.edited_at ?? 0) > 0,
                                      reactions: row.reactions ?? [], payload: p))
@@ -877,7 +878,7 @@ public final class ChatFeedModel: ObservableObject {
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             let at = frame.created_at ?? 0
             let wantGroupApps = threadKind == "group"
-            decryptThenFold({ (payload: Self.renderable(blob, key: key),
+            decryptThenFold({ (payload: Self.renderable(blob, key: key, group: wantGroupApps),
                                groupApps: wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil)
             }) { model, decrypted in
                 model.foldDecrypted(id: id, at: at, payload: decrypted.payload,
@@ -1081,11 +1082,12 @@ public final class ChatFeedModel: ObservableObject {
     // companion apps' Chat view projects them into chat lines on the web, and
     // this is that projection natively: decode the richer event and synthesize
     // a renderable payload (bot bubble or action line).
-    nonisolated public static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
+    nonisolated public static func renderable(_ blob: String, key: GroupKey,
+                                              group: Bool = false) -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
         if p.isRenderableChat { return p }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
-              let proj = AppChatProjection.project(ev) else { return nil }
+              let proj = AppChatProjection.project(ev, group: group) else { return nil }
         return MessagePayload(type: "chat",
                               uid: proj.action ? p.uid : nil,
                               name: proj.action ? p.name : AppChatProjection.title(proj.appID),

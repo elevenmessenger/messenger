@@ -206,7 +206,7 @@ struct NewGroupView: View {
         error = nil
         Task {
             let id = await store.createChat(memberIDs: Array(selected), groupName: groupName,
-                                            apps: Array(selectedApps).sorted())
+                                            group: true, apps: Array(selectedApps).sorted())
             busy = false
             if let id { onCreated(id) } else { error = store.loadError ?? "Couldn't create the group." }
         }

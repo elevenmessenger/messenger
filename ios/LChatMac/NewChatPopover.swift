@@ -205,7 +205,7 @@ struct NewChatPopover: View {
         let apps = groupMode ? Array(selectedApps).sorted() : []
         Task {
             let threadID = await store.createChat(memberIDs: memberIDs, groupName: name,
-                                                  apps: apps)
+                                                  group: groupMode, apps: apps)
             busy = false
             if let threadID {
                 onCreated(threadID)

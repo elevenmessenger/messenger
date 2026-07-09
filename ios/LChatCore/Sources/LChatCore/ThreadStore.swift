@@ -398,11 +398,14 @@ public final class ThreadStore: ObservableObject {
     // DM, more = group). Generates a fresh thread key, wraps it to every member
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
+    // `group` = the caller's explicit intent (the group flow was used) — the
+    // web's createThread(opts.group) rule, so a one-other-person group is a
+    // real kind:"group" (its name and shared apps stick), never a deduped DM.
     // `apps` (groups only) seeds the new group's shared apps: one encrypted
     // groupapps.add event each, posted into the fresh log exactly as the web's
     // ⋮ → Add apps emits them — so every member (web included) folds the same list.
     public func createChat(memberIDs others: [String], groupName: String?,
-                           apps: [String] = []) async -> String? {
+                           group: Bool = false, apps: [String] = []) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -418,7 +421,7 @@ public final class ThreadStore: ObservableObject {
             return nil
         }
 
-        let kind = others.isEmpty ? "self" : (others.count == 1 ? "dm" : "group")
+        let kind = others.isEmpty ? "self" : (group || others.count > 1 ? "group" : "dm")
         let name = groupName?.trimmingCharacters(in: .whitespaces)
         let memberIDs = ids
         let memberPubs = pubs

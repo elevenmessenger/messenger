@@ -33,10 +33,16 @@ public enum AppChatProjection {
 
     /// Project one event into a chat line; nil = this event doesn't render
     /// (state-only events like todo.toggle, mirroring chatMessage's nulls).
-    public static func project(_ e: AppEvent) -> (text: String, action: Bool, appID: String)? {
+    /// `group` = the event lives in a GROUP thread (chatMessage's opts.group):
+    /// a shared Reminders' fire speaks to everyone — the reminder may have
+    /// been set by another member, so "you asked me" would be wrong there.
+    public static func project(_ e: AppEvent, group: Bool = false)
+        -> (text: String, action: Bool, appID: String)? {
         switch e.type {
         case "remind.fire":
-            return ("You asked me to remind you: “\(e.notice?.body ?? "")”", false, "remind")
+            let body = e.notice?.body ?? ""
+            return (group ? "Reminder: “\(body)”" : "You asked me to remind you: “\(body)”",
+                    false, "remind")
         case "remind.add":
             let at = e.when.map(absTime) ?? ""
             return ("set a reminder: “\(e.text ?? "")”" + (at.isEmpty ? "" : " — " + at),

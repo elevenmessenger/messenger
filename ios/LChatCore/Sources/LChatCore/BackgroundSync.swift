@@ -45,7 +45,8 @@ public enum BackgroundSync {
             let rows = await api.messages(thread: t.id, after: local.id)
             guard !rows.isEmpty else { continue }
             let batch: [MessageStore.StoredMessage] = rows.compactMap { row in
-                guard let p = ChatFeedModel.renderable(row.blob, key: key) else { return nil }
+                guard let p = ChatFeedModel.renderable(row.blob, key: key,
+                                                       group: t.kind == "group") else { return nil }
                 return .init(id: row.id, at: row.created_at,
                              edited: (row.edited_at ?? 0) > 0,
                              reactions: row.reactions ?? [], payload: p)

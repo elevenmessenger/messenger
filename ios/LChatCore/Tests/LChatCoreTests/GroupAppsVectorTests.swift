@@ -94,6 +94,17 @@ final class GroupAppsVectorTests: XCTestCase {
     XCTAssertEqual(anonymous?.text, "added an app to this chat")
   }
 
+  // A shared Reminders' fire speaks to everyone — remind.js chatMessage's
+  // opts.group branch ("you asked me" would be wrong when another member set
+  // it), threaded natively as project(_:group:).
+  func testRemindFireWordingInGroups() {
+    let e = AppChatProjection.AppEvent(type: "remind.fire", notice: .init(body: "standup"))
+    XCTAssertEqual(AppChatProjection.project(e)?.text,
+                   "You asked me to remind you: “standup”")
+    XCTAssertEqual(AppChatProjection.project(e, group: true)?.text,
+                   "Reminder: “standup”")
+  }
+
   // The slot-"apps" snapshot decode: {states: {groupapps: {apps}}, upTo} —
   // tolerant of other apps' states sharing the blob.
   func testSnapshotParse() {
