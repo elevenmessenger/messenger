@@ -4,6 +4,7 @@ import (
 	"os"
 	"time"
 
+	"lchat/integrations"
 	"lchat/internal/e2ee"
 )
 
@@ -33,6 +34,11 @@ type connectConfig struct {
 // LCHAT_CONNECT_BROKER_URL for a self-hosted broker.
 const defaultBrokerURL = "https://connect.elevenmessenger.com"
 
+// maxOpResultBytes caps one registry-op result: it must fit inside a single
+// encrypted message (maxBlobBytes, 64 KB ciphertext) with base64 + payload
+// overhead to spare. Manifests keep real results far below this via `pick`.
+const maxOpResultBytes = 32 << 10
+
 func loadConnectConfig() *connectConfig {
 	brokerURL := os.Getenv("LCHAT_CONNECT_BROKER_URL")
 	if brokerURL == "" {
@@ -47,23 +53,25 @@ func loadConnectConfig() *connectConfig {
 
 // connectPayload is the decrypted shape of a connect.op / connect.oauth message.
 type connectPayload struct {
-	Type    string `json:"type"`
-	Service string `json:"service"`
-	Op      string `json:"op"`
-	Domain  string `json:"domain"`
-	Grant   string `json:"grant"` // sealed to this bot: {service, token, exp}
-	RID     string `json:"rid"`   // request id for a requestData round-trip
-	Code    string `json:"code"`  // OAuth
-	State   string `json:"state"` // OAuth
-	UID     string `json:"uid"`   // sender's user id (to seal the token back)
-	Name    string `json:"name"`
+	Type    string            `json:"type"`
+	Service string            `json:"service"`
+	Op      string            `json:"op"`
+	Domain  string            `json:"domain"`
+	Args    map[string]string `json:"args"`  // registry-op arguments (integrations.Execute validates them)
+	Grant   string            `json:"grant"` // sealed to this bot: {service, token, exp, access}
+	RID     string            `json:"rid"`   // request id for a requestData round-trip
+	Code    string            `json:"code"`  // OAuth
+	State   string            `json:"state"` // OAuth
+	UID     string            `json:"uid"`   // sender's user id (to seal the token back)
+	Name    string            `json:"name"`
 }
 
 // grant is what a member sealed to the bot for one capability op.
 type grant struct {
 	Service string `json:"service"`
 	Token   string `json:"token"`
-	Exp     int64  `json:"exp"` // unix millis; 0 = no expiry
+	Exp     int64  `json:"exp"`    // unix millis; 0 = no expiry
+	Access  string `json:"access"` // "read" | "write"; empty = legacy grant, read-only
 }
 
 // handleConnect runs a capability op against a sealed grant. It replies ONLY
@@ -79,7 +87,7 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 		if p.RID == "" {
 			return
 		}
-		out := map[string]any{"type": "connect.result", "service": "dnsimple", "op": p.Op, "rid": p.RID, "ts": time.Now().UnixMilli()}
+		out := map[string]any{"type": "connect.result", "service": p.Service, "op": p.Op, "rid": p.RID, "ts": time.Now().UnixMilli()}
 		for k, v := range result {
 			out[k] = v
 		}
@@ -90,6 +98,40 @@ func (r *Runtime) handleConnect(threadID string, key []byte, p *connectPayload) 
 	if g.Exp != 0 && g.Exp < time.Now().UnixMilli() {
 		reply(map[string]any{"error": "That authorization expired — try again."})
 		return
+	}
+	// Registry-driven path: any service/op pair the integrations registry
+	// declares runs through the pinned executor. Anything else falls through
+	// to the legacy dnsimple-only path below — deliberately including the
+	// legacy op id "list", which the dnsimple manifest does NOT declare (its
+	// op is "domains.list"), so existing DNSimple-app clients keep working.
+	if m := integrations.MustRegistry().Get(p.Service); m != nil {
+		if op := m.Op(p.Op); op != nil {
+			if g.Service != p.Service {
+				reply(map[string]any{"error": "That authorization is for \"" + g.Service + "\", not " + p.Service + "."})
+				return
+			}
+			// A read grant cannot run a write op: the member scoped what they
+			// consented to, and an empty access is a legacy (read) grant.
+			if op.Access == "write" && g.Access != "write" {
+				reply(map[string]any{"error": "That authorization is read-only."})
+				return
+			}
+			data, err := integrations.Execute(m, p.Op, p.Args, g.Token)
+			if err != nil {
+				reply(map[string]any{"error": err.Error()})
+				return
+			}
+			// An op result rides inside ONE encrypted message (64 KB blob cap,
+			// hub.go), so cap what one op can push into a thread. Truncating
+			// would hand the app broken JSON — refuse honestly instead; ops
+			// bound their responses with the manifest's `pick` projection.
+			if len(data) > maxOpResultBytes {
+				reply(map[string]any{"error": "That result is too large to bring into the chat — narrow the request."})
+				return
+			}
+			reply(map[string]any{"data": data})
+			return
+		}
 	}
 	if g.Service != "dnsimple" {
 		reply(map[string]any{"error": "Can't act on \"" + g.Service + "\" yet."})

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "hubspot",
+  "name": "HubSpot",
+  "category": "crm",
+  "auth": {
+    "kind": "pat",
+    "base": "https://api.hubapi.com",
+    "authorization": "Bearer",
+    "pat_help": "https://developers.hubspot.com/docs/api/private-apps — create a private app with only the CRM scopes you want reachable"
+  },
+  "ops": [
+    {
+      "id": "contacts.list",
+      "label": "List recent contacts",
+      "access": "read",
+      "method": "GET",
+      "path": "/crm/v3/objects/contacts?limit=10",
+      "pick": {
+        "root": "results",
+        "fields": [
+          "id",
+          "properties.email",
+          "properties.firstname",
+          "properties.lastname",
+          "createdAt"
+        ]
+      }
+    },
+    {
+      "id": "contact.create",
+      "label": "Create a contact",
+      "access": "write",
+      "method": "POST",
+      "path": "/crm/v3/objects/contacts",
+      "args": {
+        "email": {
+          "required": true
+        },
+        "firstname": {},
+        "lastname": {}
+      },
+      "body_json": {
+        "properties": {
+          "email": "{email}",
+          "firstname": "{firstname}",
+          "lastname": "{lastname}"
+        }
+      },
+      "confirm": "Create the HubSpot contact {email}?"
+    }
+  ]
+}
