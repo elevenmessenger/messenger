@@ -325,9 +325,15 @@ export function personalApps() {
 // its render() is the whole thread, no chat view and no toggle (the original
 // full-pane model). "Wants a chat view" and "knows how to project into chat" are
 // the same fact, so companion stays opt-in and never mandatory — see CLAUDE.md.
+//
+// 🤖 `groupChatOnly: true` splits that fact in two: the app still implements
+// chatMessage (so foldGroupAppEventBubble can project its events into a GROUP
+// chat that has it added — see shell.js), but its personal thread stays a pure
+// takeover. For a personal-instance secrets/notes tool that wants group activity
+// visible without ever growing a Chat view of its own private thread (the Vault).
 export function appWantsChatView(name) {
   const app = appByName(name);
-  return !!(app && typeof app.chatMessage === "function");
+  return !!(app && typeof app.chatMessage === "function" && !app.groupChatOnly);
 }
 
 // appDefaultView is the view a companion app-thread opens in when the user
@@ -728,6 +734,12 @@ let currentUserName = null; // your screen name — the fallback for uid-less le
 export function setCurrentUser(uid, name) {
   currentUser = uid;
   currentUserName = name || null;
+}
+// 🤖 currentUserId lets a `preview(event)` hook say "You" for the reader's own
+// event — preview hooks take no ctx (they're pure `event => string`), so this
+// is the one narrow door to "who's reading" outside a full ctx (see vault.js).
+export function currentUserId() {
+  return currentUser;
 }
 let resolveAppThread = null; // (appName) → Promise<threadId>
 export function setAppThreadResolver(fn) {

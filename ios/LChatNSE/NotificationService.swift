@@ -111,7 +111,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // the feed folds (renderable), so app events land as their chat lines.
         guard let id = (info["id"] as? NSNumber)?.int64Value, id > 0,
               let at = (info["at"] as? NSNumber)?.int64Value,
-              let stored = ChatFeedModel.renderable(blob, key: key)
+              let stored = ChatFeedModel.renderable(blob, key: key, group: entry.group)
         else {
             ship(deliver)
             return

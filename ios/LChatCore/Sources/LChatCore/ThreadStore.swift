@@ -399,7 +399,14 @@ public final class ThreadStore: ObservableObject {
     // DM, more = group). Generates a fresh thread key, wraps it to every member
     // (including us) via ECIES, encrypts the group name, and creates the thread; the
     // server dedupes DMs. Returns the thread id (refreshing the list), or nil on error.
-    public func createChat(memberIDs others: [String], groupName: String?) async -> String? {
+    // `group` = the caller's explicit intent (the group flow was used) — the
+    // web's createThread(opts.group) rule, so a one-other-person group is a
+    // real kind:"group" (its name and shared apps stick), never a deduped DM.
+    // `apps` (groups only) seeds the new group's shared apps: one encrypted
+    // groupapps.add event each, posted into the fresh log exactly as the web's
+    // ⋮ → Add apps emits them — so every member (web included) folds the same list.
+    public func createChat(memberIDs others: [String], groupName: String?,
+                           group: Bool = false, apps: [String] = []) async -> String? {
         guard let api, !myUserId.isEmpty else {
             loadError = "Couldn't determine your identity yet — try again in a moment."
             return nil
@@ -415,18 +422,22 @@ public final class ThreadStore: ObservableObject {
             return nil
         }
 
-        let kind = others.isEmpty ? "self" : (others.count == 1 ? "dm" : "group")
+        let kind = others.isEmpty ? "self" : (group || others.count > 1 ? "group" : "dm")
         let name = groupName?.trimmingCharacters(in: .whitespaces)
         let memberIDs = ids
         let memberPubs = pubs
-        // Key generation, the name encrypt and one ECDH wrap PER MEMBER — a
-        // big group is many milliseconds; all of it happens off main.
-        let built: (nameBlob: String, members: [[String: String]])? =
+        let seedApps = kind == "group" ? apps : []
+        let screenName = instance.screenName
+        let uid = myUserId
+        // Key generation, the name encrypt, one ECDH wrap PER MEMBER and the
+        // seed-app event encrypts — a big group is many milliseconds; all of
+        // it happens off main.
+        let built: (nameBlob: String, members: [[String: String]], appBlobs: [String])? =
             await Task.detached(priority: .userInitiated) {
                 let raw = ECIES.randomAESKey()
+                let key = try? GroupKey(rawKey: raw)
                 var nameBlob = ""
-                if kind == "group", let n = name, !n.isEmpty,
-                   let key = try? GroupKey(rawKey: raw) {
+                if kind == "group", let n = name, !n.isEmpty, let key {
                     nameBlob = (try? key.encryptJSON(["name": n])) ?? ""
                 }
                 var members: [[String: String]] = []
@@ -436,7 +447,23 @@ public final class ThreadStore: ObservableObject {
                     else { return nil }
                     members.append(["user_id": id, "wrapped": wrapped])
                 }
-                return (nameBlob, members)
+                // The web's emit envelope around {type:"groupapps.add", app}:
+                // stamped with name, ts (ms) and uid so every client folds and
+                // attributes it identically.
+                var appBlobs: [String] = []
+                if let key {
+                    let ts = Int64(Date().timeIntervalSince1970 * 1000)
+                    for app in seedApps {
+                        var payload: [String: Any] = ["type": "groupapps.add", "app": app,
+                                                      "name": screenName, "ts": ts]
+                        if !uid.isEmpty { payload["uid"] = uid }
+                        if let data = try? JSONSerialization.data(withJSONObject: payload),
+                           let blob = try? key.encryptBytes(data).base64urlEncodedString() {
+                            appBlobs.append(blob)
+                        }
+                    }
+                }
+                return (nameBlob, members, appBlobs)
             }.value
         guard let built else {
             loadError = "Couldn't wrap the chat key."
@@ -447,6 +474,12 @@ public final class ThreadStore: ObservableObject {
                                                members: built.members) else {
             loadError = "Couldn't start the chat. Try again."
             return nil
+        }
+        // Seed the shared apps into the fresh log BEFORE anyone opens it, so
+        // the first open already folds them. Best-effort: a lost event just
+        // means adding the app again from the group's menu.
+        for blob in built.appBlobs {
+            await api.postMessage(thread: tid, blob: blob)
         }
         await refresh()
         return tid

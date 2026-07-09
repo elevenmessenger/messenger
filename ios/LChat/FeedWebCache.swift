@@ -49,9 +49,13 @@ final class FeedWebCache {
 
     // The live webview for this thread — reused if we have it, created (and left
     // loading) if not. Marks the entry most-recently-used so eviction spares it.
+    // `app` names one of a GROUP's added apps: that pane renders the app's
+    // interface instead of the chat feed, and caches separately from the feed
+    // (same thread, different surface).
     func webView(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                 instanceKeyB64: String?) -> WKWebView {
-        let e = entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64)
+                 instanceKeyB64: String?, app: String? = nil) -> WKWebView {
+        let e = entry(for: instance, thread: thread, myUserId: myUserId,
+                      instanceKeyB64: instanceKeyB64, app: app)
         e.lastUsed = Date()
         return e.web
     }
@@ -59,8 +63,9 @@ final class FeedWebCache {
     // The bridge that owns this thread's webview. ChatView observes this instead of
     // creating its own, so composer state (staged reply/photo) survives with the page.
     func bridge(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                instanceKeyB64: String?) -> WebBridge {
-        entry(for: instance, thread: thread, myUserId: myUserId, instanceKeyB64: instanceKeyB64).bridge
+                instanceKeyB64: String?, app: String? = nil) -> WebBridge {
+        entry(for: instance, thread: thread, myUserId: myUserId,
+              instanceKeyB64: instanceKeyB64, app: app).bridge
     }
 
     // Pre-warm feeds for the given threads (the top of the sidebar): create their
@@ -73,14 +78,17 @@ final class FeedWebCache {
     }
 
     private func entry(for instance: SavedInstance, thread: ChatThread, myUserId: String,
-                       instanceKeyB64: String?) -> Entry {
-        let key = instance.id + "|" + thread.id
+                       instanceKeyB64: String?, app: String? = nil) -> Entry {
+        // One shared pane per group for ALL its apps (switching apps is a JS
+        // call into the same page — WebBridge.setGroupApp — not a reload), so
+        // the key marks the surface, not the app.
+        let key = instance.id + "|" + thread.id + (app != nil ? "|groupapps" : "")
         // Reuse only if the page was seeded with the same thread key — a re-invite /
         // key change makes the parked page stale, so rebuild it.
         if let e = entries[key], e.seedKey == thread.threadKeyB64 { return e }
         if let e = entries.removeValue(forKey: key) { release(e) }
         let e = makeEntry(instance: instance, thread: thread, myUserId: myUserId,
-                          instanceKeyB64: instanceKeyB64)
+                          instanceKeyB64: instanceKeyB64, app: app)
         entries[key] = e
         evictIfNeeded()
         return e
@@ -88,13 +96,13 @@ final class FeedWebCache {
 
     // The webview construction that used to live in ChatFeedWebView.makeUIView.
     private func makeEntry(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                           instanceKeyB64: String?) -> Entry {
+                           instanceKeyB64: String?, app: String? = nil) -> Entry {
         let bridge = WebBridge()
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         if let script = Self.bootScript(instance: instance, thread: thread, myUserId: myUserId,
-                                        instanceKeyB64: instanceKeyB64) {
+                                        instanceKeyB64: instanceKeyB64, app: app) {
             cfg.userContentController.addUserScript(script)
         }
         cfg.userContentController.add(bridge, name: "lchat")
@@ -123,7 +131,7 @@ final class FeedWebCache {
     // the thread key crosses over — never the user private key.
     // (AppViewMemory lives below so the seed and ChatView's toggle share one truth.)
     private static func bootScript(instance: SavedInstance, thread: ChatThread, myUserId: String,
-                                   instanceKeyB64: String?) -> WKUserScript? {
+                                   instanceKeyB64: String?, app: String? = nil) -> WKUserScript? {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
@@ -136,6 +144,12 @@ final class FeedWebCache {
             // page always start in agreement, parked OR freshly booted.
             "view": AppViewMemory.views[thread.id] ?? "chat",
         ]
+        if let app {
+            // A group's shared app pane: this page is purely that app's
+            // interface — the native screen renders the chat itself.
+            seed["app"] = app
+            seed["view"] = "interface"
+        }
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
         guard let data = try? JSONSerialization.data(withJSONObject: seed),
               let json = String(data: data, encoding: .utf8) else { return nil }
@@ -175,4 +189,11 @@ final class FeedWebCache {
 // memory only, like the web's appThreadView; deliberately not persisted.
 enum AppViewMemory {
     static var views: [String: String] = [:]
+}
+
+// A GROUP chat's chosen view for this session: nil/absent = the conversation,
+// an app id = that added app's interface. The native mirror of the web's
+// groupAppView; session memory only, like AppViewMemory.
+enum GroupAppMemory {
+    static var selection: [String: String] = [:] // thread id -> app id
 }
