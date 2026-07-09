@@ -409,6 +409,20 @@ public final class ThreadStore: ObservableObject {
         // Public keys for everyone in the thread (ourselves from the instance keypair).
         var pubs = [myUserId: instance.userPub]
         for e in roster where ids.contains(e.user_id) { pubs[e.user_id] = e.public_key }
+        // An invited person who hasn't opened their invite yet has NO keypair
+        // (an empty public_key on the roster) — there's no lock to wrap the
+        // chat key to. Say who, plainly, instead of failing on the wrap below.
+        let notJoined = ids.filter { (pubs[$0] ?? "").isEmpty && $0 != myUserId }
+        guard notJoined.isEmpty else {
+            let names = notJoined
+                .compactMap { id in roster.first(where: { $0.user_id == id })?.label }
+                .filter { !$0.isEmpty }
+                .sorted()
+            loadError = names.isEmpty
+                ? "They haven't joined yet — you can chat once they open their invite."
+                : "\(names.joined(separator: ", ")) \(names.count == 1 ? "hasn't" : "haven't") joined yet — you can chat once they open their invite."
+            return nil
+        }
         guard ids.allSatisfy({ pubs[$0] != nil }) else {
             loadError = "Couldn't find a key for everyone selected."
             return nil
