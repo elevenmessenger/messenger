@@ -178,25 +178,6 @@ public struct LChatAPI {
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 
-    /// A thread's encrypted app-state snapshot (GET /api/threads/{id}/state,
-    /// slot "apps" — the web writes it; native reads it to seed folded app
-    /// state beyond the message window). Empty blob + version 0 = none saved.
-    public func threadState(thread: String, slot: String) async -> (blob: String, version: Int64)? {
-        var comps = URLComponents(url: baseURL.appending(path: "/api/threads/\(thread)/state"),
-                                  resolvingAgainstBaseURL: false)!
-        comps.queryItems = [URLQueryItem(name: "token", value: token),
-                            URLQueryItem(name: "slot", value: slot)]
-        guard let url = comps.url else { return nil }
-        struct Resp: Codable {
-            let blob: String?
-            let version: Int64?
-        }
-        guard let (data, resp) = try? await session.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let r = try? JSONDecoder().decode(Resp.self, from: data) else { return nil }
-        return (r.blob ?? "", r.version ?? 0)
-    }
-
     /// Update the admin group settings, merging over the current trio (the
     /// server's setGroup clears any field it isn't sent — the web's
     /// saveGroupSettings does the same GET+merge). Admin: the device token's
