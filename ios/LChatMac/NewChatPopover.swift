@@ -12,6 +12,7 @@ struct NewChatPopover: View {
 
     @State private var groupMode = false
     @State private var selected: Set<String> = []
+    @State private var selectedApps: Set<String> = []
     @State private var groupName = ""
     @State private var busy = false
     @State private var error: String?
@@ -31,6 +32,7 @@ struct NewChatPopover: View {
                 Button(groupMode ? "Single chat" : "New group…") {
                     groupMode.toggle()
                     selected = []
+                    selectedApps = []
                 }
                 .buttonStyle(.link)
                 .font(.system(size: 12))
@@ -48,7 +50,9 @@ struct NewChatPopover: View {
                     }
                     // Personal apps, like the web's New-chat APPS section:
                     // click to open (created on first use). Not group members,
-                    // so they hide in group mode.
+                    // so in group mode this becomes SHARED APPS instead —
+                    // tick the apps the new group should start with (each one
+                    // lands as a groupapps.add in the fresh log).
                     if !groupMode {
                         Text("APPS")
                             .font(.system(size: 10, weight: .semibold))
@@ -57,6 +61,15 @@ struct NewChatPopover: View {
                             .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
                         ForEach(ThreadStore.personalApps, id: \.id) { appEntry in
                             appRow(appEntry)
+                        }
+                    } else {
+                        Text("SHARED APPS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .kerning(0.5)
+                            .foregroundStyle(.tertiary)
+                            .padding(EdgeInsets(top: 10, leading: 8, bottom: 2, trailing: 0))
+                        ForEach(GroupApps.catalog, id: \.id) { appEntry in
+                            groupAppRow(appEntry)
                         }
                     }
                 }
@@ -155,11 +168,44 @@ struct NewChatPopover: View {
         .disabled(busy)
     }
 
+    // A tickable row for a shared app in group mode — same shape as personRow's
+    // multi-select, the app's glyph for a face.
+    private func groupAppRow(_ entry: (id: String, title: String, glyph: String)) -> some View {
+        Button {
+            if selectedApps.contains(entry.id) {
+                selectedApps.remove(entry.id)
+            } else {
+                selectedApps.insert(entry.id)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                NativeChatView.ThreadAvatar(title: entry.title, source: nil,
+                                            size: 26, glyph: entry.glyph)
+                Text(entry.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                Image(systemName: selectedApps.contains(entry.id)
+                      ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selectedApps.contains(entry.id)
+                                     ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+    }
+
     private func create(_ memberIDs: [String], name: String?) {
         busy = true
         error = nil
+        let apps = groupMode ? Array(selectedApps).sorted() : []
         Task {
-            let threadID = await store.createChat(memberIDs: memberIDs, groupName: name)
+            let threadID = await store.createChat(memberIDs: memberIDs, groupName: name,
+                                                  apps: apps)
             busy = false
             if let threadID {
                 onCreated(threadID)

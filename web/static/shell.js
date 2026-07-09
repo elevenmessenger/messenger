@@ -766,11 +766,23 @@ async function bootEmbed() {
     // interface, so without this the pane would default to the chat view and
     // show a second, redundant web chat beside the native one.
     if (embed.view && threadApp[tid]) appThreadView[tid] = embed.view;
+    // 🤖 A GROUP's shared app pane: the native shell names which added app to
+    // show (its own header switch renders chat natively, so this page is
+    // purely that app's interface). Assigned directly — the groupapps fold
+    // hasn't run yet, so setAppThreadView's guard would reject it here; the
+    // open below folds state and refreshGroupAppsUI applies the view.
+    if (embed.app) {
+      groupAppView[tid] = embed.app;
+      appThreadView[tid] = "interface";
+    }
     renderApp();
     await openThread(tid);
     connectWS();
     installNativeBridge();
     startHeartbeat();
+    // The pane has real content now — the native shell drops its loading
+    // veil on this (didFinish fires long before the app has painted).
+    nativePost({ ready: true });
   } catch (e) {
     console.error(e);
     nativePost({ error: "Couldn't open this chat." });
@@ -836,6 +848,18 @@ function installNativeBridge() {
       const tid = embed && embed.threadId;
       if (!tid) return;
       setAppThreadView(tid, view === "interface" ? "interface" : "chat");
+    },
+    // Swap which of a GROUP's added apps the Interface pane shows — the native
+    // header's app dropdown drives this without a page reload (the pane
+    // re-renders from already-folded state). Unknown names stay inert:
+    // renderGroupAppPane resolves via groupAppsFor, which filters to the
+    // catalog of group-capable apps.
+    setGroupApp(app) {
+      const tid = embed && embed.threadId;
+      if (!tid || typeof app !== "string" || !app) return;
+      groupAppView[tid] = app;
+      appThreadView[tid] = "interface";
+      refreshGroupAppsUI(tid);
     },
     // Composer typeahead for the native input: same token detection + ranking
     // as the web menu (composerToken + typeaheadItems). caret is a UTF-16

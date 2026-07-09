@@ -155,11 +155,19 @@ struct ChatView: View {
                         }
                 }
                 .allowsHitTesting(false)
+                // A booting page is a blank pane — veil it until it has
+                // painted ({ready:true} from shell.js, or the nav fallback).
+                if !bridge.pageReady {
+                    WebLoadingVeil()
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
             } else {
                 ContentUnavailableView("Can't open this chat", systemImage: "exclamationmark.triangle",
                                        description: Text("This chat's address is invalid."))
             }
         }
+        .animation(.easeOut(duration: 0.25), value: bridge.pageReady)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // In the Interface view the app surface owns the whole pane —
             // including its own inputs (To-do's add row, Reminders' form) —
@@ -539,6 +547,27 @@ struct ChatView: View {
 final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     weak var webView: WKWebView?
 
+    // True once the page has real content to show. The page posts {ready:true}
+    // after its first render (shell.js bootEmbed) — that's the honest "painted"
+    // moment; didFinish is only a fallback (it fires when the HTML lands, well
+    // before the app has drawn, and never fires again on a parked page). Hosts
+    // overlay a loading veil until this flips so a booting page never shows as
+    // a blank pane.
+    @Published var pageReady = false
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageReady = false
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        pageReady = true // show whatever the page has — a veil that never lifts is worse
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        pageReady = true
+    }
+
     // The native shell's floating bars + keyboard, as CSS pixel insets. The page
     // pads the feed with these (--native-top/bottom-inset in style.css) so
     // messages scroll under the glass but rest clear of it. Kept and re-applied
@@ -594,6 +623,11 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         applyInsets()
         applyKeyboardDismiss()
+        // Fallback for a page that never posts {ready:true} (an older server's
+        // shell.js): give its boot a beat to paint, then lift the veil anyway.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.pageReady = true
+        }
     }
 
     // MARK: Interactive keyboard dismissal
@@ -686,6 +720,14 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     func setAppView(_ view: String) {
         webView?.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.setAppView && window.lchatNative.setAppView('\(view)')")
+    }
+
+    // Swap which of a group's added apps the shared pane shows (shell.js
+    // setGroupApp) — no reload, the pane re-renders from folded state. `app`
+    // is a catalog id (ours, never user text — safe to interpolate).
+    func setGroupApp(_ app: String) {
+        webView?.evaluateJavaScript(
+            "window.lchatNative && window.lchatNative.setGroupApp && window.lchatNative.setGroupApp('\(app)')")
     }
 
     // WKUIDelegate shows nothing for window.confirm()/alert() unless we implement
@@ -819,6 +861,7 @@ final class WebBridge: NSObject, ObservableObject, WKScriptMessageHandler, WKNav
     // {error: String} when an upload/stage fails. Both arrive on the one "lchat" handler.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "lchat", let body = message.body as? [String: Any] else { return }
+        if body["ready"] as? Bool == true { pageReady = true }
         if let staged = body["staged"] as? Bool { attachmentStaged = staged }
         if let err = body["error"] as? String { lastError = err }
         if body.keys.contains("replying") {
