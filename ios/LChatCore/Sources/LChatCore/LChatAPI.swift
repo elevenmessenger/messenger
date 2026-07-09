@@ -129,6 +129,41 @@ public struct LChatAPI {
         return r.id
     }
 
+    /// One thread's encrypted mini-app state snapshot (GET
+    /// /api/threads/{id}/state) — the slot-"apps" blob the web saves so a
+    /// client can seed its fold without re-reading the whole log. version 0 +
+    /// empty blob = nothing saved yet.
+    public func threadState(thread: String, slot: String) async -> (blob: String, version: Int64)? {
+        struct Resp: Codable { let blob: String?; let version: Int64? }
+        let items = [
+            URLQueryItem(name: "token", value: token),
+            URLQueryItem(name: "slot", value: slot),
+        ]
+        guard let r = try? await getJSON("/api/threads/\(thread)/state", Resp.self, query: items)
+        else { return nil }
+        return (r.blob ?? "", r.version ?? 0)
+    }
+
+    /// Post one encrypted message over REST — the socketless path (the share
+    /// extension, and thread-creation flows that write before any feed is
+    /// open). The hub still broadcasts to every member. Token in the query,
+    /// like sendViaREST — postMessage reads it there, not from the body.
+    @discardableResult
+    public func postMessage(thread: String, blob: String) async -> Bool {
+        var comps = URLComponents(url: baseURL.appending(path: "/api/messages"),
+                                  resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        guard let url = comps.url,
+              let data = try? JSONSerialization.data(withJSONObject:
+                  ["thread_id": thread, "blob": blob]) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        guard let (_, resp) = try? await session.data(for: req) else { return false }
+        return ((resp as? HTTPURLResponse)?.statusCode ?? 500) < 300
+    }
+
     /// Cancel a pending schedule by the id schedule() returned (the web's
     /// ctx.unschedule wire: DELETE /api/schedule/{id}).
     @discardableResult

@@ -71,11 +71,25 @@ public final class ChatFeedModel: ObservableObject {
     /// The sender's screen name — the composer needs it to build a /me line.
     public var myScreenName: String { instance.screenName }
     private let threadID: String
+    private let threadKind: String
     private let threadKeyB64: String
     private let myUserId: String
     private let api: LChatAPI?
     private let key: GroupKey?
     private var socket: ChatSocket?
+
+    // ---- group apps (the web's groupapps registry, folded natively) ---------
+
+    /// The mini-apps added to this GROUP chat (⋮ → Add apps on the web),
+    /// already filtered to the catalog like the web's groupAppsFor — always
+    /// empty for DMs/self threads. Drives the header's Chat|App switch.
+    @Published public private(set) var groupApps: [GroupApps.Item] = []
+    // The fold inputs: the encrypted slot-"apps" snapshot's seed + horizon,
+    // plus every groupapps.* event seen (keyed by server message id so pages
+    // can arrive in any order and the recompute stays deterministic).
+    private var groupAppsSeed: [GroupApps.Item] = []
+    private var groupAppsUpTo: Int64 = 0
+    private var groupAppsEvents: [Int64: GroupApps.Event] = [:]
 
     // The off-main crypto lane: every per-frame decrypt and every outgoing
     // encrypt runs detached through this serial chain — the main actor never
@@ -104,6 +118,7 @@ public final class ChatFeedModel: ObservableObject {
     public init(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         self.instance = instance
         self.threadID = thread.id
+        self.threadKind = thread.kind
         self.threadKeyB64 = thread.threadKeyB64
         self.myUserId = myUserId
         self.api = instance.baseURL.map { LChatAPI(baseURL: $0, token: instance.deviceToken) }
@@ -332,6 +347,7 @@ public final class ChatFeedModel: ObservableObject {
             return
         }
         Task { await loadHistory(api) }
+        if threadKind == "group" { Task { await seedGroupApps(api) } }
         let socket = ChatSocket(baseURL: base, token: instance.deviceToken)
         socket?.onFrame = { [weak self] frame in self?.apply(frame) }
         socket?.onStatus = { [weak self] s in
@@ -476,6 +492,81 @@ public final class ChatFeedModel: ObservableObject {
             await api.unschedule(sid) // never orphan a fire no remind.add points at
         }
         return sent
+    }
+
+    // ---- group apps: seed + fold + emit -------------------------------------
+
+    /// Seed the group-apps fold from the thread's encrypted slot-"apps"
+    /// snapshot (what the web saves on every fold advance). History windows at
+    /// 100 messages, so without this an app added long ago would be invisible;
+    /// with it, only events NEWER than the snapshot's horizon matter — exactly
+    /// the window loadHistory already fetches.
+    private func seedGroupApps(_ api: LChatAPI) async {
+        guard let key else { return }
+        guard let state = await api.threadState(thread: threadID, slot: "apps"),
+              !state.blob.isEmpty else { return }
+        let blob = state.blob
+        let parsed = await Task.detached(priority: .userInitiated) {
+            (try? key.decryptData(blob: blob)).flatMap(GroupApps.parseSnapshot)
+        }.value
+        guard let parsed else { return }
+        groupAppsSeed = parsed.seed
+        groupAppsUpTo = parsed.upTo
+        recomputeGroupApps()
+    }
+
+    // The groupapps.* wire shape — the event fields plus the transport
+    // envelope's name/ts (ts is ms; tolerate a float, JS numbers are doubles).
+    private struct GroupAppsWire: Decodable {
+        let type: String?
+        let app: String?
+        let name: String?
+        let ts: Double?
+    }
+
+    nonisolated static func groupAppsEvent(_ blob: String, key: GroupKey) -> GroupApps.Event? {
+        guard let w = try? key.decryptJSON(GroupAppsWire.self, blob: blob),
+              let type = w.type, type.hasPrefix("groupapps."),
+              let app = w.app, !app.isEmpty else { return nil }
+        return GroupApps.Event(type: type, app: app, by: w.name ?? "",
+                               ts: Int64(w.ts ?? 0))
+    }
+
+    private func foldGroupAppsEvent(id: Int64, _ e: GroupApps.Event) {
+        guard threadKind == "group", groupAppsEvents[id] != e else { return }
+        groupAppsEvents[id] = e
+        recomputeGroupApps()
+    }
+
+    private func recomputeGroupApps() {
+        let folded = GroupApps.known(GroupApps.fold(seed: groupAppsSeed,
+                                                    upTo: groupAppsUpTo,
+                                                    events: groupAppsEvents))
+        if folded != groupApps { groupApps = folded }
+    }
+
+    /// Add or remove a mini-app on this group — an ordinary encrypted event in
+    /// the group's log (the web's ⋮ → Add apps emit), folded by every member.
+    @discardableResult
+    public func sendGroupAppEvent(add: Bool, app: String) -> Bool {
+        guard threadKind == "group", !app.isEmpty, key != nil,
+              let socket, socket.isLive else { return false }
+        var payload = GroupAppsOut(type: add ? "groupapps.add" : "groupapps.remove",
+                                   app: app, name: instance.screenName,
+                                   ts: Int64(Date().timeIntervalSince1970 * 1000))
+        if !myUserId.isEmpty { payload.uid = myUserId }
+        encryptAndSend(payload, via: socket)
+        return true
+    }
+
+    // The outgoing groupapps event — shell.js's emit envelope around
+    // {type, app}: stamped with name, ts (ms) and uid like every app event.
+    private struct GroupAppsOut: Encodable {
+        let type: String
+        let app: String
+        let name: String
+        let ts: Int64
+        var uid: String?
     }
 
     /// Broadcast a /me-style action line ("Paul waves") — the composer builds
@@ -720,12 +811,19 @@ public final class ChatFeedModel: ObservableObject {
         guard let key else { return }
         let myUserId = self.myUserId
         let screenName = self.instance.screenName
-        let (fresh, stored): ([Message], [MessageStore.StoredMessage]) =
+        let wantGroupApps = threadKind == "group"
+        let (fresh, stored, appEvents): ([Message], [MessageStore.StoredMessage],
+                                         [(Int64, GroupApps.Event)]) =
             await Task.detached(priority: .userInitiated) {
             var out: [Message] = []
             var toStore: [MessageStore.StoredMessage] = []
+            var events: [(Int64, GroupApps.Event)] = []
             for row in rows {
-                guard let p = Self.renderable(row.blob, key: key) else { continue }
+                if wantGroupApps, let e = Self.groupAppsEvent(row.blob, key: key) {
+                    events.append((row.id, e))
+                }
+                guard let p = Self.renderable(row.blob, key: key, group: wantGroupApps)
+                else { continue }
                 toStore.append(.init(id: row.id, at: row.created_at,
                                      edited: (row.edited_at ?? 0) > 0,
                                      reactions: row.reactions ?? [], payload: p))
@@ -739,8 +837,12 @@ public final class ChatFeedModel: ObservableObject {
                                    attachments: p.attachments ?? [], reply: p.replyTo,
                                    reactions: row.reactions ?? [], raw: p))
             }
-            return (out, toStore)
+            return (out, toStore, events)
         }.value
+        if !appEvents.isEmpty {
+            for (id, e) in appEvents { groupAppsEvents[id] = e }
+            recomputeGroupApps()
+        }
         let instanceID = instance.id
         let tid = threadID
         Task.detached(priority: .utility) {
@@ -775,9 +877,13 @@ public final class ChatFeedModel: ObservableObject {
             }
             guard let id = frame.id, let blob = frame.blob, let key else { return }
             let at = frame.created_at ?? 0
-            decryptThenFold({ Self.renderable(blob, key: key) }) { model, payload in
-                model.foldDecrypted(id: id, at: at, payload: payload,
+            let wantGroupApps = threadKind == "group"
+            decryptThenFold({ (payload: Self.renderable(blob, key: key, group: wantGroupApps),
+                               groupApps: wantGroupApps ? Self.groupAppsEvent(blob, key: key) : nil)
+            }) { model, decrypted in
+                model.foldDecrypted(id: id, at: at, payload: decrypted.payload,
                                     edited: false, reactions: [])
+                if let e = decrypted.groupApps { model.foldGroupAppsEvent(id: id, e) }
             }
         case "typing":
             // The dedicated relay frame (bots use this path) — same payload.
@@ -818,6 +924,8 @@ public final class ChatFeedModel: ObservableObject {
             }
         case "delete":
             guard let id = frame.id else { return }
+            // A deleted groupapps event un-folds like the web's refold-on-delete.
+            if groupAppsEvents.removeValue(forKey: id) != nil { recomputeGroupApps() }
             var list = messages
             list.removeAll { $0.id == id }
             Self.refreshReplyCounts(&list)
@@ -974,11 +1082,12 @@ public final class ChatFeedModel: ObservableObject {
     // companion apps' Chat view projects them into chat lines on the web, and
     // this is that projection natively: decode the richer event and synthesize
     // a renderable payload (bot bubble or action line).
-    nonisolated public static func renderable(_ blob: String, key: GroupKey) -> MessagePayload? {
+    nonisolated public static func renderable(_ blob: String, key: GroupKey,
+                                              group: Bool = false) -> MessagePayload? {
         guard let p = try? key.decryptJSON(MessagePayload.self, blob: blob) else { return nil }
         if p.isRenderableChat { return p }
         guard let ev = try? key.decryptJSON(AppChatProjection.AppEvent.self, blob: blob),
-              let proj = AppChatProjection.project(ev) else { return nil }
+              let proj = AppChatProjection.project(ev, group: group) else { return nil }
         return MessagePayload(type: "chat",
                               uid: proj.action ? p.uid : nil,
                               name: proj.action ? p.name : AppChatProjection.title(proj.appID),
