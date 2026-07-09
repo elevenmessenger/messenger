@@ -62,6 +62,7 @@ public final class CreateSpaceModel: ObservableObject {
     var shakeX = 0.0, shakeY = 0.0, shakeRot = 0.0
     var dust = DustField()
     var confetti = ConfettiField()
+    var ambient = AmbientField()
     let haptics = CreateHaptics()
     private var lastDetent = 1
     private var settled: Result<SavedInstance, Error>?
@@ -101,6 +102,11 @@ public final class CreateSpaceModel: ObservableObject {
             } else {
                 pressure = max(0, pressure - dt * 1000 / 300)
             }
+            // The volume in your hand: a continuous rumble that swells with the
+            // slider (quiet at the bottom of the scale, strong by 10, straining
+            // through the hold). Detent ticks ride on top of it.
+            haptics.rumble(drive: min(1, pow(max(0, value - 1) / 9, 1.6) * 0.85
+                                         + pressure * 0.35), now: now)
             if pressure >= 1 { snapToEleven(now: now) }
         }
 
@@ -146,6 +152,7 @@ public final class CreateSpaceModel: ObservableObject {
             shakeRot = (Double.random(in: -0.5...0.5)) * 1.6 * level * mult
         }
         if !reduceMotion {
+            ambient.step(dt: dt, size: size)
             dust.step(dt: dt, level: level, size: size, fading: phase == .done)
             confetti.step(dt: dt, size: size)
         }
@@ -156,6 +163,7 @@ public final class CreateSpaceModel: ObservableObject {
         phaseT0 = now
         value = 10
         pressure = 0
+        haptics.stopRumble()
         haptics.snap()
         // Fire the real create NOW — the wild window overlaps the network time.
         Task { @MainActor in
@@ -206,7 +214,7 @@ public struct CreateSpaceView: View {
             }
         }
         .onAppear { model.haptics.prepare() }
-        .onDisappear { model.haptics.stopSputter() }
+        .onDisappear { model.haptics.stopAll() }
     }
 
     private func content(now: TimeInterval, size: CGSize) -> some View {
@@ -215,7 +223,11 @@ public struct CreateSpaceView: View {
         model.step(now: now, size: size, reduceMotion: reduceMotion)
 
         return ZStack {
+            // Home's ambient haze — drifting smoke puffs + rising motes —
+            // behind everything, theme-aware (bootscene.js's quiet sibling).
             if !reduceMotion {
+                AmbientCanvas(field: model.ambient)
+                    .allowsHitTesting(false)
                 DustCanvas(field: model.dust)
                     .allowsHitTesting(false)
             }
@@ -329,48 +341,74 @@ public struct CreateSpaceView: View {
     private func meter(now: TimeInterval) -> some View {
         let hot = model.phase == .snap || model.phase == .build
         let lit = hot ? 11 : Int(model.value.rounded())
-        return HStack(spacing: 4) {
+        return HStack(spacing: 3) {
             ForEach(1...11, id: \.self) { n in
                 let color: Color = n <= 7 ? .green : n <= 9 ? .orange : .red
                 let on = n <= lit
                 let fury = hot && n == 11 && Int(now / 0.14) % 2 == 1
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(on ? color : Color.secondary.opacity(0.18))
-                    .frame(height: 9)
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(on ? color : Color.secondary.opacity(0.12))
+                    .frame(height: 7)
                     .opacity(fury ? 0.25 : 1)
-                    .shadow(color: on ? color.opacity(0.6) : .clear, radius: on ? 3 : 0)
+                    .shadow(color: on ? color.opacity(0.55) : .clear, radius: on ? 2.5 : 0)
             }
         }
+        .padding(.bottom, 2)
+    }
+
+    /// A scale mark's fractional x: 1..10 across the run, 11 pinned past the gap.
+    private func markX(_ n: Int) -> Double {
+        n == 11 ? 1.0 : (Double(n - 1) / 9) * FaderMath.runEnd
     }
 
     private var fader: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let capX = model.capFraction * w
-            ZStack(alignment: .leading) {
-                // slot
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color.secondary.opacity(0.25))
-                    .frame(height: 6)
-                    .frame(maxHeight: .infinity, alignment: .center)
-                // ticks + numbers (1..10 across the run; 11 past the gap)
-                ForEach(1...11, id: \.self) { n in
-                    let fx = n == 11 ? 1.0 : (Double(n - 1) / 9) * FaderMath.runEnd
-                    tickAndNumber(n: n, lit: Int(model.value.rounded()) >= n)
-                        .position(x: fx * w, y: geo.size.height / 2)
+        VStack(spacing: 8) {
+            // The instrument: slot + ticks + cap. The drag lives on the WHOLE
+            // track (local coordinates — grab the cap or land anywhere), which
+            // is also what fixed dragging: a named coordinate space under the
+            // per-frame TimelineView rebuild resolved wrong on device.
+            GeometryReader { geo in
+                let w = geo.size.width
+                let midY = geo.size.height / 2
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.secondary.opacity(0.22))
+                        .frame(height: 6)
+                        .overlay(RoundedRectangle(cornerRadius: 3)
+                            .strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                        .frame(maxHeight: .infinity, alignment: .center)
+                    ForEach(1...11, id: \.self) { n in
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.55))
+                            .frame(width: 1.5, height: n == 1 || n == 11 ? 14 : 9)
+                            .position(x: markX(n) * w, y: midY)
+                    }
+                    cap
+                        .position(x: min(max(model.capFraction * w, 14), w), y: midY)
                 }
-                cap
-                    .position(x: min(max(capX, 15), w), y: geo.size.height / 2)
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .named("fader-track"))
-                            .onChanged { v in model.dragChanged(x: v.location.x, trackWidth: w) }
-                            .onEnded { _ in model.dragEnded() }
-                    )
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { v in model.dragChanged(x: v.location.x, trackWidth: w) }
+                        .onEnded { _ in model.dragEnded() }
+                )
             }
-            .coordinateSpace(name: "fader-track")
-            .contentShape(Rectangle())
+            .frame(height: 48)
+            // The scale, on its own row so the cap never sits on the numbers.
+            GeometryReader { geo in
+                let hot = model.phase == .snap || model.phase == .build
+                ForEach(1...11, id: \.self) { n in
+                    let arming = n == 11 && (model.overpull || hot)
+                    Text("\(n)")
+                        .font(.system(size: 11, weight: n == 11 ? .heavy : .semibold))
+                        .foregroundStyle(arming ? Color.red
+                            : (Int(model.value.rounded()) >= n ? Color.primary : Color.secondary))
+                        .scaleEffect(hot && n == 11 ? 1.4 : 1)
+                        .position(x: markX(n) * geo.size.width, y: 8)
+                }
+            }
+            .frame(height: 16)
         }
-        .frame(height: 74) // 46pt instrument + the number row below it
         .accessibilityElement()
         .accessibilityLabel("Volume slider — slide to eleven to create your space")
         .accessibilityAdjustableAction { direction in
@@ -388,43 +426,27 @@ public struct CreateSpaceView: View {
         }
     }
 
-    private func tickAndNumber(n: Int, lit: Bool) -> some View {
-        let hot = model.phase == .snap || model.phase == .build
-        let arming = n == 11 && (model.overpull || hot)
-        return VStack(spacing: 5) {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.6))
-                .frame(width: 1.5, height: n == 1 || n == 11 ? 10 : 7)
-            Text("\(n)")
-                .font(.system(size: 11, weight: n == 11 ? .heavy : .semibold))
-                .foregroundStyle(arming ? Color.red : (lit ? Color.primary : Color.secondary))
-                .scaleEffect(hot && n == 11 ? 1.4 : 1)
-        }
-        .offset(y: 12)
-    }
-
-    /// The mixing-console cap: gradient body, two grooves, accent stripe.
+    /// The mixing-console cap: gradient body, two grooves, a quiet accent stripe.
     private var cap: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(LinearGradient(colors: [Color(white: 0.55), Color(white: 0.32)],
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.62), Color(white: 0.36)],
                                      startPoint: .top, endPoint: .bottom))
-                .frame(width: 30, height: 44)
-                .shadow(radius: 2, y: 1)
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.25), lineWidth: 0.5))
+                .frame(width: 28, height: 44)
+                .shadow(color: .black.opacity(0.3), radius: 3, y: 2)
             VStack {
-                Rectangle().fill(Color.black.opacity(0.35)).frame(width: 22, height: 1)
+                Rectangle().fill(Color.black.opacity(0.3)).frame(width: 18, height: 1)
                 Spacer()
-                Rectangle().fill(Color.black.opacity(0.35)).frame(width: 22, height: 1)
+                Rectangle().fill(Color.black.opacity(0.3)).frame(width: 18, height: 1)
             }
-            .frame(width: 30, height: 26)
+            .frame(width: 28, height: 24)
             Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: 3, height: 32)
+                .fill(Color.accentColor.opacity(0.9))
+                .frame(width: 2, height: 24)
         }
-        .contentShape(Rectangle().inset(by: -12)) // a fatter touch target than the cap
-        #if os(iOS)
-        .hoverEffect(.lift)
-        #endif
+        .allowsHitTesting(false) // the track owns the gesture
     }
 }
 
@@ -434,21 +456,27 @@ struct DustParticle {
     var x: Double, y: Double, vx: Double, vy: Double, r: Double, accent: Bool
 }
 
-/// Bottom-edge motes that kick upward with the volume (fader.js initDust):
-/// gravity 0.62/frame, kick odds 0.02 + level·0.2, bigger jumps past eleven.
+/// Stage dust that lives OFFSTAGE, just below the bottom edge — the screen
+/// starts clean, and turning the volume up kicks motes into view from below
+/// (fader.js initDust, floor-shifted): gravity 0.62/frame, kick odds
+/// 0.02 + level·0.2, bigger jumps past eleven. A settled mote rests below the
+/// edge again, so silence always empties the stage.
 final class DustField {
     var particles: [DustParticle] = []
     var fade = 1.0
+    /// How far below the visible edge a resting mote sits.
+    static let restDepth = 8.0
     private var seeded = false
 
     func step(dt: TimeInterval, level: Double, size: CGSize, fading: Bool) {
         guard size.width > 0, size.height > 0 else { return }
         let f = dt * 60 // web steps in ~frame units
+        let floor = size.height + Self.restDepth
         if !seeded {
             seeded = true
             particles = (0..<70).map { _ in
-                DustParticle(x: .random(in: 0...size.width), y: size.height - .random(in: 0...6),
-                             vx: .random(in: -0.15...0.15), vy: 0,
+                DustParticle(x: .random(in: 0...size.width), y: floor,
+                             vx: 0, vy: 0,
                              r: .random(in: 0.8...2.2), accent: Double.random(in: 0...1) < 0.18)
             }
         }
@@ -456,19 +484,20 @@ final class DustField {
         let kickOdds = 0.02 + level * 0.2
         for i in particles.indices {
             var p = particles[i]
-            if p.vy == 0, Double.random(in: 0...1) < kickOdds * f {
+            // Only the volume lifts a resting mote into view.
+            if p.vy == 0, p.y >= floor, level > 0.02, Double.random(in: 0...1) < kickOdds * f {
                 let peak = level > 1 ? Double.random(in: 0.5...0.9) * size.height
                                      : level * level * size.height * 0.6
-                p.vy = -sqrt(max(0.1, 2 * 0.62 * peak)) * .random(in: 0.6...1)
+                p.vy = -sqrt(max(0.1, 2 * 0.62 * (peak + Self.restDepth))) * .random(in: 0.6...1)
                 p.vx = .random(in: -0.8...0.8)
             }
             p.vy += 0.62 * f
             p.x += p.vx * f
             p.y += p.vy * f
-            if p.y >= size.height {
-                p.y = size.height
-                // light bounce, else settle
-                p.vy = p.vy > 1.2 ? p.vy * -0.42 : 0
+            if p.y >= floor {
+                p.y = floor
+                // Bounce while it still has energy; otherwise settle offstage.
+                if p.vy > 1.2 { p.vy *= -0.42 } else { p.vy = 0; p.vx = 0 }
             }
             if p.x < 0 { p.x += size.width }
             if p.x > size.width { p.x -= size.width }
@@ -481,14 +510,108 @@ struct DustCanvas: View {
     let field: DustField
 
     var body: some View {
-        Canvas { ctx, _ in
-            for p in field.particles {
+        Canvas { ctx, size in
+            for p in field.particles where p.y < size.height {
                 let rect = CGRect(x: p.x - p.r, y: p.y - p.r, width: p.r * 2, height: p.r * 2)
                 let color: Color = p.accent ? .accentColor : .secondary
                 ctx.fill(Path(ellipseIn: rect),
                          with: .color(color.opacity(0.5 * field.fade)))
             }
         }
+    }
+}
+
+// ---- ambient haze (home's bootscene, the quiet sibling) ----------------------
+
+struct AmbientPuff {
+    var x: Double, y: Double, vx: Double, r: Double, phase: Double, alpha: Double
+}
+
+struct AmbientMote {
+    var x: Double, y: Double, vy: Double, sway: Double, r: Double, alpha: Double
+}
+
+/// Home's ambient background, ported small: soft smoke puffs drifting sideways
+/// and dust motes rising through them. Runs the whole time the create screen
+/// is up — the room the instrument lives in, not a volume effect.
+final class AmbientField {
+    var puffs: [AmbientPuff] = []
+    var motes: [AmbientMote] = []
+    var t = 0.0
+    private var seeded = false
+
+    func step(dt: TimeInterval, size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        t += dt
+        if !seeded {
+            seeded = true
+            puffs = (0..<12).map { _ in
+                AmbientPuff(x: .random(in: -80...size.width + 80),
+                            y: .random(in: size.height * 0.25...size.height * 1.05),
+                            vx: .random(in: -6...6).clampedAwayFromZero(min: 2),
+                            r: .random(in: 70...150),
+                            phase: .random(in: 0...(2 * .pi)),
+                            alpha: .random(in: 0.05...0.1))
+            }
+            motes = (0..<36).map { _ in
+                AmbientMote(x: .random(in: 0...size.width),
+                            y: .random(in: 0...size.height),
+                            vy: .random(in: 8...22),
+                            sway: .random(in: 0...(2 * .pi)),
+                            r: .random(in: 1...2.4),
+                            alpha: .random(in: 0.12...0.3))
+            }
+        }
+        for i in puffs.indices {
+            puffs[i].x += puffs[i].vx * dt
+            if puffs[i].x < -160 { puffs[i].x = size.width + 160 }
+            if puffs[i].x > size.width + 160 { puffs[i].x = -160 }
+        }
+        for i in motes.indices {
+            motes[i].y -= motes[i].vy * dt
+            motes[i].x += sin(t * 0.6 + motes[i].sway) * 6 * dt
+            if motes[i].y < -4 {
+                motes[i].y = size.height + 4
+                motes[i].x = .random(in: 0...size.width)
+            }
+        }
+    }
+}
+
+struct AmbientCanvas: View {
+    let field: AmbientField
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        // Dark room: white smoke, light motes. Light room: grey smoke, dark
+        // motes — bootscene.js's two-theme rule.
+        let smoke: Color = scheme == .dark ? .white : Color(white: 0.25)
+        let mote: Color = scheme == .dark ? .white : Color(white: 0.15)
+        ZStack {
+            Canvas { ctx, _ in
+                for p in field.puffs {
+                    let bob = sin(field.t * 0.4 + p.phase) * 10
+                    let rect = CGRect(x: p.x - p.r, y: p.y + bob - p.r * 0.6,
+                                      width: p.r * 2, height: p.r * 1.2)
+                    ctx.fill(Path(ellipseIn: rect), with: .color(smoke.opacity(p.alpha)))
+                }
+            }
+            .blur(radius: 28)
+            Canvas { ctx, _ in
+                for m in field.motes {
+                    let rect = CGRect(x: m.x - m.r, y: m.y - m.r, width: m.r * 2, height: m.r * 2)
+                    ctx.fill(Path(ellipseIn: rect), with: .color(mote.opacity(m.alpha)))
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private extension Double {
+    /// Keep a random drift speed from being visually dead-stopped.
+    func clampedAwayFromZero(min m: Double) -> Double {
+        abs(self) < m ? (self < 0 ? -m : m) : self
     }
 }
 
@@ -571,9 +694,12 @@ public final class CreateHaptics {
     private var engine: CHHapticEngine?
     private let impact = UIImpactFeedbackGenerator(style: .rigid)
     private let notify = UINotificationFeedbackGenerator()
+    private var rumblePlayer: CHHapticAdvancedPatternPlayer?
     #endif
     private var nextHold: TimeInterval = 0
     private var nextSputter: TimeInterval = 0
+    private var nextRumbleUpdate: TimeInterval = 0
+    private var rumbling = false
     private var sputtering = false
 
     public init() {}
@@ -621,6 +747,48 @@ public final class CreateHaptics {
         tap(intensity: 0.2 + 0.8 * pressure, sharpness: 0.7)
     }
 
+    /// The volume itself, in the hand: one long continuous haptic whose
+    /// intensity tracks `drive` (0…1) — silent near the bottom of the scale,
+    /// a real rumble by 10. Updated ~20Hz via dynamic parameters; the detent
+    /// taps punch through on top of it.
+    func rumble(drive: Double, now: TimeInterval) {
+        #if os(iOS)
+        guard let engine else { return }
+        if drive < 0.02 {
+            if rumbling { stopRumble() }
+            return
+        }
+        guard now >= nextRumbleUpdate else { return }
+        nextRumbleUpdate = now + 0.05
+        if rumblePlayer == nil {
+            let event = CHHapticEvent(eventType: .hapticContinuous, parameters: [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: 1),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.4),
+            ], relativeTime: 0, duration: 3600)
+            if let pattern = try? CHHapticPattern(events: [event], parameters: []) {
+                rumblePlayer = try? engine.makeAdvancedPlayer(with: pattern)
+            }
+        }
+        guard let player = rumblePlayer else { return }
+        if !rumbling {
+            rumbling = (try? player.start(atTime: 0)) != nil
+        }
+        try? player.sendParameters([
+            CHHapticDynamicParameter(parameterID: .hapticIntensityControl,
+                                     value: Float(drive), relativeTime: 0),
+            CHHapticDynamicParameter(parameterID: .hapticSharpnessControl,
+                                     value: Float(0.2 + 0.5 * drive), relativeTime: 0),
+        ], atTime: 0)
+        #endif
+    }
+
+    func stopRumble() {
+        #if os(iOS)
+        try? rumblePlayer?.stop(atTime: 0)
+        #endif
+        rumbling = false
+    }
+
     /// Eleven. A full-strength thud; the sputter starts on the next tick.
     func snap() {
         tap(intensity: 1, sharpness: 1)
@@ -639,6 +807,11 @@ public final class CreateHaptics {
     }
 
     func stopSputter() { sputtering = false }
+
+    func stopAll() {
+        stopSputter()
+        stopRumble()
+    }
 
     func success() {
         stopSputter()
