@@ -91,6 +91,8 @@ import {
   messageActionsFor,
   renderInline as renderAppLine,
   appStateFor,
+  setCommandPanelObserver,
+  closeCommandPanel,
 } from "/static/apps.js";
 // Register the mini-apps (side-effect imports). Each is a single self-contained
 // file (JS + its own CSS). Personal apps get their own sidebar thread; shared
@@ -765,6 +767,9 @@ function hideLoading() {
 // that (feed render, send, reactions, edits, typing, attachments) is reused as-is.
 async function bootEmbed() {
   document.body.classList.add("native-embed");
+  // Command-host pages collapse to just the panel (style.css .command-host
+  // rules) — classed before the first render so the feed never flashes.
+  if (embed.mode === "command") document.body.classList.add("command-host");
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -812,6 +817,10 @@ async function bootEmbed() {
     await openThread(tid);
     connectWS();
     installNativeBridge();
+    // Command-host mode (the Mac shell's panel webview): this page exists to
+    // RUN slash commands and show their panels — the native feed renders the
+    // chat itself. See installCommandHost.
+    if (embed.mode === "command") installCommandHost(tid);
     startHeartbeat();
     // The pane has real content now — the native shell drops its loading
     // veil on this (didFinish fires long before the app has painted).
@@ -923,6 +932,46 @@ function installNativeBridge() {
       if (feed && (force || feedAtBottom)) pinFeedToBottom(feed, openSeq);
     },
   };
+}
+
+// ---- command host (embed.mode === "command") -------------------------------
+//
+// The native Mac shell renders chat NATIVELY, so it has no JS command engine —
+// this page is that engine, one per thread: the shell keeps it hidden, forwards
+// a typed slash command to window.lchatNative.runCommand, and reveals the
+// webview only while a panel is showing (body.command-host CSS collapses
+// everything except the .cmd-panel, so the webview IS the panel). Private
+// replies post back as {notice} for the shell to render inline; panel
+// visibility and height post as {panel}; a panel's insertText already posts
+// {composerInsert} (chat.js) for the shell's own composer.
+function installCommandHost(tid) {
+  // Content height for the shell's frame. scrollHeight is the content EXTENT,
+  // immune to the max-height clamp and to the webview being 0-tall while
+  // hidden — the one measurement that works before the shell reveals it.
+  const measure = () => {
+    const body = document.querySelector(".cmd-panel-body");
+    const head = document.querySelector(".cmd-panel-head");
+    return Math.min(600, (body ? body.scrollHeight : 200) + (head ? head.offsetHeight : 26) + 12);
+  };
+  const postPanel = (spec) => {
+    if (!spec) return nativePost({ panel: null });
+    requestAnimationFrame(() => {
+      nativePost({ panel: { title: spec.title || (spec.sender && spec.sender.name) || "", height: measure() } });
+      // Once more after late layout (fonts, first images) settles the height.
+      setTimeout(() => nativePost({ panelHeight: measure() }), 300);
+    });
+  };
+  setCommandPanelObserver((threadId, spec) => {
+    if (threadId === tid) postPanel(spec);
+  });
+  // Returns whether the text was a command this engine answered (panel or
+  // reply) — false lets the shell send it as a normal message (bot commands).
+  window.lchatNative.runCommand = (text) =>
+    runCommand(text, tid, (r) =>
+      nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
+  // Escape in the native composer (and the shell's own chrome) dismisses.
+  window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  nativePost({ commandHostReady: true });
 }
 
 // ---- data ---------------------------------------------------------------

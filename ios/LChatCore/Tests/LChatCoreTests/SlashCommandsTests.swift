@@ -25,3 +25,24 @@ final class SlashCommandsTests: XCTestCase {
         XCTAssertEqual(SlashCommand.parse("/ hey", meName: "P"), .sendAsMessage)
     }
 }
+
+// 🤖 WebPanelCommands — the commands the native shell forwards to its
+// per-thread command-host webview (the web command engine) instead of
+// handling natively or sending as a message.
+final class WebPanelCommandsTests: XCTestCase {
+    func testOwnsMatchesTheFirstToken() {
+        XCTAssertTrue(WebPanelCommands.owns("/emoji"))
+        XCTAssertTrue(WebPanelCommands.owns("/emoji cat"))
+        XCTAssertTrue(WebPanelCommands.owns("  /EMOJI heart  ")) // trimmed + case-insensitive
+    }
+    func testOwnsRejectsEverythingElse() {
+        XCTAssertFalse(WebPanelCommands.owns("/emojis cat"))   // whole-token match only
+        XCTAssertFalse(WebPanelCommands.owns("/me waves"))     // native-handled
+        XCTAssertFalse(WebPanelCommands.owns("/todo buy milk"))// routes to another thread — never forwarded
+        XCTAssertFalse(WebPanelCommands.owns("emoji"))         // no slash → plain text
+        XCTAssertFalse(WebPanelCommands.owns(""))
+    }
+    func testCatalogFeedsTheTypeahead() {
+        XCTAssertTrue(WebPanelCommands.catalog.contains { $0.name == "/emoji" && !$0.desc.isEmpty })
+    }
+}

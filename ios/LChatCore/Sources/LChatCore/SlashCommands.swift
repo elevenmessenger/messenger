@@ -58,3 +58,26 @@ public enum SlashCommand: Equatable {
         return ChatTheme.presets.first { $0.id == a }?.id
     }
 }
+
+// 🤖 Commands the native shell forwards to its per-thread COMMAND-HOST webview
+// (the web command engine — shell.js installCommandHost) instead of handling
+// natively or sending as a message. These are the web's panel-opening commands;
+// only ones that act in the CURRENT thread (or need no thread at all) belong
+// here — the embed page holds a single thread's key, so a command that routes
+// to another thread (/todo) can't resolve there. Keep name + desc matching the
+// web app's declaration (apps/emoji.js), like the botCommands mirror in
+// ComposerTypeahead.swift.
+public enum WebPanelCommands {
+    public static let catalog: [(name: String, desc: String)] = [
+        ("/emoji", "browse emoji — tap one to add it to your message"),
+    ]
+
+    /// Whether composer text names a command the command host answers —
+    /// matched on the first token, case-insensitively, like SlashCommand.parse.
+    public static func owns(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.first == "/" else { return false }
+        let name = t.split(separator: " ", maxSplits: 1).first.map(String.init) ?? t
+        return catalog.contains { $0.name == name.lowercased() }
+    }
+}

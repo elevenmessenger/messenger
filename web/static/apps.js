@@ -1124,6 +1124,24 @@ export function openCommandPanel(threadId, spec) {
 export function closeCommandPanel(threadId) {
   if (panelHost) panelHost(threadId, null);
 }
+// A host-side observer of panel visibility, fired by the HOST's controller for
+// every show and dismiss — command open, replacement, the ✕, Escape, and the
+// app's own panel.close() all land here, so it's the one reliable signal that
+// the panel's box appeared or went away. The command-host embed (the native
+// Mac shell's panel webview) uses it to tell the shell to reveal or collapse
+// the webview around the panel.
+let panelObserver = null; // (threadId, spec|null) => void
+export function setCommandPanelObserver(fn) {
+  panelObserver = fn;
+}
+export function notifyCommandPanel(threadId, spec) {
+  if (!panelObserver) return;
+  try {
+    panelObserver(threadId, spec || null);
+  } catch (e) {
+    console.error(e);
+  }
+}
 
 // /me is unlike every other command: it BROADCASTS a real message (an
 // action-style line, `{text, action:true}`) rather than answering privately,

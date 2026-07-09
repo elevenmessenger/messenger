@@ -22,7 +22,7 @@
 //
 // This is the DEFAULT chat experience for group/DM threads; a device can
 // switch back per-device (⋮ menu → "Use original chat" — see chat.js).
-import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost } from "../apps.js";
+import { defineApp, keyedList, runCommand, runAppMention, messageActionsFor, renderSurfaces, commandCatalog, buildLocalNotice, renderApp, deliverAnswer, parseMeCommand, defaultCommandFor, appChatReadOnly, setCommandPanelHost, notifyCommandPanel } from "../apps.js";
 import { blockTokens, richTokens, replySnippet, formatBytes, emojiOnlyCount, firstLink, youtubeId, typingSummary } from "../format.js";
 import { renderCard, CARD_CSS } from "../cards.js";
 import { emojify } from "../emoji.js";
@@ -2815,7 +2815,10 @@ function buildSkeleton(el, ctx) {
     panelBox.replaceChildren();
     panelBox.classList.toggle("hidden", !panelSpec);
     panelBox.classList.toggle("cmd-panel--top", !!(panelSpec && panelSpec.position === "top"));
-    if (!panelSpec) return;
+    if (!panelSpec) {
+      notifyCommandPanel(ctx.threadId, null);
+      return;
+    }
     // Both placements are in-flow: "top" pins it above the feed (under the
     // shared-app surface); the default sits at the bottom of the pane, above
     // the composer stack (before the zero-height .composer-float anchor).
@@ -2842,6 +2845,7 @@ function buildSkeleton(el, ctx) {
     body.className = "cmd-panel-body";
     panelBox.append(head, body);
     renderPanelBody(panelSpec, body);
+    notifyCommandPanel(ctx.threadId, panelSpec);
     // A bottom panel takes its space from the feed — keep the newest in view.
     if (feedNearBottom(feed, 160)) requestAnimationFrame(() => feedGlideToBottom(feed, true));
   };
