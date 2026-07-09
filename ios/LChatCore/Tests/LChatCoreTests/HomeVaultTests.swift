@@ -6,8 +6,9 @@ import XCTest
 // the native rail sorts a member's spaces exactly like the home page (same star
 // + independent-sort contract).
 final class HomeVaultTests: XCTestCase {
-    private func srv(_ url: String, starred: Bool? = nil, name: String? = nil) -> HomeVault.Server {
-        HomeVault.Server(url: url, name: name, starred: starred,
+    private func srv(_ url: String, starred: Bool? = nil, archived: Bool? = nil,
+                     name: String? = nil) -> HomeVault.Server {
+        HomeVault.Server(url: url, name: name, starred: starred, archived: archived,
                          credentials: .init(token: "t", userPub: "p", userPriv: "k", name: nil))
     }
     private func urls(_ list: [HomeVault.Server]) -> [String] { list.map(\.url) }
@@ -71,6 +72,45 @@ final class HomeVaultTests: XCTestCase {
         let out = HomeVault.order(servers, urlsInOrder: ["c", "a"]) // b not listed → tails
         XCTAssertEqual(urls(out), ["c", "a", "b"])
         XCTAssertEqual(out.first(where: { $0.url == "a" })?.starred, true, "flag preserved")
+    }
+
+    func testPartitionArchivedKeepsArrayOrder() {
+        let servers = [srv("a", starred: true), srv("b", archived: true), srv("c"), srv("d", archived: true)]
+        let (active, archived) = HomeVault.partitionArchived(servers)
+        XCTAssertEqual(urls(active), ["a", "c"])
+        XCTAssertEqual(urls(archived), ["b", "d"])
+    }
+
+    func testSetArchivedDropsStarWithoutMutating() {
+        let servers = [srv("a", starred: true), srv("b")]
+        let next = HomeVault.setArchived(servers, url: "a", true)
+        let entry = next.first { $0.url == "a" }
+        XCTAssertEqual(entry?.archived, true)
+        XCTAssertNil(entry?.starred, "an archived space leaves the rail")
+        XCTAssertEqual(servers[0].starred, true, "input must be untouched")
+        XCTAssertNil(servers[0].archived, "input must be untouched")
+    }
+
+    func testArchivingSendsToTopOfArchive() {
+        // x active, y already archived; archive 'x' → it lands above y.
+        let servers = [srv("s", starred: true), srv("x"), srv("z"), srv("y", archived: true)]
+        let (active, archived) = HomeVault.partitionArchived(HomeVault.setArchived(servers, url: "x", true))
+        XCTAssertEqual(urls(active), ["s", "z"], "active keeps order minus x")
+        XCTAssertEqual(urls(archived), ["x", "y"], "x is the top of the archive")
+    }
+
+    func testUnarchivingSendsToBottomOfActive() {
+        let servers = [srv("s", starred: true), srv("a"), srv("z", archived: true), srv("y", archived: true)]
+        let next = HomeVault.setArchived(servers, url: "z", false)
+        XCTAssertNil(next.first { $0.url == "z" }?.archived, "unarchived entry carries no flag")
+        let (active, archived) = HomeVault.partitionArchived(next)
+        XCTAssertEqual(urls(active), ["s", "a", "z"], "z rejoins at the bottom, after kept spaces")
+        XCTAssertEqual(urls(archived), ["y"], "y stays archived")
+    }
+
+    func testSetArchivedUnknownUrlUnchanged() {
+        let servers = [srv("a", name: "A")]
+        XCTAssertEqual(HomeVault.setArchived(servers, url: "zzz", true), servers)
     }
 
     // `starred: nil` must serialise as an ABSENT key (like the web's drop), not

@@ -466,18 +466,37 @@ final class MacAppState: ObservableObject {
 
     /// Archived: hidden from the rail and the overflow list, reachable via the
     /// "…" menu's Archived group. Same identity-flag shape as starring (and
-    /// synced to the vault the same way); no reordering — position is kept for
-    /// when it's unarchived.
+    /// synced to the vault the same way).
     func isArchived(_ chat: SavedChat) -> Bool {
         guard let origin = chat.origin?.absoluteString else { return false }
         return instances.first { $0.origin == origin }?.isArchived ?? false
     }
 
+    /// Archive or unarchive a chat, repositioning BOTH lists with the vault's
+    /// setArchived semantics (archive → drop the star, top of the archived
+    /// group; unarchive → bottom of the active list — both the active/archived
+    /// boundary), so the rail, iOS, and home stay in step.
     func toggleArchive(_ chat: SavedChat) {
         guard let origin = chat.origin?.absoluteString,
               let i = instances.firstIndex(where: { $0.origin == origin }) else { return }
-        instances[i].archived = instances[i].isArchived ? nil : true
+        var flipped = instances[i]
+        let on = !flipped.isArchived
+        flipped.archived = on ? true : nil
+        if on { flipped.starred = nil }   // leaving the rail
+        let starredInst = instances.filter { $0.origin != origin && $0.isStarred && !$0.isArchived }
+        let otherInst = instances.filter { $0.origin != origin && !$0.isStarred && !$0.isArchived }
+        let archivedInst = instances.filter { $0.origin != origin && $0.isArchived }
+        instances = starredInst + otherInst + [flipped] + archivedInst
         InstancesStore.save(instances)
+        // The rail renders from `chats` — mirror the same boundary move there.
+        // (isArchived reads the just-updated instances, so partitioning is fresh.)
+        if let j = chats.firstIndex(where: { $0.id == chat.id }) {
+            let moved = chats.remove(at: j)
+            let activeChats = chats.filter { !isArchived($0) }
+            let archivedChats = chats.filter { isArchived($0) }
+            chats = activeChats + [moved] + archivedChats
+            MacChatsStore.save(chats)
+        }
         syncHome()
     }
 
