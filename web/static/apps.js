@@ -1466,13 +1466,22 @@ function fillFullNotice(row, spec = {}, opts = {}) {
 
   // A chips-only notice (a persisted bubble's live actions) has no bubble of
   // its own — the text it belongs to is already in the feed as real history.
-  if (text || spec.img) {
+  if (text || spec.img || spec.quote) {
     const bubble = document.createElement("div");
     bubble.className = "local-notice-bubble";
     const body = document.createElement("div");
     body.className = "local-notice-body";
     renderNoticeBody(text || "", body);
     bubble.appendChild(body);
+    // Quoted machine output (a provider's error line): set off visually as a
+    // quotation under the prose — never dumped into the body where it reads as
+    // the notice's own words. Plain textContent: it's evidence, not content.
+    if (spec.quote) {
+      const q = document.createElement("div");
+      q.className = "local-notice-quote";
+      q.textContent = String(spec.quote).slice(0, 600);
+      bubble.appendChild(q);
+    }
     // An optional preview image (spec.img). Only ever an IN-CODE same-origin URL
     // (e.g. the setup conversation previewing /api/server-avatar) — never user text.
     if (spec.img) {

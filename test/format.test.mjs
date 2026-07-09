@@ -440,5 +440,21 @@ await test("changelogParagraphs handles no marker, blank, and non-string", () =>
   assert.deepEqual(changelogParagraphs(undefined), []);
 });
 
+await test("emphasis markers around a URL never ride into the href", () => {
+  // A bot writing "**github.com/apps/eleven-messenger**" gets a clean link,
+  // stars left as literal text (bolding ACROSS a link needs the real Markdown
+  // parser, tracked separately).
+  const toks = tokenizeText("go to **github.com/apps/eleven-messenger** and install");
+  const link = toks.find((t) => t.href);
+  assert.ok(link, "URL still linkifies next to emphasis markers");
+  assert.equal(link.text, "github.com/apps/eleven-messenger");
+  assert.ok(!link.href.includes("*"), "no emphasis markers in the href");
+  assert.equal(toks.map((t) => t.text).join(""), "go to **github.com/apps/eleven-messenger** and install");
+  const toks2 = tokenizeText("see https://docs.github.com/rest/issues#list**");
+  const link2 = toks2.find((t) => t.href);
+  assert.equal(link2.text, "https://docs.github.com/rest/issues#list");
+  assert.ok(!link2.href.endsWith("*"));
+});
+
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

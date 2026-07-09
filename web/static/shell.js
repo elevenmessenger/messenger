@@ -239,9 +239,13 @@ const CHIP_RUNNERS = {
   service_op: (a) => {
     const threadId = activeId;
     requestOp(a.service, a.op, a.args, a.access, 120000, "chip").then((res) =>
-      // On failure the raw error lands here instantly; the bot follows up
-      // in-thread with a plain-language explanation (the src:"chip" tag).
-      appendNotice(threadId, { text: res.ok ? summarizeOpResult(a, res) : `Couldn't run that: ${res.error}` })
+      // On failure: a plain-words line with the raw error QUOTED under it
+      // (never dumped into the prose), and the bot follows up in-thread with
+      // an explanation (the src:"chip" tag).
+      appendNotice(
+        threadId,
+        res.ok ? { text: summarizeOpResult(a, res) } : { text: "That didn't work.", quote: res.error }
+      )
     );
     return a.access === "write" ? "Confirmed ✓" : "Requested ✓";
   },
