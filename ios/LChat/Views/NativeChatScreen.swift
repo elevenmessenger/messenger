@@ -260,8 +260,16 @@ struct NativeChatScreen: View {
                             Picker("View", selection: groupViewSelection) {
                                 Label("Chat", systemImage: "bubble.left").tag("")
                                 ForEach(groupApps) { app in
-                                    Text("\(GroupApps.glyph(app.id))  \(GroupApps.title(app.id))")
-                                        .tag(app.id)
+                                    // Every row a Label, glyph in the icon
+                                    // slot — a plain Text row sits on a
+                                    // different menu grid than the Label
+                                    // above it, so the app names indented.
+                                    Label {
+                                        Text(GroupApps.title(app.id))
+                                    } icon: {
+                                        Text(GroupApps.glyph(app.id))
+                                    }
+                                    .tag(app.id)
                                 }
                             }
                             .pickerStyle(.inline)
