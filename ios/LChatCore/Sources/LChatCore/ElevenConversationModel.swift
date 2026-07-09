@@ -247,8 +247,13 @@ extension ElevenConversationModel: FlowIO {
         } else if let chips {
             attachChips(chips)
         }
+        // Each fresh persisted line RESETS the hint unless it carries its own —
+        // a question's placeholder ("Type a contact email") must not outlive
+        // the step that asked it. Local lines (resume greetings) leave it be.
         if extra.hint != nil || extra.attachHint != nil {
             composerHint = extra.hint ?? extra.attachHint
+        } else if !extra.local {
+            composerHint = nil
         }
     }
 
