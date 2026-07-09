@@ -20,6 +20,8 @@ struct RootView: View {
     // The create-a-space takeover (the rail's + / File ▸ New Space, via
     // app.createSpaceTick). Non-nil = the instrument owns the window.
     @State private var createModel: CreateSpaceModel?
+    // Spaces ▸ Add from Link… (via app.addFromLinkTick).
+    @State private var showAddFromLink = false
 
     // The goes-to-eleven create flow. The WHOLE pipeline (provision → claim →
     // setup_complete) runs inside `create`, under "Building your space" — the
@@ -74,6 +76,9 @@ struct RootView: View {
         }
         .animation(.easeOut(duration: 0.18), value: createModel == nil)
         .onChange(of: app.createSpaceTick) { _, _ in createModel = makeCreateModel() }
+        // Spaces ▸ Add from Link… — the native paste-a-link claim.
+        .onChange(of: app.addFromLinkTick) { _, _ in showAddFromLink = true }
+        .sheet(isPresented: $showAddFromLink) { AddFromLinkSheet() }
         // ⌘K quick-switch palette, drawn over the whole window (above the web feed).
         .overlay { if app.showPalette { CommandPalette() } }
         // The photo / video lightboxes, zooming out of their bubble over black.

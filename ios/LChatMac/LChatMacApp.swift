@@ -68,7 +68,7 @@ struct LChatMacApp: App {
                 // File → New Space: the goes-to-eleven create flow (the rail's
                 // "+"). ⇧⌘N, the new-container idiom. The Sidebar owns the
                 // sheet; it opens on the tick.
-                Button("New Space") { app.requestCreateSpace() }
+                Button("New space") { app.requestCreateSpace() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(app.instances.isEmpty)
             }
@@ -103,15 +103,27 @@ struct LChatMacApp: App {
                     .keyboardShortcut("0", modifiers: .command)
                 Divider()
             }
-            // ⌘1…⌘9 jump straight to a server, like browser/Slack tabs.
-            CommandMenu("Servers") {
-                Button("Quick Switch…") { app.showPalette = true }
+            // ⌘1…⌘9 jump straight to a space, like browser/Slack tabs. The
+            // menu mirrors the rail: favourites (else the first nine active),
+            // the rest under More, and the two ways a space arrives.
+            CommandMenu("Spaces") {
+                Button("Quick switch…") { app.showPalette = true }
                     .keyboardShortcut("k", modifiers: .command)
                 Divider()
-                ForEach(Array(app.chats.prefix(9).enumerated()), id: \.element.id) { index, chat in
+                ForEach(Array(app.menuSpaces.enumerated()), id: \.element.id) { index, chat in
                     Button(app.serverName(chat)) { app.selection = chat.id }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                 }
+                if !app.menuOverflow.isEmpty {
+                    Menu("More") {
+                        ForEach(app.menuOverflow) { chat in
+                            Button(app.serverName(chat)) { app.selection = chat.id }
+                        }
+                    }
+                }
+                Divider()
+                Button("Create a space") { app.requestCreateSpace() }
+                Button("Add from link…") { app.requestAddFromLink() }
             }
             // Sits right below "About Eleven" in the app menu.
             CommandGroup(after: .appInfo) {
@@ -223,10 +235,27 @@ final class MacAppState: ObservableObject {
     // observes it.
     @Published var cycleChatTick = 0
     // File → New Space (and anything else app-level) asks for the create flow
-    // by bumping this; the Sidebar owns the sheet and opens on the tick.
+    // by bumping this; RootView owns the takeover and opens on the tick.
     @Published var createSpaceTick = 0
+    // Spaces → Add from Link…: RootView owns the paste sheet.
+    @Published var addFromLinkTick = 0
 
     func requestCreateSpace() { createSpaceTick += 1 }
+    func requestAddFromLink() { addFromLinkTick += 1 }
+
+    // The Spaces menu's rail mirror: favourites when any exist, else the first
+    // nine active spaces (⌘1…⌘9 follow this order); the rest fold under More.
+    var menuSpaces: [SavedChat] {
+        let active = chats.filter { !isArchived($0) }
+        let starred = active.filter { isStarred($0) }
+        return starred.isEmpty ? Array(active.prefix(9)) : Array(starred.prefix(9))
+    }
+
+    var menuOverflow: [SavedChat] {
+        let active = chats.filter { !isArchived($0) }
+        let shown = Set(menuSpaces.map(\.id))
+        return active.filter { !shown.contains($0.id) }
+    }
     // A "open this thread AND land on this message" request (search hits):
     // the matching feed consumes it once its history contains the target.
     @Published var nativeJump: NativeJumpTarget?
