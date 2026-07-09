@@ -52,6 +52,9 @@ public final class ElevenConversationModel: ObservableObject {
     private var answerHandler: ((FlowAnswer) -> Void)?
     /// Native navigation for the finish chips ("Say hi to {inviter}").
     public var openThread: ((String) -> Void)?
+    /// The finish chip's Admin hop: open (creating if needed) the Admin app
+    /// thread — the host owns thread creation and navigation.
+    public var openAdmin: (() -> Void)?
 
     public init?(instance: SavedInstance, thread: ChatThread, myUserId: String) {
         guard let appId = thread.appId, appId == "setup" || appId == "welcome",
@@ -318,6 +321,9 @@ extension ElevenConversationModel: FlowIO {
             return .null // native access is the sign-in; nothing to nag about
         case "openPendingThread":
             if let hop = pendingHop { openThread?(hop) }
+            return .null
+        case "openAdmin":
+            openAdmin?()
             return .null
         default:
             return .null // unknown/web-only verbs are quiet no-ops natively

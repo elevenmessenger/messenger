@@ -145,10 +145,10 @@ final class FlowEngineTests: XCTestCase {
         XCTAssertTrue(io.verbLog.contains { $0.0 == "markSetupComplete" })
         XCTAssertFalse(io.verbLog.contains { $0.0 == "deferBackupReminders" })
         XCTAssertFalse(io.transcript.contains { $0.text.contains("come back to that key backup") })
-        // No web-only chips natively (admin hop, tour).
+        // The tour stays web-only; Admin hops natively now.
         let allChips = io.transcript.flatMap { $0.chips ?? [] }.map(\.label)
         XCTAssertFalse(allChips.contains("Take the tour"))
-        XCTAssertFalse(allChips.contains("Open admin"))
+        XCTAssertTrue(allChips.contains("Open admin"))
     }
 
     // MARK: the native joiner welcome run

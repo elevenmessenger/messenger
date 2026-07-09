@@ -331,9 +331,8 @@ export default {
         { text: "Where would you like to start?" },
       ],
       chips: [
-        // The embed renders one thread — no cross-thread hop to the Admin
-        // app there; the bubble's /admin pointer covers it.
-        { if: "!native", label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
+        // Native hops threads too (the conversation model's openAdmin verb).
+        { label: "Open admin", advancing: false, effect: { verb: "openAdmin" } },
         // The tour is the web's guided overlay — web-only for now.
         { if: "!native", label: "Take the tour", advancing: false, effect: { verb: "startTour" } },
       ],
