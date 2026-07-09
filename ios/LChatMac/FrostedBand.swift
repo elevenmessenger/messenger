@@ -1,18 +1,23 @@
 import SwiftUI
 import AppKit
 
-// The within-window blur Messages.app uses for its chat header and composer
-// footer: an NSVisualEffectView blending WITHIN the window, so it frosts
-// whatever scrolls behind it in the same window. Over a feed that sits on the
-// plain window background this matches the transcript exactly at rest — a blur
-// of a solid colour IS that colour — and only reveals itself as glass when
-// messages pass beneath. The windowBackground tint on top pulls the material's
-// own luminance shift back to the feed's hue without killing the ghosting.
+// The within-window material glass Messages.app uses for its chat header and
+// composer footer: an NSVisualEffectView blending within the window, frosting
+// whatever scrolls behind it. Deliberately NO colour of its own — a tint can
+// only ever mismatch the feed (it did: windowBackgroundColor isn't what the
+// pane actually sits on). A blur of a solid is that solid, so the glass
+// matches the transcript at rest and frosts what passes beneath.
+//
+// ⚠️ Two dead ends, so nobody re-walks them:
+// - alphaValue < 1 on an NSVisualEffectView silently DISABLES its backdrop
+//   blur — you get a faded plate with sharp content bleeding through, not a
+//   lighter frost. The band must run at exactly 1.
+// - A true CSS-style backdrop-filter (pure gaussian via public
+//   CALayer.backgroundFilters, no material plate) is compositor-ignored in
+//   this window tree; only the private CABackdropLayer gets backdrop
+//   sampling, and we don't ship private API.
 struct FrostedBand: View {
-    var body: some View {
-        WithinWindowBlur()
-            .overlay(Color(nsColor: .windowBackgroundColor).opacity(0.55))
-    }
+    var body: some View { WithinWindowBlur() }
 }
 
 private struct WithinWindowBlur: NSViewRepresentable {
