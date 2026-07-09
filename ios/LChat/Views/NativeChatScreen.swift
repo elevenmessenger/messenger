@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 // The iOS native feed (docs/native-chat.md, iOS adoption): the same shared
 // pieces the Mac takeover renders — ChatFeedModel (parked via
 // NativeFeedModelCache), MessageBubble and friends — in a phone-shaped
-// container. Behind the "Native chat (beta)" toggle in the server drawer;
-// ChatView's webview feed stays the default until this reaches parity.
+// container. The default surface for plain chats (ThreadDestination); app
+// threads keep ChatView's webview feed.
 //
 // Phone-appropriate divergences from the Mac container: actions ride the
 // long-press context menu MessageBubble already provides on iOS (no hover, no

@@ -34,7 +34,7 @@ final class HomeSignInModel: ObservableObject {
     }
     @Published private(set) var phase: Phase = .idle
     /// Whether a home session exists on this device — @Published so EVERY
-    /// surface (first-run, drawer) reacts to a sign-in made on any of them.
+    /// surface (first-run, space switcher) reacts to a sign-in made on any of them.
     /// A stale one-shot copy here once left "Back up this device" visible
     /// after sign-in, a path to accidentally minting a second account.
     @Published private(set) var sessionExists = HomeSessionStore.load() != nil

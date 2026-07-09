@@ -3,17 +3,21 @@ import SwiftUI
 
 // The main index: the active server's chats (DMs, groups, Notes), each with a
 // decrypted name + last-message preview. Tapping one pushes its feed; the top-left
-// server button slides in the server drawer (see RootView). The ThreadStore does
+// space button (avatar + name) drops down the space switcher. The ThreadStore does
 // the native ECIES unwrap + preview decryption; this view is just presentation.
 struct ThreadListView: View {
     @State private var showSettings = false
     @EnvironmentObject var app: AppState
     @ObservedObject var store: ThreadStore
     @Binding var path: [String]
-    @Binding var showServers: Bool
-    // Freezes this list's scroll while a finger that might be opening the drawer
-    // is down, so the panel slides in without the list scrolling under it.
-    var lockScroll: Bool = false
+    @Binding var showSwitcher: Bool
+    // The switcher's collaborators, owned by RootView (which owns the nav,
+    // the sign-in model and the create-a-space flow).
+    let signIn: HomeSignInModel
+    var spacesOffered = false
+    var onSelect: (SavedInstance) -> Void = { _ in }
+    var onSignOut: () -> Void = {}
+    var onCreate: () -> Void = {}
     @State private var showNew = false
     @State private var search = ""
     @Environment(\.scenePhase) private var scenePhase
@@ -23,6 +27,14 @@ struct ThreadListView: View {
     // One landing check per view lifetime (WelcomeLanding's UserDefaults flag
     // makes it once per device+instance across launches).
     @State private var welcomeChecked = false
+
+    // The switcher's follow-up surfaces: the More sheet and the sign-out
+    // confirmation present here (not inside the popover), so they outlive its
+    // dismissal; `followUp` carries the tapped action across that dismissal.
+    private enum SwitcherFollowUp { case more, create, signOut }
+    @State private var followUp: SwitcherFollowUp?
+    @State private var showAllSpaces = false
+    @State private var confirmSignOut = false
 
     // The funnel menu's filters (web parity: Online only + People/Bots/Apps).
     @State private var filterOnline = false
@@ -61,7 +73,6 @@ struct ThreadListView: View {
             if search.trimmingCharacters(in: .whitespaces).isEmpty {
                 ThreadListCollection(
                     threads: visibleThreads,
-                    lockScroll: lockScroll,
                     onSelect: { path.append($0) },
                     onClose: { store.setHidden($0, true) },
                     onPin: { store.setPinned($0, !$0.pinned) },
@@ -113,16 +124,45 @@ struct ThreadListView: View {
         .navigationTitle("Chats") // also backs the chat screen's back button
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // The screen's identity: the space's avatar + name, one control —
+            // tapping it drops down the space switcher, anchored underneath.
             ToolbarItem(placement: .topBarLeading) {
-                Button { showServers = true } label: {
-                    Avatar(name: serverTitle, size: 30, photo: app.serverAvatars[store.instance.id])
+                Button { showSwitcher = true } label: {
+                    HStack(spacing: 7) {
+                        Avatar(name: serverTitle, size: 26,
+                               photo: app.serverAvatars[store.instance.id])
+                        Text(serverTitle)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: 200)
                 }
                 .accessibilityLabel("Servers")
+                // On iPhone .popover presents as a sheet unless told otherwise
+                // (iOS 16.4+); adapted, it's the menu-like anchored card we
+                // want — rounded, shadowed, dismissed by tapping outside.
+                .popover(isPresented: $showSwitcher, arrowEdge: .top) {
+                    SpaceSwitcherPanel(
+                        activeID: store.instance.id,
+                        signIn: signIn,
+                        spacesOffered: spacesOffered,
+                        onSelect: onSelect,
+                        onMore: { followUp = .more; showSwitcher = false },
+                        onCreate: { followUp = .create; showSwitcher = false },
+                        onSignOut: { followUp = .signOut; showSwitcher = false })
+                        .presentationCompactAdaptation(.popover)
+                }
             }
-            // Plain "Chats", like the Mac sidebar — which server you're in is
-            // the avatar on the left (it opens the server switcher).
+            // The space name in the leading button is the title now — blank
+            // the principal slot so the inline navigationTitle ("Chats", which
+            // pushed screens' back buttons still need) doesn't render a
+            // second, centered title.
             ToolbarItem(placement: .principal) {
-                Text("Chats").font(.headline)
+                Text(verbatim: "")
             }
             // Cog then filter, each its OWN glass capsule (the spacer splits
             // them) — settings and filtering are unrelated acts, not a group.
@@ -177,6 +217,35 @@ struct ThreadListView: View {
         }
         .sheet(isPresented: $showSettings) {
             ServerSettingsSheet(store: store)
+        }
+        // The switcher's More: the full space list (management lives there).
+        .sheet(isPresented: $showAllSpaces) {
+            SpaceListSheet(activeID: store.instance.id) { inst in
+                showAllSpaces = false
+                onSelect(inst)
+            }
+        }
+        // Sign out clears the device — the switcher row only *requests* it;
+        // the destructive confirmation gates the actual wipe.
+        .confirmationDialog(
+            "Sign out? Your spaces, messages and keys are removed from this iPhone. Sign back in to get them back.",
+            isPresented: $confirmSignOut, titleVisibility: .visible
+        ) {
+            Button("Sign Out & Clear This iPhone", role: .destructive, action: onSignOut)
+        }
+        // Runs the follow-up a switcher row queued: only after the popover has
+        // fully dismissed (presenting the next surface in the same tick as a
+        // dismissal reliably drops it).
+        .onChange(of: showSwitcher) { _, open in
+            guard !open, let next = followUp else { return }
+            followUp = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                switch next {
+                case .more: showAllSpaces = true
+                case .create: onCreate()
+                case .signOut: confirmSignOut = true
+                }
+            }
         }
         // Shared from the system share sheet: pick which chat gets the files.
         .sheet(isPresented: Binding(get: { !shareFiles.isEmpty },
@@ -380,9 +449,6 @@ struct ThreadDestination: View {
     // The navigation path, for surfaces that hop threads (the Eleven
     // conversation's "Say hi to {inviter}" chip).
     @Binding var path: [String]
-    // iOS adoption of the native feed (docs/native-chat.md), behind the server
-    // drawer's "Native chat (beta)" toggle — the webview ChatView stays the
-    // default until parity.
 
     var body: some View {
         if let t = store.threads.first(where: { $0.id == id }) {

@@ -46,7 +46,7 @@ final class AppState: ObservableObject {
     /// Fetch each server's photo for the switcher. /api/group is public and reports
     /// whether a photo is set, so this works with no key and only fetches the bytes
     /// when one exists (and only when we don't already have it). Cheap + idempotent —
-    /// safe to call whenever the drawer appears or the instance set changes.
+    /// safe to call whenever the switcher appears or the instance set changes.
     @MainActor
     func loadServerAvatars() async {
         for inst in instances {
@@ -87,7 +87,7 @@ final class AppState: ObservableObject {
         HomeSync.pushSoon(instances: instances)
     }
 
-    /// Reorder the server list (drag in the drawer). The array order IS the
+    /// Reorder the server list (drag in the switcher). The array order IS the
     /// display order, so persisting it is all there is to it.
     func move(from source: IndexSet, to destination: Int) {
         instances.move(fromOffsets: source, toOffset: destination)
@@ -115,8 +115,8 @@ final class AppState: ObservableObject {
         InstancesStore.save(instances)
     }
 
-    /// Reorder within ONE star group (the drawer's starred and "More" sections
-    /// each drag independently — mirroring home's independent lists). Offsets
+    /// Reorder within ONE star group (the switcher's favourites and the More
+    /// sheet's sections each drag independently — home's independent lists). Offsets
     /// are relative to that group's own array; the other group is untouched.
     func moveInGroup(starred: Bool, from source: IndexSet, to destination: Int) {
         var group = instances.filter { $0.isStarred == starred }
@@ -186,7 +186,7 @@ final class AppState: ObservableObject {
         if instances.count != before { InstancesStore.save(instances) }
     }
 
-    /// Archive or unarchive a space: hidden from the drawer's main lists,
+    /// Archive or unarchive a space: hidden from the switcher's lists,
     /// grouped under Archived. Repositions with the home vault's setArchived
     /// semantics so the array order stays in lockstep: archiving drops the star
     /// and lands at the TOP of the archived group; unarchiving lands at the
@@ -244,8 +244,8 @@ final class NavModel: ObservableObject {
 }
 
 // The shell, structured like the Mac app translated to a phone: the main index is
-// the active server's chat list; the top-left server button slides in an overlay
-// (the Mac rail as a drawer) to switch servers or add one; tapping a chat pushes
+// the active server's chat list; the top-left space button (avatar + name) drops
+// down the space switcher to change spaces or create one; tapping a chat pushes
 // its feed.
 struct RootView: View {
     @EnvironmentObject var app: AppState
@@ -255,82 +255,33 @@ struct RootView: View {
     // Drives the first-run "Sign in with Eleven" ceremony + restore state.
     @StateObject private var signIn = HomeSignInModel()
     @State private var path: [String] = [] // pushed thread ids
-    // Logical open state: drives hit-testing, accessibility, and external opens
-    // (the server button, a chat select, an invite link). Kept in step with
-    // `drawerPos` by onChange below.
-    @State private var showServers = false
-    // Where the drawer actually sits: 0 closed … 1 open. The single source of
-    // truth for the panel's position, so it can't glitch on a fast flick: a drag
-    // writes it live, and release animates it straight to a rest state. (The old
-    // design summed a `showServers ? 1 : 0` base with the live drag; at release
-    // those two updates landed on different ticks, so the drawer darted to one
-    // and snapped back to the other — the flick "bounce".)
-    @State private var drawerPos: CGFloat = 0
-    // The drawer position captured when the current drag began, or nil when no
-    // drag is in flight — the baseline the live translation is added onto.
-    @State private var dragBaseline: CGFloat?
-    // True only while a finger is down. @GestureState so a system-cancelled drag
-    // (the list's scroll recognizer wins) auto-clears it; we watch it to snap a
-    // stranded drawer back to rest instead of wedging the screen half-open.
-    @GestureState private var dragging = false
-    // True from the instant a finger lands in the drawer's opening zone (the left
-    // edge) until it lifts. We freeze the list's scroll on this, not on the drag
-    // engaging: the list's pan starts in the first few points of movement, and
-    // once it's scrolling `.scrollDisabled` can't call it back — so the lock has
-    // to be in place *before* the finger moves. Set from touch-down by a UIKit
-    // probe (EdgeTouchReporter) that observes the touch without consuming it; a
-    // SwiftUI zero-distance drag would do the same but swallow the list's taps.
-    @State private var edgeTouch = false
+    // Whether the space-switcher dropdown (anchored to the chat list's top-left
+    // space button) is up. Owned here so external acts — a chat select, an
+    // invite link — can close it.
+    @State private var showSwitcher = false
     // Create-a-space (the goes-to-eleven flow): whether home offers it (GET
     // /api/features), and the in-flight model while the instrument is up
     // (item-based presentation — no present-before-content race).
     @State private var spacesOffered = false
     @State private var createModel: CreateSpaceModel?
 
-    private let drawerWidth: CGFloat = 300
-    // Slide-in / settle curve. easeOut decelerates into place and never
-    // overshoots, so there's no bounce by construction.
-    private let drawerSettle: Animation = .easeOut(duration: 0.22)
-
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if let store = nav.store {
-                    // Freeze the list's own scroll while a finger that could be
-                    // opening the drawer is down at the edge, so a diagonal pull
-                    // slides the drawer without the list behind scrolling under it
-                    // (the drag is simultaneous, so the list keeps its recognizer).
-                    ThreadListView(store: store, path: $path, showServers: $showServers,
-                                   lockScroll: edgeTouch)
+                    ThreadListView(store: store, path: $path, showSwitcher: $showSwitcher,
+                                   signIn: signIn, spacesOffered: spacesOffered,
+                                   onSelect: select,
+                                   onSignOut: signOut,
+                                   onCreate: { createModel = makeCreateModel() })
                 } else {
                     noServers
                 }
             }
         }
-        .overlay { drawer }
         // Load server photos once at launch (and when the server set changes) so both
-        // the toolbar server button and the drawer show them without opening anything.
+        // the toolbar space button and the switcher show them without opening anything.
         .task(id: Set(app.instances.map(\.id))) { await app.loadServerAvatars() }
-        .simultaneousGesture(drawerDragGesture)
-        // Flips edgeTouch the moment a finger lands in the drawer's opening zone,
-        // so the list is already scroll-locked before it can move. A UIKit probe
-        // (not a SwiftUI gesture) so it observes the touch-down without stealing
-        // the list's row taps.
-        .background(EdgeTouchReporter(edgeWidth: 44) { edgeTouch = $0 })
-        // Any open/close that isn't a drag — the server button, a chat select, an
-        // invite link — just flips showServers; the drawer follows it here, so the
-        // slide is defined in exactly one place (the implicit .animation below).
-        .onChange(of: showServers) { _, open in drawerPos = open ? 1 : 0 }
-        // A drag the system cancelled fires no onEnded (a recognizer stole it),
-        // so dragBaseline is still set: snap the stranded panel to its nearest
-        // rest state rather than leaving it parked mid-screen.
-        .onChange(of: dragging) { _, active in
-            guard !active, dragBaseline != nil else { return }
-            dragBaseline = nil
-            let open = drawerPos > 0.5
-            showServers = open
-            drawerPos = open ? 1 : 0
-        }
         .onAppear {
             if nav.instanceID == nil { nav.selectInstance(rememberedInstance) }
             // Someone with chats wants to hear about them (no-op without the
@@ -369,7 +320,7 @@ struct RootView: View {
         }
         // A push landing while we're open (see PushManager.inboxPing) refreshes live.
         .onChange(of: push.inboxPing) { _, _ in refreshInbox(when: true) }
-        // Whether the drawer offers "Create a new space" — home must offer it
+        // Whether the switcher offers "Create a new space" — home must offer it
         // and the member must already have a space (the web's canCreateSpace
         // gate; the server enforces the same with 403 not_eligible).
         .task(id: "\(app.instances.isEmpty)-\(signIn.sessionExists)") {
@@ -380,8 +331,8 @@ struct RootView: View {
             CreateSpaceSheet(model: model)
         }
         // A features() fetch that failed once must not hide the affordance for
-        // the whole session — re-check whenever the drawer opens.
-        .onChange(of: showServers) { _, open in
+        // the whole session — re-check whenever the switcher opens.
+        .onChange(of: showSwitcher) { _, open in
             guard open, !spacesOffered, signIn.sessionExists, !app.instances.isEmpty else { return }
             Task { spacesOffered = await HomeClient().features() }
         }
@@ -466,102 +417,26 @@ struct RootView: View {
         // a chat worth hearing about, and (re)register this instance.
         push.enablePush()
         push.subscribeNewInstance(inst)
-        showServers = false
+        showSwitcher = false
     }
 
-    // The drawer is always present, positioned by drawerPos — that's what
-    // lets a drag slide it in under the finger rather than just toggling it.
-    @ViewBuilder private var drawer: some View {
-        let progress = drawerPos
-        ZStack(alignment: .leading) {
-            Color.black.opacity(0.35 * progress)
-                .ignoresSafeArea()
-                .onTapGesture { showServers = false }
-                // The scrim carries its own copy of the drag: gestures attached
-                // right where the touch lands are the only ones that reliably
-                // beat the UIKit recognizers layered through this hierarchy.
-                .gesture(drawerDragGesture)
-                // Hit-testing must NOT depend on the live drag: flipping it
-                // mid-gesture pulls the surface out from under the finger and
-                // cancels the very drag that's closing the drawer.
-                .allowsHitTesting(showServers)
-            ServerDrawer(
-                activeID: nav.instanceID,
-                signIn: signIn,
-                onSelect: select,
-                onSignOut: {
-                    // Sign out = clear this device (the spaces live in the
-                    // member's Eleven account; signing back in restores them).
-                    // A last sync push first, so even seconds-old changes are
-                    // in the account before the wipe; then wipe, drop the
-                    // in-memory mirrors, and fold to first-run in place.
-                    Task {
-                        if let session = HomeSessionStore.load() {
-                            _ = await HomeSync.push(instances: app.instances, session: session)
-                        }
-                        AppReset.wipeAll()
-                        app.eraseAll()
-                        signIn.refreshSession()
-                        path = []
-                        nav.selectInstance(nil)
-                        showServers = false
-                    }
-                },
-                spacesOffered: spacesOffered,
-                onCreate: {
-                    createModel = makeCreateModel()
-                    showServers = false
-                }
-            )
-            .offset(x: (progress - 1) * drawerWidth)
-            .allowsHitTesting(showServers)
-            // Fully closed = gone: VoiceOver shouldn't focus an offscreen drawer.
-            .accessibilityHidden(progress == 0)
+    // Sign out = clear this device (the spaces live in the member's Eleven
+    // account; signing back in restores them). A last sync push first, so even
+    // seconds-old changes are in the account before the wipe; then wipe, drop
+    // the in-memory mirrors, and fold to first-run in place. The destructive
+    // confirmation already happened (ThreadListView's dialog).
+    private func signOut() {
+        Task {
+            if let session = HomeSessionStore.load() {
+                _ = await HomeSync.push(instances: app.instances, session: session)
+            }
+            AppReset.wipeAll()
+            app.eraseAll()
+            signIn.refreshSession()
+            path = []
+            nav.selectInstance(nil)
+            showSwitcher = false
         }
-        // Snaps animate; while the finger is down (dragBaseline set) the drawer
-        // tracks it raw. Because progress is now a single value that the drag
-        // leaves exactly where the finger let go, this tween always runs from the
-        // release point straight to the rest state — nothing to bounce off.
-        .animation(dragBaseline == nil ? drawerSettle : nil, value: progress)
-        // The overlay owns hit-testing while open, so it must carry the drag
-        // gesture too — the root's copy only ever sees the edge-open.
-        .simultaneousGesture(drawerDragGesture)
-    }
-
-    // Drag from the left edge to pull the drawer in (or drag it back closed from
-    // anywhere while open). Root screen only — in a pushed chat the left edge
-    // belongs to back-swipe, and the feed owns its own horizontal gestures.
-    private var drawerDragGesture: some Gesture {
-        DragGesture(minimumDistance: 15)
-            // Just a liveness flag; @GestureState auto-clears it on cancel so the
-            // onChange(dragging) recovery above can rescue a stranded drag.
-            .updating($dragging) { _, state, _ in state = true }
-            .onChanged { v in
-                if dragBaseline == nil {
-                    // Engage only for a horizontal pull — from the edge to open,
-                    // from anywhere to close — so list scrolling stays untouched.
-                    guard engages(v) else { return }
-                    dragBaseline = drawerPos
-                }
-                guard let base = dragBaseline else { return }
-                drawerPos = min(1, max(0, base + v.translation.width / drawerWidth))
-            }
-            .onEnded { v in
-                guard let base = dragBaseline else { return }
-                dragBaseline = nil
-                // Settle by where the flick was *headed*, not where the finger
-                // happened to lift — a quick flick commits even if it barely moved.
-                let predicted = min(1, max(0, base + v.predictedEndTranslation.width / drawerWidth))
-                let open = predicted > 0.5
-                showServers = open
-                drawerPos = open ? 1 : 0
-            }
-    }
-
-    private func engages(_ v: DragGesture.Value) -> Bool {
-        guard path.isEmpty else { return false }
-        guard abs(v.translation.width) > abs(v.translation.height) else { return false }
-        return showServers || v.startLocation.x < 44
     }
 
     // First run: "Sign in with Eleven" is the ONLY door (Paul's call — no
