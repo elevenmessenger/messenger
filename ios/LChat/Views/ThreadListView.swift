@@ -278,7 +278,12 @@ struct ThreadListView: View {
                   ["msg", "edit", "delete"].contains(frame.type) else { return }
             guard !refreshPending else { return }
             refreshPending = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            // 2s, up from 0.8: on a bot-busy instance the old debounce ran a
+            // refresh pass (4 sequential fetches, ~2s wall) essentially
+            // non-stop, and every pass costs a publish + list diff. The open
+            // feed shows arrivals via its own socket instantly either way —
+            // this only paces the LIST's previews/ordering.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                 refreshPending = false
                 Task {
                     #if DEBUG
@@ -343,11 +348,7 @@ struct ThreadDestination: View {
         // Mini-app threads always take the webview surface — the app's own
         // interface — whatever the native-feed flag says.
         if !t.isApp {
-            // .equatable(): this view re-creates on every store publish; the
-            // gate (see NativeChatScreen: Equatable) skips re-rendering the
-            // whole feed when nothing the screen reads actually changed.
             NativeChatScreen(instance: store.instance, thread: t, store: store)
-                .equatable()
         } else {
             ChatView(instance: store.instance, thread: t, store: store,
                      myUserId: store.myUserId, instanceKeyB64: store.instanceKey())
