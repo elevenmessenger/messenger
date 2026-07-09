@@ -795,6 +795,7 @@ public struct MessageBubble: View {
 
         @Environment(\.colorScheme) private var scheme
         @State private var image: PlatformImage?
+        @State private var blur: PlatformImage?
         // The thumbnail's live window frame — the lightbox zooms out from here.
         @State private var globalFrame = CGRect.zero
         // Animated GIFs only: reduced-motion users get them paused at first.
@@ -803,20 +804,28 @@ public struct MessageBubble: View {
         var body: some View {
             let box = displaySize()
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(theme.bubbleThem.resolved(scheme))
+                // Under everything: the BlurHash ghost of the photo when the
+                // payload carries one (native sends do; web sends fall back to
+                // the flat bubble fill until the web adopts bh).
+                if let blur {
+                    Image(platform: blur)
+                        .resizable()
+                        .interpolation(.medium)
+                        .frame(width: box.width, height: box.height)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(theme.bubbleThem.resolved(scheme))
+                }
                 if let image {
-                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-                    if isAnimatedGIF(image) {
-                        AnimatedGIFView(image: image, playing: playing)
-                            .frame(width: box.width, height: box.height)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    } else {
-                        still(image, box: box)
-                    }
-                    #else
-                    still(image, box: box)
-                    #endif
+                    loadedImage(image, box: box)
+                        // A freshly decrypted photo fades over the placeholder
+                        // (the flash read as a glitch); the fade only animates
+                        // when the load path wraps the assignment in
+                        // withAnimation — cache hits (every scroll-back
+                        // rematerialisation) insert without animation and pop
+                        // instantly, so history never shimmers.
+                        .transition(.opacity)
                 }
             }
             .frame(width: box.width, height: box.height)
@@ -843,12 +852,37 @@ public struct MessageBubble: View {
                 let px: Int? = feedImageMaxPixel
                 #endif
                 if let hit = BlobImageLoader.shared.cached(source.blobID, maxPixel: px) {
-                    image = hit
+                    image = hit // instant — no fade for cached rematerialisation
                     return
                 }
-                image = await BlobImageLoader.shared.image(source, maxPixel: px)
+                // Decode the BlurHash ghost first (sub-millisecond at 32px) so
+                // the wait shows the photo's shape, not a grey slab.
+                if let bh = attachment.bh, blur == nil,
+                   let cg = await Task.detached(operation: { Blurhash.decode(bh) }).value {
+                    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+                    blur = PlatformImage(cgImage: cg, size: .zero)
+                    #else
+                    blur = PlatformImage(cgImage: cg)
+                    #endif
+                }
+                guard let loaded = await BlobImageLoader.shared.image(source, maxPixel: px) else { return }
+                withAnimation(.easeOut(duration: 0.18)) { image = loaded }
             }
             .help(attachment.name ?? "photo")
+        }
+
+        @ViewBuilder private func loadedImage(_ image: PlatformImage, box: CGSize) -> some View {
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+            if isAnimatedGIF(image) {
+                AnimatedGIFView(image: image, playing: playing)
+                    .frame(width: box.width, height: box.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            } else {
+                still(image, box: box)
+            }
+            #else
+            still(image, box: box)
+            #endif
         }
 
         private func still(_ image: PlatformImage, box: CGSize) -> some View {

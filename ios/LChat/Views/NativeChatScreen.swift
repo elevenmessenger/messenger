@@ -1085,6 +1085,42 @@ struct NativeChatScreen: View {
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { stageFile(url) }
         }
+        // Drop-to-attach (iPad split view, iPhone app-to-app drags): images,
+        // movies and files stage exactly like the pickers' choices. The system
+        // drag badge is the whole affordance — no overlay (matching the Mac).
+        .onDrop(of: defaultCommand == nil ? [.image, .movie, .fileURL] : [],
+                isTargeted: nil) { providers in
+            stageDroppedProviders(providers)
+            return true
+        }
+    }
+
+    // One provider pipeline for drops: prefer a real file (name + full
+    // quality), else raw image/movie data with the provider's suggested name.
+    private func stageDroppedProviders(_ providers: [NSItemProvider]) {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { stageFile(url) } }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.movie.identifier) { data, _ in
+                    guard let data else { return }
+                    let name = provider.suggestedName ?? "video"
+                    DispatchQueue.main.async { stageVideoData(data, name: name) }
+                }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    let name = provider.suggestedName ?? "photo.jpg"
+                    DispatchQueue.main.async { stageImageData(data, name: name) }
+                }
+            }
+        }
     }
 
     @State private var showPhotoPicker = false

@@ -184,6 +184,9 @@ public struct Attachment: Codable, Hashable, Sendable {
     public var size: Int64?     // bytes, for the file chip's sub-line
     public var poster: String?  // video poster frame's blob id
     public var dur: Double?     // video duration, seconds
+    // BlurHash placeholder (blurha.sh) — derived from the image, so it's user
+    // content and rides ONLY inside the encrypted payload, like w/h/name.
+    public var bh: String?
     public var isImage: Bool { type?.hasPrefix("image/") ?? false }
     public var isVideo: Bool { type?.hasPrefix("video/") ?? false }
     public var isGIF: Bool { type == "image/gif" }   // what /gif posts (gif.js)
