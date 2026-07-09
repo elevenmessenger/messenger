@@ -26,6 +26,27 @@ enum CommandHostEvent {
     case panelHeight(CGFloat)                  // late layout settled — resize
     case composerInsert(String)                // insert into the native composer
     case notice(from: String, text: String)    // a private reply — render inline
+    case commands([WebCommand])                // the engine's catalog — typeahead + forwarding
+}
+
+// One entry of the engine's command catalog ({commands} post): everything the
+// web CLIENT answers for this thread — built-ins, custom apps, and member
+// apps alike — so the native composer forwards and lists them without a
+// hardcoded mirror. WebPanelCommands remains only the pre-boot fallback.
+struct WebCommand: Equatable {
+    let name: String
+    let desc: String
+    let args: String
+}
+
+// A self-thread key handed into the command host's seed, so a command that
+// routes to the member's own app-thread (/mood, /todo) emits into the REAL
+// thread instead of minting a duplicate. Same trust domain as the seeded
+// thread key: the member's own keys, in our own page.
+struct SelfThreadKey: Hashable {
+    let id: String
+    let key: String
+    let app: String
 }
 
 // One thread's command host: the webview, its readiness, and the queue of
@@ -37,9 +58,22 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     let web: WKWebView
     var sink: ((CommandHostEvent) -> Void)?
     private var ready = false
-    private var queued: [String] = []
+    private var queued: [(String, ((Bool) -> Void)?)] = []
 
-    init(instance: SavedInstance, thread: ChatThread, myUserId: String, instanceKeyB64: String?) {
+    // The engine's reported catalog (empty until {commands} arrives).
+    private(set) var catalog: [WebCommand] = []
+
+    /// Whether the reported catalog owns this draft's command (first token,
+    /// case-insensitive — the same match SlashCommand.parse uses).
+    func owns(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.first == "/" else { return false }
+        let name = (t.split(separator: " ", maxSplits: 1).first.map(String.init) ?? t).lowercased()
+        return catalog.contains { $0.name == name }
+    }
+
+    init(instance: SavedInstance, thread: ChatThread, myUserId: String, instanceKeyB64: String?,
+         selfKeys: [SelfThreadKey] = []) {
         var seed: [String: Any] = [
             "token": instance.deviceToken,
             "name": instance.screenName,
@@ -49,6 +83,9 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             "mode": "command",
         ]
         if let ik = instanceKeyB64 { seed["instanceKey"] = ik }
+        if !selfKeys.isEmpty {
+            seed["selfKeys"] = selfKeys.map { ["id": $0.id, "key": $0.key, "app": $0.app] }
+        }
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         if let data = try? JSONSerialization.data(withJSONObject: seed),
@@ -75,22 +112,30 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
     // Run a slash command through the page's engine. Booting queues the text —
     // the page flushes on {commandHostReady} — so the first command typed in a
     // thread never races the load.
-    func run(_ text: String) {
+    // completion(handled): false means the engine declined it (a bot command,
+    // or an unknown verb the engine didn't consume) — the caller decides what
+    // a declined draft becomes (the composer sends it as a message).
+    func run(_ text: String, completion: ((Bool) -> Void)? = nil) {
         guard ready else {
             cmdLog.notice("command queued until the page is ready: \(text, privacy: .public)")
-            queued.append(text)
+            queued.append((text, completion))
             return
         }
         guard let data = try? JSONSerialization.data(withJSONObject: [text]),
-              let arg = String(data: data, encoding: .utf8) else { return }
+              let arg = String(data: data, encoding: .utf8) else {
+            completion?(false)
+            return
+        }
         web.evaluateJavaScript(
             "window.lchatNative && window.lchatNative.runCommand ? window.lchatNative.runCommand(\(arg)[0]) : false"
         ) { result, error in
+            let handled = (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false)
             if let error {
                 cmdLog.error("runCommand eval failed: \(error.localizedDescription, privacy: .public)")
             } else {
-                cmdLog.notice("runCommand handled=\((result as? Bool) ?? false) for \(text, privacy: .public)")
+                cmdLog.notice("runCommand handled=\(handled) for \(text, privacy: .public)")
             }
+            completion?(error == nil && handled)
         }
     }
 
@@ -117,7 +162,18 @@ final class CommandHost: NSObject, WKScriptMessageHandler {
             ready = true
             let pending = queued
             queued = []
-            for text in pending { run(text) }
+            for (text, completion) in pending { run(text, completion: completion) }
+            return
+        }
+        if let list = dict["commands"] as? [[String: Any]] {
+            catalog = list.compactMap { c in
+                guard let name = c["name"] as? String, name.hasPrefix("/") else { return nil }
+                return WebCommand(name: name.lowercased(),
+                                  desc: (c["desc"] as? String) ?? "",
+                                  args: (c["args"] as? String) ?? "")
+            }
+            cmdLog.notice("command catalog: \(self.catalog.count) commands")
+            sink?(.commands(catalog))
             return
         }
         if dict.keys.contains("panel") {
@@ -194,17 +250,24 @@ final class CommandHostCache {
     private let maxEntries = 4
 
     func host(for instance: SavedInstance, thread: ChatThread,
-              myUserId: String, instanceKeyB64: String?) -> CommandHost {
+              myUserId: String, instanceKeyB64: String?,
+              selfKeys: [SelfThreadKey] = []) -> CommandHost {
         let key = instance.id + "|" + thread.id
-        if var e = entries[key], e.seedKey == thread.threadKeyB64 {
+        // The seed key covers the self-thread keys too: a NEW app-thread not in
+        // a cached host's seed would make that host mint a duplicate — a fresh
+        // host with the full key set replaces it.
+        let seedKey = thread.threadKeyB64 + "|" + selfKeys.sorted { $0.id < $1.id }
+            .map { $0.id + $0.app }.joined(separator: ",")
+        if var e = entries[key], e.seedKey == seedKey {
             e.lastUsed = Date()
             entries[key] = e
             return e.host
         }
         entries.removeValue(forKey: key)?.host.teardown()
         let host = CommandHost(instance: instance, thread: thread,
-                               myUserId: myUserId, instanceKeyB64: instanceKeyB64)
-        entries[key] = Entry(host: host, seedKey: thread.threadKeyB64)
+                               myUserId: myUserId, instanceKeyB64: instanceKeyB64,
+                               selfKeys: selfKeys)
+        entries[key] = Entry(host: host, seedKey: seedKey)
         while entries.count > maxEntries,
               let oldest = entries.filter({ $0.value.host.web.superview == nil })
                   .min(by: { $0.value.lastUsed < $1.value.lastUsed }) {

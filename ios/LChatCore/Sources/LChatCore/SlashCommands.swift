@@ -59,14 +59,13 @@ public enum SlashCommand: Equatable {
     }
 }
 
-// 🤖 Commands the native shell forwards to its per-thread COMMAND-HOST webview
-// (the web command engine — shell.js installCommandHost) instead of handling
-// natively or sending as a message. These are the web's panel-opening commands;
-// only ones that act in the CURRENT thread (or need no thread at all) belong
-// here — the embed page holds a single thread's key, so a command that routes
-// to another thread (/todo) can't resolve there. Keep name + desc matching the
-// web app's declaration (apps/emoji.js), like the botCommands mirror in
-// ComposerTypeahead.swift.
+// 🤖 The PRE-BOOT fallback for command forwarding: the real catalog now
+// arrives dynamically from the command host itself ({commands} — every
+// client-answered command, member apps included, with self-thread keys seeded
+// so personal-app routing works). This static list only covers the window
+// before a thread's host has booted, so a fast /emoji or /gif still forwards;
+// everything else waits the beat for the catalog. Keep name + desc matching
+// the web apps' declarations.
 public enum WebPanelCommands {
     public static let catalog: [(name: String, desc: String)] = [
         ("/emoji", "browse emoji — tap one to add it to your message"),

@@ -771,6 +771,21 @@ async function bootEmbed() {
   // Command-host pages collapse to just the panel (style.css .command-host
   // rules) — classed before the first render so the feed never flashes.
   if (embed.mode === "command") document.body.classList.add("command-host");
+  // The native shell can hand a command host the member's OWN app-thread keys
+  // (self threads only — the same trust domain as the seeded thread), so a
+  // command that routes to a personal app-thread (/mood, /todo) emits into
+  // the REAL thread instead of minting a duplicate. Installed before any
+  // command can run.
+  if (embed.mode === "command" && Array.isArray(embed.selfKeys)) {
+    for (const sk of embed.selfKeys) {
+      if (!sk || !sk.id || !sk.key || !sk.app) continue;
+      try {
+        threadKeys[sk.id] = await importKey(sk.key);
+        threadKeyB64[sk.id] = sk.key;
+        threadApp[sk.id] = sk.app;
+      } catch {}
+    }
+  }
   try {
     // The native shell can land straight in a custom app's thread, so the
     // embed path needs registration complete before its render too.
@@ -996,6 +1011,16 @@ function installCommandHost(tid) {
       nativePost({ notice: { from: (r && r.sender && r.sender.name) || "", text: (r && r.text) || "" } }));
   // Escape in the native composer (and the shell's own chrome) dismisses.
   window.lchatNative.dismissPanel = () => closeCommandPanel(tid);
+  // The engine's command catalog, for the shell's typeahead + forwarding
+  // decisions — everything the CLIENT answers (member apps included; /help
+  // too — it answers privately here exactly like the web composer). Excluded:
+  // bot-answered commands (the shell posts those as messages for the bot) and
+  // /me (the shell broadcasts it natively). Reposted implicitly whenever apps
+  // change: the apps_changed broadcast reloads this page, which re-runs this.
+  const catalog = commandCatalog(tid)
+    .filter((c) => !c.bot && c.name !== "/me")
+    .map((c) => ({ name: c.name, desc: c.desc || "", args: c.args || "" }));
+  nativePost({ commands: catalog });
   nativePost({ commandHostReady: true });
 }
 
