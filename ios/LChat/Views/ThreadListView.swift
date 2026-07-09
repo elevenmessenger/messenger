@@ -79,6 +79,13 @@ struct ThreadListView: View {
                 searchResults
             }
         }
+        // An active funnel says so in words, in the layout, right where the
+        // missing rows would be — the toolbar's filled glyph alone proved too
+        // quiet a cue when a chat silently vanished from the list. Occupies
+        // safe-area space (never floats over rows), with a one-tap way back.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if filtering { filterChip }
+        }
         .searchable(text: $search, prompt: "Search chats")
         // A fresh member lands straight in Eleven's welcome conversation (the
         // web's maybeStartWelcome, natively): open the welcome app-thread on
@@ -305,6 +312,48 @@ struct ThreadListView: View {
                 .buttonStyle(.borderedProminent)
         }
         .padding()
+    }
+
+    // The quiet capsule under the nav bar while the funnel narrows: what the
+    // filter is doing in plain words (chatFilterSummary, shared with the Mac)
+    // plus the ✕ that restores the defaults. Secondary tones on purpose — it
+    // informs, the list stays the subject.
+    private var filterChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.caption2.weight(.semibold))
+            Text(chatFilterSummary(onlineOnly: filterOnline, people: filterPeople,
+                                   bots: filterBots, apps: filterApps) ?? "")
+                .font(.footnote)
+                .lineLimit(1)
+            Button { resetFilters() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    // Grow the tap target without growing the capsule.
+                    .padding(6)
+                    .contentShape(Rectangle())
+            }
+            .padding(-6)
+            .accessibilityLabel("Show all chats")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.fill.tertiary))
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        // The list scrolls behind this strip (it ignores the top safe area),
+        // so frost it like the bar above rather than letting rows collide.
+        .background(.bar)
+    }
+
+    // Back to the funnel's defaults: every category on, online-only off.
+    private func resetFilters() {
+        filterOnline = false
+        filterPeople = true
+        filterBots = true
+        filterApps = true
     }
 
     // The funnel emptied the list. Name the online case — it's the one people

@@ -57,6 +57,22 @@ final class PresenceTests: XCTestCase {
     XCTAssertEqual(chatCategory(isApp: false, others: []), .people) // your own Notes
   }
 
+  // The inline filter chip's copy — one shared derivation, so iOS and Mac say
+  // the same words for the same flags.
+  func testChatFilterSummary() {
+    XCTAssertNil(chatFilterSummary(onlineOnly: false, people: true, bots: true, apps: true))
+    XCTAssertEqual(chatFilterSummary(onlineOnly: true, people: true, bots: true, apps: true),
+                   "Online only")
+    XCTAssertEqual(chatFilterSummary(onlineOnly: false, people: true, bots: true, apps: false),
+                   "Hiding apps")
+    XCTAssertEqual(chatFilterSummary(onlineOnly: false, people: true, bots: false, apps: false),
+                   "Hiding bots & apps")
+    XCTAssertEqual(chatFilterSummary(onlineOnly: false, people: false, bots: false, apps: false),
+                   "Hiding people, bots & apps")
+    XCTAssertEqual(chatFilterSummary(onlineOnly: true, people: true, bots: false, apps: false),
+                   "Online only · hiding bots & apps")
+  }
+
   func testPresenceText() {
     XCTAssertEqual(presenceText("online"), "Online")
     XCTAssertEqual(presenceText("away"), "Away")

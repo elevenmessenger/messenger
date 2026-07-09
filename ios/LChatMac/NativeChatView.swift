@@ -1059,6 +1059,11 @@ struct NativeChatView: View {
     private var threadList: some View {
         ScrollView {
             LazyVStack(spacing: 1) {
+                // An active funnel says so in words at the top of the list —
+                // the filled glyph alone proved too quiet a cue when a chat
+                // silently vanished. Inline (scrolls with the rows), with a
+                // one-click way back to everything.
+                if filtering { filterChip }
                 ForEach(visibleThreads) { thread in
                     threadRow(thread)
                 }
@@ -1079,6 +1084,43 @@ struct NativeChatView: View {
         .overlay(alignment: .top) {
             if searching { searchPanel }
         }
+    }
+
+    // The quiet capsule above the rows while the funnel narrows: what the
+    // filter is doing in plain words (chatFilterSummary, shared with iOS)
+    // plus the ✕ that restores the defaults. Tones and fill match the search
+    // box above it — it informs, the list stays the subject.
+    private var filterChip: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 10, weight: .semibold))
+            Text(chatFilterSummary(onlineOnly: filterOnline, people: filterPeople,
+                                   bots: filterBots, apps: filterApps) ?? "")
+                .font(.system(size: 11))
+                .lineLimit(1)
+            Button { resetFilters() } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show all chats")
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(.primary.opacity(0.06)))
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 5)
+    }
+
+    // Back to the funnel's defaults: every category on, online-only off.
+    private func resetFilters() {
+        filterOnline = false
+        filterPeople = true
+        filterBots = true
+        filterApps = true
     }
 
     private func threadRow(_ t: ChatThread) -> some View {
